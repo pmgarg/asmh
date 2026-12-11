@@ -10,7 +10,7 @@ spec.loader.exec_module(crc)
 FULL = {"required_pull_request_reviews": {"require_code_owner_reviews": True, "required_approving_review_count": 1,
                                           "dismiss_stale_reviews": True},
         "required_status_checks": {"strict": True, "contexts": [
-            "baseline-integrity", "python", "eval-corpus", "ajv-differential", "contract-validator",
+            "baseline-integrity", "python", "eval-corpus", "formal", "ajv-differential", "contract-validator",
             *[f"contract-validator-full ({i})" for i in range(8)]]},
         "enforce_admins": {"enabled": True}, "allow_force_pushes": {"enabled": False},
         "allow_deletions": {"enabled": False}}

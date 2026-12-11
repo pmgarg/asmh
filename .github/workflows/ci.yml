@@ -56,6 +56,23 @@ jobs:
         run: bash tools/build_runner_image.sh
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
+  formal:
+    # S0.5.3 (FR-VR-30): TLC on the independent TLA+ models (every injected fault found), then each fault replayed
+    # against the reference kernel's regression cases.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: TLA+ tools (pinned release, digest checked by run_formal.py)
+        run: curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+      - name: Model check (TLC)
+        run: uv run --frozen python tools/run_formal.py --jar "$RUNNER_TEMP/tla2tools.jar" --json formal-tlc.json
+      - name: Model-to-kernel conformance
+        run: uv run --frozen python tools/formal_conformance.py --json formal-conformance.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: formal, path: "formal-*.json" }
   ajv-differential:
     runs-on: ubuntu-24.04
     steps:

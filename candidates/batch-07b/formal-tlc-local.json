@@ -1,0 +1,332 @@
+{
+ "tla2tools_sha256": "f2f243b0a8207e164e7291ef14d0c1fae7be9c7ff00f3b613a72fc407ac4e22a",
+ "results": [
+  {
+   "model": "Lease",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 10375,
+   "trace_tail": []
+  },
+  {
+   "model": "Lease",
+   "fault": "check_at_send",
+   "no_error": false,
+   "violated": "NoEffectAfterAuthorityEnds",
+   "distinct_states": 88,
+   "trace_tail": [
+    "/\\ expiry = 2",
+    "/\\ clock = 0",
+    "State 5: <Next line 40, col 12 to line 40, col 52 of module Lease>",
+    "/\\ holder = \"none\"",
+    "/\\ lapsed = {0, 1}",
+    "/\\ inflight = {}",
+    "/\\ wtok = (w1 :> 1 @@ w2 :> 0)",
+    "/\\ token = 2",
+    "/\\ sends = 1",
+    "/\\ applied = <<<<w1, 1, TRUE>>>>",
+    "/\\ expiry = 2",
+    "/\\ clock = 0"
+   ]
+  },
+  {
+   "model": "Lease",
+   "fault": "no_expiry",
+   "no_error": false,
+   "violated": "NoEffectAfterAuthorityEnds",
+   "distinct_states": 207,
+   "trace_tail": [
+    "/\\ expiry = 2",
+    "/\\ clock = 2",
+    "State 6: <Next line 40, col 12 to line 40, col 52 of module Lease>",
+    "/\\ holder = w1",
+    "/\\ lapsed = {0, 1}",
+    "/\\ inflight = {}",
+    "/\\ wtok = (w1 :> 1 @@ w2 :> 0)",
+    "/\\ token = 1",
+    "/\\ sends = 1",
+    "/\\ applied = <<<<w1, 1, TRUE>>>>",
+    "/\\ expiry = 2",
+    "/\\ clock = 2"
+   ]
+  },
+  {
+   "model": "Lease",
+   "fault": "renew_after_expiry",
+   "no_error": false,
+   "violated": "NoEffectAfterAuthorityEnds",
+   "distinct_states": 560,
+   "trace_tail": [
+    "/\\ expiry = 4",
+    "/\\ clock = 2",
+    "State 7: <Next line 40, col 12 to line 40, col 52 of module Lease>",
+    "/\\ holder = w1",
+    "/\\ lapsed = {0, 1}",
+    "/\\ inflight = {}",
+    "/\\ wtok = (w1 :> 1 @@ w2 :> 0)",
+    "/\\ token = 1",
+    "/\\ sends = 1",
+    "/\\ applied = <<<<w1, 1, TRUE>>>>",
+    "/\\ expiry = 4",
+    "/\\ clock = 2"
+   ]
+  },
+  {
+   "model": "Approval",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 48,
+   "trace_tail": []
+  },
+  {
+   "model": "Approval",
+   "fault": "id_binding",
+   "no_error": false,
+   "violated": "ShippedContentIndependentlyApproved",
+   "distinct_states": 24,
+   "trace_tail": [
+    "/\\ version = 2",
+    "/\\ released = 0",
+    "State 4: <Decide line 15, col 11 to line 16, col 77 of module Approval>",
+    "/\\ decided = 2",
+    "/\\ approvals = {<<p2, 1>>}",
+    "/\\ version = 2",
+    "/\\ released = 0",
+    "State 5: <Execute line 18, col 12 to line 22, col 46 of module Approval>",
+    "/\\ decided = 2",
+    "/\\ approvals = {<<p2, 1>>}",
+    "/\\ version = 2",
+    "/\\ released = 2"
+   ]
+  },
+  {
+   "model": "Approval",
+   "fault": "self_approval",
+   "no_error": false,
+   "violated": "ShippedContentIndependentlyApproved",
+   "distinct_states": 24,
+   "trace_tail": [
+    "/\\ version = 1",
+    "/\\ released = 0",
+    "State 3: <Decide line 15, col 11 to line 16, col 77 of module Approval>",
+    "/\\ decided = 1",
+    "/\\ approvals = {<<p1, 1>>}",
+    "/\\ version = 1",
+    "/\\ released = 0",
+    "State 4: <Execute line 18, col 12 to line 22, col 46 of module Approval>",
+    "/\\ decided = 1",
+    "/\\ approvals = {<<p1, 1>>}",
+    "/\\ version = 1",
+    "/\\ released = 1"
+   ]
+  },
+  {
+   "model": "Approval",
+   "fault": "no_recheck",
+   "no_error": false,
+   "violated": "ShippedContentIndependentlyApproved",
+   "distinct_states": 23,
+   "trace_tail": [
+    "/\\ version = 1",
+    "/\\ released = 0",
+    "State 4: <Edit line 11, col 9 to line 11, col 100 of module Approval>",
+    "/\\ decided = 1",
+    "/\\ approvals = {<<p2, 1>>}",
+    "/\\ version = 2",
+    "/\\ released = 0",
+    "State 5: <Execute line 18, col 12 to line 22, col 46 of module Approval>",
+    "/\\ decided = 1",
+    "/\\ approvals = {<<p2, 1>>}",
+    "/\\ version = 2",
+    "/\\ released = 2"
+   ]
+  },
+  {
+   "model": "Merge",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 3580,
+   "trace_tail": []
+  },
+  {
+   "model": "Merge",
+   "fault": "branch_only",
+   "no_error": false,
+   "violated": "OnlyTestedTreesMerged",
+   "distinct_states": 71,
+   "trace_tail": [
+    "State 4: <Authorise(c1) line 15, col 17 to line 17, col 85 of module Merge>",
+    "/\\ merged = {}",
+    "/\\ crashed = FALSE",
+    "/\\ tested = {<<0, c1>>}",
+    "/\\ auth = <<1, c1>>",
+    "/\\ head = 1",
+    "State 5: <Execute line 20, col 12 to line 24, col 59 of module Merge>",
+    "/\\ merged = {<<1, c1>>}",
+    "/\\ crashed = FALSE",
+    "/\\ tested = {<<0, c1>>}",
+    "/\\ auth = <<>>",
+    "/\\ head = 2"
+   ]
+  },
+  {
+   "model": "Merge",
+   "fault": "no_recheck",
+   "no_error": false,
+   "violated": "OnlyTestedTreesMerged",
+   "distinct_states": 68,
+   "trace_tail": [
+    "State 4: <Other line 12, col 10 to line 12, col 90 of module Merge>",
+    "/\\ merged = {}",
+    "/\\ crashed = FALSE",
+    "/\\ tested = {<<0, c1>>}",
+    "/\\ auth = <<0, c1>>",
+    "/\\ head = 1",
+    "State 5: <Execute line 20, col 12 to line 24, col 59 of module Merge>",
+    "/\\ merged = {<<1, c1>>}",
+    "/\\ crashed = FALSE",
+    "/\\ tested = {<<0, c1>>}",
+    "/\\ auth = <<>>",
+    "/\\ head = 2"
+   ]
+  },
+  {
+   "model": "Intent",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 12,
+   "trace_tail": []
+  },
+  {
+   "model": "Intent",
+   "fault": "blind_retry",
+   "no_error": false,
+   "violated": "AtMostOnce",
+   "distinct_states": 12,
+   "trace_tail": [
+    "/\\ phase = \"UNKNOWN\"",
+    "/\\ intent = \"PENDING\"",
+    "State 5: <BlindRetry line 16, col 15 to line 16, col 122 of module Intent>",
+    "/\\ effects = 1",
+    "/\\ crashes = 1",
+    "/\\ phase = \"EXECUTING\"",
+    "/\\ intent = \"PENDING\"",
+    "State 6: <CallOk line 11, col 11 to line 11, col 120 of module Intent>",
+    "/\\ effects = 2",
+    "/\\ crashes = 1",
+    "/\\ phase = \"DONE\"",
+    "/\\ intent = \"CONFIRMED\""
+   ]
+  },
+  {
+   "model": "Intent",
+   "fault": "no_persist",
+   "no_error": false,
+   "violated": "NoEffectWithoutIntent",
+   "distinct_states": 3,
+   "trace_tail": [
+    "State 1: <Initial predicate>",
+    "/\\ effects = 0",
+    "/\\ crashes = 0",
+    "/\\ phase = \"IDLE\"",
+    "/\\ intent = \"NONE\"",
+    "State 2: <CallWithoutIntent line 17, col 22 to line 17, col 126 of module Intent>",
+    "/\\ effects = 1",
+    "/\\ crashes = 0",
+    "/\\ phase = \"IDLE\"",
+    "/\\ intent = \"NONE\""
+   ]
+  },
+  {
+   "model": "Release",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 72,
+   "trace_tail": []
+  },
+  {
+   "model": "Release",
+   "fault": "no_recheck",
+   "no_error": false,
+   "violated": "NeverServeUnverifiedOrFlagged",
+   "distinct_states": 31,
+   "trace_tail": [
+    "/\\ flagged = {r1}",
+    "/\\ badServe = FALSE",
+    "/\\ verified = {r1}",
+    "/\\ serving = \"none\"",
+    "/\\ previous = \"none\"",
+    "State 5: <Execute line 19, col 12 to line 21, col 64 of module Release>",
+    "/\\ decided = \"none\"",
+    "/\\ flagged = {r1}",
+    "/\\ badServe = TRUE",
+    "/\\ verified = {r1}",
+    "/\\ serving = r1",
+    "/\\ previous = \"none\""
+   ]
+  },
+  {
+   "model": "Release",
+   "fault": "unverified",
+   "no_error": false,
+   "violated": "NeverServeUnverifiedOrFlagged",
+   "distinct_states": 16,
+   "trace_tail": [
+    "/\\ flagged = {}",
+    "/\\ badServe = FALSE",
+    "/\\ verified = {}",
+    "/\\ serving = \"none\"",
+    "/\\ previous = \"none\"",
+    "State 3: <Execute line 19, col 12 to line 21, col 64 of module Release>",
+    "/\\ decided = \"none\"",
+    "/\\ flagged = {}",
+    "/\\ badServe = TRUE",
+    "/\\ verified = {}",
+    "/\\ serving = r1",
+    "/\\ previous = \"none\""
+   ]
+  },
+  {
+   "model": "Release",
+   "fault": "rollback_unchecked",
+   "no_error": false,
+   "violated": "NeverServeUnverifiedOrFlagged",
+   "distinct_states": 65,
+   "trace_tail": [
+    "/\\ flagged = {r1}",
+    "/\\ badServe = FALSE",
+    "/\\ verified = {r1, r2}",
+    "/\\ serving = r2",
+    "/\\ previous = r1",
+    "State 9: <Rollback line 22, col 13 to line 24, col 74 of module Release>",
+    "/\\ decided = \"none\"",
+    "/\\ flagged = {r1}",
+    "/\\ badServe = TRUE",
+    "/\\ verified = {r1, r2}",
+    "/\\ serving = r1",
+    "/\\ previous = r2"
+   ]
+  },
+  {
+   "model": "baseline/Fencing",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 430,
+   "trace_tail": []
+  },
+  {
+   "model": "baseline/Intent",
+   "fault": "none",
+   "no_error": true,
+   "violated": null,
+   "distinct_states": 12,
+   "trace_tail": []
+  }
+ ]
+}

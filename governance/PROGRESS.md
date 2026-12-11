@@ -17,6 +17,7 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | review-01 | corrections IR01-IR08 to batches 1-3 | merged to `main` (PR 2, `eaa211e`); stories stay CANDIDATE_READY | governance/handoffs/review-01-fixes.md |
 | 4 | S0.3.1, S0.3.2, S0.3.3, S0.3.8 | CANDIDATE_READY (merged, PR 4; CI run 48765516781) | governance/handoffs/batch-04.md |
 | 7a | S0.5.1, S0.5.4 | CANDIDATE_READY (PR from phase0/batch-07) | governance/handoffs/batch-07a.md |
+| 7b | S0.5.3 | CANDIDATE_READY (same PR); TLC 13/13 faults found, R31 reproduced | governance/handoffs/batch-07b.md |
 | 5-7 | see plan | NOT_STARTED; 5 and 6 BLOCKED (KVM host; model key and budget) | - |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's

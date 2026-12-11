@@ -14,7 +14,7 @@ import json
 import subprocess
 import sys
 
-REQUIRED_CHECKS = ("baseline-integrity", "python", "eval-corpus", "ajv-differential", "contract-validator",
+REQUIRED_CHECKS = ("baseline-integrity", "python", "eval-corpus", "formal", "ajv-differential", "contract-validator",
                    "contract-validator-full")
 
 

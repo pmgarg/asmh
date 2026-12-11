@@ -1862,9 +1862,18 @@
    "independent_review": null
   },
   "S0.5.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-07b/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-07",
+    "handoff": "governance/handoffs/batch-07b.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   },
+   "note": "13/13 injected faults found by TLC; 12/13 rejected by kernel cases; rollback fault = open R31 (RV30-RB-a)"
   },
   "S0.5.4": {
    "status": "CANDIDATE_READY",
