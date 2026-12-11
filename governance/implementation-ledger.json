@@ -1654,9 +1654,18 @@
    }
   },
   "S0.1.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/security/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-07",
+    "handoff": "governance/handoffs/batch-07c.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   },
+   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed"
   },
   "S0.1.5": {
    "status": "CANDIDATE_READY",
@@ -1857,9 +1866,18 @@
    "note": "scope-level records only; clause-level mapping needs licensed texts (R08 stays OPEN)"
   },
   "S0.5.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "asmh/evals/contracts/vertical-slice-protocol.yaml"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-07",
+    "handoff": "governance/handoffs/batch-07c.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   },
+   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised"
   },
   "S0.5.3": {
    "status": "CANDIDATE_READY",

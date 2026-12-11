@@ -1,0 +1,72 @@
+# S0.1.4 (NFR-SE-07): clause-level map for the PUBLIC frameworks (NIST SP 800-218 SSDF 1.1 tasks; OWASP Top 10 for
+# Agentic Applications 2026) and the platform's trust zones. ISO/IEC/IEEE clauses are NOT mapped: the licensed texts
+# were not read (R08). Status words: SPEC = specified in the frozen design, not built; PHASE0 = built in phase 0 with
+# the code/evidence named (builder evidence, not accepted); ADOPTER = an organisational duty outside ASMH.
+# Every row has an owner and at least one requirement id from the baseline inventory (checked by
+# tests/dev/test_security_architecture.py). Narrative: governance/security/security-architecture.md.
+version: 2026-12-11
+sources:
+  ssdf: "NIST SP 800-218 v1.1 (Feb 2022), Table 1 tasks; https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-218.pdf"
+  asi: "OWASP Top 10 for Agentic Applications 2026 (Dec 2025); https://genai.owasp.org/resource/owasp-top-10-for-agentic-application"
+ssdf:
+  - {id: PO.1.1, owner: Platform owner, reqs: [NFR-SE-01, NFR-SE-07], mechanism: "Security requirements for the development infrastructure: trust zones Z0-Z6, sandbox and egress requirements (doc 08)", status: SPEC}
+  - {id: PO.1.2, owner: Platform owner, reqs: [NFR-SE-07, FR-POL-09], mechanism: "Security requirements of ASMH itself: NFR-SE, NFR-PR, mandatory controls (A-GOV-1)", status: SPEC}
+  - {id: PO.1.3, owner: Platform owner, reqs: [FR-POL-13, FR-RL-01], mechanism: "Supplier qualification and dependency admission policy communicated to suppliers", status: SPEC}
+  - {id: PO.2.1, owner: Platform owner, reqs: [FR-POL-06, FR-POL-07], mechanism: "Role matrix (research, builder, verifier, owner) and separation of duties", status: "PHASE0 (governance roles in AGENTS.md; reviewer separation open, IR07)"}
+  - {id: PO.2.2, owner: Adopting organisation, reqs: [FR-POL-12], mechanism: "Training of human approvers is an organisational duty; ASMH records approver roles", status: ADOPTER}
+  - {id: PO.2.3, owner: Adopting organisation, reqs: [FR-POL-12], mechanism: "Management commitment through the AI governance profile owner", status: ADOPTER}
+  - {id: PO.3.1, owner: Platform owner, reqs: [NFR-MT-01, NFR-SE-04], mechanism: "Toolchain specified: uv lock, SHA-pinned CI actions, approved tool registry", status: "PHASE0 (uv.lock, .github/workflows/ci.yml pins)"}
+  - {id: PO.3.2, owner: Platform owner, reqs: [NFR-SE-04, NFR-SE-09], mechanism: "Tools deployed from pinned digests; runner image base pinned by digest, wheels hash-checked", status: "PHASE0 (evals/runner-image, tools/build_runner_image.sh)"}
+  - {id: PO.3.3, owner: Platform owner, reqs: [FR-VR-10, NFR-AU-01], mechanism: "Tools emit evidence: CI logs and JSON reports archived per candidate", status: "PHASE0 (candidates/*; signed evidence K3 is SPEC)"}
+  - {id: PO.4.1, owner: Platform owner, reqs: [FR-EV-07, FR-GT-05], mechanism: "Security check criteria = mandatory exit items and gate items; tracked per phase", status: "PHASE0 (asmh/evals/exit_report.py, phase-obligations.json)"}
+  - {id: PO.4.2, owner: Platform owner, reqs: [NFR-AU-01, FR-VR-12], mechanism: "Evidence gathered and protected: append-only evidence store, tier stores", status: "PHASE0 partial (sealed store access log asmh/evals/sealed.py); evidence store SPEC"}
+  - {id: PO.5.1, owner: Platform owner, reqs: [NFR-SE-01, NFR-SE-02], mechanism: "Separated environments: per-run microVM, trust zones; third-party code only in the offline runner", status: "PHASE0 partial (offline Docker runner); microVM blocked on KVM (S0.3.7)"}
+  - {id: PO.5.2, owner: Adopting organisation, reqs: [NFR-SE-03], mechanism: "Developer endpoints hardened by the adopter; ASMH workloads use short-lived scoped identities", status: ADOPTER}
+  - {id: PS.1.1, owner: Platform owner, reqs: [FR-IN-01, FR-CP-01, NFR-SE-09], mechanism: "Code only through the repository host with branch protection; MERGE only via the integration controller", status: "PHASE0 partial (main protected, verified by tools/check_repo_controls.py); controller SPEC"}
+  - {id: PS.2.1, owner: Release manager, reqs: [FR-RL-02, FR-RL-03], mechanism: "Signed provenance and deployment verification", status: SPEC}
+  - {id: PS.3.1, owner: Release manager, reqs: [FR-RL-04, NFR-PR-07], mechanism: "Write-once artifact store by digest; backups", status: SPEC}
+  - {id: PS.3.2, owner: Release manager, reqs: [FR-RL-02, NFR-SE-09], mechanism: "SLSA provenance and SBOM per release", status: SPEC}
+  - {id: PW.1.1, owner: Platform owner, reqs: [NFR-SE-07], mechanism: "STRIDE per boundary (doc 08) + OWASP agentic map (this file); per-product threat model C13.20", status: "PHASE0 (this map; reviewed by owner pending)"}
+  - {id: PW.1.2, owner: Platform owner, reqs: [FR-POL-13, NFR-SE-07], mechanism: "Open-risk register and ledger tracked in the repository", status: "PHASE0 (governance/implementation-ledger.json, PROGRESS.md)"}
+  - {id: PW.1.3, owner: Platform owner, reqs: [FR-VR-11, NFR-PR-04], mechanism: "Standard mechanisms: RFC 8785 + DSSE, TLS 1.3/mTLS, KMS", status: SPEC}
+  - {id: PW.2.1, owner: Independent reviewer, reqs: [FR-VR-01, NFR-SE-07], mechanism: "Independent review of each batch against the frozen design", status: "PHASE0 (review 01 and re-review; reviewer identity open)"}
+  - {id: PW.4.1, owner: Platform owner, reqs: [FR-RL-01], mechanism: "Dependency admission with transitive closure; pinned lock file", status: "PHASE0 partial (uv.lock, hash-pinned runner wheels); admission policy SPEC (phase 1)"}
+  - {id: PW.4.2, owner: Platform owner, reqs: [NFR-MT-01], mechanism: "In-house components in the asmh package under the import contract", status: "PHASE0 (lint-imports contract)"}
+  - {id: PW.4.4, owner: Platform owner, reqs: [FR-RL-01, FR-OP-04], mechanism: "Components re-checked through their life: SBOM matching to vulnerability feeds", status: SPEC}
+  - {id: PW.5.1, owner: Platform owner, reqs: [NFR-MT-01], mechanism: "Secure coding: typed contracts, schema validation at boundaries (K5), pyflakes and import contract in CI", status: "PHASE0 (CI python job)"}
+  - {id: PW.6.1, owner: Platform owner, reqs: [NFR-SE-09], mechanism: "Build tools with security features: pinned Python 3.12, uv frozen installs", status: "PHASE0"}
+  - {id: PW.6.2, owner: Platform owner, reqs: [NFR-SE-09], mechanism: "Approved build settings fixed in CI (UV_FROZEN, --network none image builds)", status: "PHASE0"}
+  - {id: PW.7.1, owner: Platform owner, reqs: [FR-VR-01], mechanism: "Code review by an independent reviewer plus automated analysis decided per batch", status: "PHASE0"}
+  - {id: PW.7.2, owner: Independent reviewer, reqs: [FR-VR-01, FR-VR-10], mechanism: "Review findings recorded and triaged (IR01-IR08 with status per finding)", status: "PHASE0 (governance/handoffs/review-01-fixes.md)"}
+  - {id: PW.8.1, owner: Platform owner, reqs: [FR-VR-02, FR-EV-07], mechanism: "Test types decided: developer tests, contract negative tests, model checking, evaluation corpus", status: "PHASE0"}
+  - {id: PW.8.2, owner: Platform owner, reqs: [FR-VR-02, FR-VR-30], mechanism: "Executable tests run and recorded in CI on every candidate (no skips allowed)", status: "PHASE0 (CI jobs python, contract-validator*, eval-corpus, formal)"}
+  - {id: PW.9.1, owner: Platform owner, reqs: [FR-POL-03, FR-POL-09], mechanism: "Secure defaults: fail closed, deny floor, mandatory controls tighten-only", status: "PHASE0 partial (asmh/core/config.py const-true controls); policy engine SPEC"}
+  - {id: PW.9.2, owner: Platform owner, reqs: [FR-POL-04], mechanism: "Defaults documented in versioned configuration and policy bundles", status: "PHASE0 partial (config.schema.json); CR-0004 floors pending"}
+  - {id: RV.1.1, owner: Product security owner, reqs: [FR-OP-04, FR-OP-07], mechanism: "Vulnerability intake and feeds matched against SBOMs", status: SPEC}
+  - {id: RV.1.2, owner: Platform owner, reqs: [FR-VR-30, NFR-SE-07], mechanism: "Proactive review: independent reviews, attack suites kept as regression, model checking", status: "PHASE0 (formal job; attack suites in validator)"}
+  - {id: RV.1.3, owner: Product security owner, reqs: [FR-OP-07], mechanism: "Disclosure and remediation policy with deadlines", status: SPEC}
+  - {id: RV.2.1, owner: Product security owner, reqs: [FR-OP-07, FR-OP-01], mechanism: "Each vulnerability analysed as an incident/maintenance item with severity", status: SPEC}
+  - {id: RV.2.2, owner: Product security owner, reqs: [FR-OP-01, FR-OP-04], mechanism: "Risk responses as bounded REPAIR tasks through full gates", status: SPEC}
+  - {id: RV.3.1, owner: Platform owner, reqs: [NFR-SE-07], mechanism: "Root-cause analysis of review findings (root-cause classes recorded in design rounds)", status: "PHASE0 (review-01 handoff)"}
+  - {id: RV.3.2, owner: Platform owner, reqs: [NFR-SE-07], mechanism: "Recurring patterns tracked in the open-risk register (R11, R15, R16, R18, R20, R23)", status: SPEC}
+  - {id: RV.3.3, owner: Platform owner, reqs: [FR-VR-30], mechanism: "Fix whole classes: independent models with injected faults, kernel conformance", status: "PHASE0 (asmh/verify/formal, tools/formal_conformance.py)"}
+  - {id: RV.3.4, owner: Platform owner, reqs: [FR-EV-07], mechanism: "SDLC updated from findings via change requests (CR-0001..CR-0004)", status: "PHASE0"}
+owasp_agentic:
+  - {id: ASI01, name: Agent Goal Hijack, owner: Platform owner, reqs: [FR-RS-04, FR-POL-09, FR-POL-01], mechanism: "Fetched content is data; every action through the PEP; non-overridable deny floor", status: SPEC}
+  - {id: ASI02, name: Tool Misuse, owner: Platform owner, reqs: [FR-POL-01, NFR-SE-04, FR-RT-12, FR-CX-03], mechanism: "Approved tool registry pinned by digest; small default tool set; policy before every tool call; loop detection", status: SPEC}
+  - {id: ASI03, name: Identity & Privilege Abuse, owner: Platform owner, reqs: [NFR-SE-03, FR-SM-08, FR-POL-07, FR-POL-10], mechanism: "Short-lived run-scoped identities; lease and fencing; role from the task, not the agent", status: "SPEC; fencing invariants model-checked (asmh/verify/formal/Lease.tla)"}
+  - {id: ASI04, name: Agentic Supply Chain Vulnerabilities, owner: Platform owner, reqs: [NFR-SE-04, FR-RL-01, NFR-SE-09], mechanism: "Registry of tools/MCP servers by digest; dependency admission; SLSA", status: "SPEC; phase 0 pins its own toolchain (PO.3.1)"}
+  - {id: ASI05, name: Unexpected Code Execution, owner: Platform owner, reqs: [NFR-SE-01, FR-RT-10, FR-RT-11], mechanism: "Untrusted execution only in per-run microVMs with default-deny egress and timeouts", status: "PHASE0 partial (third-party eval code only in --network none container); microVM blocked on KVM"}
+  - {id: ASI06, name: Memory & Context Poisoning, owner: Platform owner, reqs: [FR-KN-01, FR-KN-03], mechanism: "Project-isolated memory; agents only propose memory writes; untrusted until reviewed", status: SPEC}
+  - {id: ASI07, name: Insecure Inter-Agent Communication, owner: Platform owner, reqs: [FR-RT-14, FR-CP-01, FR-RT-13], mechanism: "No direct agent-to-agent channel: all messages are typed K1 operations through the control plane, bound to run and fencing token", status: SPEC}
+  - {id: ASI08, name: Cascading Failures, owner: Platform owner, reqs: [FR-CP-07, FR-CX-03, FR-OP-01], mechanism: "Budgets, loop detector, incident suspension; gates stop propagation of unverified output", status: SPEC}
+  - {id: ASI09, name: Human-Agent Trust Exploitation, owner: Platform owner, reqs: [FR-GT-05, FR-POL-06, FR-POL-08], mechanism: "Approvals bind exact digests of what they cover; SoD; agent-written explanations are not evidence (SR-00)", status: "SPEC; approval binding model-checked (Approval.tla); exit reports need trusted evidence (IR06)"}
+  - {id: ASI10, name: Rogue Agents, owner: Platform owner, reqs: [FR-CP-01, FR-EV-08, FR-VR-01], mechanism: "Control plane is the only writer; independent verification; optimiser cannot change mandatory controls", status: "SPEC; mandatory-floor config checks PHASE0 (asmh/core/config.py)"}
+trust_zones:
+  - {id: Z0, name: Humans and integrations, owner: Platform owner, reqs: [FR-POL-06, FR-POL-10]}
+  - {id: Z1, name: Control plane, event log, evidence envelopes, owner: Platform owner, reqs: [FR-CP-01, FR-CP-03, NFR-AU-01]}
+  - {id: Z2, name: Secrets broker and signer, owner: Platform owner, reqs: [NFR-SE-08, FR-RL-05]}
+  - {id: Z3, name: Verification controller and protected tests, owner: QA lead, reqs: [FR-VR-02, FR-VR-12]}
+  - {id: Z4, name: Agent sandboxes and workspaces, owner: Platform owner, reqs: [NFR-SE-01, FR-RT-10]}
+  - {id: Z5, name: Build service, owner: Release manager, reqs: [FR-RL-02]}
+  - {id: Z6, name: Sealed evaluation store, owner: Platform owner, reqs: [FR-EV-02, FR-EV-05]}
