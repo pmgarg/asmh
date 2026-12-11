@@ -1,0 +1,114 @@
+{
+ "compilation": {
+  "artifact_type": "DesignCompilation",
+  "call_edges": [],
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "data_flows": [],
+  "domain_profile": "x",
+  "events": [],
+  "implementation_order": [
+   {
+    "interfaces": [
+     "x"
+    ],
+    "layer": "x",
+    "step": 1
+   }
+  ],
+  "interfaces": [
+   {
+    "consumes": [],
+    "id": "IF-LOGIN",
+    "kind": "UI_VIEW",
+    "location": "x",
+    "name": "x",
+    "produces": [],
+    "realises": [
+     "req_01J00000000000000000000000.AC1"
+    ],
+    "requirement_nodes": [
+     "x"
+    ],
+    "reuse": {
+     "decision": "NEW"
+    },
+    "semantics": {
+     "errors": [],
+     "idempotent": false,
+     "operation": "x",
+     "postconditions": [
+      "x"
+     ],
+     "state_effects": [],
+     "version": "x"
+    },
+    "signature": {
+     "key0": "x"
+    },
+    "status": "PROPOSED"
+   }
+  ],
+  "low_confidence_extractions": [],
+  "nodes": [
+   {
+    "children": [],
+    "depends_on": [],
+    "design_state": "UNPROCESSED",
+    "id": "RN-1",
+    "implementation_state": "NOT_STARTED",
+    "requirement": {
+     "id": "tsk_01J00000000000000000000000",
+     "version": 1
+    },
+    "scenarios": [],
+    "sources": []
+   }
+  ],
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   }
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "requirement_versions": [
+   {
+    "id": "tsk_01J00000000000000000000000",
+    "version": 1
+   }
+  ],
+  "schema_version": "1.0.0-draft.3",
+  "test_obligations": [
+   {
+    "contract": {
+     "assertions": [
+      {
+       "expected": {},
+       "operator": "EQUALS",
+       "subject": "x"
+      }
+     ],
+     "cleanup": [],
+     "expected": {},
+     "inputs": {},
+     "polarity": "POSITIVE",
+     "preconditions": [],
+     "trigger": {
+      "kind": "EVENT",
+      "ref": "x"
+     }
+    },
+    "criteria": [
+     "req_01J00000000000000000000000.AC1"
+    ],
+    "id": "TO-1",
+    "interfaces": [
+     "x"
+    ],
+    "level": "UNIT",
+    "tier": 1
+   }
+  ],
+  "version": 1
+ }
+}

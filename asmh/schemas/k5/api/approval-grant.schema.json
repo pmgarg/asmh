@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/approval-grant.schema.json",
+  "title": "API request: approval-grant",
+  "type": "object",
+  "properties": {
+    "expected_binds_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "comment": {
+      "type": "string"
+    },
+    "acknowledged_assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "expected_binds_digest"
+  ]
+}

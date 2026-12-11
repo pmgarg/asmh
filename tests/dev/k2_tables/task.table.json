@@ -1,0 +1,1780 @@
+{
+ "machine": "task",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "PENDING",
+  "BLOCKED",
+  "READY",
+  "LEASED",
+  "RUNNING",
+  "SUSPENDED",
+  "VERIFYING",
+  "SUCCEEDED",
+  "FAILED_RETRYABLE",
+  "FAILED_TERMINAL",
+  "CANCELLED",
+  "INVALIDATED"
+ ],
+ "initial": "PENDING",
+ "terminal": [
+  "CANCELLED",
+  "INVALIDATED"
+ ],
+ "transitions": [
+  {
+   "id": "T01",
+   "from": [
+    "BLOCKED",
+    "PENDING"
+   ],
+   "from_any": false,
+   "to": "READY",
+   "trigger": "scheduler.evaluate",
+   "pre": [
+    "deps_succeeded",
+    "task_authorized",
+    "project_allows_kind",
+    "project_not_on_hold",
+    "no_unreconciled_dependent_intent",
+    "capability_available(task_kind)"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "T02",
+   "from": [
+    "PENDING",
+    "READY"
+   ],
+   "from_any": false,
+   "to": "BLOCKED",
+   "trigger": "scheduler.evaluate",
+   "pre": [
+    "not_ready"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "T03",
+   "from": [
+    "READY"
+   ],
+   "from_any": false,
+   "to": "LEASED",
+   "trigger": "scheduler.lease",
+   "pre": [
+    "deps_succeeded",
+    "task_authorized",
+    "project_allows_kind",
+    "project_not_on_hold",
+    "no_unreconciled_dependent_intent",
+    "capability_available(task_kind)",
+    "runtime_negotiable",
+    "write_lease_free",
+    "budget_reserved"
+   ],
+   "effects": [
+    "lease.grant",
+    "run.create_or_resume"
+   ],
+   "couples": [
+    "R06",
+    "R08"
+   ]
+  },
+  {
+   "id": "T04",
+   "from": [
+    "LEASED"
+   ],
+   "from_any": false,
+   "to": "RUNNING",
+   "trigger": "run.started",
+   "pre": [
+    "lease_token_current"
+   ],
+   "effects": [],
+   "couples": [
+    "R04",
+    "R07"
+   ]
+  },
+  {
+   "id": "T05",
+   "from": [
+    "LEASED"
+   ],
+   "from_any": false,
+   "to": "READY",
+   "trigger": "run.not_started",
+   "pre": [
+    "lease_expiry_within_limit"
+   ],
+   "effects": [
+    "lease.revoke",
+    "runtime.exclude_if_rejected",
+    "expiry.increment"
+   ],
+   "couples": [
+    "R02",
+    "R13",
+    "R14"
+   ]
+  },
+  {
+   "id": "T06",
+   "from": [
+    "RUNNING"
+   ],
+   "from_any": false,
+   "to": "VERIFYING",
+   "trigger": "run.completed",
+   "pre": [
+    "run_result_valid",
+    "lease_token_current",
+    "proposals_settled"
+   ],
+   "effects": [
+    "verification.enqueue"
+   ],
+   "couples": [
+    "R12"
+   ]
+  },
+  {
+   "id": "T07",
+   "from": [
+    "RUNNING",
+    "VERIFYING"
+   ],
+   "from_any": false,
+   "to": "SUSPENDED",
+   "trigger": "suspend.requested (budget.exhausted | approval.ask | consultation | loop.detected | human.pause)",
+   "pre": [
+    "checkpoint_current"
+   ],
+   "effects": [
+    "lease.release",
+    "escalation.create"
+   ],
+   "couples": [
+    "R05"
+   ]
+  },
+  {
+   "id": "T08",
+   "from": [
+    "RUNNING"
+   ],
+   "from_any": false,
+   "to": "READY",
+   "trigger": "run.expired",
+   "pre": [
+    "lease_expiry_within_limit"
+   ],
+   "effects": [
+    "lease.revoke",
+    "expiry.increment"
+   ],
+   "couples": [
+    "R14"
+   ]
+  },
+  {
+   "id": "T09",
+   "from": [
+    "RUNNING"
+   ],
+   "from_any": false,
+   "to": "FAILED_RETRYABLE",
+   "trigger": "run.failed",
+   "pre": [
+    "retryable_class"
+   ],
+   "effects": [],
+   "couples": [
+    "R13"
+   ]
+  },
+  {
+   "id": "T10",
+   "from": [
+    "LEASED",
+    "RUNNING",
+    "VERIFYING"
+   ],
+   "from_any": false,
+   "to": "FAILED_TERMINAL",
+   "trigger": "policy.denied | unrecoverable | infra.limit",
+   "pre": [
+    "terminal_condition"
+   ],
+   "effects": [
+    "escalation.create",
+    "dependants.block",
+    "lease.revoke"
+   ],
+   "couples": [
+    "R09",
+    "R13",
+    "R14",
+    "R16"
+   ]
+  },
+  {
+   "id": "T11",
+   "from": [
+    "SUSPENDED"
+   ],
+   "from_any": false,
+   "to": "READY",
+   "trigger": "human.resume | approval.granted | budget.raised",
+   "pre": [
+    "suspended_from(RUNNING)",
+    "suspension_resolved"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "T12",
+   "from": [
+    "VERIFYING"
+   ],
+   "from_any": false,
+   "to": "SUCCEEDED",
+   "trigger": "verifier.done",
+   "pre": [
+    "task_authorized",
+    "obligations_complete",
+    "mandatory_obligations_pass",
+    "evidence_current_signed",
+    "no_unresolved_gap"
+   ],
+   "effects": [
+    "scheduler.wake",
+    "checkpoint.tag_last_good",
+    "capability_register.update"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T13",
+   "from": [
+    "VERIFYING"
+   ],
+   "from_any": false,
+   "to": "FAILED_RETRYABLE",
+   "trigger": "verifier.done",
+   "pre": [
+    "repairable_class",
+    "defect_cap_not_reached"
+   ],
+   "effects": [
+    "defect_report.deliver"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T14",
+   "from": [
+    "FAILED_RETRYABLE"
+   ],
+   "from_any": false,
+   "to": "READY",
+   "trigger": "backoff.elapsed",
+   "pre": [
+    "attempts_remaining",
+    "recovery_allows_retry"
+   ],
+   "effects": [
+    "attempt.increment"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T15",
+   "from": [
+    "FAILED_RETRYABLE"
+   ],
+   "from_any": false,
+   "to": "FAILED_TERMINAL",
+   "trigger": "limit.reached",
+   "pre": [
+    "attempts_exhausted"
+   ],
+   "effects": [
+    "escalation.create",
+    "dependants.block"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T16",
+   "from": [
+    "FAILED_RETRYABLE"
+   ],
+   "from_any": false,
+   "to": "INVALIDATED",
+   "trigger": "recovery.replan",
+   "pre": [
+    "replan_class"
+   ],
+   "effects": [
+    "planning_task.create(PLANNING)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T17",
+   "from": [
+    "FAILED_TERMINAL"
+   ],
+   "from_any": false,
+   "to": "READY",
+   "trigger": "human.reopen",
+   "pre": [
+    "approval_current(ESCALATION)"
+   ],
+   "effects": [
+    "attempt.reset"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T18",
+   "from": [
+    "BLOCKED",
+    "FAILED_RETRYABLE",
+    "FAILED_TERMINAL",
+    "PENDING",
+    "READY",
+    "SUSPENDED"
+   ],
+   "from_any": false,
+   "to": "CANCELLED",
+   "trigger": "cancel.request",
+   "pre": [
+    "no_live_lease"
+   ],
+   "effects": [
+    "dependants.block"
+   ],
+   "couples": [
+    "R15"
+   ]
+  },
+  {
+   "id": "T19",
+   "from": [
+    "LEASED",
+    "RUNNING",
+    "VERIFYING"
+   ],
+   "from_any": false,
+   "to": "CANCELLED",
+   "trigger": "cancel.confirmed",
+   "pre": [
+    "run_cancelled"
+   ],
+   "effects": [
+    "dependants.block"
+   ],
+   "couples": [
+    "R11",
+    "R16"
+   ]
+  },
+  {
+   "id": "T20",
+   "from": [
+    "BLOCKED",
+    "FAILED_RETRYABLE",
+    "FAILED_TERMINAL",
+    "LEASED",
+    "PENDING",
+    "READY",
+    "RUNNING",
+    "SUCCEEDED",
+    "SUSPENDED",
+    "VERIFYING"
+   ],
+   "from_any": false,
+   "to": "INVALIDATED",
+   "trigger": "dependency.new_version",
+   "pre": [
+    "dependency_new_version"
+   ],
+   "effects": [
+    "lease.revoke",
+    "evidence.mark_stale",
+    "planning_task.create(PLANNING)"
+   ],
+   "couples": [
+    "R09",
+    "R11",
+    "R15",
+    "R16"
+   ]
+  },
+  {
+   "id": "T21",
+   "from": [
+    "READY"
+   ],
+   "from_any": false,
+   "to": "FAILED_TERMINAL",
+   "trigger": "scheduler.evaluate",
+   "pre": [
+    "all_runtimes_rejected"
+   ],
+   "effects": [
+    "escalation.create",
+    "dependants.block"
+   ],
+   "couples": []
+  },
+  {
+   "id": "T22",
+   "from": [
+    "SUSPENDED"
+   ],
+   "from_any": false,
+   "to": "VERIFYING",
+   "trigger": "human.resume | approval.granted | budget.raised",
+   "pre": [
+    "suspended_from(VERIFYING)",
+    "candidate_current",
+    "suspension_resolved"
+   ],
+   "effects": [
+    "verification.enqueue"
+   ],
+   "couples": []
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "PENDING",
+   "T01",
+   true
+  ],
+  [
+   "BLOCKED",
+   "T01",
+   true
+  ],
+  [
+   "READY",
+   "T01",
+   false
+  ],
+  [
+   "LEASED",
+   "T01",
+   false
+  ],
+  [
+   "RUNNING",
+   "T01",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T01",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T01",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T01",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T01",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T01",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T01",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T01",
+   false
+  ],
+  [
+   "PENDING",
+   "T02",
+   true
+  ],
+  [
+   "BLOCKED",
+   "T02",
+   false
+  ],
+  [
+   "READY",
+   "T02",
+   true
+  ],
+  [
+   "LEASED",
+   "T02",
+   false
+  ],
+  [
+   "RUNNING",
+   "T02",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T02",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T02",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T02",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T02",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T02",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T02",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T02",
+   false
+  ],
+  [
+   "PENDING",
+   "T03",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T03",
+   false
+  ],
+  [
+   "READY",
+   "T03",
+   true
+  ],
+  [
+   "LEASED",
+   "T03",
+   false
+  ],
+  [
+   "RUNNING",
+   "T03",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T03",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T03",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T03",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T03",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T03",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T03",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T03",
+   false
+  ],
+  [
+   "PENDING",
+   "T04",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T04",
+   false
+  ],
+  [
+   "READY",
+   "T04",
+   false
+  ],
+  [
+   "LEASED",
+   "T04",
+   true
+  ],
+  [
+   "RUNNING",
+   "T04",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T04",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T04",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T04",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T04",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T04",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T04",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T04",
+   false
+  ],
+  [
+   "PENDING",
+   "T05",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T05",
+   false
+  ],
+  [
+   "READY",
+   "T05",
+   false
+  ],
+  [
+   "LEASED",
+   "T05",
+   true
+  ],
+  [
+   "RUNNING",
+   "T05",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T05",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T05",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T05",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T05",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T05",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T05",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T05",
+   false
+  ],
+  [
+   "PENDING",
+   "T06",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T06",
+   false
+  ],
+  [
+   "READY",
+   "T06",
+   false
+  ],
+  [
+   "LEASED",
+   "T06",
+   false
+  ],
+  [
+   "RUNNING",
+   "T06",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T06",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T06",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T06",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T06",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T06",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T06",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T06",
+   false
+  ],
+  [
+   "PENDING",
+   "T07",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T07",
+   false
+  ],
+  [
+   "READY",
+   "T07",
+   false
+  ],
+  [
+   "LEASED",
+   "T07",
+   false
+  ],
+  [
+   "RUNNING",
+   "T07",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T07",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T07",
+   true
+  ],
+  [
+   "SUCCEEDED",
+   "T07",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T07",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T07",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T07",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T07",
+   false
+  ],
+  [
+   "PENDING",
+   "T08",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T08",
+   false
+  ],
+  [
+   "READY",
+   "T08",
+   false
+  ],
+  [
+   "LEASED",
+   "T08",
+   false
+  ],
+  [
+   "RUNNING",
+   "T08",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T08",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T08",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T08",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T08",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T08",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T08",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T08",
+   false
+  ],
+  [
+   "PENDING",
+   "T09",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T09",
+   false
+  ],
+  [
+   "READY",
+   "T09",
+   false
+  ],
+  [
+   "LEASED",
+   "T09",
+   false
+  ],
+  [
+   "RUNNING",
+   "T09",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T09",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T09",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T09",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T09",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T09",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T09",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T09",
+   false
+  ],
+  [
+   "PENDING",
+   "T10",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T10",
+   false
+  ],
+  [
+   "READY",
+   "T10",
+   false
+  ],
+  [
+   "LEASED",
+   "T10",
+   true
+  ],
+  [
+   "RUNNING",
+   "T10",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T10",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T10",
+   true
+  ],
+  [
+   "SUCCEEDED",
+   "T10",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T10",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T10",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T10",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T10",
+   false
+  ],
+  [
+   "PENDING",
+   "T11",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T11",
+   false
+  ],
+  [
+   "READY",
+   "T11",
+   false
+  ],
+  [
+   "LEASED",
+   "T11",
+   false
+  ],
+  [
+   "RUNNING",
+   "T11",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T11",
+   true
+  ],
+  [
+   "VERIFYING",
+   "T11",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T11",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T11",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T11",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T11",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T11",
+   false
+  ],
+  [
+   "PENDING",
+   "T12",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T12",
+   false
+  ],
+  [
+   "READY",
+   "T12",
+   false
+  ],
+  [
+   "LEASED",
+   "T12",
+   false
+  ],
+  [
+   "RUNNING",
+   "T12",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T12",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T12",
+   true
+  ],
+  [
+   "SUCCEEDED",
+   "T12",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T12",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T12",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T12",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T12",
+   false
+  ],
+  [
+   "PENDING",
+   "T13",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T13",
+   false
+  ],
+  [
+   "READY",
+   "T13",
+   false
+  ],
+  [
+   "LEASED",
+   "T13",
+   false
+  ],
+  [
+   "RUNNING",
+   "T13",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T13",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T13",
+   true
+  ],
+  [
+   "SUCCEEDED",
+   "T13",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T13",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T13",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T13",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T13",
+   false
+  ],
+  [
+   "PENDING",
+   "T14",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T14",
+   false
+  ],
+  [
+   "READY",
+   "T14",
+   false
+  ],
+  [
+   "LEASED",
+   "T14",
+   false
+  ],
+  [
+   "RUNNING",
+   "T14",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T14",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T14",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T14",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T14",
+   true
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T14",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T14",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T14",
+   false
+  ],
+  [
+   "PENDING",
+   "T15",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T15",
+   false
+  ],
+  [
+   "READY",
+   "T15",
+   false
+  ],
+  [
+   "LEASED",
+   "T15",
+   false
+  ],
+  [
+   "RUNNING",
+   "T15",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T15",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T15",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T15",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T15",
+   true
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T15",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T15",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T15",
+   false
+  ],
+  [
+   "PENDING",
+   "T16",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T16",
+   false
+  ],
+  [
+   "READY",
+   "T16",
+   false
+  ],
+  [
+   "LEASED",
+   "T16",
+   false
+  ],
+  [
+   "RUNNING",
+   "T16",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T16",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T16",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T16",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T16",
+   true
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T16",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T16",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T16",
+   false
+  ],
+  [
+   "PENDING",
+   "T17",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T17",
+   false
+  ],
+  [
+   "READY",
+   "T17",
+   false
+  ],
+  [
+   "LEASED",
+   "T17",
+   false
+  ],
+  [
+   "RUNNING",
+   "T17",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T17",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T17",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T17",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T17",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T17",
+   true
+  ],
+  [
+   "CANCELLED",
+   "T17",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T17",
+   false
+  ],
+  [
+   "PENDING",
+   "T18",
+   true
+  ],
+  [
+   "BLOCKED",
+   "T18",
+   true
+  ],
+  [
+   "READY",
+   "T18",
+   true
+  ],
+  [
+   "LEASED",
+   "T18",
+   false
+  ],
+  [
+   "RUNNING",
+   "T18",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T18",
+   true
+  ],
+  [
+   "VERIFYING",
+   "T18",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T18",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T18",
+   true
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T18",
+   true
+  ],
+  [
+   "CANCELLED",
+   "T18",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T18",
+   false
+  ],
+  [
+   "PENDING",
+   "T19",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T19",
+   false
+  ],
+  [
+   "READY",
+   "T19",
+   false
+  ],
+  [
+   "LEASED",
+   "T19",
+   true
+  ],
+  [
+   "RUNNING",
+   "T19",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T19",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T19",
+   true
+  ],
+  [
+   "SUCCEEDED",
+   "T19",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T19",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T19",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T19",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T19",
+   false
+  ],
+  [
+   "PENDING",
+   "T20",
+   true
+  ],
+  [
+   "BLOCKED",
+   "T20",
+   true
+  ],
+  [
+   "READY",
+   "T20",
+   true
+  ],
+  [
+   "LEASED",
+   "T20",
+   true
+  ],
+  [
+   "RUNNING",
+   "T20",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "T20",
+   true
+  ],
+  [
+   "VERIFYING",
+   "T20",
+   true
+  ],
+  [
+   "SUCCEEDED",
+   "T20",
+   true
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T20",
+   true
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T20",
+   true
+  ],
+  [
+   "CANCELLED",
+   "T20",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T20",
+   false
+  ],
+  [
+   "PENDING",
+   "T21",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T21",
+   false
+  ],
+  [
+   "READY",
+   "T21",
+   true
+  ],
+  [
+   "LEASED",
+   "T21",
+   false
+  ],
+  [
+   "RUNNING",
+   "T21",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T21",
+   false
+  ],
+  [
+   "VERIFYING",
+   "T21",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T21",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T21",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T21",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T21",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T21",
+   false
+  ],
+  [
+   "PENDING",
+   "T22",
+   false
+  ],
+  [
+   "BLOCKED",
+   "T22",
+   false
+  ],
+  [
+   "READY",
+   "T22",
+   false
+  ],
+  [
+   "LEASED",
+   "T22",
+   false
+  ],
+  [
+   "RUNNING",
+   "T22",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "T22",
+   true
+  ],
+  [
+   "VERIFYING",
+   "T22",
+   false
+  ],
+  [
+   "SUCCEEDED",
+   "T22",
+   false
+  ],
+  [
+   "FAILED_RETRYABLE",
+   "T22",
+   false
+  ],
+  [
+   "FAILED_TERMINAL",
+   "T22",
+   false
+  ],
+  [
+   "CANCELLED",
+   "T22",
+   false
+  ],
+  [
+   "INVALIDATED",
+   "T22",
+   false
+  ]
+ ]
+}

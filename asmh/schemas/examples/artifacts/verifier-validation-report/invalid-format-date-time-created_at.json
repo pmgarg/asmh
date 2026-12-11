@@ -1,0 +1,36 @@
+{
+ "artifact_type": "VerifierValidationReport",
+ "created_at": "11 Dec 2026",
+ "per_level": [
+  {
+   "detected": 0,
+   "false_alarms": 0,
+   "fnr": 0,
+   "fpr": 0,
+   "level": 1,
+   "missed": 0
+  }
+ ],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "status": "VALID",
+ "suite": {
+  "known_good_candidates": 1,
+  "seeded_defect_candidates": 1,
+  "seeding_methods": [
+   "MUTATION"
+  ]
+ },
+ "thresholds": {
+  "max_fnr_mandatory": 0,
+  "max_fpr": 0
+ },
+ "verifier_version": "x",
+ "version": 1
+}

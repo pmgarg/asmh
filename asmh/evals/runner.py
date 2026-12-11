@@ -1,0 +1,281 @@
+"""Evaluation runner (LLD C17.3; FR-EV-01 mandatory control, FR-EV-03, FR-EV-13; S0.3.4).
+
+Pre-registration: a `ComparisonSpec` is deep-immutable and its digest (including the digest of every configuration's
+complete effective configuration) is fixed before any trial runs (IR04).
+
+Refusals before any trial (FR-EV-01/03/13, IR01): a configuration that is not a complete, compliant effective
+configuration (every mandatory control present, always-on controls enabled) - even if every configuration has the
+same disabled value; configurations differing in model, total budget or mandatory-control set; a missing matched-
+budget baseline (best-of-N, sequential refinement); fewer than 5 trials; invalid budgets.
+
+Budget (C17.3, SI-01 #8, IR03): the matched total budget of a configuration includes the harness-optimisation spend
+it already used; the rest is split into equal per-trial reservations. Before each trial the runner reserves one
+allocation from the remaining budget (none left: the trial is BUDGET_EXHAUSTED and scores zero, no call); the
+executor receives the reservation as its hard limit; afterwards the actual spend is settled. A non-finite or
+negative spend, or a spend above the reservation, is a budget violation: the actual spend is kept, no further
+trials run, and the comparison is INVALID (no verdicts). This is a post-execution check: the hard cap before
+spending is the executor's and the model gateway's job (C02.5 budgets, C17.4), so reports say
+`budget_enforcement: "settlement-checked"` and never claim a hard cap.
+
+Qualification (IR05): ACCEPTANCE comparisons need >= 10 paired tasks and may claim BETTER/WORSE only when the
+FR-EV-13 interval rule and the Holm-corrected paired test agree; DESCRIPTIVE comparisons report numbers only.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from statistics import fmean
+from typing import Any, Mapping, Protocol
+
+from asmh.core.api import (PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
+                           validate_config)
+from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, DEFAULT_SEED, MIN_TRIALS, bootstrap_mean_interval,
+                              compare_paired)
+
+ROLES = ("CANDIDATE", "PLAIN_AGENT", "BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING", "OTHER")
+REQUIRED_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT")
+TRIAL_STATUS = ("OK", "INFRA_FAILURE", "BUDGET_EXHAUSTED")
+PURPOSES = ("ACCEPTANCE", "DESCRIPTIVE")
+_EPS = 1e-9
+
+
+def _money(value: Any, what: str, *, positive: bool) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValidationError(f"{what} must be a finite number")
+    if value < 0 or (positive and value == 0):
+        raise ValidationError(f"{what} must be {'> 0' if positive else '>= 0'}")
+    return float(value)
+
+
+@dataclass(frozen=True)
+class EvalConfiguration:
+    id: str
+    role: str
+    model: str
+    total_budget_usd: float
+    config: Mapping[str, Any]              # complete effective configuration; frozen on construction
+    optimisation_spend_usd: float = 0.0    # harness-optimisation spend charged to this configuration (C17.3)
+
+    def __post_init__(self):
+        object.__setattr__(self, "config", freeze(self.config))
+        object.__setattr__(self, "total_budget_usd", _money(self.total_budget_usd, f"{self.id}: total budget",
+                                                            positive=True))
+        object.__setattr__(self, "optimisation_spend_usd", _money(self.optimisation_spend_usd,
+                                                                  f"{self.id}: optimisation spend", positive=False))
+        if self.optimisation_spend_usd >= self.total_budget_usd:
+            raise ValidationError(f"{self.id}: optimisation spend uses the whole matched budget")
+
+    @property
+    def trial_budget_usd(self) -> float:
+        return self.total_budget_usd - self.optimisation_spend_usd
+
+    def config_digest(self) -> str:
+        return validate_config(self.config)
+
+    def mandatory_controls(self) -> dict:
+        m = config_model()
+        return {k: thaw(self.config[k]) for k in sorted(m.mandatory) if k in self.config}
+
+
+@dataclass(frozen=True)
+class ComparisonSpec:
+    id: str
+    candidate: str
+    configurations: tuple[EvalConfiguration, ...]
+    tasks: tuple[str, ...]
+    trials: int = MIN_TRIALS
+    mmi: float = DEFAULT_MMI
+    seed: int = DEFAULT_SEED
+    purpose: str = "DESCRIPTIVE"
+
+    def __post_init__(self):
+        object.__setattr__(self, "configurations", tuple(self.configurations))
+        object.__setattr__(self, "tasks", tuple(str(t) for t in self.tasks))
+
+    def digest(self) -> str:
+        return record_digest({"id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
+                              "trials": self.trials, "mmi": self.mmi, "seed": self.seed, "purpose": self.purpose,
+                              "configurations": [{"id": c.id, "role": c.role, "model": c.model,
+                                                  "total_budget_usd": c.total_budget_usd,
+                                                  "optimisation_spend_usd": c.optimisation_spend_usd,
+                                                  "config_digest": c.config_digest()}
+                                                 for c in self.configurations]})
+
+
+@dataclass(frozen=True)
+class TrialResult:
+    score: float                           # 0..1 (hidden-test based success measure of the task)
+    spend_usd: float
+    status: str = "OK"
+    detail: str = ""
+
+
+class TrialExecutor(Protocol):
+    def run(self, configuration: EvalConfiguration, task: str, trial: int, budget_usd: float) -> TrialResult:
+        """Run one trial. `budget_usd` is a hard limit the executor (and the model gateway it uses) must enforce
+        BEFORE spending; it reports the actual spend."""
+        ...
+
+
+def preflight(spec: ComparisonSpec) -> None:
+    """All refusal rules; raises PolicyDenied (FR-EV-01/03/13 controls) or ValidationError (malformed spec)."""
+    cfgs = spec.configurations
+    if not all(isinstance(c, EvalConfiguration) for c in cfgs):
+        raise ValidationError("configurations must be EvalConfiguration objects")
+    ids = [c.id for c in cfgs]
+    if len(ids) != len(set(ids)):
+        raise ValidationError("duplicate configuration ids")
+    if spec.candidate not in ids:
+        raise ValidationError(f"candidate {spec.candidate} is not a configuration")
+    if not spec.tasks or len(set(spec.tasks)) != len(spec.tasks):
+        raise ValidationError("tasks must be a non-empty list of distinct task ids")
+    if spec.purpose not in PURPOSES:
+        raise ValidationError(f"purpose must be one of {PURPOSES}")
+    bad_roles = [c.id for c in cfgs if c.role not in ROLES]
+    if bad_roles:
+        raise ValidationError(f"unknown roles for {bad_roles}")
+    if isinstance(spec.trials, bool) or not isinstance(spec.trials, int) or spec.trials < MIN_TRIALS:
+        raise PolicyDenied(f"at least {MIN_TRIALS} trials per project and configuration are required (FR-EV-03)")
+    _money(spec.mmi, "minimum meaningful improvement", positive=False)
+    if spec.purpose == "ACCEPTANCE" and len(spec.tasks) < ACCEPTANCE_MIN_TASKS:
+        raise PolicyDenied(f"an ACCEPTANCE comparison needs at least {ACCEPTANCE_MIN_TASKS} paired tasks")
+    problems = []
+    for c in cfgs:
+        try:
+            validate_config(c.config)              # complete + compliant, even if every configuration agrees
+        except ValidationError as e:
+            problems += [f"{c.id}: {i}" for i in e.extensions.get("issues", [e.detail])]
+    for attr, label in (("model", "model"), ("total_budget_usd", "total budget")):
+        vals = {getattr(c, attr) for c in cfgs}
+        if len(vals) != 1:
+            problems.append(f"configurations differ in {label}: {sorted(map(str, vals))}")
+    if len({record_digest(c.mandatory_controls()) for c in cfgs}) != 1:
+        problems.append("configurations differ in their mandatory-control set")
+    roles = {c.role for c in cfgs if c.id != spec.candidate}
+    missing_b = [r for r in REQUIRED_BASELINES if r not in roles]
+    if missing_b:
+        problems.append(f"matched-budget baselines missing: {missing_b} (FR-EV-13)")
+    if problems:
+        raise PolicyDenied("comparison refused", issues=problems)
+
+
+@dataclass
+class ConfigurationResult:
+    id: str
+    role: str
+    per_task: dict[str, float] = field(default_factory=dict)
+    trials: list[dict] = field(default_factory=list)
+    spend_usd: float = 0.0
+    infra_failures: int = 0
+    budget_refusals: int = 0
+
+
+def run_comparison(spec: ComparisonSpec, executor: TrialExecutor) -> dict:
+    preflight(spec)
+    spec_digest = spec.digest()
+    n_trials = len(spec.tasks) * spec.trials
+    results: dict[str, ConfigurationResult] = {}
+    violations: list[dict] = []
+    for c in spec.configurations:
+        r = ConfigurationResult(c.id, c.role, spend_usd=c.optimisation_spend_usd)
+        allocation = c.trial_budget_usd / n_trials
+        for task in spec.tasks:
+            scores = []
+            for k in range(1, spec.trials + 1):
+                if violations:
+                    break
+                remaining = c.total_budget_usd - r.spend_usd
+                if remaining + _EPS < allocation:
+                    tr = TrialResult(0.0, 0.0, "BUDGET_EXHAUSTED", "no reservation left in the matched budget")
+                else:
+                    tr = executor.run(c, task, k, allocation)
+                    if tr.status not in TRIAL_STATUS:
+                        raise ValidationError(f"executor returned unknown status {tr.status}")
+                    spend = tr.spend_usd
+                    if isinstance(spend, bool) or not isinstance(spend, (int, float)) or not math.isfinite(spend) \
+                            or spend < 0:
+                        violations.append({"configuration": c.id, "task": task, "trial": k,
+                                           "reason": f"invalid spend {spend!r}"})
+                        tr = TrialResult(0.0, 0.0, tr.status, tr.detail)
+                    elif spend > allocation + _EPS:
+                        violations.append({"configuration": c.id, "task": task, "trial": k,
+                                           "reason": f"spend {spend} above reservation {allocation}"})
+                    if not (isinstance(tr.score, (int, float)) and 0.0 <= tr.score <= 1.0):
+                        raise ValidationError("executor returned an out-of-range score")
+                if tr.status == "INFRA_FAILURE":
+                    r.infra_failures += 1
+                if tr.status == "BUDGET_EXHAUSTED":
+                    r.budget_refusals += 1
+                score = tr.score if tr.status == "OK" else 0.0
+                r.spend_usd += tr.spend_usd
+                scores.append(score)
+                r.trials.append({"task": task, "trial": k, "status": tr.status, "score": score,
+                                 "reserved_usd": allocation, "spend_usd": tr.spend_usd, "detail": tr.detail})
+            if scores:
+                r.per_task[task] = fmean(scores)
+        results[c.id] = r
+    for r in results.values():
+        if r.spend_usd > spec.configurations[0].total_budget_usd + _EPS:
+            violations.append({"configuration": r.id, "reason": f"total spend {r.spend_usd} above matched budget"})
+    c0 = spec.configurations[0]
+    report = {
+        "comparison_id": spec.id, "spec_digest": spec_digest, "purpose": spec.purpose,
+        "status": "INVALID" if violations else "COMPLETE", "budget_violations": violations,
+        "budget_enforcement": "settlement-checked (hard cap before spending is the executor's and gateway's)",
+        "matched": {"model": c0.model, "total_budget_usd": c0.total_budget_usd,
+                    "mandatory_controls_digest": record_digest(c0.mandatory_controls())},
+        "trials_per_task": spec.trials, "tasks": list(spec.tasks), "mmi": spec.mmi,
+        "interval_method": "percentile bootstrap over tasks, seed %d" % spec.seed,
+        "test_method": "paired sign-flip, Holm-corrected; intervals Bonferroni-corrected",
+        "configurations": [], "comparisons": [],
+    }
+    complete = not violations and all(len(r.per_task) == len(spec.tasks) for r in results.values())
+    if complete:
+        cand = results[spec.candidate]
+        comps = compare_paired(spec.candidate, cand.per_task,
+                               {cid: r.per_task for cid, r in results.items() if cid != spec.candidate},
+                               mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose)
+        report["comparisons"] = [{**asdict(x), "corrected_interval": asdict(x.corrected_interval)} for x in comps]
+    for c in spec.configurations:
+        r = results[c.id]
+        vals = list(r.per_task.values())
+        ci = bootstrap_mean_interval(vals, seed=spec.seed) if vals else None
+        report["configurations"].append({
+            "id": c.id, "role": c.role, "model": c.model, "total_budget_usd": c.total_budget_usd,
+            "optimisation_spend_usd": c.optimisation_spend_usd, "config_digest": c.config_digest(),
+            "mandatory_controls_digest": record_digest(c.mandatory_controls()),
+            "n_tasks": len(r.per_task), "n_trials": len(r.trials), "mean": fmean(vals) if vals else None,
+            "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
+            "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials})
+    report["report_digest"] = record_digest(report)
+    return report
+
+
+def render_markdown(report: dict) -> str:
+    m = report["matched"]
+    lines = [f"# Evaluation report {report['comparison_id']} ({report['purpose']}, {report['status']})", "",
+             f"Pre-registered spec {report['spec_digest']}. Model {m['model']}, total budget "
+             f"{m['total_budget_usd']} USD per configuration (including optimisation spend), mandatory controls "
+             f"{m['mandatory_controls_digest']} (identical in every configuration). {report['trials_per_task']} "
+             f"trials per task, {len(report['tasks'])} tasks. Minimum meaningful improvement {report['mmi']}. "
+             f"Budget enforcement: {report['budget_enforcement']}.", ""]
+    for v in report["budget_violations"]:
+        lines.append(f"* BUDGET VIOLATION: {v}")
+    lines += ["", "| Configuration | Role | n tasks | n trials | Mean | 95% interval | Spend USD | Infra failures |",
+              "|---|---|---|---|---|---|---|---|"]
+    for c in report["configurations"]:
+        mean = "-" if c["mean"] is None else f"{c['mean']:.4f}"
+        ci = "-" if c["ci95"] is None else f"[{c['ci95'][0]:.4f}, {c['ci95'][1]:.4f}]"
+        lines.append(f"| {c['id']} | {c['role']} | {c['n_tasks']} | {c['n_trials']} | {mean} | {ci} | "
+                     f"{c['spend_usd']:.2f} | {c['infra_failures']} |")
+    lines += ["", f"Paired comparisons ({report['test_method']}):", "",
+              "| Candidate | Baseline | Mean difference | Corrected 95% interval | p | p (Holm) | Verdict |",
+              "|---|---|---|---|---|---|---|"]
+    for x in report["comparisons"]:
+        ci = x["corrected_interval"]
+        lines.append(f"| {x['candidate']} | {x['baseline']} | {x['mean_difference']:+.4f} | "
+                     f"[{ci['low']:+.4f}, {ci['high']:+.4f}] | {x['p_value']:.4f} | {x['p_holm']:.4f} | "
+                     f"{x['verdict']} |")
+    if not report["comparisons"]:
+        lines.append("| - | - | - | - | - | - | no verdicts (comparison not complete) |")
+    return "\n".join(lines) + "\n"

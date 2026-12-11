@@ -1,0 +1,37 @@
+[
+ {
+  "claim_ledger": {
+   "artifact_type": "ClaimLedger",
+   "claims": [
+    {
+     "applicability": {
+      "match": "MATCH"
+     },
+     "contradicting": [],
+     "id": "CLM-1",
+     "materiality": "DECISIVE",
+     "statement": "x",
+     "status": "PROPOSED",
+     "supporting": []
+    }
+   ],
+   "created_at": "2026-12-08T00:00:00.000Z",
+   "produced_by": {
+    "principal": {
+     "id": "x",
+     "kind": "human"
+    }
+   },
+   "project_id": "tsk_01J00000000000000000000000",
+   "schema_version": "1.0.0-draft.3",
+   "sources": [],
+   "version": 1
+  },
+  "level": 0,
+  "question": "x",
+  "sources": [
+   {}
+  ],
+  "stopping_reason": "x"
+ }
+]

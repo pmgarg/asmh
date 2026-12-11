@@ -1,0 +1,25 @@
+{
+ "abstain_route": "HUMAN",
+ "artifact_type": "HarnessOptimizationCandidate",
+ "candidate_id": "x",
+ "capability": "x",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "decision": "ABSTAIN",
+ "failure_evidence": [
+  {
+   "task_id": "x",
+   "trace_ref": "x"
+  }
+ ],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "promotion": "REJECT",
+ "root_cause": "__NOT_IN_ENUM__",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

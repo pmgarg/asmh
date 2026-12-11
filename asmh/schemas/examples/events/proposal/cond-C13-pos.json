@@ -1,0 +1,19 @@
+{
+ "body": {
+  "bytes": 0,
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "kind": "SOURCE_COMMIT",
+  "media_type": "x",
+  "path": "x"
+ },
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "artifact.register",
+ "lease_id": "x",
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

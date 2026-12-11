@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/heartbeat.schema.json",
+  "title": "Heartbeat",
+  "description": "Shim to control plane every 30 s (B2).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "lease_id": {
+      "type": "string"
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "ts": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "progress": {
+      "type": "string",
+      "maxLength": 500
+    }
+  },
+  "required": [
+    "run_id",
+    "lease_id",
+    "fencing_token",
+    "idempotency_key",
+    "ts"
+  ]
+}

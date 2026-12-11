@@ -1,0 +1,77 @@
+{
+ "phase": 4,
+ "name": "Secure delivery",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Deployment verifier refuses every single-field mismatch in the provenance test matrix; non-waivable items cannot be waived.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-AD-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-OP-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RL-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RL-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RL-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-26",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "A release runs pre-staging gates, staging authorisation, staging verification, all gates, production approval, canary, confirmed full rollout, rollback and migration rehearsal; provenance verification refuses every seeded mismatch; judge calibration reports are valid.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-RL-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RL-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-18",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-25",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Every release fully traceable; provenance verified before deploy; rollback tested.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/architecture-decision.schema.json",
+  "title": "ArchitectureDecision",
+  "description": "ADR with options, choice, evidence, limitations and compiled checks. Draft.3: ACCEPTED needs evidence, the choice must be one of the options, and every pro or con cites a SUPPORTED claim (SR-04).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "title": {
+      "type": "string"
+    },
+    "context": {
+      "type": "string"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pros": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_claims": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^CLM-[0-9]+$"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "pros",
+          "cons"
+        ]
+      },
+      "minItems": 2
+    },
+    "choice": {
+      "type": "string"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+    },
+    "unresolved_limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PROPOSED",
+        "ACCEPTED",
+        "SUPERSEDED",
+        "REJECTED"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "LAYERING",
+              "CONTRACT_TEST",
+              "MIGRATION_TEST",
+              "FITNESS_FUNCTION"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "ref"
+        ]
+      }
+    },
+    "research_level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "risk_acceptance_approval": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "comparison": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "title",
+    "context",
+    "options",
+    "choice",
+    "status"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "research_level": {
+            "minimum": 2
+          }
+        },
+        "required": [
+          "research_level"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidence_refs"
+        ],
+        "properties": {
+          "evidence_refs": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ACCEPTED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidence_refs",
+          "unresolved_limitations"
+        ],
+        "properties": {
+          "evidence_refs": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

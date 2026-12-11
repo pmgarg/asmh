@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/constraint.schema.json",
+  "title": "Constraint",
+  "description": "Machine-checked constraint (ANCHOR atomic or composite). PRIORITY never overrides a MANDATORY constraint.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "statement": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "MANDATORY",
+        "PREFERRED"
+      ]
+    },
+    "rank": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Order among PREFERRED constraints; lower wins"
+    },
+    "relation": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "AND",
+            "THEN",
+            "PRIORITY"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/versionRef"
+          },
+          "minItems": 2
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "FIRST_BEFORE_SECOND",
+            "ANY_ORDER"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "members"
+      ]
+    },
+    "check_kind": {
+      "type": "string",
+      "enum": [
+        "RULE",
+        "TEST",
+        "LLM_JUDGE",
+        "MANUAL"
+      ]
+    },
+    "checker": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "path_filter",
+            "file_count",
+            "line_count",
+            "command_presence",
+            "command_arg_check",
+            "action_sequence",
+            "import_check",
+            "regex_match",
+            "diff_size",
+            "commit_message",
+            "dependency_set",
+            "network_usage"
+          ]
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "params"
+      ]
+    },
+    "evidence_type": {
+      "type": "string",
+      "enum": [
+        "DIFF",
+        "TRAJECTORY",
+        "RUNTIME",
+        "FINAL_RESPONSE",
+        "COMMIT_MESSAGE",
+        "SOURCE"
+      ],
+      "description": "Draft.6 (P13 \u00a75): TRAJECTORY is the controller event log; FINAL_RESPONSE is evidence only for reporting constraints (what the report states), never that an action happened"
+    },
+    "applies_to": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "statement",
+    "priority",
+    "check_kind",
+    "evidence_type"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "check_kind": {
+            "const": "RULE"
+          }
+        },
+        "required": [
+          "check_kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "checker"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "relation": {
+            "properties": {
+              "type": {
+                "const": "THEN"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "relation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "relation": {
+            "required": [
+              "direction"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

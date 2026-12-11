@@ -1,0 +1,17 @@
+{
+ "ask": {
+  "approval_kind": "ASK",
+  "expires_in_s": 60,
+  "required_role": "owner"
+ },
+ "bundle": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "version": "x"
+ },
+ "decision": "ALLOW",
+ "decision_id": "x",
+ "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "reasons": [
+  "x"
+ ]
+}

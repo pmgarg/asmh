@@ -1,0 +1,39 @@
+[
+ {
+  "report": {
+   "artifact_type": "SpikeReport",
+   "commands": [
+    "x"
+   ],
+   "conclusion": "x",
+   "created_at": "2026-12-08T00:00:00.000Z",
+   "environment_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "hypothesis": "x",
+   "limitations": [],
+   "metrics": [
+    {
+     "name": "x",
+     "option": "x",
+     "runs": 1,
+     "unit": "x",
+     "value": 0
+    }
+   ],
+   "options": [
+    "x"
+   ],
+   "produced_by": {
+    "principal": {
+     "id": "x",
+     "kind": "human"
+    }
+   },
+   "project_id": "tsk_01J00000000000000000000000",
+   "schema_version": "1.0.0-draft.3",
+   "setup": "x",
+   "status": "CLAIMED",
+   "subtask_id": "x",
+   "version": 1
+  }
+ }
+]

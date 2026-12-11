@@ -1,0 +1,5 @@
+{
+ "environment": "STAGING",
+ "expected_state": "STAGING_AUTHORIZED",
+ "zz_undeclared": 1
+}

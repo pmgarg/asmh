@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/rubric-score.schema.json",
+  "title": "Rubric Score",
+  "description": "Item scores of one judge session. The controller recomputes each item verdict from the rubric bands and evidence, checks every mandatory item appears exactly once, and computes the aggregates (SR-07).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "RubricScore"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "rubric": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "candidate": {
+      "type": "object",
+      "properties": {
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "artifact_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "artifact_digests"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string"
+          },
+          "score": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "verdict": {
+            "$ref": "../common.schema.json#/$defs/verdict",
+            "x-asmh-derived": {
+              "rule": "SR-07",
+              "agent_may_set": [
+                "PASS",
+                "FAIL",
+                "UNVERIFIABLE"
+              ]
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "ref": {
+                  "type": "string"
+                },
+                "digest": {
+                  "$ref": "../common.schema.json#/$defs/digest"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "ref",
+                "digest"
+              ]
+            }
+          },
+          "rationale": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "score",
+          "verdict",
+          "evidence",
+          "rationale"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "score": {
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "score"
+              ]
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "verdict": {
+                  "const": "UNVERIFIABLE"
+                }
+              },
+              "required": [
+                "verdict"
+              ]
+            },
+            "then": {
+              "properties": {
+                "score": {
+                  "const": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "verdict": {
+                  "const": "PASS"
+                }
+              },
+              "required": [
+                "verdict"
+              ]
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "minItems": 1
+                },
+                "score": {
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    },
+    "mandatory_all_pass": {
+      "type": "boolean",
+      "x-asmh-derived": {
+        "rule": "SR-07"
+      }
+    },
+    "weighted_score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "x-asmh-derived": {
+        "rule": "SR-07"
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "HUMAN_REVIEW"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-07"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "rubric",
+    "candidate",
+    "items"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mandatory_all_pass": {
+            "const": false
+          }
+        },
+        "required": [
+          "mandatory_all_pass"
+        ]
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "enum": [
+              "FAIL",
+              "HUMAN_REVIEW"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

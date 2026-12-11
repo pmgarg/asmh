@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/protected-test-submit.schema.json",
+  "title": "Proposal body: protected_test.submit",
+  "description": "protected-test record into the Z3 staging area; enters the protected suite only after SR-15 and, for critical requirements, a GRANTED TEST_REVIEW approval",
+  "type": "object",
+  "properties": {
+    "test": {
+      "$ref": "../artifacts/protected-test.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "test"
+  ]
+}

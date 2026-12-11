@@ -1,0 +1,13 @@
+{
+ "elicitation_report": {
+  "artifact_id": "tsk_01J00000000000000000000000",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "requirement_versions": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "zz_undeclared": 1
+}

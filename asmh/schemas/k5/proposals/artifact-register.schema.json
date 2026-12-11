@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/artifact-register.schema.json",
+  "title": "Proposal body: artifact.register",
+  "description": "Artifact entity (content-addressed)",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "SOURCE_COMMIT",
+        "BUILD_OUTPUT",
+        "CONTAINER_IMAGE",
+        "DOCUMENT",
+        "SBOM",
+        "REPORT",
+        "CONTEXT_BUNDLE",
+        "LOG",
+        "PROJECT_REQUEST",
+        "TYPED_RECORD"
+      ]
+    },
+    "path": {
+      "type": "string"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "media_type": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "artifact_schema": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "path",
+    "digest",
+    "media_type",
+    "bytes"
+  ]
+}

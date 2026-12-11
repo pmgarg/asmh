@@ -1,0 +1,17 @@
+[importlinter]
+root_package = asmh
+include_external_packages = False
+contract_types =
+    api_only: asmh_devtools.import_rules.ApiOnlyContract
+
+[importlinter:contract:lld-0.1-import-rule]
+name = LLD-0.1 import rule: only schemas, core interfaces and <module>/api.py of another module
+type = api_only
+root = asmh
+shared = schemas
+core_interfaces =
+    core.api
+    core.interfaces
+leaves =
+    core.interfaces
+    schemas

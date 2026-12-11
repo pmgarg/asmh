@@ -1,0 +1,45 @@
+{
+ "adapter": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "name": "x",
+  "version": "x"
+ },
+ "capabilities": [
+  "egress_control"
+ ],
+ "lifecycle_hooks": [
+  {
+   "hook": "before_context_build",
+   "may_mutate": false,
+   "mode": "BLOCKING",
+   "native_event": "x"
+  }
+ ],
+ "max_context_tokens": 1,
+ "middleware_contract_versions": [
+  "1.0"
+ ],
+ "model_profiles": [
+  "x"
+ ],
+ "policy_hooks": [
+  "pre_tool"
+ ],
+ "resume": "none",
+ "runtime": {
+  "name": "x",
+  "version": "x"
+ },
+ "sandbox_types": [
+  "x"
+ ],
+ "subagents": {
+  "inherit_policy": false,
+  "supported": false
+ },
+ "telemetry": "otlp",
+ "tools": [
+  "x"
+ ],
+ "transport": "acp"
+}

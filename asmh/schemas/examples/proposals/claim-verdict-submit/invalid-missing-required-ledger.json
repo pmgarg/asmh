@@ -1,0 +1,11 @@
+{
+ "verdicts": [
+  {
+   "claim_id": "CLM-1",
+   "entailment": "SUPPORTS",
+   "side": "SUPPORTING",
+   "source_id": "x",
+   "valid_quote": false
+  }
+ ]
+}

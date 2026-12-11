@@ -1,0 +1,52 @@
+{
+ "report": {
+  "artifact_type": "ResearchReport",
+  "audit": {
+   "by": {
+    "id": "x",
+    "kind": "human"
+   },
+   "status": "PASS",
+   "unsupported": [
+    "x"
+   ]
+  },
+  "body_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "cited_claims": [
+   "CLM-1"
+  ],
+  "claim_ledger": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "extracted_statements": [
+   {
+    "kind": "FACT",
+    "labelled": false,
+    "matched_claim": "x",
+    "material": false,
+    "text": "x",
+    "verdict": "SUPPORTED"
+   }
+  ],
+  "extraction_report_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "plan": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   },
+   "run_id": "tsk_01J00000000000000000000000",
+   "task_id": "tsk_01J00000000000000000000000"
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "question": "x",
+  "recommendation": "x",
+  "schema_version": "1.0.0-draft.3",
+  "version": 1
+ }
+}

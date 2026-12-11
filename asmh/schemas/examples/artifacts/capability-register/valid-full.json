@@ -1,0 +1,88 @@
+{
+ "artifact_type": "CapabilityRegister",
+ "capabilities": [
+  {
+   "depends_on": [
+    "CAP-1"
+   ],
+   "evidence_ids": [
+    "tsk_01J00000000000000000000000"
+   ],
+   "id": "CAP-1",
+   "importance": 1,
+   "name": "x",
+   "obligations_passing": 0,
+   "obligations_total": 0,
+   "preserve": false,
+   "reopened_count": 0,
+   "requirement_refs": [
+    {
+     "id": "tsk_01J00000000000000000000000",
+     "version": 1
+    }
+   ],
+   "status": "NOT_STARTED"
+  }
+ ],
+ "convergence": {
+  "rule": "x",
+  "stalled_cycles": 0,
+  "state": "PROGRESSING"
+ },
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "cycles": [
+  {
+   "cycle": 1,
+   "mix": {
+    "growth": 0,
+    "preservation": 0,
+    "repair": 0
+   },
+   "objectives": [
+    "x"
+   ],
+   "obligations_passing_delta": 1,
+   "open_defects": 0,
+   "regressed_delta": 1,
+   "spend_usd": 0,
+   "verified_delta": 1
+  }
+ ],
+ "planning": {
+  "candidates": [
+   {
+    "capability": "x",
+    "class": "PRESERVATION",
+    "objective": "x",
+    "score": 0,
+    "selected": false,
+    "signals": {
+     "budget_fit": 0,
+     "dependency_criticality": 0,
+     "evidence_uncertainty": 0,
+     "expected_gain": 0,
+     "importance": 0,
+     "regression_history": 0,
+     "repair_cost": 0,
+     "severity": 0
+    }
+   }
+  ],
+  "policy": {
+   "growth_floor": 0,
+   "repair_streak": 0,
+   "weights_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  }
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

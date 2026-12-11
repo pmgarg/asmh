@@ -1,0 +1,252 @@
+{
+ "artifact_type": "DesignCompilation",
+ "call_edges": [
+  [
+   "x",
+   "x"
+  ]
+ ],
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "data_flows": [
+  {
+   "compatibility": "COMPATIBLE",
+   "consumer": "x",
+   "event": "x",
+   "producer": "x"
+  }
+ ],
+ "domain_profile": "x",
+ "events": [
+  {
+   "name": "x",
+   "payload_schema": {}
+  }
+ ],
+ "implementation_order": [
+  {
+   "interfaces": [
+    "x"
+   ],
+   "layer": "x",
+   "step": 1
+  }
+ ],
+ "interfaces": [
+  {
+   "binding": {
+    "encoding": "JSON",
+    "language": "C"
+   },
+   "consumes": [
+    "x"
+   ],
+   "id": "IF-LOGIN",
+   "kind": "UI_VIEW",
+   "location": "x",
+   "name": "x",
+   "produces": [
+    "x"
+   ],
+   "realises": [
+    "req_01J00000000000000000000000.AC1"
+   ],
+   "requirement_nodes": [
+    "x"
+   ],
+   "reuse": {
+    "change": "x",
+    "decision": "NEW",
+    "of": "x"
+   },
+   "semantics": {
+    "breaking_change_policy": "NEW_VERSION",
+    "errors": [
+     {
+      "code": "x",
+      "condition": "x"
+     }
+    ],
+    "idempotent": false,
+    "operation": "x",
+    "postconditions": [
+     "x"
+    ],
+    "preconditions": [
+     "x"
+    ],
+    "pure": false,
+    "state_effects": [
+     "x"
+    ],
+    "version": "x"
+   },
+   "signature": {
+    "key0": "x"
+   },
+   "status": "PROPOSED",
+   "verification": {
+    "evidence_ids": [
+     "tsk_01J00000000000000000000000"
+    ],
+    "implements_links": [
+     "x"
+    ],
+    "obligations": [
+     "x"
+    ]
+   }
+  }
+ ],
+ "low_confidence_extractions": [
+  {
+   "question": "x",
+   "source_id": "x"
+  }
+ ],
+ "nodes": [
+  {
+   "attempt_budget": 1,
+   "children": [
+    "x"
+   ],
+   "depends_on": [
+    "x"
+   ],
+   "design_state": "UNPROCESSED",
+   "id": "RN-1",
+   "implementation_state": "NOT_STARTED",
+   "provenance_refs": [
+    {
+     "artifact_id": "tsk_01J00000000000000000000000",
+     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "realised_dependencies": [
+    "x"
+   ],
+   "requirement": {
+    "id": "tsk_01J00000000000000000000000",
+    "version": 1
+   },
+   "scenarios": [
+    {
+     "criterion": "req_01J00000000000000000000000.AC1",
+     "id": "x",
+     "steps": [
+      {
+       "given": "x",
+       "then": "x",
+       "when": "x"
+      }
+     ]
+    }
+   ],
+   "sources": [
+    {
+     "confidence": 0,
+     "extraction": "x",
+     "modality": "TEXT",
+     "source_id": "x"
+    }
+   ]
+  }
+ ],
+ "nversion": {
+  "candidate_no": 1,
+  "group_id": "x"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "realisation_modes": [
+  {
+   "criterion": "x",
+   "mode": "JOINT",
+   "selected": [
+    "x"
+   ]
+  }
+ ],
+ "requirement_versions": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "schema_version": "1.0.0-draft.3",
+ "test_obligations": [
+  {
+   "contract": {
+    "assertions": [
+     {
+      "expected": {},
+      "operator": "EQUALS",
+      "subject": "x",
+      "tolerance": {
+       "abs": 0,
+       "rel": 0
+      }
+     }
+    ],
+    "cleanup": [
+     "x"
+    ],
+    "expected": {
+     "errors": [
+      "x"
+     ],
+     "events_emitted": [
+      "x"
+     ],
+     "outputs": {},
+     "side_effects": [
+      "x"
+     ],
+     "state_changes": [
+      "x"
+     ]
+    },
+    "fixtures": [
+     "x"
+    ],
+    "inputs": {},
+    "polarity": "POSITIVE",
+    "preconditions": [
+     "x"
+    ],
+    "sequence": [
+     "x"
+    ],
+    "timing": {
+     "max_ms": 1
+    },
+    "trigger": {
+     "kind": "EVENT",
+     "payload": {},
+     "ref": "x"
+    }
+   },
+   "criteria": [
+    "req_01J00000000000000000000000.AC1"
+   ],
+   "fixtures_from": [
+    "x"
+   ],
+   "id": "TO-1",
+   "interfaces": [
+    "x"
+   ],
+   "level": "UNIT",
+   "scenario_step": "x",
+   "test_ref": "x",
+   "tier": 1
+  }
+ ],
+ "version": 1
+}

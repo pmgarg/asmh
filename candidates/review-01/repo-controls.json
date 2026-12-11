@@ -1,0 +1,17 @@
+{
+ "repo": "pmgarg/asmh",
+ "branch": "main",
+ "status": "ENFORCED",
+ "controls": {
+  "pr_required": "ENFORCED",
+  "code_owner_review": "ENFORCED",
+  "min_one_approval": "ENFORCED",
+  "dismiss_stale": "ENFORCED",
+  "required_checks": "ENFORCED",
+  "enforce_admins": "ENFORCED",
+  "no_force_push": "ENFORCED",
+  "no_deletion": "ENFORCED"
+ },
+ "notes": [],
+ "reviewer_separation": "UNVERIFIABLE: needs at least one reviewer account other than the builder's, with code-owner review required (host reports collaborators only to admins)"
+}

@@ -1,0 +1,46 @@
+{
+ "artifact_type": "ProductValidationSession",
+ "binding": {
+  "artifact": "x",
+  "configuration": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "environment": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "manifest": {
+   "artifact_id": "x",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "version": 1
+  },
+  "requirements_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "session": "x"
+ },
+ "coding_agent_access": false,
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "defect_tickets": [],
+ "evidence_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "exploration": {
+  "completed": false,
+  "incomplete": false
+ },
+ "journeys": [],
+ "phases": {
+  "BUILD": "PASS",
+  "DEPENDENCIES": "PASS",
+  "HEALTH": "PASS",
+  "INSTALL": "PASS",
+  "READY": "PASS",
+  "START": "PASS"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "reasons": [],
+ "runtime": "PRODUCT_SANDBOX",
+ "schema_version": "1.0.0-draft.3",
+ "session": "x",
+ "stage": "INCREMENT",
+ "verdict": "PASS",
+ "version": 1
+}

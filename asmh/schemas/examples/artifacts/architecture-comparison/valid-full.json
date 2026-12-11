@@ -1,0 +1,95 @@
+{
+ "alternatives": [
+  {
+   "compilation": {
+    "artifact_id": "tsk_01J00000000000000000000000",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "coverage": "COMPLETE",
+   "dimensions": [
+    {
+     "dimension": "REQUIREMENT_SATISFACTION",
+     "evidence": [
+      "x"
+     ],
+     "method": "x",
+     "value": 0
+    }
+   ],
+   "eligible": false,
+   "feasibility": [
+    {
+     "constraint_id": "x",
+     "declared_verdict": {},
+     "evidence": [
+      "x"
+     ],
+     "mandatory": false,
+     "verdict": "PASS"
+    }
+   ],
+   "ineligible_reasons": [
+    "x"
+   ],
+   "name": "x"
+  },
+  {
+   "compilation": {
+    "artifact_id": "tsk_01J00000000000000000000000",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "coverage": "COMPLETE",
+   "dimensions": [
+    {
+     "dimension": "REQUIREMENT_SATISFACTION",
+     "evidence": [
+      "x"
+     ],
+     "method": "x",
+     "value": 0
+    }
+   ],
+   "eligible": false,
+   "feasibility": [
+    {
+     "constraint_id": "x",
+     "declared_verdict": {},
+     "evidence": [
+      "x"
+     ],
+     "mandatory": false,
+     "verdict": "PASS"
+    }
+   ],
+   "ineligible_reasons": [
+    "x"
+   ],
+   "name": "x"
+  }
+ ],
+ "artifact_type": "ArchitectureComparison",
+ "basis": {
+  "artifact_id": "x",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "decision_ref": {
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ },
+ "outcome": "SELECTED",
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "satisfaction": {},
+ "schema_version": "1.0.0-draft.3",
+ "selected": "x",
+ "version": 1,
+ "weights": {}
+}

@@ -1,0 +1,21 @@
+{
+ "artifact_type": "ArchitectureBasis",
+ "constraints": [
+  {
+   "id": "x",
+   "mandatory": false
+  }
+ ],
+ "created_at": "11 Dec 2026",
+ "criteria": [],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1,
+ "weights": {}
+}

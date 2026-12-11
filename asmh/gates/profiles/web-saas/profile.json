@@ -1,0 +1,30 @@
+{
+  "artifact_type": "ProfileDefinition",
+  "schema_version": "1.0.0-draft.3",
+  "project_id": "prj_00000000000000000000000000",
+  "version": 1,
+  "created_at": "2026-12-11T00:00:00Z",
+  "produced_by": {"principal": {"id": "asmh-implementation", "kind": "service"}},
+  "profile_id": "web-saas",
+  "kind": "DOMAIN",
+  "domain": "WEB_SAAS",
+  "interface_kinds": ["UI_VIEW", "API_OPERATION", "DATA_ENTITY", "JOB"],
+  "layer_order": [["DATA_ENTITY"], ["API_OPERATION", "JOB"], ["UI_VIEW"]],
+  "test_levels": ["unit", "integration", "api-contract", "browser-e2e", "accessibility", "security", "load-resilience"],
+  "verification_methods": [
+    {"interface_kind": "DATA_ENTITY", "methods": ["schema-migration-test", "repository-integration-test"]},
+    {"interface_kind": "API_OPERATION", "methods": ["api-contract-test", "authorization-test", "tenant-isolation-test"]},
+    {"interface_kind": "JOB", "methods": ["job-integration-test", "idempotency-test"]},
+    {"interface_kind": "UI_VIEW", "methods": ["browser-e2e", "accessibility-scan-wcag-2.2-aa"]}
+  ],
+  "extra_checks": ["browser-e2e", "accessibility-scan-wcag-2.2-aa", "asvs-derived-security-requirements", "api-contract-tests", "multi-tenancy-isolation", "load-and-resilience"],
+  "gate_additions": [
+    {"gate": "FUNCTIONALITY", "item": "WEB-FUN-1", "mandatory": true},
+    {"gate": "QUALITY", "item": "WEB-QLT-1", "mandatory": true},
+    {"gate": "SECURITY", "item": "WEB-SEC-1", "mandatory": true},
+    {"gate": "ARCHITECTURE", "item": "WEB-ARC-1", "mandatory": true},
+    {"gate": "SECURITY", "item": "WEB-SEC-2", "mandatory": true},
+    {"gate": "QUALITY", "item": "WEB-QLT-2", "mandatory": true}
+  ],
+  "removes_core_control": false
+}

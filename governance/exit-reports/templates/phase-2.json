@@ -1,0 +1,202 @@
+{
+ "phase": 2,
+ "name": "Existing code and contracts",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Research web access stays brokered and injection-safe; all phase 1 mandatory tests still pass.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-AC-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-14",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-14",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-15",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-17",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-34",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-38",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "A brownfield change runs with repository index and impact analysis (COMPLETE or APPROXIMATE with expanded verification), constraint-graph evaluation, a design compilation with a COMPLETE coverage report, trace validation and level 1 research with checked claims; each passes its functional acceptance tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-AC-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AC-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-19",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-21",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RU-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RU-02",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Fewer architecture and constraint violations on brownfield tasks than phase 1, under equivalent mandatory controls.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

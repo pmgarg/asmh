@@ -1,0 +1,18 @@
+{
+ "choice": "x",
+ "context": "x",
+ "evidence_refs": [],
+ "options": [
+  {
+   "cons": [],
+   "name": "x",
+   "pros": []
+  },
+  {
+   "cons": [],
+   "name": "x",
+   "pros": []
+  }
+ ],
+ "unresolved_limitations": []
+}

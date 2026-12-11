@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/requirement-draft.schema.json",
+  "title": "Proposal body: requirement.draft",
+  "description": "Requirement entity in DRAFT",
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 3
+    },
+    "statement": {
+      "type": "string",
+      "minLength": 10
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "BUSINESS",
+        "FUNCTIONAL",
+        "NON_FUNCTIONAL"
+      ]
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "MANDATORY",
+        "PREFERRED",
+        "OPTIONAL"
+      ]
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "given": {
+            "type": "string",
+            "minLength": 1
+          },
+          "when": {
+            "type": "string",
+            "minLength": 1
+          },
+          "then": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "given",
+          "when",
+          "then"
+        ]
+      },
+      "minItems": 1
+    },
+    "prohibitions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 3
+      },
+      "maxItems": 50
+    },
+    "source_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/sourceLocator"
+      }
+    },
+    "assumption_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "quality_characteristic": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "parent": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "statement",
+    "kind",
+    "priority",
+    "acceptance_criteria",
+    "source_refs",
+    "assumption_ids"
+  ],
+  "anyOf": [
+    {
+      "properties": {
+        "source_refs": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "properties": {
+        "assumption_ids": {
+          "minItems": 1
+        }
+      }
+    }
+  ]
+}

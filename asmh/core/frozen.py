@@ -1,0 +1,57 @@
+"""Deep-immutable snapshots of JSON-like data (IR04). `freeze` copies a JSON value into FrozenDict / tuple form, so
+nested lists and dicts cannot be changed afterwards, and later changes to the original input do not reach the
+snapshot. `thaw` returns a fresh mutable copy (for digests, schema validation and serialisation)."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Iterator
+
+
+class FrozenDict(Mapping):
+    __slots__ = ("_d", "_h")
+
+    def __init__(self, data: Mapping[str, Any] = ()):
+        object.__setattr__(self, "_d", {k: freeze(v) for k, v in dict(data).items()})
+        object.__setattr__(self, "_h", None)
+
+    def __getitem__(self, k: str) -> Any:
+        return self._d[k]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._d)
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def __setattr__(self, *_: Any) -> None:
+        raise AttributeError("FrozenDict is immutable")
+
+    def __hash__(self) -> int:
+        if self._h is None:
+            object.__setattr__(self, "_h", hash(tuple(sorted((k, v) for k, v in self._d.items()))))
+        return self._h
+
+    def __repr__(self) -> str:
+        return f"FrozenDict({self._d!r})"
+
+
+def freeze(value: Any) -> Any:
+    if isinstance(value, FrozenDict):
+        return value
+    if isinstance(value, Mapping):
+        return FrozenDict(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(freeze(v) for v in value)
+    if isinstance(value, (set, frozenset)):
+        raise TypeError("sets are not JSON values; use a list")
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError(f"cannot freeze {type(value).__name__}")
+
+
+def thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: thaw(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [thaw(v) for v in value]
+    return value

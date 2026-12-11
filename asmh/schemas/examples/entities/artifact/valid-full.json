@@ -1,0 +1,20 @@
+{
+ "artifact_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "artifact_schema": "https://example.invalid/x",
+ "bytes": 0,
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "id": "tsk_01J00000000000000000000000",
+ "kind": "SOURCE_COMMIT",
+ "media_type": "x",
+ "produced_by": "tsk_01J00000000000000000000000",
+ "project_id": "tsk_01J00000000000000000000000",
+ "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "uri": "x",
+ "version": 1
+}

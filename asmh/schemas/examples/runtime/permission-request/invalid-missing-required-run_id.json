@@ -1,0 +1,8 @@
+{
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "lease_id": "x",
+ "params": {},
+ "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "tool": "x"
+}

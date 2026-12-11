@@ -1,0 +1,16 @@
+{
+ "bundle": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "version": "x"
+ },
+ "decision": "DEFER",
+ "decision_id": "x",
+ "defer": {
+  "recheck_after_s": 1,
+  "until_condition": "x"
+ },
+ "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "reasons": [
+  "x"
+ ]
+}

@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/interface-contract.schema.json",
+  "title": "Interface Contract",
+  "description": "One synthesized interface with event and data-flow links (P15 \u00a74.2.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "InterfaceContract"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "interface": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^IF-[A-Z0-9_-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "UI_VIEW",
+            "API_OPERATION",
+            "DATA_ENTITY",
+            "EVENT_MESSAGE",
+            "PROTOCOL_MESSAGE",
+            "STATE_MACHINE",
+            "NUMERIC_ROUTINE",
+            "CLI_COMMAND",
+            "LIBRARY_API",
+            "HARDWARE_INTERFACE",
+            "DATA_PIPELINE_STAGE",
+            "CONFIG_SCHEMA",
+            "JOB"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "kind-specific required keys are listed in semantic-rules.yaml SR-08 signature_keys and checked by the controller"
+        },
+        "consumes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "produces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "realises": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/criterionId"
+          },
+          "minItems": 1
+        },
+        "requirement_nodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "reuse": {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "enum": [
+                "NEW",
+                "REUSED",
+                "ADAPTED"
+              ]
+            },
+            "of": {
+              "type": "string"
+            },
+            "change": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "decision"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PROPOSED",
+            "STABLE",
+            "IMPLEMENTED",
+            "VERIFIED"
+          ],
+          "x-asmh-derived": {
+            "rule": "SR-08",
+            "agent_may_set": [
+              "PROPOSED"
+            ]
+          }
+        },
+        "binding": {
+          "type": "object",
+          "properties": {
+            "language": {
+              "type": "string",
+              "enum": [
+                "C",
+                "CPP",
+                "RUST",
+                "GO",
+                "JAVA",
+                "CSHARP",
+                "PYTHON",
+                "TYPESCRIPT",
+                "OTHER"
+              ]
+            },
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "JSON",
+                "PROTOBUF",
+                "AVRO",
+                "THRIFT",
+                "BINARY",
+                "SQL",
+                "CSV",
+                "OTHER"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "language",
+            "encoding"
+          ],
+          "description": "draft.6 (K06): selects the domain analyzer (semantic.analyzer_required); compatibility of a non-JSON contract is UNKNOWN without that analyzer's report"
+        },
+        "semantics": {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": "string"
+            },
+            "preconditions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "postconditions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "errors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "condition": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "condition"
+                ]
+              }
+            },
+            "state_effects": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "pure": {
+              "type": "boolean"
+            },
+            "idempotent": {
+              "type": "boolean"
+            },
+            "version": {
+              "type": "string"
+            },
+            "breaking_change_policy": {
+              "type": "string",
+              "enum": [
+                "NEW_VERSION",
+                "FORBIDDEN"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "postconditions",
+            "errors",
+            "state_effects",
+            "idempotent",
+            "version"
+          ]
+        },
+        "verification": {
+          "type": "object",
+          "properties": {
+            "implements_links": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "evidence_ids": {
+              "type": "array",
+              "items": {
+                "$ref": "../common.schema.json#/$defs/id"
+              }
+            },
+            "obligations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "implements_links",
+            "evidence_ids",
+            "obligations"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "location",
+        "signature",
+        "consumes",
+        "produces",
+        "realises",
+        "requirement_nodes",
+        "reuse",
+        "status",
+        "semantics"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "IMPLEMENTED",
+                  "VERIFIED"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "verification"
+            ],
+            "properties": {
+              "verification": {
+                "properties": {
+                  "implements_links": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "VERIFIED"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "verification": {
+                "properties": {
+                  "evidence_ids": {
+                    "minItems": 1
+                  },
+                  "obligations": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "interface"
+  ]
+}

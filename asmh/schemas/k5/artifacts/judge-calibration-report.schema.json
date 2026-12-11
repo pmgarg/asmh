@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/judge-calibration-report.schema.json",
+  "title": "Judge Calibration Report",
+  "description": "Agreement of an LLM judge with human labels on a held-out calibration set (C13.7). Draft.3: metrics, Wilson bounds and status are computed by the eval runner from the confusion counts (SR-02); until CALIBRATED, judged items route to HUMAN_REVIEW.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "JudgeCalibrationReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "rubric_family": {
+      "type": "string"
+    },
+    "judge": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "../common.schema.json#/$defs/model"
+        },
+        "prompt_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "prompt_digest"
+      ]
+    },
+    "calibration_set": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 30
+        },
+        "positives": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "negatives": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "labelled_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        },
+        "item_sets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "set_id": {
+          "type": "string"
+        },
+        "coverage_by_risk_class": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "positives",
+        "negatives",
+        "labelled_by",
+        "item_sets"
+      ]
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "cohen_kappa": {
+          "type": "number"
+        },
+        "false_positive_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "false_negative_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "fpr_ci95_upper": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "abstain_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "independent_labellers": {
+          "type": "boolean"
+        },
+        "risk_class_coverage_ok": {
+          "type": "boolean"
+        },
+        "fnr_ci95_upper": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cohen_kappa",
+        "false_positive_rate",
+        "false_negative_rate",
+        "fpr_ci95_upper",
+        "abstain_rate",
+        "coverage",
+        "independent_labellers",
+        "risk_class_coverage_ok"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-02"
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "properties": {
+        "min_kappa": {
+          "type": "number"
+        },
+        "max_fpr": {
+          "type": "number"
+        },
+        "max_fnr": {
+          "type": "number"
+        },
+        "max_abstain_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_kappa",
+        "max_fpr",
+        "max_fnr",
+        "max_abstain_rate"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "CALIBRATED",
+        "NOT_CALIBRATED",
+        "INVALID_RUN"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-02"
+      }
+    },
+    "valid_until": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "coverage_by_risk_class": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "decided": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "abstain": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confusion": {
+            "type": "object",
+            "properties": {
+              "tp": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fn": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fp": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tn": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "tp",
+              "fn",
+              "fp",
+              "tn"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "decided",
+          "abstain",
+          "confusion"
+        ]
+      }
+    },
+    "confusion": {
+      "type": "object",
+      "properties": {
+        "tp": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fp": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "abstain": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tp",
+        "fp",
+        "tn",
+        "fn",
+        "abstain"
+      ]
+    },
+    "item_digests": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/digest"
+      },
+      "minItems": 1,
+      "x-asmh-derived": {
+        "rule": "SR-02"
+      }
+    },
+    "stale_items": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-asmh-derived": {
+        "rule": "SR-02"
+      }
+    },
+    "required_sizes": {
+      "type": "object",
+      "properties": {
+        "negatives": {
+          "type": "integer"
+        },
+        "positives": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "negatives",
+        "positives"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-02"
+      }
+    },
+    "interim_route": {
+      "const": "HUMAN_REVIEW"
+    },
+    "invalid_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "x-asmh-derived": {
+        "rule": "SR-02"
+      }
+    },
+    "submitted": {
+      "type": "object",
+      "description": "the rejected attempt's inputs, kept as evidence (INVALID_RUN only)"
+    },
+    "recorded_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "rubric_family",
+    "judge",
+    "status"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "CALIBRATED",
+              "NOT_CALIBRATED"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "artifact_type",
+          "schema_version",
+          "project_id",
+          "version",
+          "created_at",
+          "produced_by",
+          "calibration_set",
+          "metrics",
+          "thresholds",
+          "valid_until",
+          "confusion",
+          "item_digests"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "INVALID_RUN"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "invalid_reasons",
+          "submitted"
+        ]
+      }
+    }
+  ]
+}

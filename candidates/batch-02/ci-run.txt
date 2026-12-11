@@ -1,0 +1,4 @@
+ci_run=https://github.com/pmgarg/asmh/actions/runs/48714671533
+head_sha=f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c
+runner=GitHub-hosted ubuntu-24.04, Python 3.12 (uv, uv.lock), hypothesis 6.170.33
+result: 13/13 jobs success; validator CHK-00..CHK-19 20/20 PASS (shard 0); negative tests 157/157 detected across 8 shards

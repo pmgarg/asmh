@@ -1,0 +1,37 @@
+{
+ "link": {
+  "artifact_type": "TraceLink",
+  "artifact_version": {
+   "artifact_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "edge": "derives",
+  "evidence": [],
+  "from": {
+   "id": "x",
+   "type": "APPROVAL",
+   "version": "x"
+  },
+  "link_id": "x",
+  "origin": "AGENT_PROPOSED",
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   }
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "schema_version": "1.0.0-draft.3",
+  "to": {
+   "id": "x",
+   "type": "APPROVAL",
+   "version": "x"
+  },
+  "validation": {
+   "status": "PROPOSED"
+  },
+  "version": 1
+ },
+ "zz_undeclared": 1
+}

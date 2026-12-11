@@ -1,0 +1,25 @@
+{
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "id": "tsk_01J00000000000000000000000",
+ "level": 0,
+ "outcome": "__NOT_IN_ENUM__",
+ "project_id": "tsk_01J00000000000000000000000",
+ "question": "x",
+ "sources": [
+  {
+   "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "credibility": "PRIMARY",
+   "retrieved_at": "2026-12-08T00:00:00.000Z",
+   "source_id": "x",
+   "source_type": "PAPER",
+   "url": "https://example.invalid/x"
+  }
+ ],
+ "stopping_reason": "x",
+ "version": 1
+}

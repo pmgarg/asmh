@@ -1,0 +1,426 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/elicitation-report.schema.json",
+  "title": "Elicitation Report",
+  "description": "C06 elicitation output (P14 \u00a73.1): sources, questions, answers, assumptions, ambiguities and validation outcomes. No silent assumptions.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ElicitationReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "modality": {
+            "type": "string",
+            "enum": [
+              "TEXT",
+              "IMAGE",
+              "TABLE",
+              "PDF",
+              "CODE",
+              "API_SPEC",
+              "TRANSCRIPT",
+              "DIAGRAM"
+            ]
+          },
+          "ref": {
+            "$ref": "../common.schema.json#/$defs/artifactRef"
+          },
+          "stakeholder": {
+            "type": "string"
+          },
+          "extraction_confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "modality",
+          "ref"
+        ]
+      },
+      "minItems": 1
+    },
+    "stakeholders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "interest": {
+            "type": "string"
+          },
+          "influence": {
+            "type": "string",
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
+          },
+          "contact_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "interest"
+        ]
+      }
+    },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "round": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "asked_to": {
+                  "type": "string"
+                },
+                "answer": {
+                  "type": "string"
+                },
+                "answered_by": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ANSWERED",
+                    "UNANSWERED",
+                    "DEFERRED"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "text",
+                "status"
+              ]
+            },
+            "maxItems": 10
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "round",
+          "questions"
+        ]
+      },
+      "minItems": 1
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^ASM-[0-9]+$"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "STAKEHOLDER_STATEMENT",
+              "SOURCE_DOCUMENT",
+              "INDUSTRY_NORM",
+              "ANALOGY",
+              "AGENT_INFERENCE"
+            ]
+          },
+          "source_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/sourceLocator"
+            }
+          },
+          "risk_if_wrong": {
+            "type": "string",
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
+          },
+          "owner": {
+            "type": "string"
+          },
+          "validation_status": {
+            "type": "string",
+            "enum": [
+              "UNVALIDATED",
+              "CONFIRMED",
+              "REJECTED"
+            ]
+          },
+          "validated_by": {
+            "$ref": "../common.schema.json#/$defs/principal"
+          },
+          "affects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_at": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "statement",
+          "basis",
+          "risk_if_wrong",
+          "owner",
+          "validation_status",
+          "affects"
+        ]
+      }
+    },
+    "ambiguities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "BLOCKING",
+              "MAJOR",
+              "MINOR"
+            ]
+          },
+          "affects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "RESOLVED",
+              "ACCEPTED_AS_ASSUMPTION"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "text",
+          "severity",
+          "affects",
+          "status"
+        ]
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "between": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "RESOLVED"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "between",
+          "resolution",
+          "status"
+        ]
+      }
+    },
+    "review": {
+      "type": "object",
+      "properties": {
+        "rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "unambiguity": {
+          "$ref": "../common.schema.json#/$defs/verdict"
+        },
+        "completeness": {
+          "$ref": "../common.schema.json#/$defs/verdict"
+        },
+        "consistency": {
+          "$ref": "../common.schema.json#/$defs/verdict"
+        },
+        "testability": {
+          "$ref": "../common.schema.json#/$defs/verdict"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rounds",
+        "unambiguity",
+        "completeness",
+        "consistency",
+        "testability",
+        "findings"
+      ]
+    },
+    "validation_outcome": {
+      "type": "string",
+      "enum": [
+        "READY_FOR_SPEC",
+        "NEEDS_ELICITATION",
+        "BLOCKED"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "sources",
+    "rounds",
+    "assumptions",
+    "ambiguities",
+    "review",
+    "validation_outcome"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "validation_outcome": {
+            "const": "READY_FOR_SPEC"
+          }
+        },
+        "required": [
+          "validation_outcome"
+        ]
+      },
+      "then": {
+        "properties": {
+          "ambiguities": {
+            "items": {
+              "if": {
+                "properties": {
+                  "severity": {
+                    "const": "BLOCKING"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "RESOLVED"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

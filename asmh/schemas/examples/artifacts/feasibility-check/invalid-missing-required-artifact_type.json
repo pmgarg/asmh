@@ -1,0 +1,19 @@
+{
+ "compilation": "x",
+ "compilation_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "constraint_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "constraint_id": "x",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "design_fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "method": "x",
+ "outcome": "PASS",
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

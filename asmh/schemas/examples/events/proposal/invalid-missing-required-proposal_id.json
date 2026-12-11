@@ -1,0 +1,17 @@
+{
+ "body": {
+  "data_class": "SPEC",
+  "entry_kind": "LESSON",
+  "origin_run": "tsk_01J00000000000000000000000",
+  "text": "x"
+ },
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "memory.propose",
+ "lease_id": "x",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

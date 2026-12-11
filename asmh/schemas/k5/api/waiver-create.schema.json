@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/waiver-create.schema.json",
+  "title": "API request: waiver-create",
+  "type": "object",
+  "properties": {
+    "release_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "gate": {
+      "type": "string",
+      "enum": [
+        "REQUIREMENTS",
+        "ARCHITECTURE",
+        "FUNCTIONALITY",
+        "REGRESSION",
+        "QUALITY",
+        "SECURITY",
+        "SUPPLY_CHAIN",
+        "DATA",
+        "COMPLIANCE",
+        "OPERATIONS"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "risk_accepted": {
+      "type": "string",
+      "minLength": 1
+    },
+    "compensating_controls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "expires_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "release_id",
+    "gate",
+    "items",
+    "authority",
+    "reason",
+    "risk_accepted",
+    "compensating_controls",
+    "expires_at"
+  ]
+}

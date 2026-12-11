@@ -1,0 +1,128 @@
+{
+ "report": {
+  "artifact_type": "DiscoveryReport",
+  "assumptions": [
+   {
+    "affects": [
+     "x"
+    ],
+    "basis": "STAKEHOLDER_STATEMENT",
+    "expires_at": "2026-12-08T00:00:00.000Z",
+    "id": "ASM-1",
+    "owner": "x",
+    "risk_if_wrong": "HIGH",
+    "source_refs": [
+     {
+      "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "kind": "SECTION",
+      "source_id": "x",
+      "value": "x"
+     }
+    ],
+    "statement": "x",
+    "validated_by": {
+     "id": "x",
+     "kind": "human"
+    },
+    "validation_status": "UNVALIDATED"
+   }
+  ],
+  "brownfield_baseline": {
+   "existing_capabilities": [
+    "x"
+   ],
+   "index_ref": {
+    "artifact_id": "tsk_01J00000000000000000000000",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "repo_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "feasibility": {
+   "notes": "x",
+   "research_needed": [
+    "x"
+   ],
+   "technical": "FEASIBLE"
+  },
+  "journeys": [
+   {
+    "id": "x",
+    "persona": "x",
+    "steps": [
+     "x"
+    ],
+    "success_signal": "x"
+   }
+  ],
+  "open_questions": [
+   "x"
+  ],
+  "problem_statement": "x",
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   },
+   "run_id": "tsk_01J00000000000000000000000",
+   "task_id": "tsk_01J00000000000000000000000"
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "request_ref": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "requirement_seeds": [
+   {
+    "journey_ids": [
+     "x"
+    ],
+    "metric_ids": [
+     "x"
+    ],
+    "title": "x"
+   }
+  ],
+  "schema_version": "1.0.0-draft.3",
+  "scope": {
+   "in": [
+    "x"
+   ],
+   "mvp": [
+    "x"
+   ],
+   "out": [
+    "x"
+   ]
+  },
+  "stakeholders": [
+   {
+    "contact_ref": "x",
+    "id": "x",
+    "influence": "HIGH",
+    "interest": "x",
+    "role": "x"
+   }
+  ],
+  "success_metrics": [
+   {
+    "id": "x",
+    "measurement": "x",
+    "metric": "x",
+    "target": "x"
+   }
+  ],
+  "users": [
+   {
+    "goals": [
+     "x"
+    ],
+    "pains": [
+     "x"
+    ],
+    "persona": "x"
+   }
+  ],
+  "version": 1
+ }
+}

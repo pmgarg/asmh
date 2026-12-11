@@ -1,0 +1,12 @@
+# Role separation (AGENTS.md; bootstrap step 3). The implementation role (builder) may change source and developer
+# tests; these paths need the owning role. This file only takes effect when branch protection requires code-owner
+# review; the real state is reported by tools/check_repo_controls.py (IR07). It is not enforcement on its own.
+*                               @pmgarg
+/design/baseline/               @pmgarg
+/design/baseline.lock.json      @pmgarg
+/design/overlays/               @pmgarg
+/implementation/                @pmgarg
+/acceptance/                    @pmgarg
+/evidence/                      @pmgarg
+/governance/                    @pmgarg
+/.github/                       @pmgarg

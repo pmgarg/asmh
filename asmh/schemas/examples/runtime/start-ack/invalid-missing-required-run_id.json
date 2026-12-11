@@ -1,0 +1,5 @@
+{
+ "fencing_token": 1,
+ "idempotency_key": "x",
+ "status": "STARTED"
+}

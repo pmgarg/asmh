@@ -1,0 +1,262 @@
+{
+ "machine": "requirement",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "DRAFT",
+  "PROPOSED",
+  "APPROVED",
+  "SUPERSEDED",
+  "WITHDRAWN"
+ ],
+ "initial": "DRAFT",
+ "terminal": [
+  "SUPERSEDED",
+  "WITHDRAWN"
+ ],
+ "transitions": [
+  {
+   "id": "Q01",
+   "from": [
+    "DRAFT"
+   ],
+   "from_any": false,
+   "to": "PROPOSED",
+   "trigger": "spec.submit",
+   "pre": [
+    "criteria_linted",
+    "no_blocking_ambiguity"
+   ],
+   "effects": [
+    "approval.request(SPEC)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "Q02",
+   "from": [
+    "PROPOSED"
+   ],
+   "from_any": false,
+   "to": "APPROVED",
+   "trigger": "approval.granted",
+   "pre": [
+    "approval_current(SPEC)"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "Q03",
+   "from": [
+    "PROPOSED"
+   ],
+   "from_any": false,
+   "to": "DRAFT",
+   "trigger": "approval.denied",
+   "pre": [],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "Q04",
+   "from": [
+    "APPROVED"
+   ],
+   "from_any": false,
+   "to": "SUPERSEDED",
+   "trigger": "requirement.new_version_approved",
+   "pre": [
+    "new_version_approved"
+   ],
+   "effects": [
+    "invalidation.fan_out"
+   ],
+   "couples": []
+  },
+  {
+   "id": "Q06",
+   "from": [
+    "DRAFT"
+   ],
+   "from_any": false,
+   "to": "APPROVED",
+   "trigger": "derivation.validated",
+   "pre": [
+    "parent_approved_current",
+    "derivation_within_parent_scope"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "Q05",
+   "from": [
+    "APPROVED",
+    "DRAFT",
+    "PROPOSED"
+   ],
+   "from_any": false,
+   "to": "WITHDRAWN",
+   "trigger": "human.withdraw",
+   "pre": [
+    "owner_action"
+   ],
+   "effects": [
+    "invalidation.fan_out"
+   ],
+   "couples": []
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "DRAFT",
+   "Q01",
+   true
+  ],
+  [
+   "PROPOSED",
+   "Q01",
+   false
+  ],
+  [
+   "APPROVED",
+   "Q01",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "Q01",
+   false
+  ],
+  [
+   "WITHDRAWN",
+   "Q01",
+   false
+  ],
+  [
+   "DRAFT",
+   "Q02",
+   false
+  ],
+  [
+   "PROPOSED",
+   "Q02",
+   true
+  ],
+  [
+   "APPROVED",
+   "Q02",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "Q02",
+   false
+  ],
+  [
+   "WITHDRAWN",
+   "Q02",
+   false
+  ],
+  [
+   "DRAFT",
+   "Q03",
+   false
+  ],
+  [
+   "PROPOSED",
+   "Q03",
+   true
+  ],
+  [
+   "APPROVED",
+   "Q03",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "Q03",
+   false
+  ],
+  [
+   "WITHDRAWN",
+   "Q03",
+   false
+  ],
+  [
+   "DRAFT",
+   "Q04",
+   false
+  ],
+  [
+   "PROPOSED",
+   "Q04",
+   false
+  ],
+  [
+   "APPROVED",
+   "Q04",
+   true
+  ],
+  [
+   "SUPERSEDED",
+   "Q04",
+   false
+  ],
+  [
+   "WITHDRAWN",
+   "Q04",
+   false
+  ],
+  [
+   "DRAFT",
+   "Q06",
+   true
+  ],
+  [
+   "PROPOSED",
+   "Q06",
+   false
+  ],
+  [
+   "APPROVED",
+   "Q06",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "Q06",
+   false
+  ],
+  [
+   "WITHDRAWN",
+   "Q06",
+   false
+  ],
+  [
+   "DRAFT",
+   "Q05",
+   true
+  ],
+  [
+   "PROPOSED",
+   "Q05",
+   true
+  ],
+  [
+   "APPROVED",
+   "Q05",
+   true
+  ],
+  [
+   "SUPERSEDED",
+   "Q05",
+   false
+  ],
+  [
+   "WITHDRAWN",
+   "Q05",
+   false
+  ]
+ ]
+}

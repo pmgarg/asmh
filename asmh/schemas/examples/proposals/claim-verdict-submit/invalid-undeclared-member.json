@@ -1,0 +1,16 @@
+{
+ "ledger": {
+  "artifact_id": "tsk_01J00000000000000000000000",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "verdicts": [
+  {
+   "claim_id": "CLM-1",
+   "entailment": "SUPPORTS",
+   "side": "SUPPORTING",
+   "source_id": "x",
+   "valid_quote": false
+  }
+ ],
+ "zz_undeclared": 1
+}

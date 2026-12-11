@@ -1,0 +1,44 @@
+{
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "environment_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "execution_profile": "static",
+ "level": 1,
+ "observation": {
+  "channel": "CONTROLLER_OBSERVED",
+  "integrity": "NONE"
+ },
+ "policy_bundle": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "version": "x"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "result": {
+  "details": "x",
+  "gaps": [],
+  "logs_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "outcome": "PASS"
+ },
+ "scope": "CONSTRAINTS",
+ "subject": {
+  "artifact_digests": [
+   "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "test_suite": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "suite_id": "x",
+  "tier": 1
+ },
+ "verifier": {
+  "identity": "x",
+  "kind": "service",
+  "version": "x"
+ },
+ "version": 1
+}

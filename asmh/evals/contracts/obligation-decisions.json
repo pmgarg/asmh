@@ -1,0 +1,4 @@
+{
+ "note": "Approved changes and applicability decisions to the phase obligation sets (IR02). Each entry: {id, phase, action: NOT_APPLICABLE | ADD_MANDATORY | ADD_FUNCTIONAL, approved_by, decision_ref}. Only the owner adds entries.",
+ "decisions": []
+}

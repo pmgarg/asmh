@@ -1,0 +1,42 @@
+{
+ "add_tasks": [
+  {
+   "acceptance_criteria_refs": [
+    "req_01J00000000000000000000000.AC1"
+   ],
+   "budget": {
+    "cost_usd": 0,
+    "tokens": 0,
+    "wall_seconds": 0
+   },
+   "client_ref": "x",
+   "completion_check": "x",
+   "depends_on": [
+    "x"
+   ],
+   "interface_refs": [
+    "x"
+   ],
+   "kind": "DISCOVERY",
+   "objective": "x",
+   "repairs_incident": "tsk_01J00000000000000000000000",
+   "required_policies": [
+    "egress_control"
+   ],
+   "requirement_refs": [
+    {
+     "id": "tsk_01J00000000000000000000000",
+     "version": 1
+    }
+   ],
+   "risk_class": "LOW",
+   "role": "planner"
+  }
+ ],
+ "objectives": [
+  "x"
+ ],
+ "remove_task_ids": [
+  "tsk_01J00000000000000000000000"
+ ]
+}

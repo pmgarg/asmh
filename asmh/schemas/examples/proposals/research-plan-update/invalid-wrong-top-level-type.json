@@ -1,0 +1,75 @@
+[
+ {
+  "plan": {
+   "artifact_type": "ResearchPlan",
+   "created_at": "2026-12-08T00:00:00.000Z",
+   "ephemeral_rubric": [],
+   "executions": [],
+   "iteration": 0,
+   "level": 2,
+   "limits": {
+    "budget": {
+     "cost_usd": 0,
+     "tokens": 0,
+     "wall_seconds": 0
+    },
+    "inner_rounds": 1,
+    "reflection_rounds": 1,
+    "t_max": 1
+   },
+   "outcome": "IN_PROGRESS",
+   "persistent_rubric": [
+    {
+     "guidance": "x",
+     "id": "x",
+     "kind": "PERSISTENT",
+     "mandatory": false,
+     "name": "x"
+    },
+    {
+     "guidance": "x",
+     "id": "x",
+     "kind": "PERSISTENT",
+     "mandatory": false,
+     "name": "x"
+    },
+    {
+     "guidance": "x",
+     "id": "x",
+     "kind": "PERSISTENT",
+     "mandatory": false,
+     "name": "x"
+    }
+   ],
+   "produced_by": {
+    "principal": {
+     "id": "x",
+     "kind": "human"
+    }
+   },
+   "project_id": "tsk_01J00000000000000000000000",
+   "question": "x",
+   "reflections": [],
+   "replans": [],
+   "schema_version": "1.0.0-draft.3",
+   "subtasks": [
+    {
+     "addresses": [
+      "x"
+     ],
+     "depends_on": [],
+     "depth": 0,
+     "executed": false,
+     "id": "ST-1",
+     "question": "x",
+     "status": "PENDING",
+     "type": "SEARCH"
+    }
+   ],
+   "unknowns": [
+    "x"
+   ],
+   "version": 1
+  }
+ }
+]

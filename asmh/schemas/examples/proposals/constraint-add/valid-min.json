@@ -1,0 +1,6 @@
+{
+ "check_kind": "RULE",
+ "evidence_type": "DIFF",
+ "priority": "MANDATORY",
+ "statement": "x"
+}

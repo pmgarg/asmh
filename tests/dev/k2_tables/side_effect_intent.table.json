@@ -1,0 +1,470 @@
+{
+ "machine": "side_effect_intent",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "INTENDED",
+  "EXECUTING",
+  "CONFIRMED",
+  "UNKNOWN",
+  "MISMATCH",
+  "RECONCILED",
+  "ABORTED"
+ ],
+ "initial": "INTENDED",
+ "terminal": [
+  "ABORTED",
+  "CONFIRMED",
+  "RECONCILED"
+ ],
+ "transitions": [
+  {
+   "id": "I01",
+   "from": [
+    "INTENDED"
+   ],
+   "from_any": false,
+   "to": "EXECUTING",
+   "trigger": "executor.claim",
+   "pre": [
+    "policy_allow_current",
+    "fencing_current",
+    "no_conflicting_intent",
+    "intent_authorization_current"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "I02",
+   "from": [
+    "EXECUTING"
+   ],
+   "from_any": false,
+   "to": "CONFIRMED",
+   "trigger": "external.ok",
+   "pre": [
+    "executor_response_recorded"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "I03",
+   "from": [
+    "EXECUTING"
+   ],
+   "from_any": false,
+   "to": "UNKNOWN",
+   "trigger": "external.timeout | executor.crash_recovered",
+   "pre": [],
+   "effects": [
+    "reconciler.enqueue"
+   ],
+   "couples": []
+  },
+  {
+   "id": "I04",
+   "from": [
+    "UNKNOWN"
+   ],
+   "from_any": false,
+   "to": "CONFIRMED",
+   "trigger": "reconciler.observed_done",
+   "pre": [
+    "observed_present"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "I05",
+   "from": [
+    "UNKNOWN"
+   ],
+   "from_any": false,
+   "to": "ABORTED",
+   "trigger": "reconciler.observed_not_done",
+   "pre": [
+    "confirmed_absent"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "I06",
+   "from": [
+    "UNKNOWN"
+   ],
+   "from_any": false,
+   "to": "MISMATCH",
+   "trigger": "reconciler.observed_different",
+   "pre": [
+    "observed_different"
+   ],
+   "effects": [
+    "escalation.create"
+   ],
+   "couples": []
+  },
+  {
+   "id": "I07",
+   "from": [
+    "MISMATCH"
+   ],
+   "from_any": false,
+   "to": "RECONCILED",
+   "trigger": "human.resolve",
+   "pre": [
+    "mismatch_resolution_recorded",
+    "approval_current(ESCALATION)"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "I09",
+   "from": [
+    "UNKNOWN"
+   ],
+   "from_any": false,
+   "to": "MISMATCH",
+   "trigger": "reconciler.indeterminate",
+   "pre": [
+    "reconcile_indeterminate"
+   ],
+   "effects": [
+    "escalation.create"
+   ],
+   "couples": []
+  },
+  {
+   "id": "I08",
+   "from": [
+    "INTENDED"
+   ],
+   "from_any": false,
+   "to": "ABORTED",
+   "trigger": "policy.denied | cancel",
+   "pre": [],
+   "effects": [],
+   "couples": []
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "INTENDED",
+   "I01",
+   true
+  ],
+  [
+   "EXECUTING",
+   "I01",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I01",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I01",
+   false
+  ],
+  [
+   "MISMATCH",
+   "I01",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I01",
+   false
+  ],
+  [
+   "ABORTED",
+   "I01",
+   false
+  ],
+  [
+   "INTENDED",
+   "I02",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I02",
+   true
+  ],
+  [
+   "CONFIRMED",
+   "I02",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I02",
+   false
+  ],
+  [
+   "MISMATCH",
+   "I02",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I02",
+   false
+  ],
+  [
+   "ABORTED",
+   "I02",
+   false
+  ],
+  [
+   "INTENDED",
+   "I03",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I03",
+   true
+  ],
+  [
+   "CONFIRMED",
+   "I03",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I03",
+   false
+  ],
+  [
+   "MISMATCH",
+   "I03",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I03",
+   false
+  ],
+  [
+   "ABORTED",
+   "I03",
+   false
+  ],
+  [
+   "INTENDED",
+   "I04",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I04",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I04",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I04",
+   true
+  ],
+  [
+   "MISMATCH",
+   "I04",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I04",
+   false
+  ],
+  [
+   "ABORTED",
+   "I04",
+   false
+  ],
+  [
+   "INTENDED",
+   "I05",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I05",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I05",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I05",
+   true
+  ],
+  [
+   "MISMATCH",
+   "I05",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I05",
+   false
+  ],
+  [
+   "ABORTED",
+   "I05",
+   false
+  ],
+  [
+   "INTENDED",
+   "I06",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I06",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I06",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I06",
+   true
+  ],
+  [
+   "MISMATCH",
+   "I06",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I06",
+   false
+  ],
+  [
+   "ABORTED",
+   "I06",
+   false
+  ],
+  [
+   "INTENDED",
+   "I07",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I07",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I07",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I07",
+   false
+  ],
+  [
+   "MISMATCH",
+   "I07",
+   true
+  ],
+  [
+   "RECONCILED",
+   "I07",
+   false
+  ],
+  [
+   "ABORTED",
+   "I07",
+   false
+  ],
+  [
+   "INTENDED",
+   "I09",
+   false
+  ],
+  [
+   "EXECUTING",
+   "I09",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I09",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I09",
+   true
+  ],
+  [
+   "MISMATCH",
+   "I09",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I09",
+   false
+  ],
+  [
+   "ABORTED",
+   "I09",
+   false
+  ],
+  [
+   "INTENDED",
+   "I08",
+   true
+  ],
+  [
+   "EXECUTING",
+   "I08",
+   false
+  ],
+  [
+   "CONFIRMED",
+   "I08",
+   false
+  ],
+  [
+   "UNKNOWN",
+   "I08",
+   false
+  ],
+  [
+   "MISMATCH",
+   "I08",
+   false
+  ],
+  [
+   "RECONCILED",
+   "I08",
+   false
+  ],
+  [
+   "ABORTED",
+   "I08",
+   false
+  ]
+ ]
+}

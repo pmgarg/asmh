@@ -1,0 +1,30 @@
+[
+ {
+  "artifact_type": "Diagnosis",
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "labels": [
+   {
+    "confidence": 0,
+    "evidence": [
+     "x"
+    ],
+    "label": "COMPILE_ERROR",
+    "source": "RULE",
+    "taxonomy": "ENGINEERING"
+   }
+  ],
+  "mapping_rule": "x",
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   }
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "recovery_action": "RETRY",
+  "recovery_class": "LOCAL_DEFECT",
+  "schema_version": "1.0.0-draft.3",
+  "task_id": "tsk_01J00000000000000000000000",
+  "version": 1
+ }
+]

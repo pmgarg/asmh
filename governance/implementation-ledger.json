@@ -1,3926 +1,4077 @@
 {
-  "baseline": {
-    "version": "1.0.0-draft.6",
-    "zip_sha256": "ff62390861deff05d6035a7bb282e6d542f993fa3314a912534d87555db75f72",
-    "package_tree_sha256": "d55726797321e1021ebbdd6738b6302d270187d784fe7ba5ca7d52ad14496fd1",
-    "note": "Inventory is copied from supplied design sources; card IDs Pxx#nn are local ordinal keys, not new normative IDs. Story prerequisites may be requirement IDs. All statuses start NOT_STARTED."
+ "baseline": {
+  "version": "1.0.0-draft.6",
+  "zip_sha256": "ff62390861deff05d6035a7bb282e6d542f993fa3314a912534d87555db75f72",
+  "package_tree_sha256": "d55726797321e1021ebbdd6738b6302d270187d784fe7ba5ca7d52ad14496fd1",
+  "note": "Inventory is copied from supplied design sources; card IDs Pxx#nn are local ordinal keys, not new normative IDs. Story prerequisites may be requirement IDs. All statuses start NOT_STARTED."
+ },
+ "requirements": {
+  "FR-CP-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
   },
-  "requirements": {
-    "FR-CP-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CP-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-SM-16": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-TG-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-POL-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RT-16": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-MR-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-MR-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-MR-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-MR-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-MR-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RQ-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RU-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RU-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-16": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RS-17": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AC-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CX-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CX-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CX-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CX-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-CX-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-16": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-17": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-18": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-19": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-20": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-21": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-22": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-23": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-24": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-25": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-26": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-27": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-28": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-29": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-30": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-31": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-32": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-33": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-34": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-35": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-36": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-37": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-38": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-VR-39": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-GT-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-GT-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-GT-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-GT-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-GT-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-GT-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-RL-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-OP-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-DT-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-IN-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-IN-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-IN-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-KN-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-KN-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-KN-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AD-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AD-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AD-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AD-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AD-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-AD-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-10": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-11": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-12": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-13": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-14": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-15": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-16": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-17": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-18": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-19": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-20": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "FR-EV-21": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-08": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-SE-09": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-04": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-05": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-06": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PR-07": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-RE-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-RE-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PF-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PF-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-AU-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-OB-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-PT-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-MT-01": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-MT-02": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    },
-    "NFR-MT-03": {
-      "status": "NOT_STARTED",
-      "code_refs": [],
-      "evidence": [],
-      "independent_review": null
-    }
+  "FR-CP-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
   },
-  "stories": {
-    "S0.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.1.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.1.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.1.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.3.9": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.4.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.4.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.4.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.5.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.5.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.5.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S0.5.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.1.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.1.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.1.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.9": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.2.10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.3.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.3.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.3.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.3.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.3.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.4.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.4.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.4.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.4.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.4.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.4.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.5.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.6.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.7.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.7.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.7.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.7.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.7.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.8.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.8.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.8.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.9": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.9.10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.10.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.10.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.11.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.11.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.11.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.12.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.12.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.12.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.13.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.13.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.13.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.13.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.13.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.14.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.14.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.14.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.14.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.15.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.15.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.16.9": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.9": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.11": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.12": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.13": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.17.14": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.18.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.18.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.18.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S1.18.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.2.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.2.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.2.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.3.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.3.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.4.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.4.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.4.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.4.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.5.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.5.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.6.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.6.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.6.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.6.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.6.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.7": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.8": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.9": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.7.10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.8.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.8.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.8.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S2.8.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S3.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S3.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S3.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S3.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S3.3.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S3.3.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.3.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.4.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.5.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.5.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.5.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S4.5.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.1.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.1.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.1.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.2.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.2.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.3.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.3.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.3.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.3.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.3.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.3.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.4.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.4.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.4.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.4.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.4.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S5.4.6": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.1.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.1.4": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.1.5": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S6.2.3": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S7.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S7.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S7.2.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S8.1.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S8.1.2": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "S8.2.1": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    }
+  "FR-CP-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
   },
-  "research_cards": {
-    "P01#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P01#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P02#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P02#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P02#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P02#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P02#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P02#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P03#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P04#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P05#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P05#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P05#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P05#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P05#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P05#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#11": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P06#12": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P07#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P07#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P07#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P07#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P07#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P07#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P08#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P08#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P08#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P08#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P08#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P09#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P09#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P09#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P09#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P09#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P09#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P10#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P10#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P10#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P10#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P10#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P10#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P11#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P11#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P11#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P11#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P11#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P12#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P12#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P12#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P12#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P12#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P12#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P13#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P14#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P14#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P14#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P14#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P14#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P14#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#11": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#12": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#13": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#14": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#15": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#16": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#17": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#18": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#19": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P15#20": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P16#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P17#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P17#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P18#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#11": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#12": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#13": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#14": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#15": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#16": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P19#17": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P20#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P21#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P22#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P23#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P24#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P25#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P25#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P25#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P25#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P25#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P25#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#01": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#02": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#03": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#04": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#05": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#06": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#07": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#08": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#09": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#10": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#11": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#12": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    },
-    "P26#13": {
-      "status": "NOT_STARTED",
-      "evidence": [],
-      "independent_review": null
-    }
+  "FR-CP-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
   },
-  "risks": {
-    "R01": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R02": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R03": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R04": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R05": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R06": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R07": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R08": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R09": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R10": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R11": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R12": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R13": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R14": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R15": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R16": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R17": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R18": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R19": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R20": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R21": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R22": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R23": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R24": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R25": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R26": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R27": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R28": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R29": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R30": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    },
-    "R31": {
-      "status": "OPEN",
-      "treatment_evidence": [],
-      "owner_decision": null
-    }
+  "FR-CP-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
   },
-  "phase_reviews": {
-    "0": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "1": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "2": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "3": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "4": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "5": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "6": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "7": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    },
-    "8": {
-      "mandatory": "NOT_RUN",
-      "functional": "NOT_RUN",
-      "optimization": "NOT_RUN",
-      "owner_approval": null
-    }
+  "FR-CP-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-13": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/authority.py",
+    "asmh/core/contracts/semantic-rules.yaml",
+    "tools/run_contract_validator.py (CHK-13, CHK-14)"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "SR-00 production step implemented; SR-01..SR-25 computations are executable in the reference kernel only (CHK-13); their production implementations belong to the owning components in later phases"
+  },
+  "FR-CP-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CP-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-13": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "tools/run_contract_validator.py",
+    ".github/workflows/ci.yml contract-validator-full"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "CR-0001 pending (105 vs 106 transitions)"
+  },
+  "FR-SM-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-SM-16": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-TG-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-POL-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RT-16": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-MR-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-MR-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-MR-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-MR-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-MR-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RQ-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RU-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RU-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-16": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RS-17": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AC-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CX-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CX-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CX-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CX-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-CX-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-10": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-13": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-16": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-17": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-18": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-19": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-20": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-21": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-22": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-23": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-24": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-25": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-26": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-27": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-28": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-29": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-30": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-31": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-32": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-33": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-34": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-35": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-36": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-37": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-38": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-VR-39": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-GT-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-GT-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-GT-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-GT-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-GT-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-GT-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-RL-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-OP-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-DT-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-IN-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-IN-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-IN-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-KN-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-KN-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-KN-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AD-01": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/profiles.py",
+    "asmh/gates/catalogue.py",
+    "asmh/gates/profiles/web-saas/",
+    "asmh/core/config.py"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "phase 0 bundle loader (S0.2.1); later stories of FR-AD-01 (check libraries, applicability rules at gate evaluation C14) not started"
+  },
+  "FR-AD-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AD-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AD-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AD-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-AD-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-01": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/runner.py (preflight, run_comparison)"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "runner refuses model/budget/mandatory-control mismatch; real trial executors arrive with S0.3.5 (blocked)"
+  },
+  "FR-EV-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-03": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/runner.py",
+    "asmh/evals/stats.py"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "n, means and 95% bootstrap intervals in every report; >=5 trials enforced"
+  },
+  "FR-EV-04": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/contracts/metric-catalogue.yaml",
+    "asmh/evals/exit_report.py"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "catalogue defined; 'fully populated for the phase 0 baselines' needs S0.3.5 measurements (blocked)"
+  },
+  "FR-EV-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-07": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/exit_report.py",
+    "asmh/evals/contracts/phase-exit-report.schema.json",
+    "tools/gen_exit_templates.py",
+    "governance/exit-reports/templates/"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "three-section templates for phases 0-8; removable list restricted to optimisable capabilities; CHK-06 part verified by the baseline validator"
+  },
+  "FR-EV-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-10": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/capabilities.py",
+    "asmh/core/config.py",
+    "asmh/core/contracts/config.schema.json"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "registry + switch/tune done (S0.2.2; CR-0002 and CR-0003 approved); A-P02-2 promotion path belongs to C17.3 later"
+  },
+  "FR-EV-11": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-12": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-13": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/stats.py",
+    "asmh/evals/runner.py",
+    "asmh/evals/exit_report.py"
+   ],
+   "evidence": [],
+   "independent_review": null,
+   "note": "matched-budget baselines required by the runner; MMI + corrected intervals + Holm p in reports; noise-band wins refused"
+  },
+  "FR-EV-14": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-15": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-16": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-17": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-18": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-19": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-20": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "FR-EV-21": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-08": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-SE-09": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-04": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-05": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-06": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PR-07": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-RE-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-RE-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PF-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PF-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-AU-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-OB-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-PT-01": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-MT-01": {
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/schemas/registry.py",
+    "asmh/schemas/k5/",
+    "asmh/schemas/models/",
+    "asmh/core/statemachines.py",
+    "asmh/core/contracts/",
+    "asmh_devtools/import_rules.py",
+    ".importlinter",
+    ".github/workflows/ci.yml",
+    "tools/run_contract_validator.py"
+   ],
+   "evidence": [
+    "candidates/batch-01/"
+   ],
+   "independent_review": null,
+   "note": "S0.1.1/2/3/5 candidate; Rego policies arrive with E1.4 (policy bundle), profiles with S0.2.1; requirement stays open until all its stories are accepted"
+  },
+  "NFR-MT-02": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
+  },
+  "NFR-MT-03": {
+   "status": "NOT_STARTED",
+   "code_refs": [],
+   "evidence": [],
+   "independent_review": null
   }
+ },
+ "stories": {
+  "S0.1.1": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
+    "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
+    "handoff": "governance/handoffs/batch-01.md"
+   }
+  },
+  "S0.1.2": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
+    "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
+    "handoff": "governance/handoffs/batch-01.md"
+   }
+  },
+  "S0.1.3": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
+    "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
+    "handoff": "governance/handoffs/batch-01.md"
+   }
+  },
+  "S0.1.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.1.5": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
+    "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
+    "handoff": "governance/handoffs/batch-01.md"
+   }
+  },
+  "S0.2.1": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-02b/",
+    "candidates/review-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "CR-0003 approved 2026-12-11; no conditional parts; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+  },
+  "S0.2.2": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-02b/",
+    "candidates/review-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+  },
+  "S0.3.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.3.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.3.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.3.4": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-03/",
+    "candidates/review-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+  },
+  "S0.3.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.3.6": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-03/",
+    "candidates/review-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+  },
+  "S0.3.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.3.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.3.9": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-03/",
+    "candidates/review-01/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+  },
+  "S0.4.1": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-02/"
+   ],
+   "independent_review": null,
+   "note": "batch 2a on branch phase0/batch-02",
+   "candidate": {
+    "branch": "phase0/batch-02",
+    "ci_run": "48714671533",
+    "ci_sha": "f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c",
+    "handoff": "governance/handoffs/batch-02a.md"
+   }
+  },
+  "S0.4.2": {
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-02/"
+   ],
+   "independent_review": null,
+   "note": "CR-0001 pending",
+   "candidate": {
+    "branch": "phase0/batch-02",
+    "ci_run": "48714671533",
+    "ci_sha": "f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c",
+    "handoff": "governance/handoffs/batch-02a.md"
+   }
+  },
+  "S0.4.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.5.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.5.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.5.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S0.5.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.1.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.1.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.1.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.9": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.2.10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.3.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.3.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.3.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.3.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.3.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.4.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.4.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.4.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.4.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.4.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.4.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.5.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.6.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.7.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.7.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.7.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.7.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.7.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.8.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.8.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.8.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.9": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.9.10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.10.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.10.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.11.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.11.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.11.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.12.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.12.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.12.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.13.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.13.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.13.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.13.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.13.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.14.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.14.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.14.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.14.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.15.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.15.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.16.9": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.9": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.11": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.12": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.13": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.17.14": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.18.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.18.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.18.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S1.18.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.2.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.2.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.2.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.3.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.3.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.4.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.4.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.4.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.4.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.5.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.5.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.6.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.6.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.6.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.6.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.6.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.7": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.8": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.9": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.7.10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.8.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.8.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.8.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S2.8.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S3.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S3.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S3.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S3.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S3.3.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S3.3.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.3.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.4.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.5.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.5.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.5.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S4.5.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.1.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.1.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.1.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.2.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.2.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.3.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.3.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.3.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.3.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.3.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.3.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.4.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.4.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.4.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.4.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.4.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S5.4.6": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.1.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.1.4": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.1.5": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S6.2.3": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S7.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S7.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S7.2.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S8.1.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S8.1.2": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "S8.2.1": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  }
+ },
+ "research_cards": {
+  "P01#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P01#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P02#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P02#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P02#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P02#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P02#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P02#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P03#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P04#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P05#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P05#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P05#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P05#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P05#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P05#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#11": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P06#12": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P07#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P07#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P07#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P07#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P07#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P07#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P08#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P08#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P08#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P08#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P08#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P09#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P09#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P09#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P09#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P09#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P09#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P10#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P10#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P10#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P10#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P10#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P10#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P11#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P11#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P11#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P11#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P11#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P12#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P12#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P12#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P12#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P12#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P12#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P13#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P14#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P14#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P14#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P14#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P14#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P14#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#11": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#12": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#13": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#14": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#15": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#16": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#17": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#18": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#19": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P15#20": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P16#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P17#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P17#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P18#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#11": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#12": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#13": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#14": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#15": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#16": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P19#17": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P20#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P21#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P22#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P23#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P24#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P25#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P25#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P25#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P25#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P25#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P25#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#01": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#02": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#03": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#04": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#05": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#06": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#07": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#08": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#09": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#10": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#11": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#12": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  },
+  "P26#13": {
+   "status": "NOT_STARTED",
+   "evidence": [],
+   "independent_review": null
+  }
+ },
+ "risks": {
+  "R01": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R02": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R03": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R04": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R05": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R06": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R07": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R08": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R09": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R10": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R11": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R12": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R13": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R14": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R15": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R16": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R17": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R18": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R19": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R20": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R21": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R22": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R23": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R24": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R25": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R26": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R27": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R28": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R29": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R30": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  },
+  "R31": {
+   "status": "OPEN",
+   "treatment_evidence": [],
+   "owner_decision": null
+  }
+ },
+ "phase_reviews": {
+  "0": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "1": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "2": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "3": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "4": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "5": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "6": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "7": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  },
+  "8": {
+   "mandatory": "NOT_RUN",
+   "functional": "NOT_RUN",
+   "optimization": "NOT_RUN",
+   "owner_approval": null
+  }
+ }
 }

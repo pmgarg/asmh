@@ -1,0 +1,57 @@
+{
+ "phase": 5,
+ "name": "Adaptive engineering",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Parallel workers inherit sandbox, policy and budget; all earlier mandatory tests pass.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-TG-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-27",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "The research engine (levels 2 and 3), the paper-contract pipeline, scientific replay, failure-classified recovery, model routing and parallel integration pass their functional acceptance tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-EV-20",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RS-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-20",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Higher success or lower cost per verified project than phase 4 under equivalent mandatory controls.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

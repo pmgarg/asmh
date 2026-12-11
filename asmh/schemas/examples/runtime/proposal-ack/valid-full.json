@@ -1,0 +1,15 @@
+{
+ "committed": {
+  "entity": "x",
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ },
+ "errors": [
+  {
+   "message": "x",
+   "path": "x"
+  }
+ ],
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "status": "ACCEPTED"
+}

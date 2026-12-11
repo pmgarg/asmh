@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/research-report-submit.schema.json",
+  "title": "Proposal body: research_report.submit",
+  "description": "research-report; triggers the final-synthesis audit (CLAIM_CHECK job); the plan outcome is derived (SR-09)",
+  "type": "object",
+  "properties": {
+    "report": {
+      "$ref": "../artifacts/research-report.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "report"
+  ]
+}

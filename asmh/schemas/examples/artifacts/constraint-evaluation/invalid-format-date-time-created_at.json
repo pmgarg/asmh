@@ -1,0 +1,32 @@
+{
+ "artifact_type": "ConstraintEvaluation",
+ "candidate": {
+  "run_id": "tsk_01J00000000000000000000000",
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "ccr": 0,
+ "conflicts": [],
+ "constraint_set_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "created_at": "11 Dec 2026",
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "results": [
+  {
+   "constraint": {
+    "id": "tsk_01J00000000000000000000000",
+    "version": 1
+   },
+   "evidence": [],
+   "kind": "ATOMIC",
+   "verdict": "PASS"
+  }
+ ],
+ "schema_version": "1.0.0-draft.3",
+ "strict_all_mandatory": "PASS",
+ "version": 1
+}

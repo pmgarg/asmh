@@ -1,0 +1,7 @@
+{
+ "fencing_token": 1,
+ "idempotency_key": "x",
+ "reason": "x",
+ "run_id": "tsk_01J00000000000000000000000",
+ "status": "STARTED"
+}

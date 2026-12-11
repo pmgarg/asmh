@@ -1,0 +1,37 @@
+{
+ "phase": 3,
+ "name": "Team workflow",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "PR merges remain side-effect intents under policy; separation of duties holds with real code owners.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-RQ-14",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "Pull-request and issue flows, full product discovery reports and approved-stack use pass their functional acceptance tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-IN-01",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Human review time per accepted change goes down versus phase 2.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

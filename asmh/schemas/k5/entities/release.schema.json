@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/release.schema.json",
+  "title": "Release",
+  "description": "Signed version, SBOM, provenance, gate states (K2 release machine).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "name": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "DRAFT",
+        "CANDIDATE",
+        "PRE_STAGING_CHECKS",
+        "STAGING_AUTHORIZED",
+        "DEPLOYING_STAGING",
+        "STAGING_VERIFYING",
+        "STAGING_VERIFIED",
+        "READY_FOR_PRODUCTION_APPROVAL",
+        "PRODUCTION_APPROVED",
+        "CANARY",
+        "PROMOTING",
+        "DEPLOYED",
+        "ROLLING_BACK",
+        "ROLLED_BACK",
+        "FAILED"
+      ]
+    },
+    "source_commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "signature_ref": {
+            "type": "string"
+          },
+          "provenance_ref": {
+            "type": "string"
+          },
+          "sbom_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "digest",
+          "signature_ref",
+          "provenance_ref",
+          "sbom_ref"
+        ]
+      },
+      "minItems": 1
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "gate": {
+            "type": "string",
+            "enum": [
+              "REQUIREMENTS",
+              "ARCHITECTURE",
+              "FUNCTIONALITY",
+              "REGRESSION",
+              "QUALITY",
+              "SECURITY",
+              "SUPPLY_CHAIN",
+              "DATA",
+              "COMPLIANCE",
+              "OPERATIONS"
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "PRE_STAGING",
+              "PRODUCTION"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "PENDING",
+              "BLOCKED",
+              "STALE",
+              "NOT_APPLICABLE",
+              "WAIVED"
+            ]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/id"
+            }
+          },
+          "waiver_id": {
+            "$ref": "../common.schema.json#/$defs/id"
+          },
+          "evaluated_at": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "gate",
+          "stage",
+          "state",
+          "evidence_ids",
+          "evaluated_at"
+        ]
+      },
+      "minItems": 10,
+      "maxItems": 10
+    },
+    "approval_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    },
+    "intent_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "name",
+    "state",
+    "source_commit",
+    "artifacts",
+    "gates"
+  ]
+}

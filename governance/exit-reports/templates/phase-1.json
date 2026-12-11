@@ -1,0 +1,702 @@
+{
+ "phase": 1,
+ "name": "Reliable core",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Every mandatory-control requirement (MC = Yes) of phase 1 passes its security and correctness tests, including the sandbox escape suite, policy fail-closed chaos tests, fencing tests, tier-leakage tests and evidence signature tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-CP-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-14",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-15",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CX-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-DT-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-GT-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-GT-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-GT-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-GT-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-GT-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-GT-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-KN-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RL-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RL-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-16",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-15",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-16",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-15",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-14",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-15",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-16",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-17",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-22",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-23",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-28",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-31",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-32",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-33",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-35",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-36",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-37",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-39",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-AU-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PR-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-09",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "A greenfield request runs end to end: discovery and elicitation tasks run before any spec exists, then spec sign-off, planning, build, independent verification with signed evidence and gate evaluation; crash, cancel, suspend, expiry-restart and invalidation scenarios recover; every phase 1 functional acceptance test passes.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-AD-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AD-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-IN-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-MR-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-MR-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-MR-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-POL-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RQ-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-07",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-RT-14",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-11",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-14",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-TG-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-19",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-21",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-29",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-OB-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-PT-01",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Beats best-of-N at equal cost on sealed held-out projects with every mandatory control active in every configuration.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

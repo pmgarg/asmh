@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/verification-rubric.schema.json",
+  "title": "Verification Rubric",
+  "description": "Evidence-grounded rubric for semantic (level 4) verification (P06 App, judge prompt).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "VerificationRubric"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "rubric_id": {
+      "type": "string"
+    },
+    "family": {
+      "type": "string"
+    },
+    "requirement_versions": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^RB-[A-Z0-9_-]+$"
+          },
+          "criterion": {
+            "$ref": "../common.schema.json#/$defs/criterionId"
+          },
+          "text": {
+            "type": "string"
+          },
+          "mandatory": {
+            "type": "boolean"
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0
+          },
+          "evidence_required": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "TEST_RESULT",
+                "SCREENSHOT",
+                "HTTP_TRACE",
+                "LOG",
+                "METRIC",
+                "CODE_REF",
+                "TRACE_LINK"
+              ]
+            },
+            "minItems": 1
+          },
+          "bands": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "meaning": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "min",
+                "max",
+                "meaning"
+              ]
+            },
+            "minItems": 3
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "text",
+          "mandatory",
+          "weight",
+          "evidence_required",
+          "bands"
+        ]
+      },
+      "minItems": 1
+    },
+    "pass_threshold": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "judge": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "../common.schema.json#/$defs/model"
+        },
+        "prompt_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "calibration_report": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "prompt_digest",
+        "calibration_report"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "rubric_id",
+    "family",
+    "requirement_versions",
+    "items",
+    "pass_threshold",
+    "judge"
+  ]
+}

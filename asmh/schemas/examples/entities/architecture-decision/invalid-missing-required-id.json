@@ -1,0 +1,26 @@
+{
+ "choice": "x",
+ "context": "x",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "options": [
+  {
+   "cons": [],
+   "name": "x",
+   "pros": []
+  },
+  {
+   "cons": [],
+   "name": "x",
+   "pros": []
+  }
+ ],
+ "project_id": "tsk_01J00000000000000000000000",
+ "status": "PROPOSED",
+ "title": "x",
+ "version": 1
+}

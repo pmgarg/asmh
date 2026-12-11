@@ -1,0 +1,643 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/application-runtime-manifest.schema.json",
+  "title": "Application Runtime Manifest",
+  "description": "Draft.5 (Autonomous Product Validation, FR-VR-36, LLD C13.23): versioned description of how the product is built, installed, started, checked, exercised, monitored and cleaned up; bound to the requirements digest.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ApplicationRuntimeManifest"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "manifest_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "requirements_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "mandatory_criteria": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/criterionId"
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": "object"
+        },
+        "install": {
+          "type": "object",
+          "properties": {
+            "script": {
+              "type": "string",
+              "description": "Draft.6 (P09 \u00a72.1): setup script committed in the frozen revision, relative path"
+            }
+          },
+          "additionalProperties": true,
+          "required": [
+            "script"
+          ]
+        },
+        "startup": {
+          "type": "object"
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "DATASTORE",
+                  "CACHE",
+                  "MESSAGE_BUS",
+                  "EXTERNAL_READWRITE",
+                  "EXTERNAL_READONLY",
+                  "STATELESS_SERVICE"
+                ]
+              }
+            },
+            "additionalProperties": true,
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "readiness": {
+          "type": "object"
+        },
+        "interfaces": {
+          "type": "object",
+          "properties": {
+            "pages": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "api": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "id"
+                  ]
+                }
+              }
+            },
+            "api": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "entity": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "required": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "needs": {
+                    "type": "string"
+                  },
+                  "transform": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "draft.6: intended normalisation of stored fields (approved contract)"
+                  }
+                },
+                "additionalProperties": true,
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "page_views": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "cli": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "devices": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": true,
+          "required": [
+            "pages",
+            "api",
+            "page_views",
+            "cli",
+            "devices"
+          ]
+        },
+        "journeys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "criteria": {
+                "type": "array",
+                "items": {
+                  "$ref": "../common.schema.json#/$defs/criterionId"
+                }
+              },
+              "mandatory": {
+                "type": "boolean"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "do": {
+                      "type": "string",
+                      "enum": [
+                        "ui",
+                        "api",
+                        "restart",
+                        "expect_listed",
+                        "expect_stored",
+                        "cli",
+                        "device",
+                        "observe",
+                        "check"
+                      ]
+                    },
+                    "control": {
+                      "type": "string"
+                    },
+                    "op": {
+                      "type": "string"
+                    },
+                    "entity": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "object"
+                    },
+                    "action": {
+                      "type": "object"
+                    },
+                    "oracle": {
+                      "type": "object"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "do"
+                  ]
+                },
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "criteria",
+              "steps"
+            ]
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "criteria": {
+                "type": "array",
+                "items": {
+                  "$ref": "../common.schema.json#/$defs/criterionId"
+                }
+              },
+              "mandatory": {
+                "type": "boolean"
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "BROWSER",
+                  "DESKTOP",
+                  "MOBILE",
+                  "API",
+                  "CLI",
+                  "TEST_HOST",
+                  "SIMULATOR",
+                  "HARDWARE"
+                ]
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Public operations; empty only for a JUDGED code review that inspects the source (P10 \u00a73.3)"
+              },
+              "oracle": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "EXPECTED_OUTPUT",
+                      "NUMERICAL",
+                      "PROPERTY",
+                      "STATE_MACHINE",
+                      "PROTOCOL",
+                      "TEMPORAL",
+                      "PERFORMANCE",
+                      "VISUAL",
+                      "SECURITY",
+                      "JUDGED",
+                      "DIFFERENTIAL"
+                    ]
+                  },
+                  "family": {
+                    "type": "string",
+                    "description": "Draft.6 (P06 \u00a73.2): JUDGED only; the rubric family whose CURRENT judge qualification (C13.9) decides"
+                  },
+                  "checklist": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "item": {
+                          "type": "string"
+                        },
+                        "critical": {
+                          "type": "boolean"
+                        },
+                        "prohibition": {
+                          "type": "string",
+                          "description": "Draft.6 (P10 \u00a73.3): the specification prohibition id (REQ.PRn) this code-review item checks"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "item"
+                      ]
+                    },
+                    "description": "Draft.6 (P06 \u00a73.2): JUDGED only; Critical and Detail items synthesised by the QA role from the criterion"
+                  }
+                },
+                "additionalProperties": true,
+                "required": [
+                  "type"
+                ]
+              },
+              "weight": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 100,
+                "description": "Draft.6 (P10 \u00a73.3): test-point weight for the diagnostic execution score"
+              },
+              "limits": {
+                "type": "object",
+                "properties": {
+                  "time_ms": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "memory_mb": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "time_ms",
+                  "memory_mb"
+                ],
+                "description": "Draft.6 (P10 Table 3): exceeding a limit is a product failure (TIME_LIMIT, MEMORY_LIMIT); an unmeasured limit is UNVERIFIABLE"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "QA_AUTHORED",
+                  "CANDIDATE_SUITE"
+                ],
+                "description": "Draft.6 (P06 \u00a75.3): a mandatory criterion needs a QA_AUTHORED obligation; the candidate's own suite never covers it alone"
+              },
+              "corroborate": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "logs",
+                        "db",
+                        "probe",
+                        "sitemap",
+                        "config",
+                        "source"
+                      ]
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "op"
+                  ]
+                },
+                "description": "Draft.6 (P01 \u00a73.4.3): read-only white-box inspections recorded with the check; they can only turn PASS into FAIL"
+              },
+              "corroboration_oracle": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "EXPECTED_OUTPUT",
+                      "NUMERICAL",
+                      "PROPERTY",
+                      "STATE_MACHINE",
+                      "PROTOCOL",
+                      "TEMPORAL",
+                      "PERFORMANCE",
+                      "VISUAL",
+                      "SECURITY",
+                      "JUDGED",
+                      "DIFFERENTIAL"
+                    ]
+                  },
+                  "family": {
+                    "type": "string",
+                    "description": "Draft.6 (P06 \u00a73.2): JUDGED only; the rubric family whose CURRENT judge qualification (C13.9) decides"
+                  },
+                  "checklist": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "item": {
+                          "type": "string"
+                        },
+                        "critical": {
+                          "type": "boolean"
+                        },
+                        "prohibition": {
+                          "type": "string",
+                          "description": "Draft.6 (P10 \u00a73.3): the specification prohibition id (REQ.PRn) this code-review item checks"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "item"
+                      ]
+                    },
+                    "description": "Draft.6 (P06 \u00a73.2): JUDGED only; Critical and Detail items synthesised by the QA role from the criterion"
+                  }
+                },
+                "additionalProperties": true,
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "criteria",
+              "channel",
+              "actions",
+              "oracle"
+            ]
+          }
+        },
+        "profile": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string",
+              "enum": [
+                "WEB_APPLICATION",
+                "SERVICE",
+                "DESKTOP_APPLICATION",
+                "MOBILE_APPLICATION",
+                "CLI_TOOL",
+                "LIBRARY",
+                "SCIENTIFIC_COMPUTATION",
+                "EMBEDDED_OR_PROTOCOL",
+                "DATA_PIPELINE",
+                "ROBOTICS_OR_SIMULATION",
+                "OTHER"
+              ]
+            },
+            "adapters": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "BROWSER",
+                  "DESKTOP",
+                  "MOBILE",
+                  "API",
+                  "CLI",
+                  "TEST_HOST",
+                  "SIMULATOR",
+                  "HARDWARE"
+                ]
+              },
+              "minItems": 1
+            },
+            "oracles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "EXPECTED_OUTPUT",
+                  "NUMERICAL",
+                  "PROPERTY",
+                  "STATE_MACHINE",
+                  "PROTOCOL",
+                  "TEMPORAL",
+                  "PERFORMANCE",
+                  "VISUAL",
+                  "SECURITY",
+                  "STATE_MODEL",
+                  "JUDGED",
+                  "DIFFERENTIAL"
+                ]
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "category",
+            "adapters",
+            "oracles"
+          ]
+        },
+        "replacements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "obligation": {
+                "type": "string"
+              },
+              "by": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "obligation",
+              "by",
+              "reason"
+            ]
+          }
+        },
+        "replacement_decision": {
+          "type": "object",
+          "properties": {
+            "by": {
+              "$ref": "../common.schema.json#/$defs/principal"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "replaced": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "by",
+            "reason",
+            "replaced"
+          ]
+        },
+        "resource_budgets": {
+          "type": "object"
+        },
+        "monitoring": {
+          "type": "object"
+        },
+        "cleanup": {
+          "type": "object"
+        },
+        "environment": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "build",
+        "install",
+        "startup",
+        "dependencies",
+        "readiness",
+        "interfaces",
+        "journeys",
+        "resource_budgets",
+        "monitoring",
+        "cleanup",
+        "environment",
+        "profile"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "manifest_version",
+    "requirements_digest",
+    "mandatory_criteria",
+    "manifest"
+  ]
+}

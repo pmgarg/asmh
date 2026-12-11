@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/proposal-ack.schema.json",
+  "title": "Proposal acknowledgement",
+  "description": "",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "proposal_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ACCEPTED",
+        "REJECTED",
+        "DUPLICATE"
+      ]
+    },
+    "committed": {
+      "type": "object",
+      "properties": {
+        "entity": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "version": {
+          "$ref": "../common.schema.json#/$defs/version"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "id",
+        "version"
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "message"
+        ]
+      }
+    }
+  },
+  "required": [
+    "proposal_id",
+    "status"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "REJECTED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ACCEPTED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "committed"
+        ]
+      }
+    }
+  ]
+}

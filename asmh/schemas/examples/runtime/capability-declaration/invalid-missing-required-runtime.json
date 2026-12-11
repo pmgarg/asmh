@@ -1,0 +1,24 @@
+{
+ "adapter": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "name": "x",
+  "version": "x"
+ },
+ "capabilities": [],
+ "lifecycle_hooks": [],
+ "max_context_tokens": 1,
+ "middleware_contract_versions": [],
+ "model_profiles": [
+  "x"
+ ],
+ "policy_hooks": [],
+ "resume": "none",
+ "sandbox_types": [],
+ "subagents": {
+  "inherit_policy": false,
+  "supported": false
+ },
+ "telemetry": "otlp",
+ "tools": [],
+ "transport": "acp"
+}

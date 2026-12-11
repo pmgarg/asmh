@@ -1,0 +1,128 @@
+{
+ "artifact_type": "ScientificReplayRecord",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "dataset_availability": "AVAILABLE",
+ "environment": {
+  "hardware": "x",
+  "image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "limits": "x",
+  "lockfile_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "network": "disabled"
+ },
+ "expert_review": {
+  "comments": "x",
+  "decision": "ACCEPT",
+  "reviewer": {
+   "id": "x",
+   "kind": "human"
+  },
+  "tolerances_approved": true
+ },
+ "numeric_comparisons": [
+  {
+   "abs_tol": 0,
+   "artifact": "x",
+   "baseline": {
+    "reproduced": false,
+    "same_conditions": false
+   },
+   "metric": "x",
+   "mode": "ABS",
+   "numerics": {
+    "converged": false,
+    "nan_or_inf": false,
+    "overflow": false
+   },
+   "paper_value": 0,
+   "pass": false,
+   "rel_tol": 0,
+   "reproduced_value": 0,
+   "stochastic": {
+    "aggregate": 0,
+    "aggregation": "MEAN",
+    "ci": [
+     0,
+     0
+    ],
+    "runs": 1,
+    "seeds_min": 1,
+    "values": [
+     0
+    ]
+   },
+   "tolerance_source": "PAPER"
+  }
+ ],
+ "platform": {
+  "reference_hardware": "x",
+  "replay_hardware": "x",
+  "variation_policy": "IDENTICAL_REQUIRED"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "replay": {
+  "cleaned_outputs": false,
+  "exit_status": 1,
+  "failure": "x",
+  "input_digests": [
+   "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "regenerated_artifacts": [
+   {
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "kind": "RAW_OUTPUT",
+    "path": "x"
+   }
+  ],
+  "seeds": [
+   1
+  ],
+  "source_hashes": [
+   "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "wall_seconds": 0
+ },
+ "rubric": [
+  {
+   "evidence_needed": [
+    "x"
+   ],
+   "evidence_refs": [
+    "x"
+   ],
+   "id": "x",
+   "mandatory": false,
+   "requirement": "x",
+   "score": 0,
+   "scoring_rule": "DETERMINISTIC",
+   "stage": "MODELING",
+   "tolerance": {
+    "abs": 0,
+    "rel": 0,
+    "source": "PAPER"
+   },
+   "weight": 1
+  }
+ ],
+ "schema_version": "1.0.0-draft.3",
+ "stage_scores": {
+  "EXECUTION": 0,
+  "MODELING": 0,
+  "VALIDATION": 0
+ },
+ "submission": {
+  "package_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "replay_entry": "x",
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "total_score": 0.9,
+ "verdict": "REPRODUCED",
+ "version": 1
+}

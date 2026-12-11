@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/telemetry-batch.schema.json",
+  "title": "Telemetry batch",
+  "description": "Shim to control plane (events endpoint, B2).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "lease_id": {
+      "type": "string"
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "spans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "asmh.run",
+              "gen_ai.client",
+              "asmh.tool",
+              "asmh.policy",
+              "asmh.error",
+              "asmh.subagent"
+            ]
+          },
+          "span_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "start": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          },
+          "end": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          },
+          "attributes": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "span_id",
+          "start",
+          "end",
+          "attributes"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "run_id",
+    "lease_id",
+    "fencing_token",
+    "idempotency_key",
+    "spans"
+  ]
+}

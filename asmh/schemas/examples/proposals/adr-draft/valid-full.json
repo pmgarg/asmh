@@ -1,0 +1,40 @@
+{
+ "choice": "x",
+ "context": "x",
+ "evidence_refs": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "options": [
+  {
+   "cons": [
+    "x"
+   ],
+   "evidence_claims": [
+    "x"
+   ],
+   "name": "x",
+   "pros": [
+    "x"
+   ]
+  },
+  {
+   "cons": [
+    "x"
+   ],
+   "evidence_claims": [
+    "x"
+   ],
+   "name": "x",
+   "pros": [
+    "x"
+   ]
+  }
+ ],
+ "title": "x",
+ "unresolved_limitations": [
+  "x"
+ ]
+}

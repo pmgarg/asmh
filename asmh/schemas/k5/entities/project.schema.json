@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/project.schema.json",
+  "title": "Project",
+  "description": "Scope, profile, owners, risk class and lifecycle state (K2 project machine).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "name": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "profile_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 2
+    },
+    "domain_profile": {
+      "type": "string",
+      "description": "ID of a profile-definition artifact (C10 domain profile)"
+    },
+    "owners": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/principal"
+      },
+      "minItems": 1
+    },
+    "risk_class": {
+      "$ref": "../common.schema.json#/$defs/riskClass"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "GREENFIELD",
+        "BROWNFIELD"
+      ]
+    },
+    "repository": {
+      "type": "string",
+      "format": "uri"
+    },
+    "lifecycle_state": {
+      "$ref": "../common.schema.json#/$defs/projectState"
+    },
+    "on_hold": {
+      "type": "boolean"
+    },
+    "hold_reason": {
+      "type": "string",
+      "enum": [
+        "HUMAN",
+        "CONVERGENCE_STALLED",
+        "BUDGET",
+        "INCIDENT"
+      ]
+    },
+    "request_ref": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "name",
+    "scope",
+    "owners",
+    "risk_class",
+    "kind",
+    "lifecycle_state",
+    "on_hold"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "on_hold": {
+            "const": true
+          }
+        },
+        "required": [
+          "on_hold"
+        ]
+      },
+      "then": {
+        "required": [
+          "hold_reason"
+        ]
+      }
+    }
+  ]
+}

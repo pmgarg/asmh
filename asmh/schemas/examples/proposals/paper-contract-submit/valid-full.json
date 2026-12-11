@@ -1,0 +1,171 @@
+{
+ "contract": {
+  "architecture": {
+   "dependencies": [
+    "x"
+   ],
+   "dependency_graph": [
+    [
+     "x",
+     "x"
+    ]
+   ],
+   "entry_points": [
+    "x"
+   ],
+   "file_tree": [
+    "x"
+   ],
+   "stable_interfaces": [
+    "x"
+   ]
+  },
+  "artifact_type": "PaperContract",
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "freeze_validation": {
+   "by": {
+    "id": "x",
+    "kind": "human"
+   },
+   "status": "PASS",
+   "violations": [
+    {
+     "rule": "x",
+     "unit_id": "x"
+    }
+   ]
+  },
+  "frozen": false,
+  "frozen_at": "2026-12-08T00:00:00.000Z",
+  "paper": {
+   "arxiv_or_doi": "x",
+   "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "title": "x"
+  },
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   },
+   "run_id": "tsk_01J00000000000000000000000",
+   "task_id": "tsk_01J00000000000000000000000"
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "reference_evidence": [
+   {
+    "basis": {
+     "matched_surface": "x",
+     "note": "x",
+     "signal": "SYMBOL_MATCH"
+    },
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "evidence_id": "x",
+    "licence": "x",
+    "licence_allowed": false,
+    "package": "x",
+    "path": "x",
+    "region": "x",
+    "repo": "x",
+    "role": "LOCAL_REUSE",
+    "units": [
+     "x"
+    ]
+   }
+  ],
+  "repair_budget": 0,
+  "schema_version": "1.0.0-draft.3",
+  "units": [
+   {
+    "code_obligations": [
+     "x"
+    ],
+    "descope_approval": "x",
+    "file_contracts": [
+     "x"
+    ],
+    "implementation_surfaces": [
+     "x"
+    ],
+    "owner_packages": [
+     "x"
+    ],
+    "paper_evidence": [
+     "x"
+    ],
+    "source": [
+     {
+      "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "kind": "SECTION",
+      "source_id": "x",
+      "value": "x"
+     }
+    ],
+    "statement": "x",
+    "status": "ACTIVE",
+    "stochastic": {
+     "aggregation": "MEAN",
+     "ci_level": 0.5,
+     "seeds_min": 1,
+     "test": "CI_OVERLAP"
+    },
+    "type": "METHOD",
+    "unit_id": "unit_001",
+    "verification_targets": [
+     {
+      "description": "x",
+      "kind": "ARTIFACT",
+      "method": "STATIC_REVIEW",
+      "metric": "x",
+      "paper_value": 0,
+      "tolerance": {
+       "abs": 0,
+       "mode": "ABS",
+       "rel": 0,
+       "source": "PAPER"
+      }
+     }
+    ]
+   }
+  ],
+  "validation_plan": {
+   "expert_reviewer_role": "x",
+   "replay_command": "x",
+   "requirement_review": false,
+   "runtime_checks": [
+    "INSTALL"
+   ],
+   "scientific_rubric": {
+    "artifact_id": "tsk_01J00000000000000000000000",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "unit_checks": [
+    {
+     "check": "x",
+     "unit_id": "x"
+    }
+   ]
+  },
+  "version": 1,
+  "work_packages": [
+   {
+    "artifacts": [
+     "x"
+    ],
+    "depends_on": [
+     "x"
+    ],
+    "evidence_ids": [
+     "x"
+    ],
+    "goal": "x",
+    "id": "wp_core",
+    "public_interface": [
+     "x"
+    ],
+    "units": [
+     "x"
+    ]
+   }
+  ]
+ }
+}

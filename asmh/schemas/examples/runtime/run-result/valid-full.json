@@ -1,0 +1,21 @@
+{
+ "artifacts": [],
+ "changed_files": [],
+ "claims": [],
+ "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "fencing_token": 1,
+ "final_message": "x",
+ "idempotency_key": "xxxxxxxx",
+ "lease_id": "x",
+ "local_tests": [],
+ "proposal_ids": [],
+ "run_id": "tsk_01J00000000000000000000000",
+ "status": "COMPLETED",
+ "task_id": "tsk_01J00000000000000000000000",
+ "usage": {
+  "cost_usd": 0,
+  "tokens_in": 0,
+  "tokens_out": 0,
+  "wall_seconds": 0
+ }
+}

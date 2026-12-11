@@ -1,0 +1,4 @@
+{
+ "environment": "STAGING",
+ "expected_state": "STAGING_AUTHORIZED"
+}

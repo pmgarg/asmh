@@ -1,0 +1,174 @@
+{
+ "gates": [
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  },
+  {
+   "applicability": "x",
+   "evidence_states": [
+    "DRAFT"
+   ],
+   "id": "REQUIREMENTS",
+   "items": [
+    {
+     "id": "x",
+     "mandatory": false,
+     "text": "x",
+     "waivable": false
+    }
+   ],
+   "stage": "PRE_STAGING",
+   "threshold": 0
+  }
+ ]
+}
