@@ -1,0 +1,41 @@
+# S0.3.7 preparation: probe the owner's self-hosted KVM runner (WSL2, label `kvm`). Runs ONLY on pushes to the
+# phase0/s0.3.7-kvm branch of this repository or a manual dispatch; never on pull_request, so code from forks never
+# reaches the owner's machine. Read-only checks; no secrets are used.
+name: kvm-runner-probe
+on:
+  push:
+    branches: ["phase0/s0.3.7-kvm"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 15
+    steps:
+      - name: Host facts
+        run: |
+          set -u
+          uname -a
+          cat /etc/os-release | head -3
+          nproc; free -g | head -2; df -h . | tail -1
+          grep -c -E 'vmx|svm' /proc/cpuinfo || echo "no vmx/svm flags"
+          ls -l /dev/kvm
+          id
+      - name: KVM ioctl
+        run: |
+          python3 - <<'P'
+          import fcntl, os
+          fd = os.open("/dev/kvm", os.O_RDWR)
+          v = fcntl.ioctl(fd, 0xAE00)                 # KVM_GET_API_VERSION
+          print("KVM_GET_API_VERSION =", v)
+          assert v == 12, "KVM present but not usable"
+          vm = fcntl.ioctl(fd, 0xAE01, 0)             # KVM_CREATE_VM
+          print("KVM_CREATE_VM fd =", vm)
+          P
+      - name: Docker
+        run: docker version --format '{{.Server.Version}}' || echo "docker not available to the runner user"
