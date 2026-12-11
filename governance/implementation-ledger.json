@@ -1656,7 +1656,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase0/batch-02b",
-    "handoff": "governance/handoffs/batch-02b.md"
+    "handoff": "governance/handoffs/batch-02b.md",
+    "ci_run": "48719126296",
+    "ci_sha": "d845d43"
    },
    "note": "mandatory-config loosening check uses the PROPOSED CR-0003 config schema; gate/item additivity does not depend on it"
   },
@@ -1668,7 +1670,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase0/batch-02b",
-    "handoff": "governance/handoffs/batch-02b.md"
+    "handoff": "governance/handoffs/batch-02b.md",
+    "ci_run": "48719126296",
+    "ci_sha": "d845d43"
    },
    "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags in config schema per PROPOSED CR-0003"
   },

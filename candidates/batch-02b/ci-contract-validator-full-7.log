@@ -1,0 +1,303 @@
+﻿2026-12-11T05:15:57.8240980Z Current runner version: '2.338.2'
+2026-12-11T05:15:57.8255750Z ##[group]Runner Image Provisioner
+2026-12-11T05:15:57.8256253Z Hosted Compute Agent
+2026-12-11T05:15:57.8256638Z Version: 20261111.635
+2026-12-11T05:15:57.8257123Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-11T05:15:57.8257539Z Build Date: 2026-11-11T01:49:01Z
+2026-12-11T05:15:57.8257965Z Worker ID: {91a5917c-e723-444c-a1b2-8a9b9b612c06}
+2026-12-11T05:15:57.8258374Z Region: centralus
+2026-12-11T05:15:57.8258693Z Cloud: Azure
+2026-12-11T05:15:57.8259086Z ##[endgroup]
+2026-12-11T05:15:57.8259777Z ##[group]Operating System
+2026-12-11T05:15:57.8260153Z Ubuntu
+2026-12-11T05:15:57.8260477Z 24.04.5
+2026-12-11T05:15:57.8260786Z LTS
+2026-12-11T05:15:57.8261154Z ##[endgroup]
+2026-12-11T05:15:57.8261509Z ##[group]Runner Image
+2026-12-11T05:15:57.8261876Z Image: ubuntu-24.04
+2026-12-11T05:15:57.8262229Z Version: 20261129.29.1
+2026-12-11T05:15:57.8262960Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+2026-12-11T05:15:57.8263834Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+2026-12-11T05:15:57.8264391Z ##[endgroup]
+2026-12-11T05:15:57.8265445Z ##[group]GITHUB_TOKEN Permissions
+2026-12-11T05:15:57.8267454Z Contents: read
+2026-12-11T05:15:57.8267970Z Metadata: read
+2026-12-11T05:15:57.8268537Z ##[endgroup]
+2026-12-11T05:15:57.8270004Z Secret source: Actions
+2026-12-11T05:15:57.8270835Z Cache mode: write
+2026-12-11T05:15:57.8271599Z Prepare workflow directory
+2026-12-11T05:15:57.8608433Z Prepare all required actions
+2026-12-11T05:15:57.8666919Z Getting action download info
+2026-12-11T05:15:58.2444160Z Download action repository 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-11T05:15:58.3744767Z Download action repository 'astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e' (SHA:d0cc045d04ccac9d8b7881df0226f9e82c39688e)
+2026-12-11T05:15:58.8746086Z Download action repository 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-11T05:15:59.2384661Z Complete job name: contract-validator-full (7)
+2026-12-11T05:15:59.2965234Z ##[group]Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T05:15:59.2966284Z with:
+2026-12-11T05:15:59.2966765Z   repository: pmgarg/asmh
+2026-12-11T05:15:59.2970959Z   token: ***
+2026-12-11T05:15:59.2971454Z   ssh-strict: true
+2026-12-11T05:15:59.2971956Z   ssh-user: git
+2026-12-11T05:15:59.2972525Z   persist-credentials: true
+2026-12-11T05:15:59.2973073Z   clean: true
+2026-12-11T05:15:59.2973590Z   sparse-checkout-cone-mode: true
+2026-12-11T05:15:59.2974182Z   fetch-depth: 1
+2026-12-11T05:15:59.2974681Z   fetch-tags: false
+2026-12-11T05:15:59.2975336Z   show-progress: true
+2026-12-11T05:15:59.2975847Z   lfs: false
+2026-12-11T05:15:59.2976321Z   submodules: false
+2026-12-11T05:15:59.2976835Z   set-safe-directory: true
+2026-12-11T05:15:59.2977419Z   allow-unsafe-pr-checkout: false
+2026-12-11T05:15:59.2978108Z env:
+2026-12-11T05:15:59.2978552Z   UV_FROZEN: 1
+2026-12-11T05:15:59.2979022Z ##[endgroup]
+2026-12-11T05:15:59.5218378Z Syncing repository: pmgarg/asmh
+2026-12-11T05:15:59.5220538Z ##[group]Getting Git version info
+2026-12-11T05:15:59.5221625Z Working directory is '/home/runner/work/asmh/asmh'
+2026-12-11T05:15:59.5245820Z [command]/usr/bin/git version
+2026-12-11T05:15:59.5366867Z git version 2.56.1
+2026-12-11T05:15:59.5387239Z ##[endgroup]
+2026-12-11T05:15:59.5407381Z Temporarily overriding HOME='/home/runner/work/_temp/b3e26490-6f99-45cb-9450-c1e53258f3fc' before making global git config changes
+2026-12-11T05:15:59.5418987Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T05:15:59.5421879Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/asmh/asmh
+2026-12-11T05:15:59.5489783Z Deleting the contents of '/home/runner/work/asmh/asmh'
+2026-12-11T05:15:59.5493696Z ##[group]Initializing the repository
+2026-12-11T05:15:59.5495554Z [command]/usr/bin/git init /home/runner/work/asmh/asmh
+2026-12-11T05:15:59.5657481Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T05:15:59.5659507Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T05:15:59.5661387Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T05:15:59.5662977Z hint: call:
+2026-12-11T05:15:59.5663836Z hint:
+2026-12-11T05:15:59.5665075Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T05:15:59.5666342Z hint:
+2026-12-11T05:15:59.5667563Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T05:15:59.5669395Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T05:15:59.5670925Z hint:
+2026-12-11T05:15:59.5671846Z hint: 	git branch -m <name>
+2026-12-11T05:15:59.5672888Z hint:
+2026-12-11T05:15:59.5674164Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T05:15:59.5685119Z Initialized empty Git repository in /home/runner/work/asmh/asmh/.git/
+2026-12-11T05:15:59.5705980Z [command]/usr/bin/git remote add origin https://github.com/pmgarg/asmh
+2026-12-11T05:15:59.5816894Z ##[endgroup]
+2026-12-11T05:15:59.5836502Z ##[group]Disabling automatic garbage collection
+2026-12-11T05:15:59.5837979Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-11T05:15:59.5858039Z ##[endgroup]
+2026-12-11T05:15:59.5859466Z ##[group]Setting up auth
+2026-12-11T05:15:59.5861173Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T05:15:59.5922860Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T05:15:59.6323225Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T05:15:59.6350373Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T05:15:59.6550480Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T05:15:59.6578296Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T05:15:59.6815408Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-11T05:15:59.6902767Z ##[endgroup]
+2026-12-11T05:15:59.6936485Z ##[group]Fetching the repository
+2026-12-11T05:15:59.6949722Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +d845d4389f4cacc22eb669fc7610000cee9c8db9:refs/remotes/origin/phase0/batch-02b
+2026-12-11T05:16:00.5392075Z From https://github.com/pmgarg/asmh
+2026-12-11T05:16:00.5393276Z  * [new ref]         d845d4389f4cacc22eb669fc7610000cee9c8db9 -> origin/phase0/batch-02b
+2026-12-11T05:16:00.5396372Z ##[endgroup]
+2026-12-11T05:16:00.5396950Z ##[group]Determining the checkout info
+2026-12-11T05:16:00.5397604Z ##[endgroup]
+2026-12-11T05:16:00.5398033Z [command]/usr/bin/git sparse-checkout disable
+2026-12-11T05:16:00.5412791Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-11T05:16:00.5447976Z ##[group]Checking out the ref
+2026-12-11T05:16:00.5451117Z [command]/usr/bin/git checkout --progress --force -B phase0/batch-02b refs/remotes/origin/phase0/batch-02b
+2026-12-11T05:16:00.6830406Z Switched to a new branch 'phase0/batch-02b'
+2026-12-11T05:16:00.6836914Z branch 'phase0/batch-02b' set up to track 'origin/phase0/batch-02b'.
+2026-12-11T05:16:00.6847697Z ##[endgroup]
+2026-12-11T05:16:00.6896420Z [command]/usr/bin/git log -1 --format=%H
+2026-12-11T05:16:00.6926979Z d845d4389f4cacc22eb669fc7610000cee9c8db9
+2026-12-11T05:16:00.7191765Z ##[group]Run astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+2026-12-11T05:16:00.7192380Z with:
+2026-12-11T05:16:00.7192609Z   activate-environment: false
+2026-12-11T05:16:00.7192894Z   working-directory: /home/runner/work/asmh/asmh
+2026-12-11T05:16:00.7193218Z   server-url: https://github.com
+2026-12-11T05:16:00.7195671Z   github-token: ***
+2026-12-11T05:16:00.7195905Z   enable-cache: auto
+2026-12-11T05:16:00.7196458Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-11T05:16:00.7197034Z   restore-cache: true
+2026-12-11T05:16:00.7197256Z   save-cache: true
+2026-12-11T05:16:00.7197489Z   prune-cache: true
+2026-12-11T05:16:00.7197731Z   ignore-nothing-to-cache: false
+2026-12-11T05:16:00.7197984Z   ignore-empty-workdir: false
+2026-12-11T05:16:00.7198238Z   add-problem-matchers: true
+2026-12-11T05:16:00.7198463Z env:
+2026-12-11T05:16:00.7198652Z   UV_FROZEN: 1
+2026-12-11T05:16:00.7198835Z ##[endgroup]
+2026-12-11T05:16:00.8544967Z (node:1994) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-11T05:16:00.8566784Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-11T05:16:00.8902275Z Trying to find version for uv in: /home/runner/work/asmh/asmh/uv.toml
+2026-12-11T05:16:00.8908995Z Could not find file: /home/runner/work/asmh/asmh/uv.toml
+2026-12-11T05:16:00.8910003Z Trying to find version for uv in: /home/runner/work/asmh/asmh/pyproject.toml
+2026-12-11T05:16:00.8910749Z Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest.
+2026-12-11T05:16:00.8922828Z Getting latest version from GitHub API...
+2026-12-11T05:16:01.2487836Z manifest-file not provided, reading from local file.
+2026-12-11T05:16:01.2522413Z manifest-file does not contain version 0.13.14, arch x86_64, platform unknown-linux-gnu. Falling back to GitHub releases.
+2026-12-11T05:16:01.2545678Z Downloading uv from "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz" ...
+2026-12-11T05:16:01.6031310Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/3e5d6c2f-3f65-4d95-9cf2-213e1a67b739 -f /home/runner/work/_temp/760f8f87-4885-485a-b844-a0ae7764d85c
+2026-12-11T05:16:02.1251142Z Added /home/runner/.local/bin to the path
+2026-12-11T05:16:02.1252158Z Added /opt/hostedtoolcache/uv/0.13.14/x86_64 to the path
+2026-12-11T05:16:02.1298023Z Set UV_CACHE_DIR to /home/runner/work/_temp/setup-uv-cache
+2026-12-11T05:16:02.1298351Z Successfully installed uv version 0.13.14
+2026-12-11T05:16:02.1299248Z Searching files using cache dependency glob: /home/runner/work/asmh/asmh/**/*requirements*.txt,/home/runner/work/asmh/asmh/**/*requirements*.in,/home/runner/work/asmh/asmh/**/*constraints*.txt,/home/runner/work/asmh/asmh/**/*constraints*.in,/home/runner/work/asmh/asmh/**/pyproject.toml,/home/runner/work/asmh/asmh/**/uv.lock,/home/runner/work/asmh/asmh/**/*.py.lock
+2026-12-11T05:16:02.3075379Z /home/runner/work/asmh/asmh/pyproject.toml
+2026-12-11T05:16:02.3116448Z /home/runner/work/asmh/asmh/uv.lock
+2026-12-11T05:16:02.3122497Z Found 2 files to hash.
+2026-12-11T05:16:02.3836465Z Trying to restore uv cache from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-3.12.3-pruned-98778e454b165933e300494b73eda08009af4b71c25697382c3eeb954a552853
+2026-12-11T05:16:02.5141349Z Cache hit for: setup-uv-1-x86_64-unknown-linux-gnu-3.12.3-pruned-98778e454b165933e300494b73eda08009af4b71c25697382c3eeb954a552853
+2026-12-11T05:16:02.5201783Z (node:1994) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-11T05:16:02.7662781Z Received 85447 of 85447 (100.0%), 0.8 MBs/sec
+2026-12-11T05:16:02.7663262Z Cache Size: ~0 MB (85447 B)
+2026-12-11T05:16:02.7676474Z [command]/usr/bin/tar -xf /home/runner/work/_temp/4f696ac7-e4ea-4917-a03e-9c9685bb5861/cache.tzst -P -C /home/runner/work/asmh/asmh --use-compress-program unzstd
+2026-12-11T05:16:02.7749293Z Cache restored successfully
+2026-12-11T05:16:02.7753302Z uv cache restored from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-3.12.3-pruned-98778e454b165933e300494b73eda08009af4b71c25697382c3eeb954a552853
+2026-12-11T05:16:02.7895329Z ##[group]Run uv sync --frozen
+2026-12-11T05:16:02.7895626Z [36;1muv sync --frozen[0m
+2026-12-11T05:16:02.7934139Z shell: /usr/bin/bash -e {0}
+2026-12-11T05:16:02.7934290Z env:
+2026-12-11T05:16:02.7934405Z   UV_FROZEN: 1
+2026-12-11T05:16:02.7934638Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-11T05:16:02.7935651Z ##[endgroup]
+2026-12-11T05:16:02.8058445Z Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+2026-12-11T05:16:02.8058934Z Creating virtual environment at: .venv
+2026-12-11T05:16:02.8164472Z    Building asmh @ file:///home/runner/work/asmh/asmh
+2026-12-11T05:16:02.9034164Z Downloading pygments (1.2MiB)
+2026-12-11T05:16:02.9038172Z Downloading black (2.0MiB)
+2026-12-11T05:16:02.9045343Z Downloading hypothesis (1.1MiB)
+2026-12-11T05:16:02.9048124Z Downloading pydantic-core (2.0MiB)
+2026-12-11T05:16:02.9050722Z Downloading grimp (2.1MiB)
+2026-12-11T05:16:03.1567817Z  Downloaded hypothesis
+2026-12-11T05:16:03.1579290Z  Downloaded pygments
+2026-12-11T05:16:03.1875911Z  Downloaded black
+2026-12-11T05:16:03.1880812Z  Downloaded pydantic-core
+2026-12-11T05:16:03.1887852Z  Downloaded grimp
+2026-12-11T05:16:03.3420308Z       Built asmh @ file:///home/runner/work/asmh/asmh
+2026-12-11T05:16:03.3450265Z Prepared 45 packages in 537ms
+2026-12-11T05:16:03.3905685Z Installed 45 packages in 42ms
+2026-12-11T05:16:03.3906358Z  + annotated-types==0.8.0
+2026-12-11T05:16:03.3925530Z  + argcomplete==3.9.1
+2026-12-11T05:16:03.3933671Z  + asmh==0.0.0 (from file:///home/runner/work/asmh/asmh)
+2026-12-11T05:16:03.3934201Z  + attrs==26.1.0
+2026-12-11T05:16:03.3934647Z  + black==26.12.0
+2026-12-11T05:16:03.3936815Z  + click==8.5.1
+2026-12-11T05:16:03.3937400Z  + datamodel-code-generator==0.56.1
+2026-12-11T05:16:03.3939463Z  + genson==1.4.0
+2026-12-11T05:16:03.3966018Z  + grimp==3.13
+2026-12-11T05:16:03.3978152Z  + hypothesis==6.170.33
+2026-12-11T05:16:03.3986169Z  + import-linter==2.7
+2026-12-11T05:16:03.4005352Z  + inflect==7.6.0
+2026-12-11T05:16:03.4026118Z  + iniconfig==2.3.1
+2026-12-11T05:16:03.4031760Z  + isort==8.0.1
+2026-12-11T05:16:03.4045107Z  + jaraco-functools==4.6.0
+2026-12-11T05:16:03.4045823Z  + jinja2==3.1.6
+2026-12-11T05:16:03.4046211Z  + jsonschema==4.26.0
+2026-12-11T05:16:03.4046637Z  + jsonschema-specifications==2025.9.1
+2026-12-11T05:16:03.4047076Z  + markdown-it-py==4.3.0
+2026-12-11T05:16:03.4047467Z  + markupsafe==3.0.4
+2026-12-11T05:16:03.4047844Z  + mdurl==0.1.2
+2026-12-11T05:16:03.4048220Z  + more-itertools==11.2.1
+2026-12-11T05:16:03.4048618Z  + mypy-extensions==1.2.0
+2026-12-11T05:16:03.4049006Z  + packaging==26.4
+2026-12-11T05:16:03.4049379Z  + pathspec==1.1.1
+2026-12-11T05:16:03.4049755Z  + platformdirs==4.14.10
+2026-12-11T05:16:03.4050202Z  + pluggy==1.7.0
+2026-12-11T05:16:03.4050565Z  + pydantic==2.13.5
+2026-12-11T05:16:03.4050943Z  + pydantic-core==2.46.5
+2026-12-11T05:16:03.4051335Z  + pyflakes==3.4.0
+2026-12-11T05:16:03.4051803Z  + pygments==2.21.0
+2026-12-11T05:16:03.4052220Z  + pytest==9.1.1
+2026-12-11T05:16:03.4052582Z  + pytokens==0.4.1
+2026-12-11T05:16:03.4052968Z  + pyyaml==6.0.3
+2026-12-11T05:16:03.4053336Z  + referencing==0.37.0
+2026-12-11T05:16:03.4053721Z  + rfc3339-validator==0.1.4
+2026-12-11T05:16:03.4054110Z  + rfc3986-validator==0.1.1
+2026-12-11T05:16:03.4054496Z  + rfc8785==0.1.4
+2026-12-11T05:16:03.4055314Z  + rich==15.0.0
+2026-12-11T05:16:03.4055686Z  + rpds-py==2026.9.1
+2026-12-11T05:16:03.4056049Z  + six==1.17.0
+2026-12-11T05:16:03.4056420Z  + sortedcontainers==2.4.0
+2026-12-11T05:16:03.4056812Z  + typeguard==4.7.0
+2026-12-11T05:16:03.4057196Z  + typing-extensions==4.16.0
+2026-12-11T05:16:03.4058630Z  + typing-inspection==0.4.5
+2026-12-11T05:16:03.4113544Z ##[group]Run uv run --frozen python tools/run_contract_validator.py --shard 7/8 --json validator-full-7.json --md validator-full-7.md
+2026-12-11T05:16:03.4114509Z [36;1muv run --frozen python tools/run_contract_validator.py --shard 7/8 --json validator-full-7.json --md validator-full-7.md[0m
+2026-12-11T05:16:03.4161298Z shell: /usr/bin/bash -e {0}
+2026-12-11T05:16:03.4161525Z env:
+2026-12-11T05:16:03.4161697Z   UV_FROZEN: 1
+2026-12-11T05:16:03.4161933Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-11T05:16:03.4162217Z ##[endgroup]
+2026-12-11T05:16:04.6133879Z note: Python 3.12.3 (baseline run used 3.13.18); module versions match
+2026-12-11T05:16:07.1025904Z [    2 s] 1/19 NT-G04 (CHK-17): detected (2 s)
+2026-12-11T05:16:07.1584438Z [    2 s] 2/19 NT-G09b (CHK-17): detected (0 s)
+2026-12-11T05:16:41.2026244Z [   36 s] 3/19 NT-G22 (CHK-17): detected (36 s)
+2026-12-11T05:16:58.9018158Z [   54 s] 4/19 NT-G09c (CHK-17): detected (51 s)
+2026-12-11T05:23:03.5998117Z [  418 s] 5/19 NT-H07 (CHK-17): detected (382 s)
+2026-12-11T05:23:21.5578264Z [  436 s] 6/19 NT-H09c (CHK-17): detected (382 s)
+2026-12-11T05:23:21.6328082Z [  437 s] 7/19 NT-F02d (CHK-11): detected (0 s)
+2026-12-11T05:23:21.6696522Z [  437 s] 8/19 NT-F04b (CHK-10): detected (0 s)
+2026-12-11T05:23:21.7065746Z [  437 s] 9/19 NT-F05e (CHK-03): detected (0 s)
+2026-12-11T05:23:21.7825753Z [  437 s] 10/19 NT-F06a (CHK-04): detected (0 s)
+2026-12-11T05:23:21.8535692Z [  437 s] 11/19 NT-F10a (CHK-04): detected (0 s)
+2026-12-11T05:23:21.9275679Z [  437 s] 12/19 NT-F14 (CHK-04): detected (0 s)
+2026-12-11T05:23:21.9715513Z [  437 s] 13/19 NT-F20b (CHK-06): detected (0 s)
+2026-12-11T05:23:22.0686036Z [  437 s] 14/19 NT-F24 (CHK-09): detected (0 s)
+2026-12-11T05:23:24.2595869Z [  439 s] 15/19 NT-G08 (CHK-14): detected (2 s)
+2026-12-11T05:23:24.4842704Z [  439 s] 16/19 NT-G15 (CHK-13): detected (0 s)
+2026-12-11T05:23:24.5822719Z [  439 s] 17/19 NT-J08 (CHK-09): detected (0 s)
+2026-12-11T05:23:24.6784554Z [  440 s] 18/19 NT-FID6 (CHK-09): detected (0 s)
+2026-12-11T05:24:44.7567125Z [  520 s] 19/19 NT-S04 (CHK-19): detected (101 s)
+2026-12-11T05:24:44.8739838Z negative tests detected: 19 / 19
+2026-12-11T05:24:44.8740423Z VALIDATOR: PASS (521 s)
+2026-12-11T05:24:44.9042462Z ##[group]Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+2026-12-11T05:24:44.9042683Z with:
+2026-12-11T05:24:44.9042806Z   name: contract-validator-full-7
+2026-12-11T05:24:44.9042970Z   path: validator-full-*
+2026-12-11T05:24:44.9043105Z   if-no-files-found: warn
+2026-12-11T05:24:44.9043239Z   compression-level: 6
+2026-12-11T05:24:44.9043363Z   overwrite: false
+2026-12-11T05:24:44.9043489Z   include-hidden-files: false
+2026-12-11T05:24:44.9043623Z env:
+2026-12-11T05:24:44.9043732Z   UV_FROZEN: 1
+2026-12-11T05:24:44.9043873Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-11T05:24:44.9044043Z ##[endgroup]
+2026-12-11T05:24:45.0782201Z (node:2269) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-11T05:24:45.0782929Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-11T05:24:45.0786576Z With the provided path, there will be 2 files uploaded
+2026-12-11T05:24:45.0787314Z Artifact name is valid!
+2026-12-11T05:24:45.0787641Z Root directory input is valid!
+2026-12-11T05:24:45.3095753Z Beginning upload of artifact content to blob storage
+2026-12-11T05:24:45.3241470Z (node:2269) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-11T05:24:45.4455925Z Uploaded bytes 3944
+2026-12-11T05:24:45.4911375Z Finished uploading artifact content to blob storage!
+2026-12-11T05:24:45.4912125Z SHA256 digest of uploaded artifact zip is 64edfb6cf3992205b70b837c74a8574cfe1097880216adbbf44c11087275945c
+2026-12-11T05:24:45.4912778Z Finalizing artifact upload
+2026-12-11T05:24:45.8416021Z Artifact contract-validator-full-7.zip successfully finalized. Artifact ID 16489518693
+2026-12-11T05:24:45.8417460Z Artifact contract-validator-full-7 has been successfully uploaded! Final size is 3944 bytes. Artifact ID is 16489518693
+2026-12-11T05:24:45.8421397Z Artifact download URL: https://github.com/pmgarg/asmh/actions/runs/48719126296/artifacts/16489518693
+2026-12-11T05:24:45.8582598Z Post job cleanup.
+2026-12-11T05:24:45.9420346Z Cache hit occurred on key setup-uv-1-x86_64-unknown-linux-gnu-3.12.3-pruned-98778e454b165933e300494b73eda08009af4b71c25697382c3eeb954a552853, not saving cache.
+2026-12-11T05:24:45.9422392Z (node:2283) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-11T05:24:45.9422954Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-11T05:24:45.9531426Z Post job cleanup.
+2026-12-11T05:24:46.0125593Z [command]/usr/bin/git version
+2026-12-11T05:24:46.0175496Z git version 2.56.1
+2026-12-11T05:24:46.0251045Z Temporarily overriding HOME='/home/runner/work/_temp/f4906a8e-6a6b-4e37-b130-219dc2a7c6b1' before making global git config changes
+2026-12-11T05:24:46.0279131Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T05:24:46.0294357Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/asmh/asmh
+2026-12-11T05:24:46.0340859Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T05:24:46.0391900Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T05:24:46.0806637Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T05:24:46.0837364Z http.https://github.com/.extraheader
+2026-12-11T05:24:46.0875900Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-11T05:24:46.0995211Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T05:24:46.1475567Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T05:24:46.1530896Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T05:24:46.1911652Z Cleaning up orphan processes
+2026-12-11T05:24:46.2105782Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@11d5960a326750d5838078e36cf38b85af677262, actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02, astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

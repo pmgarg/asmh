@@ -2,7 +2,9 @@
 
 * Baseline 1.0.0-draft.6 (unchanged). Approved CRs: CR-0002 (owner, 2026-12-11 05:12 UTC). Proposed: CR-0003, on
   which the mandatory-config tightening rules depend.
-* Branch `phase0/batch-02b` (contains batches 1 and 2a). CI evidence: see `candidates/batch-02b/`.
+* Branch `phase0/batch-02b` (contains batches 1 and 2a). CI evidence: run 48719126296 on `d845d43`, 12/12 jobs
+  green (3,814 dev tests, 0 skipped; ajv 1009 examples, 0 disagreements; validator 20/20 checks, 157/157 negative
+  tests). Logs in `candidates/batch-02b/` with SHA256SUMS. Artifacts now upload (9).
 * Stories: S0.2.1 (FR-AD-01, **mandatory control**), S0.2.2 (FR-EV-10). Research cards: none linked. Risks: none
   of the phase 0 risk list is closed by this batch.
 
