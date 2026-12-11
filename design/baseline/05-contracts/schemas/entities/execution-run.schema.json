@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/execution-run.schema.json",
+  "title": "ExecutionRun",
+  "description": "One attempt of one runtime on one task; RESTART runs carry restart_of and a checkpoint.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "task_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "REQUESTED",
+        "NEGOTIATING",
+        "REJECTED",
+        "STARTING",
+        "RUNNING",
+        "SUSPENDED",
+        "RESUMING",
+        "CANCELLING",
+        "CANCELLED",
+        "COMPLETED",
+        "FAILED",
+        "EXPIRED",
+        "SUPERSEDED"
+      ]
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "START",
+        "RESUME",
+        "RESTART"
+      ]
+    },
+    "restart_of": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "checkpoint_seq": {
+      "type": "integer"
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "adapter_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "adapter_digest"
+      ]
+    },
+    "model": {
+      "$ref": "../common.schema.json#/$defs/model"
+    },
+    "model_profile": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "policy_bundle": {
+      "$ref": "../common.schema.json#/$defs/policyBundle"
+    },
+    "config_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "context_bundle_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "lease": {
+      "$ref": "../common.schema.json#/$defs/lease"
+    },
+    "usage_records": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "trace_id": {
+      "type": "string"
+    },
+    "result_ref": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "task_ref",
+    "state",
+    "mode",
+    "runtime",
+    "model",
+    "policy_bundle",
+    "config_digest",
+    "context_bundle_digest"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "RESTART"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "required": [
+          "restart_of",
+          "checkpoint_seq"
+        ]
+      }
+    }
+  ]
+}

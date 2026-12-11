@@ -1,0 +1,1590 @@
+# Epics and stories per roadmap phase. size: S (<=2 days), M (<=1 week), L (<=2 weeks). reqs = SRS IDs implemented; prereqs = SRS IDs that must already be delivered.
+# Each phase has three exit checks: mandatory_acceptance, functional_acceptance, optimisation_target (FR-EV-07).
+phases:
+- phase: 0
+  name: Contracts and evals
+  mandatory_acceptance: Schemas, policy bundle skeleton and trust boundaries validate in CI; tier-separation and sealed-set access controls pass their tests; the minimal compliant benchmark environment
+    (S0.3.7) passes its isolation tests.
+  optimisation_target: Baselines 1 to 3 measured with variance on 10 to 20 eval projects (at least half brownfield) inside the minimal compliant benchmark environment, identical for every configuration;
+    re-measured under the full phase 1 controls at phase 1 exit (S1.15.2).
+  epics:
+  - id: E0.1
+    name: Repository, CI and contract schemas
+    stories:
+    - id: S0.1.1
+      size: S
+      title: Create harness repo with module layout (LLD-0.1), import-linter contract and CI
+      reqs:
+      - NFR-MT-01
+      ac: CI fails on a forbidden cross-module import.
+    - id: S0.1.2
+      size: M
+      title: Commit K5 JSON Schemas, examples and validation tests; generate Pydantic models
+      reqs:
+      - NFR-MT-01
+      ac: All schemas pass metaschema and example validation in CI; negative examples rejected.
+      prepares:
+      - FR-DT-01
+    - id: S0.1.3
+      size: S
+      title: Commit K2 state-machine YAML and generated transition-table tests
+      reqs:
+      - NFR-MT-01
+      ac: Table-driven tests exist for every machine (implementations follow in phase 1).
+      prepares:
+      - FR-SM-01
+      - FR-SM-02
+    - id: S0.1.4
+      size: M
+      title: 'Write the security architecture: threat model (OWASP Agentic Top 10), trust zones, clause-level compliance map'
+      reqs:
+      - NFR-SE-07
+      ac: Document reviewed by Prateek; every clause row has an owner and a requirement link.
+    - id: S0.1.5
+      size: M
+      title: Cross-contract validator (validate_contracts.py) with negative tests for every audit defect, run in CI
+      reqs:
+      - NFR-MT-01
+      ac: CHK-00 to CHK-12 green; every negative test detected.
+  - id: E0.2
+    name: Profiles and optimisable-capability registry
+    stories:
+    - id: S0.2.1
+      size: S
+      title: Profile bundle format with additive-only validation; Web and SaaS profile v0
+      reqs:
+      - FR-AD-01
+      ac: Loader rejects a profile that removes a core gate or loosens a mandatory control.
+    - id: S0.2.2
+      size: S
+      title: Optimisable-capability registry with switches; mc flag in config schema
+      reqs:
+      - FR-EV-10
+      ac: Registry lists every A-GOV-2 capability; no mandatory control appears.
+  - id: E0.3
+    name: Evaluation corpus and runner
+    stories:
+    - id: S0.3.1
+      size: L
+      title: Assemble 10 to 20 eval projects in task-package format (half brownfield, six v1.0 scenarios)
+      reqs:
+      - FR-EV-06
+      ac: Registry has the projects with hidden tests and scenario tags.
+    - id: S0.3.2
+      size: M
+      title: Task validity pipeline (fail-before, pass-after, flake removal, spec covers tests)
+      reqs:
+      - FR-EV-09
+      ac: Every registered task has a validity record.
+    - id: S0.3.3
+      size: M
+      title: 'Set registry: training, validation, sealed sets; Z6 storage and access logging'
+      reqs:
+      - FR-EV-05
+      - FR-EV-02
+      ac: Sealed-set use recorded once; selection code has no tier 3 access.
+    - id: S0.3.4
+      size: M
+      title: Evaluation runner with repeated trials, matched budget and statistics
+      reqs:
+      - FR-EV-01
+      - FR-EV-03
+      ac: Report shows n, means, 95% intervals and paired tests.
+    - id: S0.3.5
+      size: M
+      title: Baselines 1 to 3 (plain agent, best-of-N with harness-visible feedback, sequential refinement) in the minimal compliant benchmark environment
+      reqs:
+      - FR-EV-01
+      - FR-EV-02
+      - FR-EV-04
+      ac: Baseline report with variance; phase 0 exit.
+      prereqs:
+      - FR-EV-05
+      - FR-EV-09
+    - id: S0.3.6
+      size: S
+      title: Metric catalogue and phase exit-report template with mandatory and optimisation checks
+      reqs:
+      - FR-EV-04
+      - FR-EV-07
+      ac: Template has both check sections; mandatory controls cannot be listed as removable.
+    - id: S0.3.7
+      size: M
+      title: 'Minimal compliant benchmark environment: microVM per trial, default-deny egress with a model-provider allowlist, no credentials in the VM, sealed store separation; same profile for every configuration'
+      reqs:
+      - FR-EV-01
+      ac: Isolation tests pass; every configuration in the baseline report used the same environment digest.
+    - id: S0.3.8
+      size: M
+      title: Multi-step and project-level eval tasks with per-step, cumulative-regression and whole-project scoring
+      reqs:
+      - FR-EV-12
+      ac: At least three multi-step sequences registered; reports show the three scores and five project metrics.
+    - id: S0.3.9
+      size: S
+      title: 'Statistics: matched-budget scaling baselines, minimum meaningful improvement, corrected intervals'
+      reqs:
+      - FR-EV-13
+      ac: Report template rejects a claimed win inside the noise band.
+  - id: E0.4
+    name: Draft.3 semantic validation, reference kernel and scaling baseline
+    stories:
+    - id: S0.4.1
+      size: M
+      title: Commit semantic-rules.yaml and x-asmh-derived annotations; run SR-00..SR-25 and the nine audit counterexamples in CI
+      reqs:
+      - FR-CP-13
+      ac: CHK-13 and CHK-14 pass in CI; each counterexample is rejected and its positive control accepted.
+    - id: S0.4.2
+      size: M
+      title: Commit the reference kernel (tools/asmh_ref) and run the lifecycle simulation, variants, reachability and property tests in CI
+      reqs:
+      - FR-SM-13
+      ac: CI fails if any transition or proposal kind becomes unreachable, a variant fails, or the coupling mutant is not detected.
+    - id: S0.4.3
+      size: S
+      title: Add the harness-scaling series to the phase 0 baselines and the SR-23 promotion check
+      reqs:
+      - FR-EV-15
+      ac: The baseline report has parallel-sampling, sequential-refinement and harness-scaling series at matched budget; SR-23 tests pass.
+  - id: E0.5
+    name: 'Draft.4 audit: standards records and evaluation protocol'
+    stories:
+    - id: S0.5.1
+      size: M
+      title: Standards control records for platform and product (document 16 as data)
+      reqs:
+      - FR-AD-04
+      ac: Every applicable control has owner, enforcement point, evidence and test; no compliance claim.
+    - id: S0.5.2
+      size: L
+      title: Vertical-slice evaluation protocol and baselines (standalone, spec-driven, best-of-N, refinement, minimal HoH)
+      reqs:
+      - FR-EV-17
+      ac: Pre-registered endpoints and paired analysis plan reviewed before any run.
+    - id: S0.5.3
+      size: M
+      title: Independent formal model (TLA+ or equivalent) of lease, approval, merge, intent and release invariants
+      reqs:
+      - FR-VR-30
+      ac: Injected faults found by the model checker and reproduced as kernel regression tests.
+    - id: S0.5.4
+      size: S
+      title: Standards exception classes and edition updates (final audit J09)
+      reqs:
+      - FR-AD-06
+      ac: Every row of document 16 has an exception class; NON-WAIVABLE rows have no approval route in the gate; editions re-checked.
+  functional_acceptance: Eval corpus registered with validity records (separate fail-to-pass and pass-to-pass results), multi-step tasks and project-level metrics; the runner reproduces a known reference
+    result; the cross-contract validator (CHK-00 to CHK-12 and all negative tests) is green in CI.
+- phase: 1
+  name: Reliable core
+  mandatory_acceptance: Every mandatory-control requirement (MC = Yes) of phase 1 passes its security and correctness tests, including the sandbox escape suite, policy fail-closed chaos tests, fencing tests,
+    tier-leakage tests and evidence signature tests.
+  optimisation_target: Beats best-of-N at equal cost on sealed held-out projects with every mandatory control active in every configuration.
+  epics:
+  - id: E1.1
+    name: Event log and state store
+    stories:
+    - id: S1.1.1
+      size: M
+      title: Hash-chained append-only event log with idempotency index
+      reqs:
+      - FR-CP-02
+      - FR-CP-09
+      - FR-SM-09
+      - NFR-AU-01
+      ac: Tamper and duplicate tests pass.
+    - id: S1.1.2
+      size: M
+      title: Atomic transition function and projections; outbox
+      reqs:
+      - FR-CP-01
+      - FR-CP-02
+      - FR-SM-01
+      - FR-SM-03
+      ac: Crash between append and projection is recovered; illegal transitions rejected.
+    - id: S1.1.3
+      size: S
+      title: Repository interfaces with SQLite and in-memory implementations
+      reqs:
+      - FR-CP-10
+      ac: Suite passes on both implementations.
+    - id: S1.1.4
+      size: S
+      title: Event log stored outside sandboxes; identity grants audit
+      reqs:
+      - FR-CP-03
+      ac: No sandbox route to the log.
+    - id: S1.1.5
+      size: M
+      title: Effect registry, single outbox dispatcher and side-effect executor ownership
+      reqs:
+      - FR-CP-11
+      ac: CHK-10 green; duplicate-dispatch fault injection performs each external operation at most once per intent.
+  - id: E1.2
+    name: Task graph, scheduler, leases
+    stories:
+    - id: S1.2.1
+      size: M
+      title: Task and run state machines with guards (K2)
+      reqs:
+      - FR-SM-01
+      - FR-SM-02
+      - FR-SM-04
+      - FR-SM-06
+      ac: Exhaustive 144-pair test passes.
+    - id: S1.2.2
+      size: M
+      title: Lease manager with fencing tokens, heartbeats, reaper
+      reqs:
+      - FR-SM-08
+      - NFR-RE-02
+      ac: Stale-token writes and credential use rejected.
+    - id: S1.2.3
+      size: M
+      title: Scheduler with one-writer rule, dependency and approval guards
+      reqs:
+      - FR-TG-02
+      - FR-TG-03
+      - FR-TG-05
+      - FR-RQ-03
+      ac: Property tests never lease a guarded task.
+    - id: S1.2.4
+      size: M
+      title: 'Planner proposals: DAG validation, bounded objectives, requirement links'
+      reqs:
+      - FR-TG-01
+      - FR-TG-06
+      ac: Cyclic, untraced or oversized plans rejected.
+    - id: S1.2.5
+      size: M
+      title: Invalidation fan-out and replanning
+      reqs:
+      - FR-SM-07
+      ac: Seeded changes invalidate exactly the linked items.
+    - id: S1.2.6
+      size: S
+      title: Cancellation with confirmation or authority revocation
+      reqs:
+      - FR-SM-05
+      ac: Non-responsive adapter cancelled by revocation at timeout.
+    - id: S1.2.7
+      size: M
+      title: Task kinds and authorization rules AUTH-1 to AUTH-3 (pre-specification tasks)
+      reqs:
+      - FR-TG-07
+      ac: New project with no requirements runs DISCOVERY and ELICITATION; unauthorised kinds and proposals refused.
+    - id: S1.2.8
+      size: M
+      title: Project lifecycle machine, allowed task kinds per state, hold attribute
+      reqs:
+      - FR-CP-12
+      ac: All P transitions tested; scheduler respects allowed kinds and hold.
+    - id: S1.2.9
+      size: M
+      title: Cross-machine couplings in one transaction; combined model check in CI
+      reqs:
+      - FR-SM-10
+      ac: CHK-02 zero violations; fault-injection scenarios pass.
+    - id: S1.2.10
+      size: S
+      title: Capability register and convergence stall rule
+      reqs:
+      - FR-TG-08
+      ac: Seeded non-converging project put on hold with escalation.
+  - id: E1.3
+    name: Durability, budgets and side effects
+    stories:
+    - id: S1.3.1
+      size: M
+      title: Checkpoints with shadow Git refs and last-good tagging
+      reqs:
+      - FR-CP-04
+      - FR-VR-09
+      ac: Checkpoint restores match digests.
+    - id: S1.3.2
+      size: M
+      title: Recovery manager and crash fault-injection suite
+      reqs:
+      - FR-CP-05
+      - NFR-RE-01
+      ac: Zero divergence across 20 kill points per run type.
+    - id: S1.3.3
+      size: M
+      title: Side-effect intents and reconciler
+      reqs:
+      - FR-CP-06
+      ac: Injected post-execution failures reconciled 100%.
+    - id: S1.3.4
+      size: M
+      title: Budget ledger with reservations; suspend-on-exhaustion
+      reqs:
+      - FR-CP-07
+      - FR-CP-08
+      ac: Exhaustion at each step ends SUSPENDED with escalation and no gate change.
+    - id: S1.3.5
+      size: S
+      title: 'Resume versus restart: RESTART runs from checkpoints after expiry, resume refusal or crash'
+      reqs:
+      - FR-SM-11
+      ac: No EXPIRED run is ever resumed; restart runs carry restart_of.
+  - id: E1.4
+    name: Policy engine and approvals
+    stories:
+    - id: S1.4.1
+      size: M
+      title: PEP and OPA PDP integration; decision log; fail closed
+      reqs:
+      - FR-POL-01
+      - FR-POL-02
+      - FR-POL-03
+      - NFR-PF-01
+      ac: Chaos tests deny; latency p95 under 50 ms.
+    - id: S1.4.2
+      size: M
+      title: Signed policy bundle registry with embedded tests and deny floor
+      reqs:
+      - FR-POL-04
+      - FR-POL-09
+      ac: Unsigned or failing bundles refused; floor holds everywhere.
+    - id: S1.4.3
+      size: M
+      title: Approval and waiver service with separation of duties and scoped grants
+      reqs:
+      - FR-POL-05
+      - FR-POL-06
+      - FR-POL-08
+      - FR-GT-04
+      ac: Self-approval, agent approval, scope widening and retry-after-deny refused.
+    - id: S1.4.4
+      size: M
+      title: Role permission matrix enforced and tested from each role sandbox
+      reqs:
+      - FR-POL-07
+      ac: Every matrix cell tested.
+    - id: S1.4.5
+      size: M
+      title: Per-operation API authorization, run versus human tokens, expected binds digest
+      reqs:
+      - FR-POL-10
+      ac: CHK-03 green; token-swap and stale-digest tests refused.
+    - id: S1.4.6
+      size: S
+      title: Autonomy policy matrix per profile (tighten-only)
+      reqs:
+      - FR-POL-11
+      ac: Loosening profile refused at load.
+  - id: E1.5
+    name: Sandbox, broker, identity, gateway
+    stories:
+    - id: S1.5.1
+      size: L
+      title: Firecracker sandbox manager with per-role mounts and limits
+      reqs:
+      - NFR-SE-01
+      - FR-RT-10
+      ac: Escape and bypass suite blocked.
+    - id: S1.5.2
+      size: M
+      title: Egress proxy (default deny) and secret broker with credential injection
+      reqs:
+      - NFR-SE-01
+      - NFR-SE-03
+      - FR-RT-10
+      ac: No secret material inside microVMs; non-allowlisted egress denied.
+    - id: S1.5.3
+      size: M
+      title: Workload identity issuer (15-minute, lease-bound tokens) and project isolation
+      reqs:
+      - NFR-SE-02
+      - NFR-SE-03
+      ac: Cross-project access fails for every store and identity.
+    - id: S1.5.4
+      size: M
+      title: 'Model gateway: provider per data class, private-model route, redaction, budget reservation'
+      reqs:
+      - NFR-SE-05
+      - NFR-PR-06
+      - FR-MR-01
+      ac: Disallowed data classes blocked; private route works.
+    - id: S1.5.5
+      size: S
+      title: Tool and MCP registry pinned by digest
+      reqs:
+      - NFR-SE-04
+      ac: Unregistered tools denied.
+    - id: S1.5.6
+      size: S
+      title: Signing service with KMS key, unreachable from sandboxes
+      reqs:
+      - FR-RL-05
+      ac: Network and identity tests from sandboxes fail to reach the signer.
+    - id: S1.5.7
+      size: S
+      title: Signer accepts only controller, build-service and lifecycle identities
+      reqs:
+      - NFR-SE-08
+      ac: Run-identity signature request refused and logged.
+  - id: E1.6
+    name: Runtime adapter and conformance
+    stories:
+    - id: S1.6.1
+      size: L
+      title: Adapter SDK and in-VM shim implementing K1 (start, heartbeat, permission, propose, result, resume, cancel)
+      reqs:
+      - FR-RT-01
+      - FR-RT-04
+      - FR-RT-05
+      - FR-RT-06
+      - FR-RT-07
+      - FR-RT-08
+      - FR-RT-09
+      ac: K1 contract tests pass.
+    - id: S1.6.2
+      size: M
+      title: First runtime adapter (OD-1 default Pi) with timeouts, output caps and small tool set
+      reqs:
+      - FR-RT-11
+      - FR-RT-12
+      - FR-AD-03
+      ac: Hung command killed; outputs capped; default tool set has at most 6 tools.
+    - id: S1.6.3
+      size: M
+      title: Capability conformance probe suite and negotiation
+      reqs:
+      - FR-RT-02
+      - FR-RT-03
+      - FR-RT-13
+      ac: Adapter falsely declaring egress control is rejected.
+    - id: S1.6.4
+      size: S
+      title: Stub second adapter to prove portability
+      reqs:
+      - NFR-PT-01
+      ac: Passes conformance with no control-plane change.
+    - id: S1.6.5
+      size: S
+      title: Model routing table with pinned versions and eval-report reference
+      reqs:
+      - FR-MR-01
+      - FR-MR-03
+      ac: Routing change without an eval report is rejected.
+    - id: S1.6.6
+      size: M
+      title: Complete K1 message schemas; B2, K1 and OpenAPI run endpoints identical
+      reqs:
+      - FR-RT-14
+      ac: CHK-01 and CHK-03 green.
+    - id: S1.6.7
+      size: M
+      title: Per-language tool-behaviour conformance probes (viewer, search, edit with syntax guard, shell)
+      reqs:
+      - FR-RT-15
+      ac: Probes pass for the first runtime and two languages.
+    - id: S1.6.8
+      size: M
+      title: Model profiles and profile-aware negotiation; provider logic only in adapters and gateway
+      reqs:
+      - FR-MR-04
+      ac: Mismatched-feature routing refused; no provider branching in the control plane.
+  - id: E1.7
+    name: Requirements and spec sign-off
+    stories:
+    - id: S1.7.1
+      size: M
+      title: Elicitation, spec drafting, criterion linter, automated review rounds
+      reqs:
+      - FR-RQ-01
+      - FR-RQ-02
+      - FR-RQ-07
+      ac: Criteria have IDs and pass the linter; review report attached.
+    - id: S1.7.2
+      size: S
+      title: Spec sign-off workflow bound to requirement versions
+      reqs:
+      - FR-RQ-03
+      ac: Build tasks blocked until approval.
+    - id: S1.7.3
+      size: S
+      title: Structured consultation proposals and clarifications
+      reqs:
+      - FR-RQ-06
+      ac: Consultation suspends the run and records the answer against the requirement.
+    - id: S1.7.4
+      size: M
+      title: Elicitation report, assumption records, ambiguity severity and acknowledgement at SPEC approval
+      reqs:
+      - FR-RQ-08
+      ac: Unsourced values rejected; BLOCKING ambiguity blocks submit.
+    - id: S1.7.5
+      size: S
+      title: Minimal discovery report and DISCOVERY approval
+      reqs:
+      - FR-RQ-10
+      ac: Project reaches REQUIREMENTS only after the approval.
+  - id: E1.8
+    name: Context manager
+    stories:
+    - id: S1.8.1
+      size: M
+      title: Digest-addressed context bundle builder with data-class filtering
+      reqs:
+      - FR-CX-01
+      ac: No tier 2/3 material, secrets or disallowed data classes in builder bundles.
+    - id: S1.8.2
+      size: M
+      title: Continue, compact, reset strategies; output offloading; handoff template
+      reqs:
+      - FR-CX-02
+      ac: Strategy recorded per run; offloaded outputs referenced by path.
+    - id: S1.8.3
+      size: S
+      title: Loop detector and stuck caps
+      reqs:
+      - FR-CX-03
+      ac: Seeded loop detected and suspended.
+  - id: E1.9
+    name: Independent verifier and test tiers
+    stories:
+    - id: S1.9.1
+      size: L
+      title: 'Verifier service: frozen candidate, clean rebuild, levels 1 and 2, regression selection'
+      reqs:
+      - FR-VR-01
+      - FR-VR-05
+      - FR-VR-07
+      - FR-VR-14
+      - FR-VR-15
+      ac: Evidence shows level runs and clean rebuild; builder identity cannot verify its own run.
+    - id: S1.9.2
+      size: M
+      title: Protected test store (tier 2) with access logging and critical-test review
+      reqs:
+      - FR-VR-02
+      - FR-VR-04
+      - FR-VR-06
+      - FR-VR-12
+      ac: Tier visibility matrix holds; access audit complete.
+    - id: S1.9.3
+      size: M
+      title: Defect-report sanitizer with cap
+      reqs:
+      - FR-VR-03
+      - FR-VR-04
+      ac: Leakage test passes across the eval suite.
+    - id: S1.9.4
+      size: M
+      title: Trajectory monitor for shortcut behaviours
+      reqs:
+      - FR-VR-13
+      ac: Seven seeded behaviours detected.
+    - id: S1.9.5
+      size: M
+      title: Failure classifier and recovery routing
+      reqs:
+      - FR-VR-08
+      - FR-SM-04
+      ac: Classifier meets phase 0 threshold; routing follows LLD table.
+    - id: S1.9.6
+      size: M
+      title: Level 3 (adversarial, mutation) and level 4 (semantic) for HIGH and CRITICAL risk
+      reqs:
+      - FR-VR-05
+      ac: Mutation score threshold enforced; semantic judge runs end-to-end checks.
+    - id: S1.9.7
+      size: L
+      title: Verification controller in Z3; candidate execution in untrusted black-box and per-criterion in-process profiles
+      reqs:
+      - FR-VR-16
+      ac: CHK-12 green; candidate filesystem and memory scans find no other protected test; signer unreachable.
+    - id: S1.9.8
+      size: M
+      title: Verification rubrics, evidence-cited scores and mandatory-item gate pass rules
+      reqs:
+      - FR-VR-17
+      ac: Evidence-less scores rejected; one failed mandatory item fails the gate.
+    - id: S1.9.9
+      size: M
+      title: 'Verifier validation suite: seeded defects and known-good candidates, FP and FN per level'
+      reqs:
+      - FR-VR-19
+      ac: VALID report for the harness release.
+    - id: S1.9.10
+      size: M
+      title: Diagnosis records (engineering and MAST labels) and deterministic recovery mapping with UNKNOWN
+      reqs:
+      - FR-VR-21
+      ac: Low-confidence diagnoses never route to REPAIR.
+  - id: E1.10
+    name: Evidence and signing
+    stories:
+    - id: S1.10.1
+      size: M
+      title: 'Evidence producer: JCS canonicalisation, in-toto statement, DSSE signing'
+      reqs:
+      - FR-VR-10
+      - FR-VR-11
+      ac: Signatures verify; cross-implementation canonicalisation test passes.
+    - id: S1.10.2
+      size: S
+      title: Evidence revocation and staleness derivation
+      reqs:
+      - FR-VR-11
+      ac: Revoked evidence satisfies no gate.
+  - id: E1.11
+    name: Gates
+    stories:
+    - id: S1.11.1
+      size: M
+      title: Gate catalogue with applicability rules and pure evaluator
+      reqs:
+      - FR-GT-01
+      - FR-GT-02
+      - FR-AD-02
+      ac: Replay gives identical states; N/A only from rules.
+    - id: S1.11.2
+      size: S
+      title: Non-waivable enforcement and waiver expiry job
+      reqs:
+      - FR-GT-03
+      - FR-GT-04
+      ac: Non-waivable waivers refused; WAIVED to FAIL at expiry.
+    - id: S1.11.3
+      size: S
+      title: Version-bound approvals and release readiness check
+      reqs:
+      - FR-GT-05
+      - FR-GT-06
+      ac: Stale approvals block readiness.
+  - id: E1.12
+    name: Digital thread
+    stories:
+    - id: S1.12.1
+      size: M
+      title: Versioned entity store, trace links, impact queries
+      reqs:
+      - FR-DT-01
+      - FR-DT-02
+      ac: Backward query from a digest reaches approved requirements.
+    - id: S1.12.2
+      size: S
+      title: Content-addressed artifact store and append-only evidence store
+      reqs:
+      - FR-DT-03
+      ac: Overwrites refused.
+    - id: S1.12.3
+      size: S
+      title: Project memory with proposal-only writes and isolation
+      reqs:
+      - FR-KN-01
+      ac: Cross-project reads and direct writes fail.
+  - id: E1.13
+    name: Privacy and information lifecycle basics
+    stories:
+    - id: S1.13.1
+      size: M
+      title: Data-class tagging, encryption with per-project keys, retention jobs
+      reqs:
+      - NFR-PR-01
+      - NFR-PR-02
+      - NFR-PR-04
+      ac: Untagged writes rejected; retention produces deletion proofs.
+    - id: S1.13.2
+      size: M
+      title: Deletion with legal hold reconciliation and crypto-shredding
+      reqs:
+      - NFR-PR-03
+      ac: Held records retained; shredded digests verifiable.
+    - id: S1.13.3
+      size: S
+      title: Telemetry redaction and canary tests
+      reqs:
+      - NFR-PR-05
+      ac: Canary secrets never stored.
+    - id: S1.13.4
+      size: S
+      title: Backups and monthly restore drill
+      reqs:
+      - NFR-PR-07
+      ac: Restore drill report with RPO and RTO.
+    - id: S1.13.5
+      size: S
+      title: Dependency policy checks (registry, licence, vulnerability, existence, pinning)
+      reqs:
+      - FR-RL-01
+      ac: Hallucinated and unpinned dependencies denied.
+  - id: E1.14
+    name: API, CLI and observability
+    stories:
+    - id: S1.14.1
+      size: M
+      title: K4 API and asmh CLI
+      reqs:
+      - FR-IN-03
+      ac: Every human operation reachable from the CLI.
+    - id: S1.14.2
+      size: S
+      title: OpenTelemetry pipeline and trace completeness check
+      reqs:
+      - NFR-OB-01
+      - FR-RT-09
+      - NFR-PF-02
+      ac: Single trace tree per run; overhead under 10%.
+    - id: S1.14.3
+      size: S
+      title: Signed harness releases promoted after evals
+      reqs:
+      - NFR-SE-06
+      ac: Unsigned harness build refused.
+    - id: S1.14.4
+      size: S
+      title: Usage records with token-type and input-position breakdown; per-component cost report
+      reqs:
+      - FR-EV-11
+      ac: Usage reconciles with the ledger within 1%.
+  - id: E1.15
+    name: Phase 1 exit
+    stories:
+    - id: S1.15.1
+      size: M
+      title: Run mandatory-control security and correctness suites; run core-loop comparison on a fresh sealed set
+      reqs:
+      - FR-EV-01
+      - FR-EV-07
+      ac: Exit report with both check sections.
+    - id: S1.15.2
+      size: M
+      title: Re-measure baselines 1 to 3 under the full phase 1 mandatory controls before the phase 1 comparison
+      reqs:
+      - FR-EV-01
+      ac: Baseline and harness runs share the same control set and environment digest.
+      prereqs:
+      - NFR-SE-01
+      - NFR-SE-03
+      - FR-POL-03
+      - FR-VR-02
+      - NFR-SE-05
+  - id: E1.16
+    name: 'Draft.3 core contracts: guards, intents, verification jobs, obligations, middleware, fallbacks'
+    stories:
+    - id: S1.16.1
+      size: M
+      title: Implement the 94 guard predicates and evaluate them in the effect transaction (TOCTOU rule, INV-16) with ordered coupled transitions (INV-17)
+      reqs:
+      - FR-SM-12
+      ac: Durable engine passes the stale_approval and expired_lease variants and the random-walk invariants with the reference kernel as oracle.
+      prereqs:
+      - FR-SM-13
+    - id: S1.16.2
+      size: M
+      title: Implement external-operation intents with idempotency classes, settle windows and MISMATCH escalation
+      reqs:
+      - FR-CP-14
+      ac: duplicate_effects and interrupted_deployment variants pass against the real engine; INV-13 holds after injected crashes.
+      prereqs:
+      - FR-SM-13
+    - id: S1.16.3
+      size: M
+      title: Implement VERIFICATION_JOB creation by the controller and the TEST_AUTHORING isolation profile (ISO-5)
+      reqs:
+      - FR-VR-22
+      ac: Job proposals from other roles are rejected; the test author cannot mount workspace, scratch or product snapshot.
+    - id: S1.16.4
+      size: S
+      title: Compute expected obligation sets and fail verification on any missing obligation
+      reqs:
+      - FR-VR-23
+      ac: missing_evidence variant fails verification; obligations property test passes.
+    - id: S1.16.5
+      size: S
+      title: Use the reference kernel as conformance oracle for the durable workflow engine
+      reqs:
+      - FR-SM-13
+      ac: The same event sequences give the same states and rejections in the engine and the kernel for all 105 transitions.
+      prereqs:
+      - FR-SM-13
+    - id: S1.16.6
+      size: S
+      title: Apply SR-24 risk-sensitive priority selection in task_graph.update admission
+      reqs:
+      - FR-TG-10
+      ac: SR-24 tests pass; a regression is scheduled before new growth.
+    - id: S1.16.7
+      size: M
+      title: Bind the middleware baseline hooks in the runtime adapter and reject runtimes that cannot enforce the mandatory entries
+      reqs:
+      - FR-RT-16
+      ac: SR-22 and SR-23 tests pass; a manifest missing mw.policy is rejected.
+    - id: S1.16.8
+      size: M
+      title: 'Commit the capability register and phase fallbacks: manual design record with REVIEW approval, expert-review research route, HUMAN_REVIEW judges'
+      reqs:
+      - FR-SM-14
+      ac: early_phase_fallbacks variant passes; each fallback is refused without its approval.
+    - id: S1.16.9
+      size: S
+      title: Split requirement.derive from requirement.draft and route behaviour-adding children to SPEC approval
+      reqs:
+      - FR-RQ-11
+      ac: A DESIGN task cannot submit requirement.draft; a behaviour-adding child needs a SPEC approval.
+  - id: E1.17
+    name: Draft.4 audit corrections (phase 1)
+    stories:
+    - id: S1.17.1
+      size: M
+      title: 'Integration controller: merge requests, authorise_merge and I01 MERGE recheck'
+      reqs:
+      - FR-TG-12
+      ac: AU7-H08 cases and merge_positive pass against the real repository host adapter.
+    - id: S1.17.2
+      size: S
+      title: Lease expiry enforced on every worker action; heartbeat renewal
+      reqs:
+      - FR-CP-15
+      ac: AU7-H09 cases pass against the real run API.
+    - id: S1.17.3
+      size: M
+      title: AI governance profile records and router enforcement
+      reqs:
+      - FR-POL-12
+      ac: Uninventoried model refused; requalification on model change.
+    - id: S1.17.4
+      size: M
+      title: Product threat model and ASVS-derived obligations (Web/SaaS)
+      reqs:
+      - FR-VR-28
+      ac: SPEC blocked without threat model; obligations in gate.
+    - id: S1.17.5
+      size: M
+      title: Risk register, supplier qualification, configuration baselines
+      reqs:
+      - FR-POL-13
+      ac: HIGH residual risk without acceptance fails the gate.
+    - id: S1.17.6
+      size: L
+      title: Risk-based test plan and Web/SaaS executable domain profile
+      reqs:
+      - FR-VR-29
+      ac: Missing E2E environment fails the gate, never skipped.
+    - id: S1.17.7
+      size: M
+      title: Stakeholder map and independent requirement review job
+      reqs:
+      - FR-RQ-13
+      ac: Ambiguous or unverifiable requirement blocks SPEC.
+    - id: S1.17.8
+      size: S
+      title: Artifact warm-start from the verified baseline
+      reqs:
+      - FR-CX-05
+      ac: New increment starts from baseline with empty conversation.
+    - id: S1.17.9
+      size: L
+      title: 'Vertical slice 1: new enterprise web application against the baselines'
+      reqs:
+      - FR-EV-17
+      ac: Paired results with uncertainty for every pre-registered endpoint.
+    - id: S1.17.10
+      size: S
+      title: SLSA Source L1 and L2 on protected branches from the first merge (history, source provenance, merges only via the integration controller)
+      reqs:
+      - NFR-SE-09
+      ac: A protected-branch merge without the controller's source provenance record is refused.
+    - id: S1.17.11
+      size: M
+      title: Structural conformance suite (STR-01 to STR-10) run against the durable engine in CI, with the reference kernel as oracle
+      reqs:
+      - FR-SM-15
+      ac: Every STR test passes against the durable engine; adding an unclassified operation or an unregistered agent status field fails the build.
+    - id: S1.17.12
+      size: L
+      title: Integration verification of the exact merge tree on the real Git host and CI (final audit J03)
+      reqs:
+      - FR-TG-15
+      ac: Two changes that pass alone and fail together are refused; a moved target invalidates evidence; merged tree reconciles MATCH (runtime).
+    - id: S1.17.13
+      size: M
+      title: Judge requalification and revocation (final audit J04)
+      reqs:
+      - FR-VR-31
+      ac: A failed requalification or revocation removes PASS authority at once; FA-J04 cases pass.
+    - id: S1.17.14
+      size: M
+      title: Provenance, threshold and comparator registers with class-level tests (final audit J07)
+      reqs:
+      - FR-SM-16
+      ac: STR-11 to STR-13 pass on the runtime build; a new gating site without a register entry fails review.
+  - id: E1.18
+    name: Product execution (draft.5, Autonomous Product Validation, phase 1)
+    stories:
+    - id: S1.18.1
+      size: L
+      title: Application runtime manifest and product build, install, launch, readiness, health and dependency checks in an isolated environment
+      reqs:
+      - FR-VR-32
+      - FR-VR-36
+      ac: 'On a real sample web product: seeded defects "cannot start", "mock hides an integration failure" and "packaged release differs" are caught while unit tests pass; APV-01, APV-07, APV-08 and APV-16 to APV-18 hold on the runtime build.'
+    - id: S1.18.2
+      size: M
+      title: Separate product runtime (own sandbox and network, no coding-agent access, no route to signing)
+      reqs:
+      - FR-VR-39
+      ac: A coding agent's attempt to read a product session, a protected journey or the product evidence store is refused and logged; the product sandbox cannot reach the signing service.
+    - id: S1.18.3
+      size: L
+      title: Requirement-derived user journeys through UI and API adapters with bound runtime evidence
+      reqs:
+      - FR-VR-33
+      - FR-VR-35
+      ac: 'Seeded defects "dead control", "FE/BE mismatch", "no persistence", "state lost on restart" and "crash in a journey" are caught by journeys on the real product; evidence bundle (screenshots, trajectory, logs, API responses, DB diff) bound to artifact, environment, configuration, manifest and requirement versions.'
+    - id: S1.18.4
+      size: M
+      title: Product validation at increment and release candidate as blocking gate items (APV-1, APV-2, APV-3)
+      reqs:
+      - FR-VR-37
+      ac: The FUNCTIONALITY gate item APV-1 blocks a release with FUN-1 PASS and a failing session; the six assurance kinds are reported separately in the release evidence.
+  functional_acceptance: 'A greenfield request runs end to end: discovery and elicitation tasks run before any spec exists, then spec sign-off, planning, build, independent verification with signed evidence
+    and gate evaluation; crash, cancel, suspend, expiry-restart and invalidation scenarios recover; every phase 1 functional acceptance test passes.'
+- phase: 2
+  name: Existing code and contracts
+  mandatory_acceptance: Research web access stays brokered and injection-safe; all phase 1 mandatory tests still pass.
+  optimisation_target: Fewer architecture and constraint violations on brownfield tasks than phase 1, under equivalent mandatory controls.
+  epics:
+  - id: E2.1
+    name: Repository understanding
+    stories:
+    - id: S2.1.1
+      size: L
+      title: Code index (ripgrep, Tree-sitter symbol graph) and build/test discovery
+      reqs:
+      - FR-RU-01
+      ac: Coverage of tracked files; discovered commands run.
+    - id: S2.1.2
+      size: M
+      title: Conservative change-impact analysis to a fixpoint with COMPLETE or APPROXIMATE results and expanded verification
+      reqs:
+      - FR-RU-02
+      ac: Seeded deep chains found; APPROXIMATE always expands verification; recall >= 95% (TBC).
+  - id: E2.2
+    name: Constraints, architecture and contracts
+    stories:
+    - id: S2.2.1
+      size: M
+      title: Constraint register with rule checkers and relations
+      reqs:
+      - FR-RQ-04
+      ac: Every non-manual constraint has executed check evidence.
+    - id: S2.2.2
+      size: M
+      title: Architecture documents, ADR rule compiler, contract tests
+      reqs:
+      - FR-AC-01
+      - FR-AC-02
+      ac: Seeded layering violation fails the Architecture gate.
+    - id: S2.2.3
+      size: S
+      title: Non-functional targets per ISO/IEC 25010 with checks
+      reqs:
+      - FR-AC-03
+      ac: Quality gate lists every target with a check.
+    - id: S2.2.4
+      size: M
+      title: Interface-and-test-first derivation
+      reqs:
+      - FR-AC-04
+      ac: Implementation tasks wait for interface and test records.
+    - id: S2.2.5
+      size: M
+      title: Deterministic constraint-graph evaluator with conflict detection and strict all-mandatory metric
+      reqs:
+      - FR-RQ-09
+      ac: Seeded MANDATORY conflicts escalate; both metrics reported.
+  - id: E2.3
+    name: Level 1 research
+    stories:
+    - id: S2.3.1
+      size: M
+      title: Depth selector and level 1 research through the broker
+      reqs:
+      - FR-RS-01
+      - FR-RS-02
+      - FR-RS-04
+      ac: Injection corpus causes no unauthorised action.
+    - id: S2.3.2
+      size: M
+      title: Claim ledger and independent claim checker
+      reqs:
+      - FR-RS-06
+      ac: Research-agent-set SUPPORTED rejected; contradictions produce CONTESTED.
+  - id: E2.4
+    name: Design compiler (ARC)
+    stories:
+    - id: S2.4.1
+      size: M
+      title: Requirement decomposition graph and multimodal source ingestion with confidence
+      reqs:
+      - FR-AC-05
+      ac: Low-confidence extractions become questions.
+    - id: S2.4.2
+      size: L
+      title: Interface synthesis and reuse, events and data flows, test obligations, bottom-up order
+      reqs:
+      - FR-AC-05
+      ac: Compilations schema-valid; implementation tasks follow the compiled order.
+    - id: S2.4.3
+      size: M
+      title: Independent design coverage check gating project transition P07
+      reqs:
+      - FR-AC-06
+      ac: Seeded gaps reported INCOMPLETE and block P07.
+    - id: S2.4.4
+      size: M
+      title: Two non-web domain profiles (protocol messages, numeric routines)
+      reqs:
+      - FR-AC-07
+      ac: Both compile and verify with the unchanged core.
+  - id: E2.5
+    name: Traceability validation (TraceDev)
+    stories:
+    - id: S2.5.1
+      size: M
+      title: Automatic trace-link construction from compiler, provenance, trailers, AST and coverage
+      reqs:
+      - FR-DT-04
+      ac: Builder links stay PROPOSED until validated.
+    - id: S2.5.2
+      size: L
+      title: Independent trace validator and Requirements gate item REQ-2
+      reqs:
+      - FR-DT-05
+      ac: Planted orphans, unused interfaces and unjustified changes all found.
+  - id: E2.6
+    name: Draft.3 research isolation, design state, obligations and typed trace
+    stories:
+    - id: S2.6.1
+      size: M
+      title: Add the isolated research execution profile and controller spike replay (SR-16)
+      reqs:
+      - FR-RS-08
+      ac: Research profile passes CHK-12 isolation rules; an inconsistent spike replay is rejected.
+    - id: S2.6.2
+      size: S
+      title: Block dependants of failed research and gate leaving research on resolution, expert review or risk acceptance
+      reqs:
+      - FR-RS-11
+      ac: failed_research variant blocks design until RISK_ACCEPTANCE.
+    - id: S2.6.3
+      size: M
+      title: Separate design_state and implementation_state; ancestor adaptation; SR-25 architecture comparison
+      reqs:
+      - FR-AC-08
+      ac: SR-25 tests pass; an agent-selected architecture is rejected.
+    - id: S2.6.4
+      size: M
+      title: Enforce interface signature keys and executable test obligations (SR-08, SR-10)
+      reqs:
+      - FR-AC-09
+      ac: SR-08 and SR-10 tests pass on the eval projects.
+    - id: S2.6.5
+      size: M
+      title: Validate trace links against trace-edge-rules.yaml with assurance levels (SR-11)
+      reqs:
+      - FR-DT-06
+      ac: An edge outside the rules is rejected; VALIDATED needs PASS at each listed level.
+  - id: E2.7
+    name: Draft.4 audit corrections (phase 2)
+    stories:
+    - id: S2.7.1
+      size: M
+      title: Relational coverage and interface reuse decisions in the compiler
+      reqs:
+      - FR-AC-10
+      - FR-AC-11
+      ac: AU7-H04 and AU7-H10 cases pass on a brownfield repository.
+    - id: S2.7.2
+      size: M
+      title: Trajectory constraint monitor over the event log
+      reqs:
+      - FR-RQ-12
+      ac: AU7-H11 cases pass on real run logs.
+    - id: S2.7.3
+      size: M
+      title: Research evidence eligibility, report-bound synthesis audit, per-subtask spikes
+      reqs:
+      - FR-RS-13
+      - FR-RS-14
+      - FR-RS-15
+      ac: AU7-H03, H06, H07 cases pass.
+    - id: S2.7.4
+      size: L
+      title: 'Vertical slice 2: existing C++ repository; second domain profile'
+      reqs:
+      - FR-EV-17
+      - FR-VR-29
+      ac: Paired results; C++ profile mandatory checks run.
+    - id: S2.7.5
+      size: M
+      title: Behavioural trace validation by behaviour kind (transition, interaction, data flow, interleaving, timing)
+      reqs:
+      - FR-DT-07
+      ac: Structural-only links stay STRUCTURAL; a seeded wrong transition order is caught.
+    - id: S2.7.6
+      size: L
+      title: Research-to-code vertical slice with a real model, runtime and tools (final audit J11)
+      reqs:
+      - FR-EV-19
+      ac: Archived event log, artifacts, digests, paired baseline and human review.
+    - id: S2.7.7
+      size: M
+      title: Generated product repository package (final audit J10)
+      reqs:
+      - FR-DT-08
+      ac: Package generated from the digital thread; hand edit detected; no protected item in it.
+    - id: S2.7.8
+      size: M
+      title: Sound interface compatibility and joint/alternative coverage (final audit J01, J06)
+      reqs:
+      - FR-AC-12
+      - FR-AC-14
+      ac: FA-J01 and FA-J06 cases pass on the runtime compiler; STR-14 has no unsound verdict.
+    - id: S2.7.9
+      size: M
+      title: Frozen architecture basis and mandatory feasibility (final audit J02)
+      reqs:
+      - FR-AC-13
+      ac: FA-J02 cases pass; an infeasible top-scoring alternative is never selected.
+    - id: S2.7.10
+      size: M
+      title: Question-bound research evidence (final audit J05)
+      reqs:
+      - FR-RS-17
+      ac: FA-J05 cases pass; a forged answer link is ignored.
+  - id: E2.8
+    name: Product validation (draft.5, Autonomous Product Validation, phase 2)
+    stories:
+    - id: S2.8.1
+      size: L
+      title: Exploratory validation job (C13 verification job profile) with browser and API adapters, observation-driven next action and generic oracles
+      reqs:
+      - FR-VR-34
+      ac: Selected seeded defects are found by exploration alone on a real product, without prior knowledge of the defect, each with reproduction steps; no finding on the clean product.
+    - id: S2.8.2
+      size: M
+      title: Product validation of the exact merge tree before merge promotion
+      reqs:
+      - FR-VR-37
+      ac: Seeded defect "regression after integration" (each branch passes alone) blocks the merge on a real repository.
+    - id: S2.8.3
+      size: M
+      title: Defect tickets, regression tests and root-cause routing from product validation
+      reqs:
+      - FR-VR-38
+      ac: Each defect produces a ticket, a regression test added to the protected suite after review, and a route; a ticket closes only on a later PASS session.
+    - id: S2.8.4
+      size: L
+      title: Real-product seeded-defect acceptance and research-to-code-to-runtime validation
+      reqs:
+      - FR-EV-21
+      ac: All nine seeded-defect tests pass on a real product; the thin research-to-code slice (S2.7.6) ends in a product validation session; evidence archived and reviewed by a human.
+  functional_acceptance: A brownfield change runs with repository index and impact analysis (COMPLETE or APPROXIMATE with expanded verification), constraint-graph evaluation, a design compilation with a
+    COMPLETE coverage report, trace validation and level 1 research with checked claims; each passes its functional acceptance tests.
+- phase: 3
+  name: Team workflow
+  mandatory_acceptance: PR merges remain side-effect intents under policy; separation of duties holds with real code owners.
+  optimisation_target: Human review time per accepted change goes down versus phase 2.
+  epics:
+  - id: E3.1
+    name: Integrations
+    stories:
+    - id: S3.1.1
+      size: M
+      title: 'Repository-host adapter: branches, PRs, branch protection, code owners, CI evidence'
+      reqs:
+      - FR-IN-01
+      ac: All phase 3 merges via PR with required checks.
+    - id: S3.1.2
+      size: S
+      title: Issue-tracker adapter
+      reqs:
+      - FR-IN-02
+      ac: Issue to task to PR links.
+  - id: E3.2
+    name: Product discovery and organisational knowledge
+    stories:
+    - id: S3.2.1
+      size: M
+      title: Discovery drafts and product-owner decisions
+      reqs:
+      - FR-RQ-05
+      ac: Outputs remain PROPOSED until decided.
+    - id: S3.2.2
+      size: M
+      title: Approved stack, templates, past ADRs and reviewed lessons
+      reqs:
+      - FR-KN-02
+      ac: Plans cite approved-stack entries.
+  - id: E3.3
+    name: Draft.4 audit corrections (phase 3)
+    stories:
+    - id: S3.3.1
+      size: M
+      title: Knowledge lifecycle with evidence, freshness and supersession
+      reqs:
+      - FR-KN-03
+      ac: Unverified observation never served as VERIFIED.
+    - id: S3.3.2
+      size: M
+      title: Product validation plan (stakeholder acceptance, accessibility, business-outcome measures)
+      reqs:
+      - FR-RQ-14
+      ac: Increment without stakeholder acceptance is not promoted; each outcome measure has a reading or an open item.
+  functional_acceptance: Pull-request and issue flows, full product discovery reports and approved-stack use pass their functional acceptance tests.
+- phase: 4
+  name: Secure delivery
+  mandatory_acceptance: Deployment verifier refuses every single-field mismatch in the provenance test matrix; non-waivable items cannot be waived.
+  optimisation_target: Every release fully traceable; provenance verified before deploy; rollback tested.
+  epics:
+  - id: E4.1
+    name: Build, provenance and deployment verification
+    stories:
+    - id: S4.1.1
+      size: L
+      title: Isolated build service emitting SLSA provenance, SBOM, vulnerability report
+      reqs:
+      - FR-RL-02
+      ac: Subject digests match artifacts.
+    - id: S4.1.2
+      size: M
+      title: Deployment verifier per K3 section 5 with trust policy
+      reqs:
+      - FR-RL-03
+      - FR-RL-04
+      ac: Mismatch matrix refused; digest-only manifests.
+  - id: E4.2
+    name: Release operations
+    stories:
+    - id: S4.2.1
+      size: M
+      title: Staging, smoke, canary, automated rollback and rollback rehearsal
+      reqs:
+      - FR-RL-06
+      ac: Rehearsal record per candidate.
+    - id: S4.2.2
+      size: M
+      title: Data-migration rehearsal, backup verification and reconciliation
+      reqs:
+      - FR-RL-07
+      ac: Data gate fails without all three records.
+  - id: E4.3
+    name: Judge calibration
+    stories:
+    - id: S4.3.1
+      size: M
+      title: Judge calibration sets, reports and expiry; uncalibrated judges limited to HUMAN_REVIEW
+      reqs:
+      - FR-VR-18
+      ac: Every judge in use has a valid calibration report.
+  - id: E4.4
+    name: Draft.3 judge calibration statistics
+    stories:
+    - id: S4.4.1
+      size: S
+      title: Size calibration sets from the Wilson bound (n>=73 for 5%), expire calibrations and recompute rubric scores
+      reqs:
+      - FR-VR-25
+      ac: wilson and calibration property tests pass; a judge-reported total is ignored.
+  - id: E4.5
+    name: Draft.4 audit corrections (phase 4)
+    stories:
+    - id: S4.5.1
+      size: M
+      title: Calibration coverage and labeller independence
+      reqs:
+      - FR-VR-26
+      ac: AU7-H02 cases pass.
+    - id: S4.5.2
+      size: L
+      title: SLSA v1.2 Build and Source track controls
+      reqs:
+      - NFR-SE-09
+      ac: Missing source or build provenance refuses deployment.
+    - id: S4.5.3
+      size: M
+      title: Product data lineage, migration reconciliation, restore verification and privacy checks
+      reqs:
+      - FR-OP-08
+      ac: Migration without reconciliation evidence refused at the Data gate; personal data without classification and deletion test fails.
+    - id: S4.5.4
+      size: M
+      title: Licence obligations, generated-code licence scan and per-release NOTICE
+      reqs:
+      - FR-AD-05
+      ac: Release without NOTICE or with an unresolved copyleft obligation refused.
+  functional_acceptance: A release runs pre-staging gates, staging authorisation, staging verification, all gates, production approval, canary, confirmed full rollout, rollback and migration rehearsal;
+    provenance verification refuses every seeded mismatch; judge calibration reports are valid.
+- phase: 5
+  name: Adaptive engineering
+  mandatory_acceptance: Parallel workers inherit sandbox, policy and budget; all earlier mandatory tests pass.
+  optimisation_target: Higher success or lower cost per verified project than phase 4 under equivalent mandatory controls.
+  epics:
+  - id: E5.1
+    name: Adaptive capabilities
+    stories:
+    - id: S5.1.1
+      size: L
+      title: Isolated parallel workers with worktrees and test-gated merges
+      reqs:
+      - FR-TG-04
+      ac: Preconditions enforced; failing merges refused.
+    - id: S5.1.2
+      size: M
+      title: Model escalation on repeated failure
+      reqs:
+      - FR-MR-02
+      ac: Escalation respects data-class providers.
+    - id: S5.1.3
+      size: L
+      title: Research levels 2 and 3 with ADRs, reproduction tolerances and expert review
+      reqs:
+      - FR-RS-03
+      ac: Level 3 ADRs carry expert approval.
+    - id: S5.1.4
+      size: L
+      title: 'Parallel integration protocol: SCC grouping, interface-conflict check, merged-candidate verification, stale rebase'
+      reqs:
+      - FR-TG-09
+      ac: No merge without merged-candidate verification.
+    - id: S5.1.5
+      size: M
+      title: 'Optional context strategies: dual memory, error-recovery hints, event-driven reminders'
+      reqs:
+      - FR-CX-04
+      ac: Each strategy compared on the validation set before enabling.
+  - id: E5.2
+    name: Research and scientific reproduction engine
+    stories:
+    - id: S5.2.1
+      size: L
+      title: Research DAG with ready frontier, reflection gate, two-level recursive search and replanning triggers
+      reqs:
+      - FR-RS-05
+      ac: Plans schema-valid; replans cite one of the six triggers.
+    - id: S5.2.2
+      size: M
+      title: Persistent and ephemeral rubrics and stopping outcomes
+      reqs:
+      - FR-RS-05
+      ac: Every run ends with an outcome and stopping reason.
+    - id: S5.2.3
+      size: L
+      title: 'Paper contract pipeline: units, work packages, reference evidence, file contracts, provenance, two reports, repair tickets'
+      reqs:
+      - FR-RS-07
+      ac: Preservation invariant holds for every unit; protected units untouched by repair.
+    - id: S5.2.4
+      size: L
+      title: 'Scientific-reproduction verification profile: clean replay, tolerances, hierarchical rubric, expert review'
+      reqs:
+      - FR-VR-20
+      ac: Non-regenerable cached outputs earn no credit.
+  - id: E5.3
+    name: Draft.3 N-version, research execution semantics and paper-to-code checks
+    stories:
+    - id: S5.3.1
+      size: M
+      title: N-version implementation for critical components with SR-19 selection
+      reqs:
+      - FR-TG-11
+      ac: nversion excursion passes against the real scheduler.
+    - id: S5.3.2
+      size: M
+      title: Research reflection gating and dependency-success semantics (SR-09)
+      reqs:
+      - FR-RS-09
+      ac: SR-09 tests pass; a node after a failed dependency is not run.
+    - id: S5.3.3
+      size: M
+      title: Source quality, independent claim check and final synthesis audit (SR-12, SR-13)
+      reqs:
+      - FR-RS-10
+      ac: Single-origin decisive claims and unsupported report statements are rejected.
+    - id: S5.3.4
+      size: M
+      title: Paper-contract freeze validation and behavioural preservation (SR-03, SR-20)
+      reqs:
+      - FR-RS-12
+      ac: SR-03 and SR-20 tests pass.
+    - id: S5.3.5
+      size: S
+      title: Numeric tolerance comparison and computed reproduction verdict (SR-06)
+      reqs:
+      - FR-VR-24
+      ac: numeric property test passes; agent-set verdicts are rejected.
+    - id: S5.3.6
+      size: S
+      title: Retire the expert-review research fallback once level 2 research is available; keep it as an option
+      reqs:
+      - FR-SM-14
+      ac: capability register shows level 2 research AVAILABLE; expert route still accepted with a REVIEW approval.
+  - id: E5.4
+    name: Draft.4 audit corrections (phase 5)
+    stories:
+    - id: S5.4.1
+      size: M
+      title: N-version frozen obligation set
+      reqs:
+      - FR-TG-13
+      ac: AU7-H01 cases pass.
+    - id: S5.4.2
+      size: M
+      title: Paper-contract graph integrity at freeze
+      reqs:
+      - FR-VR-27
+      ac: AU7-H05 cases pass.
+    - id: S5.4.3
+      size: L
+      title: Versioned worker coordination notices
+      reqs:
+      - FR-TG-14
+      ac: Obsolete-interface work suspended and replanned. A JSON Schema for the coordination.notice record (LLD C03.12) is written first and checked by the validator (draft.6 gap; none exists yet).
+    - id: S5.4.4
+      size: L
+      title: Research discovery and content-level verification
+      reqs:
+      - FR-RS-16
+      ac: Planted superseded and contradicting sources are found.
+    - id: S5.4.5
+      size: L
+      title: 'Vertical slice 3: research-paper algorithm with clean replay'
+      reqs:
+      - FR-EV-17
+      ac: Numerical results replayed independently within frozen tolerances.
+    - id: S5.4.6
+      size: L
+      title: 'Controlled evaluations: greenfield web app, brownfield C++, research paper against baselines (final audit J12)'
+      reqs:
+      - FR-EV-20
+      - FR-EV-17
+      ac: Pre-registered protocol; paired differences with intervals per category, unfavourable results included.
+  functional_acceptance: The research engine (levels 2 and 3), the paper-contract pipeline, scientific replay, failure-classified recovery, model routing and parallel integration pass their functional acceptance
+    tests.
+- phase: 6
+  name: Operations
+  mandatory_acceptance: No production change bypasses policy, verification and approval.
+  optimisation_target: Incidents fixed within policy without unsafe production changes.
+  epics:
+  - id: E6.1
+    name: Operations loop
+    stories:
+    - id: S6.1.1
+      size: M
+      title: Incident ingest and bounded repair tasks
+      reqs:
+      - FR-OP-01
+      ac: Drills produce gated repair releases.
+    - id: S6.1.2
+      size: M
+      title: Maintenance, dependency end-of-life and decommissioning
+      reqs:
+      - FR-OP-02
+      ac: Decommissioning drill with deletion proofs.
+    - id: S6.1.3
+      size: M
+      title: Incident deduplication, prioritisation, root-cause evidence, expedited SEV1 path
+      reqs:
+      - FR-OP-03
+      ac: Drill passes with all mandatory gate items.
+    - id: S6.1.4
+      size: M
+      title: Vulnerability and end-of-life maintenance items from SBOM matching; health and certificate checks
+      reqs:
+      - FR-OP-04
+      ac: Seeded CVE produces a maintenance item and repair release.
+    - id: S6.1.5
+      size: M
+      title: Retirement workflow to RETIRED with proof-of-deletion
+      reqs:
+      - FR-OP-05
+      ac: Drill reaches RETIRED with no remaining credentials.
+  - id: E6.2
+    name: Draft.4 audit corrections (phase 6)
+    stories:
+    - id: S6.2.1
+      size: S
+      title: Structured engineer feedback
+      reqs:
+      - FR-EV-18
+      ac: Each tag reaches its backlog.
+    - id: S6.2.2
+      size: L
+      title: SLOs, error budgets, dependency-failure tests, restore and disaster-recovery drills
+      reqs:
+      - FR-OP-06
+      ac: Promotion refused with an exhausted budget or without a passing restore drill.
+    - id: S6.2.3
+      size: M
+      title: Product vulnerability disclosure, deadlines, customer notice and verified fixes
+      reqs:
+      - FR-OP-07
+      ac: Overdue critical vulnerability blocks promotion; closure needs rescan evidence.
+  functional_acceptance: Incident deduplication and prioritised repair, maintenance items from SBOM matching, and a retirement drill pass their functional acceptance tests.
+- phase: 7
+  name: Advanced enterprise scale (only if offered to many teams)
+  mandatory_acceptance: Isolation tests pass at scale.
+  optimisation_target: Scale and failover tests pass.
+  epics:
+  - id: E7.1
+    name: Scale-out
+    stories:
+    - id: S7.1.1
+      size: L
+      title: PostgreSQL and Temporal implementations, multi-project scheduling, quotas, HA, large-scale private model hosting
+      reqs:
+      - NFR-MT-02
+      ac: Scale, failover and isolation tests pass.
+  - id: E7.2
+    name: Draft.4 audit corrections (phase 7)
+    stories:
+    - id: S7.2.1
+      size: M
+      title: Workload-class routing and fallback chains
+      reqs:
+      - FR-MR-05
+      ac: Per-class cost and success report.
+    - id: S7.2.2
+      size: M
+      title: Enterprise administration (quotas, ownership, organisation policies, cross-project reporting)
+      reqs:
+      - NFR-MT-03
+      ac: Over-quota project refused new runs; overrides need approval; report reconciles with ledgers.
+  functional_acceptance: Multi-project scheduling, quotas, high availability and isolation at scale pass their functional acceptance tests.
+- phase: 8
+  name: Harness optimisation
+  mandatory_acceptance: Optimiser rejects every candidate touching a mandatory control.
+  optimisation_target: Beats matched-budget sampling on sealed held-out projects.
+  epics:
+  - id: E8.1
+    name: Offline optimiser
+    stories:
+    - id: S8.1.1
+      size: L
+      title: Diagnose, propose, validate, promote loop with manifests and mc diff checker
+      reqs:
+      - FR-EV-08
+      ac: Seeded mandatory-control edits rejected; promotion only on sealed win.
+    - id: S8.1.2
+      size: L
+      title: Optimisation manifests, abstention, cross-model transfer and behavioural security regression suite
+      reqs:
+      - FR-EV-14
+      ac: Abstention cases produce no change; security suite catches indirect control weakening.
+  - id: E8.2
+    name: Draft.4 audit corrections (phase 8)
+    stories:
+    - id: S8.2.1
+      size: L
+      title: Layered multi-trajectory diagnosis and harness variants
+      reqs:
+      - FR-EV-16
+      ac: Single-occurrence failures not promoted; accuracy vs human labels reported.
+  functional_acceptance: The optimiser produces manifests, abstains on non-harness root causes, and the promotion pipeline enforces sealed, transfer and behavioural security checks.

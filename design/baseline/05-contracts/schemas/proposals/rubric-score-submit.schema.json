@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/rubric-score-submit.schema.json",
+  "title": "Proposal body: rubric_score.submit",
+  "description": "Artifact TYPED_RECORD rubric-score (item scores only); the controller recomputes verdict and aggregates",
+  "type": "object",
+  "properties": {
+    "score": {
+      "$ref": "../artifacts/rubric-score.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "score"
+  ]
+}

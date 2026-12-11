@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/common.schema.json",
+  "title": "ASMH common definitions",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "<prefix>_<ULID>"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "versionRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ]
+    },
+    "criterionId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}\\.AC[0-9]+$"
+    },
+    "dataClass": {
+      "type": "string",
+      "enum": [
+        "SOURCE_CODE",
+        "SPEC",
+        "PROMPT_TRACE",
+        "PROJECT_MEMORY",
+        "TEST_DATA",
+        "SECRET",
+        "CUSTOMER_DATA",
+        "EVIDENCE_AUDIT"
+      ]
+    },
+    "riskClass": {
+      "type": "string",
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL"
+      ]
+    },
+    "principal": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "human",
+            "agent_role",
+            "service"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind"
+      ]
+    },
+    "failureClass": {
+      "type": "string",
+      "enum": [
+        "LOCAL_DEFECT",
+        "REQUIREMENT_MISUNDERSTANDING",
+        "INCOMPATIBLE_DEPENDENCY",
+        "ARCHITECTURAL_LIMIT",
+        "REGRESSION",
+        "ENVIRONMENT",
+        "POLICY",
+        "OUTPUT_INVALID",
+        "REPEATED_FAILURE",
+        "BUDGET_EXHAUSTED",
+        "INFRASTRUCTURE",
+        "MISSING_INFORMATION",
+        "VERIFICATION_LIMITATION",
+        "UNKNOWN"
+      ],
+      "description": "Recovery class (LLD C03.5). UNKNOWN never defaults to LOCAL_DEFECT."
+    },
+    "taskKind": {
+      "type": "string",
+      "enum": [
+        "DISCOVERY",
+        "ELICITATION",
+        "RESEARCH",
+        "PLANNING",
+        "DESIGN",
+        "IMPLEMENTATION",
+        "REPAIR",
+        "OPERATIONS",
+        "VERIFICATION_JOB"
+      ]
+    },
+    "projectState": {
+      "type": "string",
+      "enum": [
+        "INTAKE",
+        "DISCOVERY",
+        "REQUIREMENTS",
+        "RESEARCH",
+        "DESIGN",
+        "IMPLEMENTATION",
+        "VERIFICATION",
+        "RELEASE",
+        "OPERATIONS",
+        "RETIRING",
+        "RETIRED"
+      ]
+    },
+    "policyBundle": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "digest"
+      ]
+    },
+    "model": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "model_version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model_id",
+        "model_version"
+      ]
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "wall_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tokens",
+        "cost_usd",
+        "wall_seconds"
+      ]
+    },
+    "lease": {
+      "type": "object",
+      "properties": {
+        "lease_id": {
+          "type": "string"
+        },
+        "fencing_token": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expires_at": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lease_id",
+        "fencing_token",
+        "expires_at"
+      ]
+    },
+    "sourceLocator": {
+      "type": "object",
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "SECTION",
+            "EQUATION",
+            "ALGORITHM",
+            "TABLE",
+            "FIGURE",
+            "PAGE",
+            "LINE_RANGE",
+            "URL_FRAGMENT",
+            "TIMESTAMP",
+            "CELL",
+            "REGION"
+          ]
+        },
+        "value": {
+          "type": "string"
+        },
+        "excerpt_digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "kind",
+        "value"
+      ]
+    },
+    "artifactRef": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "$ref": "#/$defs/id"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "digest"
+      ]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "UNVERIFIABLE"
+      ]
+    }
+  }
+}

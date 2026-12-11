@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/usage-record.schema.json",
+  "title": "Usage Record",
+  "description": "Per model call cost attribution (C17.4; P02 \u00a76 prefix vs accumulated context).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "UsageRecord"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "call_id": {
+      "type": "string"
+    },
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "component": {
+      "type": "string",
+      "pattern": "^C[0-2][0-9]$"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "planner",
+        "builder",
+        "verifier",
+        "research",
+        "judge",
+        "optimiser",
+        "compaction"
+      ]
+    },
+    "purpose": {
+      "type": "string",
+      "enum": [
+        "MAIN_TURN",
+        "SUBAGENT",
+        "COMPACTION",
+        "JUDGE",
+        "RESEARCH",
+        "CLAIM_CHECK",
+        "OPTIMISATION",
+        "EVALUATION"
+      ]
+    },
+    "model": {
+      "$ref": "../common.schema.json#/$defs/model"
+    },
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "input_uncached": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "input_cache_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "input_cache_write": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasoning": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input_uncached",
+        "input_cache_read",
+        "input_cache_write",
+        "output",
+        "reasoning"
+      ]
+    },
+    "input_breakdown": {
+      "type": "object",
+      "properties": {
+        "system_prompt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_schemas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "task_and_spec": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "repeated_context": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "new_tool_output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "system_prompt",
+        "tool_schemas",
+        "task_and_spec",
+        "repeated_context",
+        "new_tool_output",
+        "other"
+      ],
+      "description": "estimated by position (P02 App C.1)"
+    },
+    "cost_usd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "account": {
+      "type": "string",
+      "enum": [
+        "PROJECT",
+        "EVALUATION",
+        "OPTIMISATION"
+      ]
+    },
+    "ts": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "call_id",
+    "component",
+    "role",
+    "purpose",
+    "model",
+    "tokens",
+    "input_breakdown",
+    "cost_usd",
+    "account",
+    "ts"
+  ]
+}

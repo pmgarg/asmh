@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/requirement.schema.json",
+  "title": "Requirement",
+  "description": "Requirement with priority, acceptance criteria, sources, assumptions and approver.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "title": {
+      "type": "string"
+    },
+    "statement": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "BUSINESS",
+        "FUNCTIONAL",
+        "NON_FUNCTIONAL"
+      ]
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "MANDATORY",
+        "PREFERRED",
+        "OPTIONAL"
+      ]
+    },
+    "critical": {
+      "type": "boolean"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "DRAFT",
+        "PROPOSED",
+        "APPROVED",
+        "SUPERSEDED",
+        "WITHDRAWN"
+      ]
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "../common.schema.json#/$defs/criterionId"
+          },
+          "given": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string"
+          },
+          "then": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "given",
+          "when",
+          "then"
+        ]
+      },
+      "minItems": 1
+    },
+    "prohibitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "rule"
+        ]
+      },
+      "description": "Draft.6 (P10 \u00a73.3): explicit rules tests cannot capture; each is a critical code-review checklist item"
+    },
+    "quality_characteristic": {
+      "type": "string",
+      "description": "ISO/IEC 25010 characteristic for NFRs"
+    },
+    "target": {
+      "type": "string"
+    },
+    "parent": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+    },
+    "source_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/sourceLocator"
+      }
+    },
+    "assumption_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "elicitation_report": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "approver": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "derived_from": {
+      "type": "object",
+      "properties": {
+        "parent": {
+          "$ref": "../common.schema.json#/$defs/versionRef"
+        },
+        "design_task": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "criterion_trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "child_criterion": {
+                "$ref": "../common.schema.json#/$defs/criterionId"
+              },
+              "parent_criteria": {
+                "type": "array",
+                "items": {
+                  "$ref": "../common.schema.json#/$defs/criterionId"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "child_criterion",
+              "parent_criteria"
+            ]
+          },
+          "minItems": 1
+        },
+        "adds_behaviour": {
+          "type": "boolean",
+          "x-asmh-derived": {
+            "rule": "SR-14"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parent",
+        "design_task",
+        "criterion_trace"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "title",
+    "statement",
+    "kind",
+    "priority",
+    "state",
+    "acceptance_criteria"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "NON_FUNCTIONAL"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "quality_characteristic",
+          "target"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "APPROVED"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "approver"
+        ]
+      }
+    }
+  ]
+}

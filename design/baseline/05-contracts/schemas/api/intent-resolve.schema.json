@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/intent-resolve.schema.json",
+  "title": "API request: intent-resolve",
+  "type": "object",
+  "properties": {
+    "observed": {
+      "type": "string",
+      "enum": [
+        "PRESENT",
+        "ABSENT"
+      ]
+    },
+    "observation_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "observed",
+    "observation_ref",
+    "rationale"
+  ]
+}

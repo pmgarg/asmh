@@ -1,0 +1,85 @@
+paper: P17
+title: 'The Range Shrinks, the Threat Remains: Re-evaluating LLM Package Hallucinations on the 2026 Frontier-Model Cohort (Churilov, v4, Nov 2026)'
+read_scope: 'Read in full: abstract, §1, §3 threat model (six-stage slopsquatting chain), §4.4-§4.6 (package extraction, live revalidation against PyPI and npm, exclusions), §5.1-§5.6 (headline rates, language
+  split, inter-model overlap, universal set), §6, §8 (registration natural experiment, what was registered, names with malware history, safety check), §9, §10 limitations, §11 ethics, §12. Skimmed: §4.1-§4.3,
+  §4.7-§4.9 statistics and preregistration, §7 change log tables. Not read: references, appendix A cost model.'
+experimental_basis: Five 2026 frontier models, 199,840 Python and JavaScript generations, every name revalidated against the live registries. Hallucinations are 3.6-5.0% of package mentions (2.2-3.4% of
+  generations); Python exceeds JavaScript for every model; 104 names are hallucinated by all five models. About 1% of hallucinated names were registered within six months, at the same rate whether or not
+  the list was published; at least one was registered with malware, and at least 23 suggested names had previously hosted malware later removed. 26 names listed earlier as hallucinations were correct imports
+  whose module name differs from the package name.
+cards:
+- m: 'Admission check before install: approved registry, existence, known-hallucination list, typosquat and age signals'
+  prior:
+  - 0
+  sec: §3, §5, §6, §8
+  algorithm: 'Slopsquatting chain: model invents a name, attacker registers it, package manager installs it. Defence: validate every model-suggested package before install.'
+  motivation: 3.6-5.0% of mentions are invented; registration of invented names happens (about 1% in six months), sometimes with malware.
+  original: Measurement paper; recommends registry validation, cross-model intersections and registration monitoring.
+  d4: 'FR-RL-01 and LLD C19.5: approved registry or proxy, existence (DENY + HALLUCINATED_PACKAGE), known-hallucinated list or edit distance 1 (ASK), age < 30 days (ASK), licence and vulnerability, hash
+    and pin; specified only (no kernel code).'
+  d5: Unchanged.
+  final: 'Implemented as asmh_ref/admission.py (pure function over a controller-fetched registry view; DENY > ASK > ALLOW; any unknown fact is ASK). Additions from the v4 revalidation: (a) a known-hallucinated
+    name that exists now is ASK, never ALLOW, because existence can be the attacker''s registration; (b) any malicious-package record (OSV MAL-*) or security-placeholder history for the name is DENY; (c)
+    a module name is mapped to its distribution name and the proposal is refused with the correct name, never auto-substituted; (d) a pinned version with a known HIGH/CRITICAL vulnerability is DENY (pin
+    the fixed version or get a scoped exception). Example cases plus an 800-view seeded property test. Draft.6 round 2 (after independent review round 23; kernel-tested, not yet reviewed): wired: Kernel._admit_dependency
+    runs admission on both dependency-add paths with facts from the controller''s registry view, the registry always being the proxy; DENY refuses; ASK needs a GRANTED REVIEW bound to the digest of the
+    dependency view (K-R23-P17-*). Round 3 (after independent review round 24; kernel-tested, not yet reviewed): a review is bound to its scope (SCRATCH or PRODUCT), and the merge controller refuses a candidate
+    that imports a package never admitted as a product dependency (admission over the code, not only over proposals) (K-R24-P17-*). Round 5 (review round 26 found ''refuses imports never admitted'' overstated): imports are resolved by a modelled subset of each language''s rules (Python source roots and packages, Node relative specifiers, aliases and core names, C and C++ repository headers, Go module paths; round 6, review round 27 found ''resolved like the language does'' overstated: other languages and headers outside the repository are UNMODELLED and decided from the build manifest), admission is keyed by ecosystem and re-decided at merge, at release composition and at every deploy step; copied third-party source without a vendoring convention is not detected (risk R26), and imports are a modelled list per file in the reference kernel.'
+  verdict: IMPROVED
+  deviation: Age and reputation stay risk signals (ASK), as in FR-RL-01; the paper does not evaluate defences, so thresholds (30 days) are ASMH choices to be tuned in phase 1.
+  links:
+    srs:
+    - FR-RL-01
+    hld:
+    - HLD C19
+    - HLD C15
+    lld:
+    - C19.5
+    - C15
+    contract:
+    - schema:proposals/dependency-add.schema.json
+    test:
+    - K-P17-allow
+    - K-P17-hallucinated
+    - K-P17-module-name
+    - K-P17-registered-hallucination
+    - K-P17-malware-history
+    - K-P17-typosquat
+    - K-P17-unknown-age
+    - K-P17-hash
+    - K-P17-registry
+    - K-P17-properties
+- m: Cross-model (universal) hallucination list and registration monitoring
+  prior: []
+  sec: §5.4, §6, §8, §12
+  algorithm: Intersect per-model hallucination sets; monitor whether hallucinated names get registered.
+  motivation: A single-model rate understates the attack surface; 104 names are invented by all five models.
+  original: Recommendation for measurement practice.
+  d4: Known-hallucinated list as an admission input (C19.5).
+  d5: Unchanged.
+  final: Every HALLUCINATED_PACKAGE event adds the normalised name to the project's known-hallucination list, regardless of which model produced it; the list is organisational knowledge (C20, kind ANTI_PATTERN)
+    shared across projects; a later admission of that name is ASK (oracle poisoning case).
+  verdict: ADAPTED
+  deviation: ASMH does not monitor public registries itself; registration is detected at the next admission attempt because existence alone never clears a known-hallucinated name.
+  links:
+    srs:
+    - FR-RL-01
+    - FR-KN-01
+    hld:
+    - HLD C19
+    - HLD C20
+    lld:
+    - C19.5
+    - C20.1
+    contract:
+    - K5
+    test:
+    - K-P17-registered-hallucination
+excluded: []
+spec_amendments:
+- id: A-P17-1
+  req: FR-RL-01
+  add: Admission decides DENY > ASK > ALLOW over registry facts fetched by the controller from the approved registry or proxy; any unknown fact is ASK. A known-hallucinated name that now exists is ASK,
+    never ALLOW. A name with a malicious-package record (OSV MAL-*) or a registry security placeholder in its history is DENY. A module (import) name is refused with its distribution name and never substituted
+    automatically. A pinned version with a known HIGH or CRITICAL vulnerability is DENY unless a scoped exception is approved. Every HALLUCINATED_PACKAGE event adds the name to the organisation's known-hallucination
+    list.

@@ -1,0 +1,11 @@
+$ python3 tools/repro/repro_draft4.py <unchanged draft.4 package>   (run 2026-12-09 03:09:46 UTC)
+["J01-a add optional typed input property", "COMPATIBLE", "reproduced"]
+["J01-b constrain unrestricted input array to integer items", "COMPATIBLE", "reproduced"]
+["J01-c remove integer restriction from output array", "COMPATIBLE", "reproduced"]
+["J01-d restrict additional input properties from number to integer", "COMPATIBLE", "reproduced"]
+["J01-e remove named property under additional-property restriction", "COMPATIBLE", "reproduced"]
+["J02 no tests + failed mandatory encryption", ["no-tests-no-encryption", "AWAITING_REVIEW", {"no-tests-no-encryption": 1.0}], "reproduced"]
+["J04 failed requalification", ["CALIBRATED", "NOT_CALIBRATED", true], "reproduced"]
+["J05 unrelated claim on a pruned subtask", "SUFFICIENT", "reproduced"]
+["J06 joint responsibility", "COMPLETE", "reproduced"]
+exit=0

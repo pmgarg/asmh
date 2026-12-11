@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/paper-contract-submit.schema.json",
+  "title": "Proposal body: paper_contract.submit",
+  "description": "Artifact TYPED_RECORD paper-contract (frozen on acceptance)",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "../artifacts/paper-contract.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "contract"
+  ]
+}

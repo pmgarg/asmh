@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/integration-verification.schema.json",
+  "title": "Integration Verification",
+  "description": "Draft.5 (final audit J03): independent integration and regression verification of the exact prospective merge tree of (target revision, candidate), bound to the tree and both parents (C03.10).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "IntegrationVerification"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "merge_request": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "candidate": {
+      "type": "string"
+    },
+    "target_branch": {
+      "type": "string"
+    },
+    "target_revision": {
+      "type": "string"
+    },
+    "parents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "tree": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "CONFLICT"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-10"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "merge_request",
+    "task",
+    "candidate",
+    "target_branch",
+    "target_revision",
+    "tree",
+    "outcome"
+  ]
+}

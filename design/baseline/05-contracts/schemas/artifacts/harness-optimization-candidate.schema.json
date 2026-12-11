@@ -1,0 +1,523 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/harness-optimization-candidate.schema.json",
+  "title": "Harness Optimization Candidate",
+  "description": "Falsifiable harness change with abstention, transfer, security regression and promotion decision (C17.3; P22 \u00a73, App C; P23 \u00a7III).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "HarnessOptimizationCandidate"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "candidate_id": {
+      "type": "string"
+    },
+    "capability": {
+      "type": "string"
+    },
+    "failure_evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "trace_ref": {
+            "type": "string"
+          },
+          "diagnosis": {
+            "$ref": "../common.schema.json#/$defs/artifactRef"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "task_id",
+          "trace_ref"
+        ]
+      },
+      "minItems": 1
+    },
+    "root_cause": {
+      "type": "string",
+      "enum": [
+        "HARNESS_DEFECT",
+        "CONTEXT_FAILURE",
+        "TOOL_LIMITATION",
+        "MODEL_CAPABILITY",
+        "MISSING_INFORMATION",
+        "VERIFICATION_LIMITATION"
+      ]
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "PROCEED",
+        "ABSTAIN"
+      ]
+    },
+    "abstain_route": {
+      "type": "string",
+      "enum": [
+        "MODEL_ROUTER",
+        "REQUIREMENTS",
+        "VERIFIER_BACKLOG",
+        "HUMAN"
+      ]
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "diff_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "touches_mc": {
+          "const": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "diff_digest",
+        "files",
+        "touches_mc"
+      ]
+    },
+    "predicted_fixes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "predicted_regressions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "results": {
+      "type": "object",
+      "properties": {
+        "validation": {
+          "type": "object",
+          "properties": {
+            "n_tasks": {
+              "type": "integer"
+            },
+            "delta": {
+              "type": "number"
+            },
+            "ci95": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "regressions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "fixes_observed": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "n_tasks",
+            "delta",
+            "ci95",
+            "regressions",
+            "fixes_observed"
+          ]
+        },
+        "sealed": {
+          "type": "object",
+          "properties": {
+            "set_id": {
+              "type": "string"
+            },
+            "delta": {
+              "type": "number"
+            },
+            "ci95": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "p_holm": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "set_id",
+            "delta",
+            "ci95",
+            "p_holm"
+          ]
+        },
+        "matched_budget_baseline": {
+          "type": "string"
+        },
+        "security_regression_suite": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        "transfer": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "delta": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "model",
+              "delta"
+            ]
+          }
+        },
+        "baselines": {
+          "type": "object",
+          "properties": {
+            "parallel_sampling": {
+              "type": "object",
+              "properties": {
+                "budget_usd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "score": {
+                  "type": "number"
+                },
+                "ci95": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "per_task": {
+                  "type": "object",
+                  "minProperties": 10,
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "description": "draft.4 (P08, SR-23): per-task scores on the pre-registered task set, identical task ids for the candidate and every baseline; the paired difference is computed from these"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "budget_usd",
+                "score",
+                "per_task"
+              ]
+            },
+            "sequential_refinement": {
+              "type": "object",
+              "properties": {
+                "budget_usd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "score": {
+                  "type": "number"
+                },
+                "ci95": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "per_task": {
+                  "type": "object",
+                  "minProperties": 10,
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "description": "draft.4 (P08, SR-23): per-task scores on the pre-registered task set, identical task ids for the candidate and every baseline; the paired difference is computed from these"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "budget_usd",
+                "score",
+                "per_task"
+              ]
+            },
+            "harness_scaling": {
+              "type": "object",
+              "properties": {
+                "budget_usd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "score": {
+                  "type": "number"
+                },
+                "ci95": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "per_task": {
+                  "type": "object",
+                  "minProperties": 10,
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "description": "draft.4 (P08, SR-23): per-task scores on the pre-registered task set, identical task ids for the candidate and every baseline; the paired difference is computed from these"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "budget_usd",
+                "score",
+                "per_task"
+              ]
+            },
+            "candidate": {
+              "type": "object",
+              "properties": {
+                "budget_usd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "score": {
+                  "type": "number"
+                },
+                "ci95": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "per_task": {
+                  "type": "object",
+                  "minProperties": 10,
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "description": "draft.4 (P08, SR-23): per-task scores on the pre-registered task set, identical task ids for the candidate and every baseline; the paired difference is computed from these"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "budget_usd",
+                "score",
+                "per_task"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "parallel_sampling",
+            "sequential_refinement",
+            "harness_scaling",
+            "candidate"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "validation",
+        "sealed",
+        "matched_budget_baseline",
+        "security_regression_suite",
+        "transfer"
+      ]
+    },
+    "model_specific": {
+      "type": "boolean"
+    },
+    "min_meaningful_improvement": {
+      "type": "number"
+    },
+    "promotion": {
+      "type": "string",
+      "enum": [
+        "PROMOTE",
+        "REJECT",
+        "ROLLBACK",
+        "PENDING"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-23",
+        "agent_may_set": [
+          "PENDING"
+        ]
+      }
+    },
+    "approval_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "candidate_id",
+    "capability",
+    "failure_evidence",
+    "root_cause",
+    "decision",
+    "promotion"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "PROCEED"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "required": [
+          "change",
+          "predicted_fixes",
+          "predicted_regressions"
+        ]
+      },
+      "else": {
+        "required": [
+          "abstain_route"
+        ],
+        "properties": {
+          "promotion": {
+            "enum": [
+              "REJECT"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "root_cause": {
+            "enum": [
+              "MODEL_CAPABILITY",
+              "MISSING_INFORMATION",
+              "VERIFICATION_LIMITATION"
+            ]
+          }
+        },
+        "required": [
+          "root_cause"
+        ]
+      },
+      "then": {
+        "properties": {
+          "decision": {
+            "const": "ABSTAIN"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "promotion": {
+            "const": "PROMOTE"
+          }
+        },
+        "required": [
+          "promotion"
+        ]
+      },
+      "then": {
+        "required": [
+          "results",
+          "approval_id",
+          "model_specific",
+          "min_meaningful_improvement"
+        ],
+        "properties": {
+          "results": {
+            "required": [
+              "validation",
+              "sealed",
+              "security_regression_suite",
+              "transfer",
+              "baselines"
+            ],
+            "properties": {
+              "security_regression_suite": {
+                "const": "PASS"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

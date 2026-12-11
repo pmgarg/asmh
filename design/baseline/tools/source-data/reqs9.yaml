@@ -1,0 +1,224 @@
+# Draft.5 requirements: the final audit of draft.4 (J01-J12, see document 17). J01-J07 have kernel contract tests (FA-*, STR-11..14);
+# J08 has bounded model-checking results; J09-J12 are specified obligations. Nothing is IMPLEMENTED or RUNTIME_VERIFIED.
+- id: FR-AC-12
+  f: [J01]
+  t: Interface compatibility shall be decided by a sound containment check over a declared schema fragment, by direction (input old-in-new, output new-in-old); COMPATIBLE only with a containment proof, BREAKING only with a validated witness instance, otherwise UNKNOWN requiring REVIEW; REUSE requires two-way containment, and the commit shall store old and new digests, verdicts and witnesses.
+  p: Must
+  mc: true
+  ph: 2
+  ac: FA-J01-a to e (narrowed enum, added required field, widened output, tightened bound, integer-to-number output) are not COMPATIBLE; FA-J01-p1, p2 accepted; STR-14 generated pairs have no unsound COMPATIBLE verdict.
+  vm: T
+  tr: [A-VER-05, A-CMP-10]
+  c: [C10]
+  k: [K2]
+- id: FR-AC-13
+  f: [J02]
+  t: Architecture selection shall rank only eligible alternatives, each with full criteria coverage and PASS on every mandatory feasibility check from controller-held evidence, against weights and quality targets frozen in a current architecture basis before comparison; with no eligible alternative the outcome shall be NO_ELIGIBLE_ALTERNATIVE.
+  p: Must
+  mc: true
+  ph: 2
+  ac: FA-J02-a to e, g, h rejected (infeasible top score, partial coverage, caller weights, stale basis, agent PASS without evidence); FA-J02-p accepted.
+  vm: T
+  tr: [A-CMP-10, A-PRN-1]
+  c: [C10]
+  k: [K2]
+- id: FR-TG-15
+  f: [J03]
+  t: Merge authorisation shall require current PASS integration evidence for the exact prospective merge tree of (current target revision, candidate), recheck it immediately before the merge, and reconcile the merged tree against the tested tree afterwards, blocking promotion and opening an incident on mismatch.
+  p: Must
+  mc: true
+  ph: 1
+  ac: FA-J03-a to f rejected or detected (branch-only evidence, combined failure, moved target before and after authorisation, conflict, mismatched result); FA-J03-p merges and reconciles MATCH.
+  vm: T
+  tr: [A-PRN-1, A-SEC-05]
+  c: [C03, C14]
+  k: [K2, K3]
+- id: FR-VR-31
+  f: [J04]
+  t: A judge's qualification shall be decided by the latest calibration report for its family and configuration digest; a failed requalification, expiry or revocation shall remove its authority immediately, and HIGH and CRITICAL risk subsets shall each meet the policy threshold.
+  p: Must
+  mc: true
+  ph: 1
+  ac: FA-J04-a to e rejected (pass then failed requalification, expiry, revocation, weak HIGH subset, changed configuration); FA-J04-p accepted.
+  vm: T
+  tr: [A-VER-05, A-EVL-3, A-PRN-4]
+  c: [C13]
+  k: [K2]
+- id: FR-RS-17
+  f: [J05]
+  t: Research evidence shall count for an unknown only through a SUCCEEDED subtask whose question the claim answers, as judged by the independent claim checker and bound to the subtask specification digest; agent-supplied answer links shall be ignored and a changed question shall invalidate the binding.
+  p: Must
+  mc: true
+  ph: 2
+  ac: FA-J05-a to d rejected (pruned subtask, no relevance verdict, changed question, forged link); FA-J05-p accepted.
+  vm: T
+  tr: [A-DEC-09, A-PRN-4]
+  c: [C09]
+  k: [K2]
+- id: FR-AC-14
+  f: [J06]
+  t: A criterion realised by several interfaces shall be JOINT by default and need an obligation per realising interface; ALTERNATIVE realisation shall need an approved selection whose selected interfaces all realise the criterion.
+  p: Must
+  mc: true
+  ph: 2
+  ac: FA-J06-a to e rejected; FA-J06-p1 and p2 accepted.
+  vm: T
+  tr: [A-VER-05, A-CMP-10]
+  c: [C10]
+  k: [K2]
+- id: FR-SM-16
+  f: [J07]
+  t: Every authority-bearing store shall record provenance and refuse cross-origin overwrite or reuse; every decision threshold shall come from the versioned policy and data may only tighten it; every gating comparator shall fail closed on unknown, non-finite or wrongly-typed input; each class shall have a register and a class-level test.
+  p: Must
+  mc: true
+  ph: 1
+  ac: STR-11 (provenance), STR-12 (looser data thresholds do not change decisions), STR-13 (fail-closed comparators) pass; registers list every site found by review.
+  vm: T
+  tr: [A-PRN-1, A-GOV-1]
+  c: [C02, C04]
+  k: [K1, K2]
+- id: FR-AD-06
+  f: [J09]
+  t: Each standards-applicability row shall carry an exception class; NON-WAIVABLE rows block the gate with no approval route, WAIVABLE rows allow only a scoped, expiring waiver bound to the release digest and not granted by the requester, and LEGAL exceptions are recorded only where the named authority permits them.
+  p: Must
+  mc: false
+  ph: 0
+  ac: Document 16 rows each have an exception class; editions checked (12207:2026, 27031:2025, 25019:2023); S0.5.1 turns the rows into control records.
+  vm: I
+  tr: [A-GOV-1, A-GOV-5]
+  c: [C04, C14]
+  k: [K2]
+- id: FR-DT-08
+  f: [J10]
+  t: Each product repository shall carry a generated package (AGENTS.md, specs/, architecture/decisions, contracts and boundaries, engineering/) derived from authoritative digital-thread entities with source ids and digests; hand edits shall become change proposals and protected items shall never be written into it.
+  p: Must
+  mc: false
+  ph: 2
+  ac: Generated package for a sample project; a hand edit is detected by digest; a protected test or held-out task never appears in the package.
+  vm: T
+  tr: [A-DEC-07, A-PRN-5]
+  c: [C18]
+  k: [K2]
+- id: FR-EV-19
+  f: [J11]
+  t: By the end of phase 2 one real research-to-code task shall run end to end with a real model, runtime and tools, through research, ADR, paper obligations, implementation, protected tests and independent verification, with a paired matched-budget baseline run.
+  p: Must
+  mc: false
+  ph: 2
+  ac: Event log, artifacts and digests of the run, the paired baseline and a human review are archived; until then the research-to-code path is not claimed as runtime-verified.
+  vm: T
+  tr: [A-EVL-1, A-DEC-09]
+  c: [C09, C17]
+  k: [K2]
+- id: FR-EV-20
+  f: [J12]
+  t: Controlled evaluations on a greenfield web application, a brownfield C++ repository and a research-paper algorithm shall compare ASMH with standalone, spec-driven, matched-budget best-of-N and refinement, and minimal HoH baselines under equal mandatory controls, with pre-registered endpoints and paired uncertainty, reporting unfavourable results.
+  p: Must
+  mc: false
+  ph: 5
+  ac: Registered protocol (S0.5.2) reviewed before any run; per-category paired differences with intervals and failure classes published, including runs where ASMH is worse.
+  vm: T
+  tr: [A-EVL-1, A-EVL-2]
+  c: [C17]
+  k: [K2]
+# Draft.5: Autonomous Product Validation (Prateek's requirement of 9 Dec 2026), an extension of C13 with no new permanent agent or plane.
+# Contract-tested on a SIMULATED product (APV-01..24); real-product acceptance is FR-EV-21 (phases 1 and 2). Not RUNTIME_VERIFIED.
+- id: FR-VR-32
+  f: [APV]
+  t: The verification controller shall build and install the product from the exact frozen subject (commit, merge tree or release artifact) only through the committed install script, provision an isolated, realistic environment for the product's declared profile (services, datastore, configuration, synthetic data, test host, simulator or approved hardware) whose network allows only the declared dependencies, and check launch, readiness, health and every declared dependency before any obligation runs; a phase that fails or does not run makes the session FAIL or UNVERIFIABLE (draft.6, K02, P09).
+  p: Must
+  mc: true
+  ph: 1
+  ac: APV-01 (cannot start), APV-07 (dependency hidden by a mock), APV-08 (packaged build differs) are caught while unit and contract tests PASS; APV-14 positive.
+  vm: T
+  tr: [A-VER-05, A-VER-08]
+  c: [C13]
+  k: [K3]
+- id: FR-VR-33
+  f: [APV]
+  t: Every MANDATORY acceptance criterion of an APPROVED requirement shall be covered by at least one mandatory verification obligation run through the product's own interfaces - a user journey, or a check of public actions on a declared adapter channel evaluated by a requirement-derived oracle (expected output, numerical, property, state machine, protocol, temporal, performance, visual, security, differential, judged, or the optional state model) - and at least one covering obligation shall be authored by QA rather than taken from the candidate's own tests (draft.6, K01, K07).
+  p: Must
+  mc: true
+  ph: 1
+  ac: APV-02 to APV-06 caught by journeys and exploration; APV-17 manifest without coverage refused; APV-19 missing journey evidence is UNVERIFIABLE; K-01 and K-02 cases (non-CRUD products covered by checks with numerical, state-machine, protocol, temporal, performance and security oracles; correct non-CRUD behaviour accepted); K-P06-own-suite-only (the candidate's own suite never covers a mandatory criterion alone).
+  vm: T
+  tr: [A-VER-01, A-VER-05]
+  c: [C13]
+  k: [K3]
+- id: FR-VR-34
+  f: [APV]
+  t: An exploratory validation job (a C13 verification job profile, not a permanent agent) shall interact with the running product through the adapters its profile declares (browser, desktop, mobile, API, CLI, test host, simulator or hardware), choose its next action adaptively from what it observes, apply the generic oracles that fit the profile (crash, server error, control without observable effect, interface mismatch, data not persisted or state lost on restart only for stateful dependencies, invalid input not rejected cleanly, failed observation) and report each finding with reproduction steps; findings are hypotheses until an oracle confirms them on controller-recorded observations, and the job has no access to protected tests, seeded-defect lists or the coding agent's context (draft.6, K02).
+  p: Must
+  mc: true
+  ph: 2
+  ac: APV-10 (inputs are act() and declared surfaces only), APV-11 (exploration alone finds five defect kinds with reproduction), APV-11p (no false alarm on a clean product).
+  vm: T
+  tr: [A-VER-05, A-VER-02]
+  c: [C13]
+  k: [K2, K3]
+- id: FR-VR-35
+  f: [APV]
+  t: Runtime evidence (screenshots, action trajectories, logs, API responses, database changes, performance measurements, crashes, reproduction steps) shall be collected by the controller and bound to the exact artifact, environment, configuration, application runtime manifest version, requirement versions and session; evidence bound to anything else is not current.
+  p: Must
+  mc: true
+  ph: 1
+  ac: APV-12 (other artifact does not count), APV-13 (changed environment makes the session stale), APV-14 (binding fields present), APV-24 (requirement change makes the manifest stale).
+  vm: T
+  tr: [A-VER-08, A-VER-15]
+  c: [C13, C18]
+  k: [K3]
+- id: FR-VR-36
+  f: [APV]
+  t: Each runnable product shall have a versioned application runtime manifest (product profile with category, adapters and oracles; build and install script; startup; dependencies with roles; readiness; interfaces with declared transforms and UI-only controls; verification obligations; resource budgets and limits; monitoring; cleanup; environment) bound to the requirements digest; a release candidate shall not be created without a current manifest covering every mandatory criterion, and a registered mandatory obligation may be replaced only by a listed replacement that keeps every still-mandatory criterion covered, decided by a human with the QA or owner role with a reason, after which evidence bound to the older manifest no longer counts (draft.6, K01, K08).
+  p: Must
+  mc: true
+  ph: 1
+  ac: APV-16 (no manifest, no validation), APV-17, APV-18 (incomplete manifest refused); scenario NEG step (P12 refused with a stale manifest after a requirement change); K-08 cases (replacement only with coverage kept and a QA or owner decision; older evidence stops counting).
+  vm: T
+  tr: [A-VER-05, A-VER-15]
+  c: [C13]
+  k: [K2, K3]
+- id: FR-VR-37
+  f: [APV]
+  t: Every increment shall be treated as runnable unless an architect classifies it as non-runnable foundation work with a reason, and a runnable increment shall not merge without an active runtime manifest and a current passing integrated validation of the exact merge tree (draft.6, K04); a failed production health check shall open an incident and apply the risk policy (roll back for CRITICAL and HIGH, suspend the rollout for MEDIUM, repair for LOW) (draft.6, K10). Product validation shall run at each runnable increment, before a merge candidate is promoted, on the release candidate (packaged build compared with the development build), after staging deployment, and through authorised production health checks; missing, failed or unverifiable mandatory runtime evidence shall block the gate, and a passing test suite shall not override a discovered mandatory defect. Six kinds of assurance are reported separately and never substituted for each other - code verification, automated test execution, interactive exploratory verification, complete product validation, stakeholder acceptance and operational verification.
+  p: Must
+  mc: true
+  ph: 1
+  ac: K-04 cases (manifest omission does not bypass execution at a runnable increment), K-10-canary (failed production health opens an incident and rolls back); APV-01 to APV-09 (gate or merge refused with FUN-1 PASS), APV-09n (merge without validation of the merge tree refused once a manifest exists), APV-15 (staging validation needs a confirmed staging deployment).
+  vm: T
+  tr: [A-VER-07, A-VER-13, A-PRN-1]
+  c: [C13, C14, C03]
+  k: [K2, K3]
+- id: FR-VR-38
+  f: [APV]
+  t: Every product defect shall become a defect ticket with reproduction steps, a regression test identifier and a root-cause route (implementation repair, architecture redesign, research, requirement clarification), with a stable project-level identity (class, place, criteria) and the list of builds it affected; every OPEN mandatory defect that a stage can replay shall be replayed independently on each new build, a recurrence keeps it open, and a ticket closes only when a later session of the same stage replays it without recurrence, which records the build it was verified fixed in (draft.6, K09).
+  p: Must
+  mc: true
+  ph: 2
+  ac: APV-21 (ticket not closable by a passing test suite), APV-22 (tickets carry regression test and route), APV-23 (closed after a later PASS session, release proceeds); K-09-same-defect and K-09-fixed (identity across builds, independent replay, verified-fixed build recorded).
+  vm: T
+  tr: [A-VER-01, A-PRN-4]
+  c: [C13, C03]
+  k: [K2]
+- id: FR-VR-39
+  f: [APV]
+  t: The product runtime shall be separate from the coding-agent runtime - its own sandbox and network, no access from coding agents to its sessions, protected journeys or evidence store, and no route from it to the signing service - so that sandboxing, protected-test confidentiality, policy and signing boundaries are preserved.
+  p: Must
+  mc: true
+  ph: 1
+  ac: APV-14 (session records runtime PRODUCT_SANDBOX and coding_agent_access false); runtime check in S1.18.2 (a coding agent's attempt to reach the product sandbox or its evidence is refused and logged).
+  vm: T
+  tr: [A-VER-02, A-VER-10]
+  c: [C13, C19]
+  k: [K3]
+- id: FR-EV-21
+  f: [APV]
+  t: The nine seeded-defect acceptance tests (cannot start, dead frontend control, frontend/backend incompatible, data not persisted, state lost on restart, crash during a journey, mock hiding an integration failure, packaged release differs from development, regression after integration) shall be run on a real product with real build, runtime and browser or API adapters; each must be caught while its unit tests pass, and the selected exploratory cases must be found without prior knowledge of the defect. Basic product execution by the end of phase 1; research-to-code-to-runtime validation by the end of phase 2.
+  p: Must
+  mc: false
+  ph: 2
+  ac: Seeded-defect runs with event logs, evidence bundles and digests archived and reviewed by a human; until then Autonomous Product Validation is not claimed as RUNTIME_VERIFIED.
+  vm: T
+  tr: [A-EVL-1, A-VER-05]
+  c: [C13, C17]
+  k: [K3]

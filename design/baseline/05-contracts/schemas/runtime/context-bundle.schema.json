@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/context-bundle.schema.json",
+  "title": "Context bundle manifest",
+  "description": "",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "bundle_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "planner",
+        "builder",
+        "verifier",
+        "research"
+      ]
+    },
+    "task_kind": {
+      "$ref": "../common.schema.json#/$defs/taskKind"
+    },
+    "model": {
+      "$ref": "../common.schema.json#/$defs/model"
+    },
+    "data_classes": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/dataClass"
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "PROJECT_RULES",
+              "CONSTRAINTS",
+              "OBJECTIVE",
+              "ACCEPTANCE_CRITERIA",
+              "REQUIREMENT",
+              "INTERFACE_CONTRACT",
+              "FILE_CONTRACT",
+              "CODE_EXCERPT",
+              "DEFECT_REPORT",
+              "REPAIR_TICKET",
+              "EVIDENCE_SUMMARY",
+              "HANDOFF_SUMMARY",
+              "RESEARCH_NOTE",
+              "RUBRIC",
+              "EPISODIC_SUMMARY",
+              "WORKING_MEMORY",
+              "REMINDER"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "data_class": {
+            "$ref": "../common.schema.json#/$defs/dataClass"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "ref",
+          "digest",
+          "bytes",
+          "pinned",
+          "data_class"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "bundle_id",
+    "digest",
+    "role",
+    "task_kind",
+    "model",
+    "data_classes",
+    "items"
+  ]
+}

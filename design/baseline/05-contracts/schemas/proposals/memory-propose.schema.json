@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/memory-propose.schema.json",
+  "title": "Proposal body: memory.propose",
+  "description": "Project memory entry after schema, policy and provenance checks",
+  "type": "object",
+  "properties": {
+    "entry_kind": {
+      "type": "string",
+      "enum": [
+        "DECISION",
+        "CONVENTION",
+        "LESSON"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "origin_run": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "entry_kind",
+    "text",
+    "origin_run",
+    "data_class"
+  ]
+}

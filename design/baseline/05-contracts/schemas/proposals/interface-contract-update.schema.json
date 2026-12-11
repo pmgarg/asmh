@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/interface-contract-update.schema.json",
+  "title": "Proposal body: interface_contract.update",
+  "description": "Artifact TYPED_RECORD interface-contract; Component interface digest",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "../artifacts/interface-contract.schema.json"
+    },
+    "component_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "contract"
+  ]
+}

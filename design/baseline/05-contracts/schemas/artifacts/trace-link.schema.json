@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/trace-link.schema.json",
+  "title": "Trace Link",
+  "description": "Evidence-backed, version-bound digital-thread edge (P16 \u00a73.5, Alg. 2). Endpoint versions are mandatory; allowed (from, edge, to) triples are in trace-edge-rules.yaml; the four assurance levels are set only by the trace validator (SR-11).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "TraceLink"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "link_id": {
+      "type": "string"
+    },
+    "from": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "APPROVAL",
+            "ARTIFACT",
+            "BUSINESS_OBJECTIVE",
+            "CODE_FILE",
+            "CODE_SYMBOL",
+            "COMMIT",
+            "CONSTRAINT",
+            "CRITERION",
+            "DECISION",
+            "DEPLOYMENT",
+            "EVIDENCE",
+            "INCIDENT",
+            "INTERFACE",
+            "PAPER_UNIT",
+            "POLICY",
+            "RELEASE",
+            "REQUIREMENT",
+            "RESEARCH_CLAIM",
+            "RUN",
+            "TASK",
+            "TEST",
+            "TEST_OBLIGATION"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "version"
+      ]
+    },
+    "to": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "APPROVAL",
+            "ARTIFACT",
+            "BUSINESS_OBJECTIVE",
+            "CODE_FILE",
+            "CODE_SYMBOL",
+            "COMMIT",
+            "CONSTRAINT",
+            "CRITERION",
+            "DECISION",
+            "DEPLOYMENT",
+            "EVIDENCE",
+            "INCIDENT",
+            "INTERFACE",
+            "PAPER_UNIT",
+            "POLICY",
+            "RELEASE",
+            "REQUIREMENT",
+            "RESEARCH_CLAIM",
+            "RUN",
+            "TASK",
+            "TEST",
+            "TEST_OBLIGATION"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "version"
+      ]
+    },
+    "edge": {
+      "type": "string",
+      "enum": [
+        "derives",
+        "motivates",
+        "realises",
+        "implements",
+        "covers",
+        "tests",
+        "verifies",
+        "executes",
+        "produced_by",
+        "supports",
+        "decides",
+        "constrains",
+        "depends_on",
+        "governs",
+        "approves",
+        "authorises",
+        "built_from",
+        "deployed_as",
+        "caused_by"
+      ]
+    },
+    "origin": {
+      "type": "string",
+      "enum": [
+        "AGENT_PROPOSED",
+        "COMPILER_DERIVED",
+        "STRUCTURAL_ANALYSIS",
+        "COMMIT_TRAILER",
+        "HUMAN",
+        "INDEPENDENT_DISCOVERY"
+      ]
+    },
+    "artifact_version": {
+      "type": "object",
+      "properties": {
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "artifact_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "artifact_digest"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "AST_MATCH",
+              "COVERAGE",
+              "SEMANTIC_MATCH",
+              "EXPLICIT_ANNOTATION",
+              "TEST_RESULT",
+              "PROVENANCE_RECORD"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "method",
+          "ref"
+        ]
+      }
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "PROPOSED",
+            "VALIDATED",
+            "REJECTED",
+            "STALE"
+          ],
+          "x-asmh-derived": {
+            "rule": "SR-11",
+            "agent_may_set": [
+              "PROPOSED"
+            ]
+          }
+        },
+        "by": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "at": {
+          "$ref": "../common.schema.json#/$defs/timestamp"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "assurance": {
+          "type": "object",
+          "properties": {
+            "structural": {
+              "type": "string",
+              "enum": [
+                "NOT_ASSESSED",
+                "PASS",
+                "FAIL",
+                "ABSTAIN"
+              ]
+            },
+            "semantic": {
+              "type": "string",
+              "enum": [
+                "NOT_ASSESSED",
+                "PASS",
+                "FAIL",
+                "ABSTAIN"
+              ]
+            },
+            "behavioural": {
+              "type": "string",
+              "enum": [
+                "NOT_ASSESSED",
+                "PASS",
+                "FAIL",
+                "ABSTAIN"
+              ]
+            },
+            "release_bound": {
+              "type": "string",
+              "enum": [
+                "NOT_ASSESSED",
+                "PASS",
+                "FAIL",
+                "ABSTAIN"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "structural",
+            "semantic",
+            "behavioural",
+            "release_bound"
+          ],
+          "x-asmh-derived": {
+            "rule": "SR-11"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "link_id",
+    "from",
+    "to",
+    "edge",
+    "origin",
+    "artifact_version",
+    "evidence",
+    "validation"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "validation": {
+            "properties": {
+              "status": {
+                "const": "VALIDATED"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          }
+        },
+        "required": [
+          "validation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "evidence": {
+            "minItems": 1
+          },
+          "validation": {
+            "required": [
+              "by",
+              "at"
+            ],
+            "properties": {
+              "by": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "service",
+                      "human"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

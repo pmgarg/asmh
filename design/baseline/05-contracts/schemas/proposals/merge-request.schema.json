@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/merge-request.schema.json",
+  "title": "Proposal body: merge.request",
+  "description": "merge-request record AWAITING_VERIFICATION bound to task and target revision; the MERGE intent is created only by the integration controller (authorise_merge) for the verified candidate and rechecked at I01 (draft.4, audit H08)",
+  "type": "object",
+  "properties": {
+    "source_branch": {
+      "type": "string"
+    },
+    "target_branch": {
+      "type": "string"
+    },
+    "commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "source_branch",
+    "target_branch",
+    "commit"
+  ]
+}

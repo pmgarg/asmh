@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/request-accept.schema.json",
+  "title": "API request: request-accept",
+  "type": "object",
+  "properties": {
+    "comment": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": []
+}

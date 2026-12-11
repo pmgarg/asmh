@@ -1,0 +1,6 @@
+M1 PASS Authority and fencing (renew/revoke race, expiry): invariants hold over 314 states / 909 transitions (depth 9); seeded bugs caught 3/3
+M2 PASS Evidence and approvals (current, complete, version-bound): invariants hold over 292 states / 1541 transitions (depth 6); seeded bugs caught 3/3
+M3 PASS Integration and release (only the tested integrated tree is promoted): invariants hold over 688 states / 1694 transitions (depth 13); seeded bugs caught 2/2
+M4 PASS External effects (persisted intent, reconcile before retry): invariants hold over 12 states / 15 transitions (depth 6); seeded bugs caught 2/2
+M5 PASS Research and risk (relevant evidence, non-waivable unknowns): invariants hold over 14 states / 19 transitions (depth 3); seeded bugs caught 2/2
+M6 PASS Isolation and evolution (project scope, mandatory floor): invariants hold over 12 states / 24 transitions (depth 3); seeded bugs caught 2/2

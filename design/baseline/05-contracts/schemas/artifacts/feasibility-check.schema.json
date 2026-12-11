@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/feasibility-check.schema.json",
+  "title": "Feasibility Check",
+  "description": "Draft.5 (review round 11, RV11-J02): controller-observed result of one verification tool run for ONE named architecture constraint (C10.12).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "FeasibilityCheck"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "constraint_id": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "compilation": {
+      "type": "string"
+    },
+    "compilation_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "design_fingerprint": {
+      "$ref": "../common.schema.json#/$defs/digest",
+      "description": "Review round 13 (RV13-J02-a): digest of the compilation record without id, timestamps, names or descriptions; a check binds every compilation with this fingerprint."
+    },
+    "constraint_digest": {
+      "$ref": "../common.schema.json#/$defs/digest",
+      "description": "Review round 20 (RV20-J02-a): digest of the constraint's definition in the frozen basis the check ran under; a redefined constraint needs a new check"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-10"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "constraint_id",
+    "method",
+    "compilation",
+    "compilation_digest",
+    "design_fingerprint",
+    "constraint_digest",
+    "outcome"
+  ]
+}

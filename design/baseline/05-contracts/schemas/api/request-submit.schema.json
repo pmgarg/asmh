@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/request-submit.schema.json",
+  "title": "API request: request-submit",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "change_of": {
+      "type": "string",
+      "description": "existing requirement or release the change applies to"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "text"
+  ]
+}

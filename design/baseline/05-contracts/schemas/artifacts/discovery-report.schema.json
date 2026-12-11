@@ -1,0 +1,381 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/discovery-report.schema.json",
+  "title": "Discovery Report",
+  "description": "C07 product discovery output for DISCOVERY approval (LLD C07).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "DiscoveryReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "request_ref": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "problem_statement": {
+      "type": "string"
+    },
+    "stakeholders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "interest": {
+            "type": "string"
+          },
+          "influence": {
+            "type": "string",
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
+          },
+          "contact_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "interest"
+        ]
+      },
+      "minItems": 1
+    },
+    "users": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "persona": {
+            "type": "string"
+          },
+          "goals": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "persona",
+          "goals",
+          "pains"
+        ]
+      },
+      "minItems": 1
+    },
+    "journeys": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "persona": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "success_signal": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "persona",
+          "steps",
+          "success_signal"
+        ]
+      },
+      "minItems": 1
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "in": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mvp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "in",
+        "out",
+        "mvp"
+      ]
+    },
+    "success_metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "measurement": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "metric",
+          "target",
+          "measurement"
+        ]
+      },
+      "minItems": 1
+    },
+    "feasibility": {
+      "type": "object",
+      "properties": {
+        "technical": {
+          "type": "string",
+          "enum": [
+            "FEASIBLE",
+            "RISKY",
+            "INFEASIBLE",
+            "UNKNOWN"
+          ]
+        },
+        "notes": {
+          "type": "string"
+        },
+        "research_needed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "technical",
+        "notes",
+        "research_needed"
+      ]
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^ASM-[0-9]+$"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "STAKEHOLDER_STATEMENT",
+              "SOURCE_DOCUMENT",
+              "INDUSTRY_NORM",
+              "ANALOGY",
+              "AGENT_INFERENCE"
+            ]
+          },
+          "source_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/sourceLocator"
+            }
+          },
+          "risk_if_wrong": {
+            "type": "string",
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
+          },
+          "owner": {
+            "type": "string"
+          },
+          "validation_status": {
+            "type": "string",
+            "enum": [
+              "UNVALIDATED",
+              "CONFIRMED",
+              "REJECTED"
+            ]
+          },
+          "validated_by": {
+            "$ref": "../common.schema.json#/$defs/principal"
+          },
+          "affects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_at": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "statement",
+          "basis",
+          "risk_if_wrong",
+          "owner",
+          "validation_status",
+          "affects"
+        ]
+      }
+    },
+    "brownfield_baseline": {
+      "type": "object",
+      "properties": {
+        "repo_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "index_ref": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        },
+        "existing_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repo_commit",
+        "index_ref"
+      ]
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "requirement_seeds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "journey_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "metric_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "journey_ids",
+          "metric_ids"
+        ]
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "request_ref",
+    "problem_statement",
+    "stakeholders",
+    "users",
+    "journeys",
+    "scope",
+    "success_metrics",
+    "feasibility",
+    "assumptions",
+    "open_questions"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/design-compilation-submit.schema.json",
+  "title": "Proposal body: design_compilation.submit",
+  "description": "Artifact TYPED_RECORD design-compilation; triggers independent coverage check",
+  "type": "object",
+  "properties": {
+    "compilation": {
+      "$ref": "../artifacts/design-compilation.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "compilation"
+  ]
+}

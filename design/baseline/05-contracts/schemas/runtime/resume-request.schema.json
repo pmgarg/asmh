@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/resume-request.schema.json",
+  "title": "Resume request",
+  "description": "Only for a SUSPENDED run (R06); never for EXPIRED, FAILED or SUPERSEDED runs.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "new_lease": {
+      "$ref": "../common.schema.json#/$defs/lease"
+    },
+    "checkpoint": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "workspace_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "context_bundle_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "adapter_resume_token": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "workspace_commit",
+        "context_bundle_digest",
+        "adapter_resume_token"
+      ]
+    }
+  },
+  "required": [
+    "run_id",
+    "idempotency_key",
+    "new_lease",
+    "checkpoint"
+  ]
+}

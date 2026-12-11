@@ -1,0 +1,661 @@
+# Draft.4 requirements: closures and specifications for the independent draft.3 audit register H01-H24 (see document 15).
+# H01-H11 have executable contract tests (AU7-*); H12-H24 are specified; nothing is IMPLEMENTED or RUNTIME_VERIFIED.
+- id: FR-TG-12
+  f:
+  - H08
+  t: A builder shall only request integration of its candidate; the MERGE intent shall be created only by the integration controller for a SUCCEEDED, independently verified candidate whose requested commit
+    equals the frozen candidate, whose expected obligations have current controller-observed PASS evidence, and whose target-branch revision is unchanged since the request; the binding (task, commit, evidence
+    digest, target revision, policy version) shall be rechecked immediately before the merge call.
+  p: Must
+  mc: true
+  ph: 1
+  ac: 'AU7-H08n, AU7-H08n2, AU7-H08n3 rejected; excursion merge_positive: authorised merge CONFIRMED, moved head and retired evidence refused.'
+  vm: T
+  tr:
+  - A-PRN-1
+  - A-SEC-05
+  c:
+  - C03
+  - C02
+  k:
+  - K2
+  - K3
+- id: FR-CP-15
+  f:
+  - H09
+  t: A worker action (proposal, tool fetch, checkpoint, token-bearing hook) shall be refused at and after its lease expiry, in the same step as the fencing-token check, whether or not lease revocation has
+    been processed; renewal shall be accepted only from the current token holder before expiry.
+  p: Must
+  mc: true
+  ph: 1
+  ac: AU7-H09n (at expiry), AU7-H09n2 to n4 (after) rejected; AU7-H09p and AU7-H09p2 accepted.
+  vm: T
+  tr:
+  - A-LLD-01
+  - A-SM-05
+  c:
+  - C02
+  - C03
+  k:
+  - K1
+  - K2
+- id: FR-TG-13
+  f:
+  - H01
+  t: N-version selection shall freeze, with the selection criteria and before any candidate exists, the mandatory obligation set for the group criteria; every candidate shall implement exactly those criteria,
+    and a candidate shall be eligible only with current, signed, controller-observed PASS evidence for every frozen obligation before any performance or cost comparison.
+  p: Must
+  mc: true
+  ph: 5
+  ac: AU7-H01n, AU7-H01n2, AU7-H01k rejected; AU7-H01p and AU7-H01kp select the complete candidate.
+  vm: T
+  tr:
+  - A-VER-01
+  c:
+  - C03
+  k:
+  - K2
+  pp:
+  - P03
+- id: FR-VR-26
+  f:
+  - H02
+  t: Judge calibration shall require reference labels from at least two distinct registered human principals other than the judge, shall report coverage and abstain rate, and shall not be CALIBRATED when
+    the abstain rate exceeds max_abstain_rate overall or per supplied risk class.
+  p: Must
+  mc: true
+  ph: 4
+  ac: AU7-H02n, n2, n3, k rejected; AU7-H02p CALIBRATED.
+  vm: T
+  tr:
+  - A-VER-05
+  c:
+  - C13
+  k:
+  - K3
+  pp:
+  - P06
+- id: FR-RS-13
+  f:
+  - H03
+  t: Claim validation shall exclude UNVERIFIED or unclassified sources before counting independent origins for a DECISIVE claim, and shall count origins by experiment, as attributed by the independent claim
+    check when available.
+  p: Must
+  mc: true
+  ph: 2
+  ac: AU7-H03n and AU7-H03n2 UNSUPPORTED; AU7-H03p SUPPORTED.
+  vm: T
+  tr:
+  - A-VER-02
+  c:
+  - C09
+  k:
+  - K3
+  pp:
+  - P19
+- id: FR-AC-10
+  f:
+  - H04
+  t: 'Design coverage shall be computed over the criterion, interface and test-obligation relations: each approved criterion needs a tier-2 obligation targeting an interface that realises it; dangling references,
+    duplicate ids and interfaces missing from the implementation order shall make coverage INCOMPLETE.'
+  p: Must
+  mc: true
+  ph: 2
+  ac: AU7-H04n, n2, r rejected; AU7-H04p and CE-1 positive control COMPLETE.
+  vm: T
+  tr:
+  - A-ARC-2
+  c:
+  - C10
+  k:
+  - K5
+  pp:
+  - P15
+  - P16
+- id: FR-VR-27
+  f:
+  - H05
+  t: A paper contract shall be frozen only when unit and package ids are unique, package dependencies resolve and are acyclic, package, unit and evidence references resolve, implementation surfaces lie
+    in the declared file tree and validation-plan checks name known units.
+  p: Must
+  mc: true
+  ph: 5
+  ac: AU7-H05n, n2, n3 FAIL; AU7-H05p PASS.
+  vm: T
+  tr:
+  - A-VER-10
+  c:
+  - C13
+  k:
+  - K5
+  pp:
+  - P20
+- id: FR-RS-14
+  f:
+  - H06
+  t: The research synthesis audit shall be bound to the exact report version, shall fail when a report with a recommendation or cited claims yields no material statement, when its recommendation is not
+    extracted, when no material fact or recommendation matches a SUPPORTED claim, when a hypothesis or uncertainty is unlabelled, or when a cited claim has no extracted statement.
+  p: Must
+  mc: true
+  ph: 2
+  ac: AU7-H06n, n2, n3 FAIL; AU7-H06p and the main scenario PASS.
+  vm: T
+  tr:
+  - A-VER-02
+  c:
+  - C09
+  k:
+  - K3
+  pp:
+  - P19
+- id: FR-RS-15
+  f:
+  - H07
+  t: A SPIKE research subtask shall be accepted only through a controller-replayed spike report bound to that subtask id and to the experiment specification digested at submission; a replay shall never
+    accept another subtask.
+  p: Must
+  mc: true
+  ph: 2
+  ac: AU7-H07n, n2, k, k2 rejected; AU7-H07p, kp accepted.
+  vm: T
+  tr:
+  - A-VER-02
+  c:
+  - C09
+  k:
+  - K2
+  pp:
+  - P19
+  - P21
+- id: FR-AC-11
+  f:
+  - H10
+  t: From phase 2 the design compiler shall decide reuse, adapt or create for every interface against earlier compilations and the brownfield interface catalogue, shall refuse a new interface that duplicates
+    an existing one, and shall record decisions with compatibility evidence.
+  p: Must
+  mc: false
+  ph: 2
+  ac: AU7-H10n and AU7-H10k rejected; AU7-H10p and AU7-H10kp accepted.
+  vm: T
+  tr:
+  - A-ARC-3
+  c:
+  - C10
+  k:
+  - K5
+  pp:
+  - P15
+- id: FR-RQ-12
+  f:
+  - H11
+  t: Temporal constraints (BEFORE, NEVER) shall be evaluated deterministically over the controller event log of transitions, approval grants, intent executions and admitted tool calls, and a failing MANDATORY
+    constraint shall fail verification.
+  p: Must
+  mc: true
+  ph: 2
+  ac: AU7-H11n and AU7-H11k detected; AU7-H11p and AU7-H11kp PASS.
+  vm: T
+  tr:
+  - A-VER-03
+  c:
+  - C06
+  - C13
+  k:
+  - K2
+  - K3
+  pp:
+  - P13
+- id: FR-RQ-13
+  f:
+  - H12
+  t: Discovery shall record a stakeholder map (consulted, simulated or not applicable with reason); simulated stakeholder perspectives shall produce only assumptions or proposed requirements; an independent
+    REQUIREMENT_REVIEW job shall check requirement quality against ISO/IEC/IEEE 29148 characteristics before SPEC approval.
+  p: Should
+  mc: false
+  ph: 1
+  ac: 'Phase 1 acceptance: a requirement set with an ambiguous and an unverifiable requirement is blocked by the review job; a simulated persona cannot grant SPEC.'
+  vm: T
+  tr:
+  - A-CMP-06
+  c:
+  - C06
+  - C07
+  k:
+  - K5
+  pp:
+  - P14
+- id: FR-TG-14
+  f:
+  - H13
+  t: Parallel workers shall coordinate only through versioned coordination notices (blocker, interface change request, dependency ready, clarification, cancellation, handoff); an accepted interface change
+    shall invalidate and replan dependent work built against the old version.
+  p: Should
+  mc: false
+  ph: 5
+  ac: 'Phase 5 acceptance: worker B is suspended and replanned when worker A''s interface change is accepted.'
+  vm: T
+  tr:
+  - A-CMP-03
+  c:
+  - C03
+  k:
+  - K2
+  pp:
+  - P18
+- id: FR-KN-03
+  f:
+  - H14
+  t: Organisational knowledge shall hold decisions, conventions, lessons, patterns, anti-patterns, failed approaches, compatibility observations and domain facts with evidence, freshness and status; promotion
+    to VERIFIED shall need evidence or approval, and stale or superseded entries shall not be served.
+  p: Should
+  mc: false
+  ph: 3
+  ac: 'Phase 3 acceptance: an unverified agent observation is never served as VERIFIED; a superseded entry is not served.'
+  vm: T
+  tr:
+  - A-CMP-20
+  c:
+  - C20
+  k:
+  - K5
+  pp:
+  - P03
+  - P04
+- id: FR-EV-16
+  f:
+  - H15
+  t: The optimiser shall diagnose from several successful and failed trajectories per task, cluster recurring failures across tasks, label single-run stochastic causes UNKNOWN, measure diagnosis accuracy
+    against independent human labels, and manage validated changes as merge, archive or route to a versioned harness variant with unchanged mandatory controls.
+  p: Should
+  mc: false
+  ph: 8
+  ac: 'Phase 8 acceptance: a single-occurrence failure is not promoted as HARNESS_DEFECT; diagnosis accuracy is reported against human labels.'
+  vm: T
+  tr:
+  - A-EVL-3
+  c:
+  - C17
+  k:
+  - K3
+  pp:
+  - P22
+  - P23
+  - P25
+- id: FR-RS-16
+  f:
+  - H16
+  t: Research shall support citation traversal, query reformulation, version tracking, passage, equation and table extraction, applicability checks, active contradiction search, UNVERIFIED-by-default classification
+    of unknown publishers, comparable experiments, and the same pipeline for standards, source code and official documentation.
+  p: Should
+  mc: false
+  ph: 5
+  ac: Phase 5 acceptance on a research benchmark with planted superseded and contradicting sources.
+  vm: T
+  tr:
+  - A-CMP-09
+  c:
+  - C09
+  k:
+  - K3
+  pp:
+  - P19
+- id: FR-POL-12
+  f:
+  - H17
+  t: 'The platform shall enforce an AI governance profile: acceptable-use policy per risk class, model inventory with limitations, AI risk register, oversight policy, model-change requalification, AI incident
+    handling and AI impact assessment, each with a named owner; the router shall refuse uninventoried models.'
+  p: Must
+  mc: true
+  ph: 1
+  ac: 'Phase 1 acceptance: an uninventoried model is refused; a model change triggers requalification before use.'
+  vm: T
+  tr:
+  - A-GOV-1
+  c:
+  - C04
+  - C17
+  - C19
+  k:
+  - K6
+- id: FR-AD-04
+  f:
+  - H18
+  - H23
+  t: Standards applicability shall be recorded separately for the platform and for each product as control records (standard and edition, clause or practice, applicability, owner, enforcement point, evidence,
+    acceptance test, exception policy); no formal compliance shall be claimed without the normative text and operational evidence.
+  p: Must
+  mc: false
+  ph: 0
+  ac: Document 16 lists both matrices; CHK-09 checks that every H item has a register entry.
+  vm: I
+  tr:
+  - A-GOV-2
+  c:
+  - C04
+  k:
+  - K6
+- id: NFR-SE-09
+  f:
+  - H19
+  t: Supply-chain controls shall follow SLSA v1.2. Source L1 and L2 (version control, retained history and source provenance for every merge on protected branches, merges only through the integration controller)
+    from phase 1, when merges begin; Build L2 and Source L3 continuous technical controls from phase 4 with Build L3 as target; Source L4 two-party review for risk class HIGH; and integrity-checked transitive
+    dependencies before installation.
+  p: Must
+  mc: true
+  ph: 1
+  ac: 'Phase 1: a merge on a protected branch without the controller''s source provenance record is refused. Phase 4: the deployment verifier refuses an artifact without matching build provenance; a protected-branch
+    revision without Source L3 controls is refused.'
+  vm: T
+  tr:
+  - A-SEC-10
+  c:
+  - C15
+  - C19
+  k:
+  - K3
+  pp:
+  - P17
+- id: FR-VR-28
+  f:
+  - H20
+  t: Each product shall have a threat model (assets, identities, data flows, trust boundaries, interfaces, abuse cases) and ASVS-derived security requirements before implementation, traced to verification
+    obligations checked at the release gate.
+  p: Must
+  mc: true
+  ph: 1
+  ac: 'Phase 1 acceptance: a Web/SaaS product without a threat model cannot pass SPEC approval; derived security obligations appear in the gate.'
+  vm: T
+  tr:
+  - A-SEC-01
+  c:
+  - C13
+  - C06
+  k:
+  - K3
+- id: FR-POL-13
+  f:
+  - H21
+  t: Projects shall keep a risk register with owners, treatments and residual-risk acceptance, qualify suppliers (models, tools, packages, infrastructure) before use, and baseline code, requirements, dependencies,
+    policies, environments and tools together; architecture selection shall apply mandatory feasibility constraints before weighted scoring.
+  p: Must
+  mc: false
+  ph: 1
+  ac: 'Phase 1 acceptance: a HIGH residual risk without acceptance fails the gate; an unqualified supplier is refused. SR-25 feasibility: semantic test.'
+  vm: T
+  tr:
+  - A-GOV-3
+  c:
+  - C04
+  - C10
+  k:
+  - K6
+- id: FR-VR-29
+  f:
+  - H22
+  t: Verification shall derive a risk-based test plan (levels, techniques, exit criteria, documentation) from the risk register, express each non-functional requirement as an ISO/IEC 25010 characteristic
+    with a measurable acceptance, and run executable domain profiles (Web/SaaS first, then C++ or telecommunications) whose mandatory checks fail when their environment is unavailable.
+  p: Must
+  mc: false
+  ph: 1
+  ac: Phase 1 acceptance for Web/SaaS; phase 2 for the second profile.
+  vm: T
+  tr:
+  - A-VER-04
+  c:
+  - C13
+  - C10
+  k:
+  - K3
+- id: FR-EV-17
+  f:
+  - H24
+  t: Three vertical slices (new web application, brownfield C++ repository, research-paper algorithm) shall be run with real models, runtimes and tools against standalone, spec-driven, matched-budget best-of-N
+    and refinement, and minimal HoH baselines under equal governance, with pre-registered endpoints and paired uncertainty; no superiority claim shall be made before then.
+  p: Must
+  mc: false
+  ph: 0
+  ac: Phase 0 delivers the protocol and baselines; each slice runs at the phase that enables it. Results are reported separately for greenfield, brownfield, migration, research-to-code, multi-release and operations tasks, with resource limits, project-level failure class, non-finish counted as failure, integrated repository-wide grading, specification-to-test alignment audits and contamination controls in pinned environments (LLD C17.10).
+  vm: T
+  tr:
+  - A-EVL-1
+  - A-EVL-2
+  c:
+  - C17
+  k:
+  - K3
+  pp:
+  - P08
+  - P10
+  - P11
+  - P12
+- id: FR-CX-05
+  f:
+  - H24
+  t: Artifact warm-start from the verified baseline shall be mandatory and independent of conversation continuation, which shall remain an optimisable context strategy evaluated separately.
+  p: Should
+  mc: false
+  ph: 1
+  ac: 'Phase 1: a new increment starts from the baseline with an empty conversation.'
+  vm: T
+  tr:
+  - A-CMP-12
+  c:
+  - C12
+  k:
+  - K1
+  pp:
+  - P01
+- id: FR-MR-05
+  f:
+  - H24
+  t: Routing shall be per workload class (action, thinking, critique, vision, compaction) with fallback chains of inventoried models and per-class cost and success reporting.
+  p: Could
+  mc: false
+  ph: 7
+  ac: Phase 7 evaluation report per class.
+  vm: T
+  tr:
+  - A-CMP-05
+  c:
+  - C05
+  k:
+  - K1
+  pp:
+  - P04
+- id: FR-EV-18
+  f:
+  - H24
+  t: Engineers shall be able to record structured feedback on runs and releases, routed to the matching improvement backlog.
+  p: Should
+  mc: false
+  ph: 6
+  ac: 'Phase 6: each feedback tag reaches its backlog.'
+  vm: T
+  tr:
+  - A-EVL-4
+  c:
+  - C17
+  k:
+  - K3
+  pp:
+  - P06
+- id: FR-VR-30
+  f:
+  - H24
+  t: Critical control invariants (lease and fencing, approval binding, merge authorisation, side-effect intent execution, release promotion) shall be modelled independently of the reference kernel in TLA+
+    or an equivalent model checker, including concurrent and interrupted actions; every counterexample shall become a kernel regression test, and a disagreement between model and kernel is a defect.
+  p: Must
+  mc: false
+  ph: 0
+  ac: Model-checked specs for the five invariants; injected faults (expired lease, moved target, revoked approval, crash between intent and call) are found by the checker and reproduced as kernel tests.
+  vm: T
+  tr:
+  - A-CMP-17
+  c:
+  - C02
+  - C17
+  k:
+  - K3
+- id: FR-DT-07
+  f:
+  - H04
+  - H10
+  t: A trace link from a requirement whose behaviour is a state machine, an interaction sequence, a data flow, a cross-component invariant, a concurrency rule or a timing bound shall be VALIDATED only by
+    a behavioural test obligation of that kind (transition sequence, message sequence, data-flow assertion, interleaving test, timing bound) with controller-observed PASS evidence bound to the exact artifact
+    versions and release; structural existence alone yields at most STRUCTURAL, and each gap is routed to the responsible engineering role.
+  p: Must
+  mc: true
+  ph: 2
+  ac: A link with only structural evidence stays STRUCTURAL; a seeded wrong transition order is caught by its transition-sequence obligation; gaps create tasks for the owning role.
+  vm: T
+  tr:
+  - A-CMP-18
+  c:
+  - C18
+  - C10
+  k:
+  - K3
+  pp:
+  - P16
+- id: FR-RQ-14
+  f:
+  - H12
+  - H22
+  t: 'Product validation shall be planned at intake: stakeholder acceptance per increment recorded as an approval bound to the increment, usability and accessibility checks (WCAG 2.2 AA for the Web/SaaS
+    profile) compiled as test obligations, and business-outcome measures declared with their owner and measured after release, with results returned to discovery.'
+  p: Must
+  mc: true
+  ph: 3
+  ac: An increment without recorded stakeholder acceptance cannot be promoted; an accessibility obligation failure blocks the gate; each declared outcome measure has a post-release reading or an open item.
+  vm: T
+  tr:
+  - A-CMP-07
+  c:
+  - C07
+  - C14
+  - C16
+  k:
+  - K3
+  pp:
+  - P14
+- id: FR-OP-06
+  f:
+  - H21
+  - H22
+  t: 'Operational resilience shall be specified per product service: SLOs and error budgets declared before the first production release, a promotion refused while the error budget is exhausted unless a
+    RISK_ACCEPTANCE approval binds it, dependency-failure tests for every declared critical dependency, and backup-restore and disaster-recovery drills with measured recovery time and recovery point recorded
+    as evidence before the first production release and at the declared interval.'
+  p: Must
+  mc: true
+  ph: 6
+  ac: Promotion with an exhausted error budget is refused; a release without a passing restore drill within the interval is refused; fault-injection results are attached to the release.
+  vm: T
+  tr:
+  - A-CMP-16
+  c:
+  - C16
+  - C14
+  k:
+  - K3
+- id: FR-OP-07
+  f:
+  - H20
+  - H21
+  t: Product vulnerability management shall provide a published disclosure intake, severity-based remediation deadlines, notice records to affected customers or users for affected releases, and closure
+    only with controller-observed regression-test and rescan evidence on the fixed release.
+  p: Must
+  mc: true
+  ph: 6
+  ac: An overdue critical vulnerability blocks promotion of affected releases; closure without rescan evidence is refused; each affected release has a notice record.
+  vm: T
+  tr:
+  - A-CMP-16
+  c:
+  - C16
+  - C14
+  - C15
+  k:
+  - K3
+- id: FR-OP-08
+  f:
+  - H21
+  - H22
+  t: 'Product data engineering shall be specified per data store: lineage from source to every derived dataset recorded in the digital thread, migration reconciliation (row counts, checksums and sampled
+    value comparison) as release evidence, backup-restore verification, and privacy checks (classification, minimisation, retention and deletion tests) as test obligations for personal data.'
+  p: Must
+  mc: true
+  ph: 4
+  ac: A migration without reconciliation evidence is refused at the Data gate; a personal-data field without classification and a deletion test fails the gate; lineage answers which datasets derive from
+    a source.
+  vm: T
+  tr:
+  - A-CMP-16
+  c:
+  - C14
+  - C18
+  - C16
+  k:
+  - K3
+- id: FR-AD-05
+  f:
+  - H21
+  - H23
+  t: 'Software licence obligations shall be tracked for the product: dependency licences and their obligations (notices, source offers, copyleft scope), licence scanning of generated code for verbatim matches
+    with licensed code, a generated NOTICE file per release, and research-code reuse admitted only under the reuse licence policy.'
+  p: Must
+  mc: true
+  ph: 4
+  ac: A release without a current NOTICE file or with an unresolved copyleft obligation is refused; a verbatim match with incompatible licensed code blocks the merge.
+  vm: T
+  tr:
+  - A-SEC-10
+  c:
+  - C15
+  - C14
+  - C19
+  k:
+  - K3
+- id: NFR-MT-03
+  f:
+  - H21
+  t: Enterprise administration (only if offered to many teams) shall provide per-organisation and per-project quotas enforced by the budget ledger, recorded project ownership and transfer, organisation
+    policies inherited by projects with recorded local overrides, and cross-project reporting of gates, incidents, cost and capability status.
+  p: Must
+  mc: false
+  ph: 7
+  ac: A project over quota is refused new runs; a local override without an approval is refused; the cross-project report reconciles with per-project ledgers.
+  vm: T
+  tr:
+  - A-RM-7
+  c:
+  - C04
+  - C17
+  - C01
+  k:
+  - K3
+- id: FR-SM-15
+  f:
+  - H02
+  - H05
+  - H06
+  - H07
+  - H08
+  - H09
+  - H10
+  - H11
+  t: The control plane shall enforce its trust boundary structurally rather than per operation. Every operation shall be classified (runtime, human, controller, query or internal), and only runtime operations shall be reachable by an agent run. All runtime operations shall pass one gate (task state, integer fencing token, live lease) before any effect.
+    Every entry point shall type and canonicalise its parameters (hosts, URLs, routes, names, enumerations, integers), and a refused call shall have no effect. Agent-writable status fields shall be registered with the control that keeps them from granting authority. Every approval shall bind the digest of exactly what it authorises, and every set that must not shrink (frozen obligations, research unknowns, subtasks that have run) shall be grow-only in controller history.
+  p: Must
+  mc: true
+  ph: 1
+  ac: Structural tests STR-01 to STR-10 pass against the reference kernel, and from phase 1 against the durable engine as conformance tests; the validator's mutation tests NT-S01 to NT-S09 are detected (CHK-19).
+  vm: T
+  tr:
+  - A-PRN-1
+  - A-SEC-05
+  c:
+  - C02
+  - C03
+  k:
+  - K1
+  - K2

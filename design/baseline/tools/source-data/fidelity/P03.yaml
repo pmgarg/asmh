@@ -1,0 +1,108 @@
+paper: P03
+title: "Spec-Driven Development for Agentic Software Engineering: Harnessing Human-Agent Teamwork (Díaz et al., ACM manuscript)"
+read_scope: "Read in full: §4 (operational definition, two specification levels, skills), §5.1-§5.11 (technical harness and the eight methodological mechanisms with worked examples), §6 (interaction patterns, roles), §7 Table 4, §8.1 benefits and Table 5 risks. Skimmed: §1-§3 (background and review method), §8.2-§10. Not read: reference list."
+experimental_basis: "Conceptual synthesis from a literature review; the worked examples are the authors' illustrative constructions, not industrial reports (§5); the expected benefits are stated as untested predictions (§8.1). No experiment supports any single mechanism, so ASMH treats P03 as design rationale, not as evidence of effect."
+cards:
+  - m: "Specification as the versioned source of truth; artifacts derived with provenance; disagreements resolved by re-derivation or amendment, never by silent edits"
+    prior: [2]
+    sec: "§4.1 commitments (1)-(4), §4.2"
+    algorithm: "Every non-trivial change starts from a written spec, version-controlled with the code; artifacts trace back to it; spec wins on conflict."
+    motivation: "Contract, coordination and trust problems at agent volumes (§4.2)."
+    original: "Four team-level commitments."
+    d4: "FR-RQ-01 (criteria with stable IDs), spec files generated into the repo (C06.1), requirement versions and clarifications (FR-RQ-06), RTM links, architecture conformance on discovered vs proposed interfaces."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-01, FR-RQ-06], hld: ["HLD C06"], lld: [C06.1], contract: [K5], test: []}
+  - m: "Two specification levels plus skills: always-loaded system specification and norms in the rule file; per-change feature specification; procedural skills loaded on demand"
+    prior: [2]
+    sec: "§4.1 (Fig. 3), §5.7, §5.11"
+    algorithm: "Norms are declarative and always active; skills are procedural and selectively loaded; both levels must be in context."
+    motivation: "Feature-only context gives architecturally inconsistent code; norms placed in skills are violated whenever the skill is not loaded (§5.7)."
+    original: "Separate artifact classes for norms, intent and procedures."
+    d4: "C06.1: spec files in spec/requirements; system-level norms in an always-loaded project rule file; procedures as skills; context bundle pins project rules and active constraints first."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-01], hld: ["HLD C06", "HLD C12"], lld: [C06.1, C12.2], contract: ["schema:runtime/context-bundle.schema.json"], test: []}
+  - m: "Executable specification: testable Given-When-Then criteria, checkable constraints, explicit decisions; reviewed before implementation"
+    prior: [3]
+    sec: "§5.5, §4.1 proposal-apply-archive cycle"
+    algorithm: "Criterion -> test; constraint -> CI check (ownership, API conformance); spec refined iteratively before apply."
+    motivation: "'A constraint that no tool can enforce is a wish rather than a constraint.'"
+    original: "Specs consumed by agents and validated by automated checks."
+    d4: "FR-RQ-07 (automated review for unambiguity, completeness, consistency, at most 3 rounds), criterion linter (FR-RQ-01 ac), design-compilation coverage before implementation (FR-AC-04)."
+    d5: "Plus requirement-derived product-validation obligations (FR-VR-33)."
+    final: "Plus draft.6 oracle types, so criteria that are not CRUD (numerical, protocol, temporal, performance, security) are also checkable."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RQ-07, FR-AC-04, FR-VR-33], hld: ["HLD C06", "HLD §13"], lld: [C06.1, C13.23], contract: [K5], test: [K-02-lib-pass]}
+  - m: "N-version generation against one specification with frozen, identical obligations and equal budgets; comparative selection"
+    prior: [0, 6]
+    sec: "§5.6"
+    algorithm: "Dispatch one spec to several agents; compare candidates against the same explicit criteria."
+    motivation: "Comparison is only possible because the criterion was explicit (§5.6 example)."
+    original: "Cheap parallel candidates judged against the spec."
+    d4: "FR-TG-11 (critical components, isolated workspaces, frozen selection criteria, equal budgets), FR-TG-13 (identical mandatory obligation set), C03.8."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "ASMH restricts N-version to critical components and evaluates it at matched budget (P02 shows parallel delegation can multiply cost); the paper treats it as a normal mode. Adaptation justified by P02 and P08 evidence."
+    links: {srs: [FR-TG-11, FR-TG-13], hld: ["HLD C03"], lld: [C03.8], contract: [K2], test: [SR-19, "excursion:nversion", "property:selection", CX-8, AU7-H01n, AU7-H01p, AU7-H01k, AU7-H01kp]}
+  - m: "Per-worker worktree plus separated runtime resources (ports, databases, external services); conflicts surface at merge"
+    prior: [5]
+    sec: "§5.6 'Working trees, not shared branches'"
+    algorithm: "Each agent its own linked worktree and branch; per-tree env files, scratch databases, port ranges; chained small branches."
+    motivation: "Shared directories collide silently; worktrees isolate code but not runtime."
+    original: "Code and runtime isolation per parallel agent."
+    d4: "FR-TG-04, C11.5, C03.7: isolated worktrees, stable contracts, tests of both sides on the merged result."
+    d5: "Plus product validation of the merge tree (MERGE_CANDIDATE)."
+    final: "Plus K04: a runnable increment needs a PASS integrated product validation of the exact merge tree."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-TG-04, FR-VR-37], hld: ["HLD C03", "HLD C11"], lld: [C11.5, C03.7], contract: [K1], test: [K-04-no-manifest]}
+  - m: "Persistent shared knowledge: decisions, rationale, summaries, discoveries; lazy ranked retrieval; agent- and tool-neutral; norms encoded from recurring corrections"
+    prior: [1]
+    sec: "§5.4, §5.7 example, §6.1 Pattern 4"
+    algorithm: "Store summaries not transcripts; read at session start, written at end; agent may draft a generalised clause after repeated corrections for human approval."
+    motivation: "Stateless sessions otherwise rediscover decisions; re-derivation is where inconsistency enters."
+    original: "Team-level transactive memory with controlled norm promotion."
+    d4: "FR-KN-03, C20.1: decisions, conventions, lessons, patterns, anti-patterns, failed approaches, compatibility observations, domain facts, with evidence, freshness, status and controlled promotion."
+    d5: "Unchanged."
+    final: "Unchanged; norm candidates proposed by agents are a promotion request that needs human approval (FR-KN-03)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-KN-03], hld: ["HLD C20"], lld: [C20.1], contract: [K2], test: []}
+  - m: "Structured consultation that cites the specification clause, suspends, and records the answer against the spec; graduated autonomy per task class"
+    prior: [4]
+    sec: "§5.8, §5.10, §6.1 Pattern 2"
+    algorithm: "Request with question, options, cited clauses and consequences; routing rules; autonomy is a versioned per-class decision."
+    motivation: "Continuous supervision recreates the bottleneck; consultation decides before the fact."
+    original: "Scoped, recorded consultation and explicit autonomy ladder."
+    d4: "FR-RQ-06 (consultation cites requirement or criterion, run suspends, answer recorded as version or clarification), FR-POL-11 (autonomy matrix by task kind, action type and risk class, only tightens), C04.4, C06.4."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-06, FR-POL-11], hld: ["HLD C04", "HLD C06"], lld: [C04.4, C06.4], contract: [K6], test: []}
+  - m: "Evidence-backed acceptance: completion is an evidence pack (functional completeness, verification soundness, maintainability, rationale, auditability) where every item discharges a spec clause"
+    prior: []
+    sec: "§5.9, §6.1 Pattern 3"
+    algorithm: "Merge-readiness pack: executed acceptance tests mapped to clauses, CI checks, rationale, links to spec version, rules in force and trajectory."
+    motivation: "Human review of agent volume must audit evidence, not code (§4.2 trust problem)."
+    original: "A structured evidence pack per change."
+    d4: "Completion gate on controller-observed evidence per obligation and criterion (FR-VR-14, SR-10), evidence bound to candidate and requirement versions; no explicit rationale or rules-in-force link."
+    d5: "Plus product-validation session bound to manifest, requirements and artifact."
+    final: "Amendment A-P03-1: the completion evidence bundle also records the builder's rationale summary and the digests of the project rule file and policy bundle in force; the claim partition (P01) gives per-criterion VERIFIED or GAP."
+    verdict: IMPROVED
+    deviation: "Not listed as a P03 mechanism before draft.6; rationale and rules-in-force links were missing (silent gap), added."
+    links: {srs: [FR-VR-14], hld: ["HLD C13"], lld: [C13.2], contract: [K3], test: [K-P01-partition-pass]}
+excluded:
+  - t: "Spec tooling of specific vendors (spec-kit, Kiro, OpenSpec)"
+    why: "Tool choice, not a mechanism; ASMH generates spec files from entities."
+spec_amendments:
+  - id: A-P03-1
+    req: FR-VR-14
+    add: "The completion evidence bundle shall include the builder's rationale summary and the digests of the project rule file and policy bundle in force when the candidate was produced."

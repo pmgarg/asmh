@@ -1,0 +1,211 @@
+paper: P19
+title: "DuMate-DeepResearch: graph-based dynamic planning, recursive two-level execution and rubric-based test-time optimisation for deep research"
+read_scope: "Read in full: abstract, §1, §2 (Foundry loop: Router, Planner, Execution; tool ecosystem), §2.2.1 (coarse-to-fine expansion, DAG plan with ready frontier Eq. 3, re-planning operator, reflection gate, Alg. 2), §2.2.2 (two-level recursion), §2.2.3 (persistent and ephemeral rubrics Eq. 5-8, writer sees persistent only, adaptive stopping, Alg. 3), §3 implementation details and protocol, §3.1 results, appendix A.1 planner prompt (hard constraints, six re-planning triggers) and A.2 rubric prompts (persistent 4-6 / ephemeral 2-4 at orchestration level; 3-5 / 2-3 at search level). Skimmed: §3.2-§3.3 analyses and case studies, §4 related work. Not read: references."
+experimental_basis: "DeepResearch Bench overall 58.03% (best in the reported leaderboard at the time) and a second benchmark; averages over 3 runs; Baidu Search backend; outer loop up to 15 iterations, inner up to 10 rounds with 3 sub-queries x 3 results. The paper reports benchmark scores and case studies; it gives no component ablation isolating the reflection gate, the recursion or the rubrics."
+cards:
+  - m: "Research DAG with ready frontier and a single re-planning operator"
+    prior: [3]
+    sec: "§2.2.1 Eq. 3-4, Alg. 2"
+    algorithm: "F_t = unexecuted nodes whose dependencies are executed; Planner emits parallel actions over F_t; Pi(p_t, e_t+1, rho_t+1) expands, prunes or rewires but keeps executed nodes (chi monotone)."
+    motivation: "Global, self-revising roadmap instead of a myopic action chain."
+    original: "DAG planner."
+    d4: "C09.2, C09.3 (FR-RS-05)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-05], hld: ["HLD C09"], lld: [C09.2, C09.3], contract: [K2], test: []}
+  - m: "Reflection gate before tool actions"
+    prior: [4]
+    sec: "§2.2.1, Alg. 2 lines 8-10"
+    algorithm: "Each candidate action passes a critic; REVISE for a bounded number of rounds."
+    motivation: "Curb error propagation."
+    original: "Lightweight critic gate."
+    d4: "C09.4."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-05], hld: ["HLD C09"], lld: [C09.4], contract: [K2], test: []}
+  - m: "Two-level recursive search (outer research agent, inner search agents, no deeper nesting)"
+    prior: [5]
+    sec: "§2.2.2"
+    algorithm: "Outer agent dispatches inner agents for open-ended retrieval; inner agents call tools directly; recursion depth exactly two."
+    motivation: "Contain failed searches; separate strategy from retrieval."
+    original: "Bounded recursion."
+    d4: "C09.6; subagents inherit sandbox, identity, policy and budget (FR-RT-13)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-05, FR-RT-13], hld: ["HLD C09"], lld: [C09.6], contract: [K2], test: []}
+  - m: "Persistent (4-6) and ephemeral (2-4) rubrics; the writer sees only the persistent rubric"
+    prior: [6]
+    sec: "§2.2.3 Eq. 5-8, Alg. 3, App. A.2"
+    algorithm: "rho_p fixed from topic and outline; rho_e refreshed each cycle from evidence; planner and search agents use both, writer uses rho_p."
+    motivation: "Gap guidance steers research without becoming a moving target for the report."
+    original: "Two rubric types."
+    d4: "C09.7."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-05], hld: ["HLD C09"], lld: [C09.7], contract: [K2], test: []}
+  - m: "Six re-planning triggers; otherwise keep the plan stable"
+    prior: [7]
+    sec: "App. A.1"
+    algorithm: "Replan only when (1) a task failed, is invalid or off-topic; (2) a key section is uncovered; (3) evidence too thin; (4) conflicting evidence needs verification; (5) a high-value gap appeared; (6) the user's need changed."
+    motivation: "Avoid gratuitous plan churn."
+    original: "Prompted trigger list."
+    d4: "C09.8."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-05], hld: ["HLD C09"], lld: [C09.8], contract: [K2], test: []}
+  - m: "Adaptive stopping from the ephemeral rubric"
+    prior: [8]
+    sec: "§2.2.3, Alg. 3 line 5"
+    algorithm: "Stop when the refreshed ephemeral rubric reports no outstanding gap or the iteration cap is reached."
+    motivation: "Tie factual sufficiency to stopping."
+    original: "Rubric-driven stop."
+    d4: "C09.10; research outcome derived by the controller (C09.14, G14, G16)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "In ASMH the agent's 'no gap' signal ends the loop, but the research OUTCOME is derived by the controller from claim checks, never from the stop signal."
+    links: {srs: [FR-RS-05, FR-RS-11], hld: ["HLD C09"], lld: [C09.10, C09.14], contract: [K2], test: []}
+  - m: "Claim grounding and cross-source verification"
+    prior: [9]
+    sec: "§2.2.3, App. A.2 (evidence grounding, information consistency, conflict detection)"
+    algorithm: "Rubric criteria ask for grounded claims and cross-validation; conflicts trigger verification tasks."
+    motivation: "Reliable synthesis."
+    original: "Rubric guidance, not a separate checker."
+    d4: "C09.5 claim grounding and cross-source checks (FR-RS-06); independent claim check (C09.14, G15)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: "ASMH runs an independent CLAIM_CHECK job instead of relying on the researcher's own rubric guidance."
+    links: {srs: [FR-RS-06, FR-RS-10], hld: ["HLD C09"], lld: [C09.5, C09.14], contract: ["schema:artifacts/research-report.schema.json"], test: []}
+  - m: "Iteration limits (15 outer, 10 inner, 3x3 queries)"
+    prior: [10]
+    sec: "§3 implementation details"
+    algorithm: "Hard caps on loops and fan-out."
+    motivation: "Bound cost."
+    original: "Fixed hyperparameters."
+    d4: "C09.3, C09.6 defaults with the budget ledger (FR-CP-07)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-05, FR-CP-07], hld: ["HLD C09"], lld: [C09.3, C09.6], contract: [K1], test: []}
+  - m: "Reflection gating and dependency-success semantics; derived research outcome"
+    prior: [11]
+    sec: "§2.2.1-§2.2.3, Alg. 2-3"
+    algorithm: "Executed nodes stay executed; the paper does not distinguish a node that ran from one that succeeded."
+    motivation: "A dependent sub-task should only build on successful evidence."
+    original: "chi(v) = executed."
+    d4: "C09.14 (draft.3 G14): dependencies count only when SUCCEEDED; outcome derived by the controller."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RS-09], hld: ["HLD C09"], lld: [C09.14], contract: [K2], test: []}
+  - m: "Source quality, independent claim check and final synthesis audit"
+    prior: [12]
+    sec: "App. A.2 (source reliability criterion)"
+    algorithm: "Search-level rubric asks about source authority and timeliness."
+    motivation: "Unreliable sources."
+    original: "Rubric guidance."
+    d4: "C09.14 (G15) source quality, independent claim check, synthesis audit."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RS-10], hld: ["HLD C09"], lld: [C09.14], contract: [K2], test: []}
+  - m: "Research stopping and project transition consistency"
+    prior: [13]
+    sec: "Alg. 2 (stop predicate)"
+    algorithm: "Stop when frontier empty, synthesis action, or T_max."
+    motivation: "Termination."
+    original: "Stop predicate."
+    d4: "C09.14 (G16): stopping consistent with project transitions."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-11], hld: ["HLD C09"], lld: [C09.14], contract: [K2], test: []}
+  - m: "Isolated experiment execution with controller replay"
+    prior: [14]
+    sec: "§2.1.2 (sandbox tool), §2.2.3"
+    algorithm: "A code sandbox is one of the tools."
+    motivation: "Computation during research."
+    original: "Sandbox tool."
+    d4: "C09.14 (G03): experiments run isolated and the controller replays them before results count (FR-RS-08)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RS-08], hld: ["HLD C09"], lld: [C09.14], contract: [K2], test: []}
+  - m: "Evidence bound to the exact subtask question by an independent relevance verdict"
+    prior: [0]
+    sec: "§2.2 (search-level relevance criterion), Alg. 2"
+    algorithm: "The search rubric asks whether information serves the sub-task goal."
+    motivation: "Evidence must answer the question it is cited for."
+    original: "Relevance as rubric guidance."
+    d4: "Not present."
+    d5: "C09.17 (final audit J05): independent relevance verdict binds evidence to the subtask question."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RS-17], hld: ["HLD C09"], lld: [C09.17], contract: [K2], test: [FA-J05-a, FA-J05-b, FA-J05-c, FA-J05-d, FA-J05-p]}
+  - m: "Evidence eligibility before origin counting; report-version-bound synthesis audit; per-subtask spike binding"
+    prior: [1]
+    sec: "Alg. 2-3 (evidence accumulation)"
+    algorithm: "Evidence is accumulated into e_t without eligibility rules."
+    motivation: "Counting independent origins only after eligibility; audit tied to the report version."
+    original: "Not in the paper as rules."
+    d4: "C09.15, C09.16 (audits H03, H06, H07)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: EXTENSION
+    deviation: "These are ASMH assurance rules built on DuMate's evidence base; the paper has no eligibility or audit binding."
+    links: {srs: [FR-RS-13, FR-RS-14, FR-RS-15], hld: ["HLD C09"], lld: [C09.15, C09.16], contract: [K2], test: [AU7-H03n, AU7-H03n2, AU7-H03p, AU7-H06n, AU7-H06p, AU7-H07n, AU7-H07p]}
+  - m: "Source discovery and content-level verification beyond papers"
+    prior: [2]
+    sec: "§2.1.2 (search, crawl, browse)"
+    algorithm: "Web search and crawling tools."
+    motivation: "Industrial research uses many source types."
+    original: "Web tools."
+    d4: "C09.15 (H16): source discovery beyond papers with content-level verification (FR-RS-16)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Content-level verification is ASMH's addition."
+    links: {srs: [FR-RS-16], hld: ["HLD C09"], lld: [C09.15], contract: [K2], test: []}
+  - m: "Router asks the user for clarification before research"
+    prior: []
+    sec: "§2.1.1"
+    algorithm: "If the query is ambiguous, the Router proactively prompts the user."
+    motivation: "Keep the trajectory aligned with the user's intent."
+    original: "Clarification step."
+    d4: "Consultation with suspension (FR-RQ-06); research questions are approved before research starts (C09.1)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-06], hld: ["HLD C09"], lld: [C09.1], contract: [K2], test: []}
+  - m: "Plan hard constraints: legal DAG, same-depth tasks independent, bounded depth, one final report node, sub-tasks never write conclusions"
+    prior: []
+    sec: "App. A.1"
+    algorithm: "Planner prompt constraints."
+    motivation: "Keep synthesis separate from collection."
+    original: "Prompted constraints."
+    d4: "Research plan validated by schema and acyclicity at the boundary (C09.2)."
+    d5: "Unchanged."
+    final: "Unchanged; the 'single report node, no conclusions in sub-tasks' rule is enforced by giving only the synthesis job the research-report proposal kind."
+    verdict: ADAPTED
+    deviation: "Enforced by authority (proposal kinds per job) rather than prompt instruction."
+    links: {srs: [FR-RS-05], hld: ["HLD C09"], lld: [C09.2], contract: ["schema:artifacts/research-report.schema.json"], test: []}
+excluded: []
+spec_amendments: []

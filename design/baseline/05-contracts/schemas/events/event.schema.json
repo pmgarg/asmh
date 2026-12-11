@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/events/event.schema.json",
+  "title": "Event envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "task.transitioned",
+        "run.transitioned",
+        "run.cancel_forced",
+        "project.transitioned",
+        "release.transitioned",
+        "proposal.submitted",
+        "proposal.committed",
+        "proposal.rejected",
+        "policy.decided",
+        "approval.requested",
+        "approval.decided",
+        "waiver.decided",
+        "gate.state_changed",
+        "evidence.recorded",
+        "evidence.revoked",
+        "intent.transitioned",
+        "entity.versioned",
+        "artifact.registered",
+        "budget.reserved",
+        "budget.settled",
+        "usage.recorded",
+        "lease.granted",
+        "lease.renewed",
+        "lease.revoked",
+        "checkpoint.created",
+        "access.tier2",
+        "access.tier3",
+        "request.rejected",
+        "deletion.completed",
+        "trace.validated",
+        "claim.checked"
+      ]
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "version": {
+          "$ref": "../common.schema.json#/$defs/version"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ]
+    },
+    "actor": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "causation_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "correlation_id": {
+      "type": "string"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "fencing_token": {
+      "type": "integer"
+    },
+    "transition_id": {
+      "type": "string",
+      "pattern": "^[PTRGAWQIL][0-9]{2}$"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "payload_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "prev_hash": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "hash": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "ts": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "seq",
+    "id",
+    "project_id",
+    "type",
+    "subject",
+    "actor",
+    "payload",
+    "payload_digest",
+    "prev_hash",
+    "hash",
+    "ts"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "task.transitioned",
+              "run.transitioned",
+              "project.transitioned",
+              "release.transitioned",
+              "intent.transitioned",
+              "approval.decided",
+              "waiver.decided"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "transition_id"
+        ]
+      }
+    }
+  ]
+}

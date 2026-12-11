@@ -1,0 +1,342 @@
+paper: P26
+title: 'Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents (source-code study of eleven systems)'
+read_scope: 'Read in full: §2.3-2.4 (seven subsystems, minimal harness), §8.5 (sandboxing, Table 8), §9.5 (threshold compaction), §10.7 (Hermes policy floor, content-borne threats, SSRF guard), §14 Signal
+  2 (hooks as extension substrate), §14.4 (meta-harness: adapter registry, conformance bench, cross-harness policy, secretless credential proxy, cross-vendor review), §15.6 threats to validity, §16 (Recommendations
+  1-18 and the minimum viable harness, Listing 3, Observation 13). Read in earlier drafts and re-checked against prior mechanisms: §10.1-10.6, §11 (sub-agent inheritance), §13.3 (ACP), §13.2 (no frameworks,
+  no code RAG). Skimmed: §3 related work, §4-§7 per-system descriptions, §9.1-9.4 and 9.6-9.7, §12, §14.1-14.3, 14.5, §15.1-15.5. Not read: references and per-system appendices.'
+experimental_basis: 'Descriptive source-code study of eleven harnesses (July 2026 snapshot) plus one meta-harness; no controlled experiments of its own. Benchmark numbers quoted are vendor self-reports
+  (e.g. Mini-SWE-Agent 74%+ on SWE-bench Verified). Recommendations are the authors'' synthesis; Observation 13 is stated as a conjecture. Evidence strength: what production systems do, not what works best.'
+cards:
+- m: OS-level isolation supplied by the harness for automated and shared contexts (Rec. 10)
+  prior:
+  - 0
+  sec: §8.5, §10, Rec. 10, Observation 6
+  algorithm: Native sandboxes (Bubblewrap, Seatbelt, restricted tokens) or containers, plus policy-as-code and per-agent audit trails; protected paths re-marked read-only.
+  motivation: Enterprise and automated contexts cannot rely on approval prompts.
+  original: OS sandboxing.
+  d4: NFR-SE-01 per-run microVM, default-deny egress; C19.1.
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: Stronger than most of the corpus (microVM per run rather than an opt-in sandbox).
+  links:
+    srs:
+    - NFR-SE-01
+    hld:
+    - HLD C19
+    lld:
+    - C19.1
+    contract:
+    - K1
+    test: []
+- m: Safety rules as data with a non-overridable floor that survives permissive modes; the bypass flag cannot be flipped by injected content (Rec. 11)
+  prior:
+  - 1
+  sec: §10.1-10.7, Rec. 11
+  algorithm: Policy files with layers; hardline patterns evaluated under every mode; YOLO flag frozen at import.
+  motivation: Prompt-injected content must not lower the floor.
+  original: Policy floor.
+  d4: FR-POL-08/09 deny floor in the decision pipeline, worst_of composition; autonomy matrix can only tighten (C04.1).
+  d5: Unchanged.
+  final: Unchanged; the floor lives in the control plane outside the worker, so nothing a run writes can change it.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-POL-08
+    - FR-POL-09
+    hld:
+    - HLD C04
+    lld:
+    - C04.1
+    contract:
+    - K6
+    test: []
+- m: 'SSRF guard: cloud metadata endpoints always blocked'
+  prior: []
+  sec: §10.7
+  algorithm: Hermes blocks cloud metadata endpoints regardless of other rules.
+  motivation: Metadata services hand out instance credentials to any process that can reach them.
+  original: Metadata-endpoint floor.
+  d4: Default-deny egress allow-list only; a misconfigured allow-list could include a metadata host.
+  d5: Unchanged.
+  final: 'Kernel tool gateway removes semantic.METADATA_HOSTS from every allow-list after host canonicalisation (decimal, hex, IPv6, case and trailing-dot spellings). Draft.6 round 2 (after independent
+    review round 23; kernel-tested, not yet reviewed): the floor is now parsed, not listed: semantic.is_metadata_host refuses any address in 169.254.0.0/16, 100.100.100.200/32, 192.0.0.192/32, fd00:ec2::254/128
+    or fe80::/10, including IPv4 embedded in IPv6 (IPv4-mapped, IPv4-compatible, 6to4, Teredo, NAT64), and the documented aliases (metadata, metadata.goog, instance-data.ec2.internal and others). Not modelled:
+    DNS resolution and redirects (a name that resolves to a metadata address); the real gateway must resolve and re-check (risk R22). Round 3 (after independent review round 24; kernel-tested, not yet reviewed):
+    IPv4 embedded at any RFC 6052 position or in SIIT form is decoded and refused (K-R24-P26-embeddings); as a fail-closed floor this can refuse an unusual IPv6 address whose embedded bits equal a metadata
+    address.'
+  verdict: PRESERVED
+  deviation: Earlier drafts did not have this floor; draft.6 adds it.
+  links:
+    srs:
+    - NFR-SE-01
+    - FR-POL-09
+    hld:
+    - HLD C19
+    lld:
+    - C19.2
+    contract:
+    - K6
+    test:
+    - K-P26-metadata-floor
+    - K-P26-allowlist-still-works
+- m: Secretless credential proxy and adapter conformance bench (meta-harness layer)
+  prior:
+  - 2
+  sec: §14.4
+  algorithm: Real tokens never enter the sandbox; placeholders swapped in flight at an L7 egress proxy; adapters' declared capabilities reconciled against probes (turns, tool calling, streaming, interrupts,
+    model override, policy denial).
+  motivation: Harnesses are tested like hardware; credentials stay outside.
+  original: Credential proxy plus conformance bench.
+  d4: NFR-SE-03 broker injects secrets at the egress boundary; FR-RT-03 conformance suite (C11.4).
+  d5: Unchanged.
+  final: Unchanged; the conformance suite also uses asmh_ref/aci.py as expected tool behaviour (P24 card).
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - NFR-SE-03
+    - FR-RT-03
+    - FR-RT-15
+    hld:
+    - HLD C11
+    - HLD C19
+    lld:
+    - C19.2
+    - C11.4
+    contract:
+    - K1
+    test: []
+- m: ACP for outward integration; in-process sub-agents inward (Rec. 13)
+  prior:
+  - 3
+  sec: §13.3, Rec. 13, Observation 11
+  algorithm: Hosts drive harnesses over ACP; sub-agents use in-process primitives.
+  motivation: One protocol serves IDEs, hosting harnesses and meta-orchestrators.
+  original: Protocol placement.
+  d4: FR-RT-01 adapter contract K1 with ACP transport (C11.2).
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-01
+    hld:
+    - HLD C11
+    lld:
+    - C11.2
+    contract:
+    - K1
+    test: []
+- m: Provider compatibility as per-model metadata paid once centrally (Rec. 2)
+  prior:
+  - 4
+  sec: §7.1, §16.2
+  algorithm: Per-model quirk flags, provider profiles, transform matrices.
+  motivation: Cache breakpoints, thinking tiers and reasoning effort differ by provider.
+  original: Per-provider conditioning layer.
+  d4: FR-MR-04 versioned model profiles; C05.2.
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-MR-04
+    hld:
+    - HLD C05
+    lld:
+    - C05.2
+    - C11.3
+    contract:
+    - schema:artifacts/model-profile.schema.json
+    test: []
+- m: Sub-agents inherit sandbox, identity, policy and budget, with depth and concurrency limits; stay single-agent until parallel breadth pays (Rec. 12)
+  prior:
+  - 5
+  sec: §11, Rec. 12
+  algorithm: Permission-derived child capabilities; guarded delegation.
+  motivation: Multi-agent runs use about 15x the tokens; few coding tasks parallelise.
+  original: Sub-agent inheritance.
+  d4: FR-RT-13 inheritance, depth 1, concurrency 2, schema-validated outputs.
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-13
+    hld:
+    - HLD C11
+    lld:
+    - C11.4
+    contract:
+    - K1
+    test: []
+- m: Lexical and structural code retrieval before vectors; third-party skills treated as packages with trust tiers and quarantine (Rec. 8, 14, 16)
+  prior:
+  - 6
+  sec: §13.2, Rec. 8, 14, 16, §10.7
+  algorithm: ripgrep, glob, tree-sitter; embeddings only after a held-out win; skills scanned and quarantined; untrusted tool results delimited.
+  motivation: 0/11 systems use code RAG; content-borne prompt injection through skills, memory and tool descriptions.
+  original: Twin absences; skill trust tiers.
+  d4: FR-RU-01 code index (text search, symbol graph); FR-KN-01 memory validation; skill quarantine (C20, C08.1).
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RU-01
+    - FR-KN-01
+    hld:
+    - HLD C08
+    - HLD C20
+    lld:
+    - C08.1
+    - C20
+    contract:
+    - K5
+    test: []
+- m: Threshold compaction below the window with a verbatim recent tail, reactive on overflow; cheap caps on malformed responses and wall clock (Rec. 7, 18)
+  prior:
+  - 7
+  sec: §9.5, Rec. 7, Rec. 18
+  algorithm: Compact at a buffer below the window, keep the recent tail, merge summaries incrementally, fire on ContextTooLong; cap consecutive malformed responses and wall time.
+  motivation: Protects against context rot while keeping recent reasoning.
+  original: Threshold compaction.
+  d4: C12.2 staged compaction at 70/80/90/99% using provider token counts, keeping instructions, spec, criteria and recent human messages; C12.3 caps (3 malformed responses, wall clock).
+  d5: Unchanged.
+  final: 'Unchanged, plus A-P26-1: the same routine fires reactively on a provider context-overflow error.'
+  verdict: ADAPTED
+  deviation: The episodic summary is regenerated from the stored full event history (P04) rather than merged incrementally; P26 reports incremental merging as one option, P04 measured error compounding
+    from summary-of-summary.
+  links:
+    srs:
+    - FR-CX-02
+    - FR-CX-03
+    - FR-CX-04
+    hld:
+    - HLD C12
+    lld:
+    - C12.2
+    - C12.3
+    - C12.4
+    contract:
+    - K1
+    test: []
+- m: Middleware pipeline and lifecycle hooks; turn, price and token limits and completion checks as protected baseline entries (Rec. 1, Signal 2)
+  prior:
+  - 8
+  sec: §14 Signal 2, Rec. 1
+  algorithm: Each turn policy is a composable middleware; hooks at lifecycle events can deny, rewrite or append context.
+  motivation: Hooks became the dominant extension substrate (9/11).
+  original: Middleware and hooks.
+  d4: C11.7 eight hook points, six mandatory BLOCKING entries outside the worker; SR-22.
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-16
+    hld:
+    - HLD C11
+    lld:
+    - C11.7
+    contract:
+    - K1
+    - schema:artifacts/middleware-manifest.schema.json
+    test:
+    - SR-22
+    - excursion:middleware_hooks
+- m: 'Edit contract: exact unique-substring replacement for frontier models; never line-number edits (Rec. 5)'
+  prior: []
+  sec: §8.4, Rec. 5, Observation 4
+  algorithm: Exact match with drift handled at the tool; fuzzy cascades only for weaker models.
+  motivation: Models drift on line numbers more than on context.
+  original: Edit contract.
+  d4: C11.6 edit_file is exact unique-substring replace with a syntax check.
+  d5: Unchanged.
+  final: Unchanged; aci.replace_unique is the default edit form. The line-range form in aci.apply_edits exists only as P24's reference behaviour for conformance probes.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-12
+    - FR-RT-15
+    hld:
+    - HLD C11
+    lld:
+    - C11.6
+    contract:
+    - K1
+    test:
+    - K-P24-replace-unique
+- m: Hierarchical repository context files (AGENTS.md and neighbours), surfaced just in time (Rec. 6)
+  prior: []
+  sec: §9.7, Rec. 6
+  algorithm: Discover context files root to leaf; inject top level early, nested files when tools touch their subtree.
+  motivation: All eleven systems converged on the pattern.
+  original: Context-file discovery.
+  d4: Generated AGENTS.md package per product repository (digital thread, reqs9); C12 bundle builder pins project rules first.
+  d5: Unchanged.
+  final: Unchanged; A-P26-2 adds just-in-time inclusion of nested context files when a tool touches their subtree.
+  verdict: ADAPTED
+  deviation: Context files are generated from the controlled digital thread and reviewed; free-form files written by agents are proposals (FR-KN-01), not auto-loaded rules.
+  links:
+    srs:
+    - FR-KN-01
+    - FR-CX-02
+    hld:
+    - HLD C12
+    lld:
+    - C12.1
+    contract:
+    - K5
+    test: []
+- m: 'Cross-vendor review: the reviewer runs on a different vendor than the implementer'
+  prior: []
+  sec: §14.4 (Omnigent Polly example)
+  algorithm: Orchestrator prompt mandates a different vendor for review.
+  motivation: Uncorrelated errors between implementer and reviewer; reported as one system's prompt rule, not evaluated.
+  original: Cross-vendor review rule.
+  d4: Verifier independence by role, context and protected tests; model diversity not required.
+  d5: Unchanged.
+  final: 'A-P26-3: the router prefers a different model family for QA and judge roles than for the builder when the data-class provider list allows it; recorded in the run record.'
+  verdict: ADAPTED
+  deviation: 'A routing preference, not a hard requirement: the paper offers no evidence of effect and data-class rules can leave only one provider.'
+  links:
+    srs:
+    - FR-MR-02
+    - FR-MR-04
+    hld:
+    - HLD C05
+    lld:
+    - C05.1
+    - C05.2
+    contract:
+    - K5
+    test: []
+excluded:
+- m: Vector index for code by default
+  reason: Only if it beats lexical retrieval on a held-out set (Rec. 8, 16); the paper recommends the same.
+- m: Agent frameworks (LangChain, LangGraph, AutoGen, CrewAI and similar) for the runtime
+  reason: Rec. 15; ASMH integrates runtimes through its own K1 adapter contract.
+- m: Three-mode PLAN / DEFAULT / YOLO approval for developer tools (Rec. 9)
+  reason: ASMH targets automated enterprise contexts (Rec. 10 applies); autonomy is a per-profile matrix that can only tighten the floor.
+spec_amendments:
+- id: A-P26-1
+  req: FR-CX-02
+  add: The compaction routine also fires reactively on a provider context-overflow error, keeping the same verbatim items.
+- id: A-P26-2
+  req: FR-CX-02
+  add: Nested repository context files are added to the bundle when a tool first touches their subtree.
+- id: A-P26-3
+  req: FR-MR-04
+  add: Where the data-class provider list allows, QA and judge roles prefer a different model family from the builder of the same task; the choice is recorded.
+- id: A-P26-4
+  req: FR-POL-09
+  add: Cloud instance-metadata endpoints are part of the deny floor; no allow-list can open them (host canonicalised first).

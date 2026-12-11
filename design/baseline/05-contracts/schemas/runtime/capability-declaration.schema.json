@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/capability-declaration.schema.json",
+  "title": "Capability declaration",
+  "description": "Adapter to control plane at registration and on version change.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "adapter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "digest"
+      ]
+    },
+    "transport": {
+      "type": "string",
+      "enum": [
+        "acp",
+        "sdk",
+        "jsonl_rpc",
+        "cli"
+      ]
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "egress_control",
+          "secret_isolation",
+          "tool_policy_hook",
+          "fs_confinement",
+          "subprocess_containment",
+          "resume",
+          "cancel",
+          "telemetry",
+          "subagent_inheritance",
+          "private_model_route"
+        ]
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sandbox_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "policy_hooks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "pre_tool",
+          "post_tool",
+          "permission_request",
+          "subagent_spawn"
+        ]
+      }
+    },
+    "lifecycle_hooks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "hook": {
+            "type": "string",
+            "enum": [
+              "before_context_build",
+              "before_model_call",
+              "after_model_response",
+              "before_tool_call",
+              "after_tool_result",
+              "before_checkpoint",
+              "before_completion",
+              "after_verification"
+            ]
+          },
+          "native_event": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "BLOCKING",
+              "NON_BLOCKING"
+            ]
+          },
+          "may_mutate": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "hook",
+          "mode",
+          "may_mutate"
+        ]
+      }
+    },
+    "middleware_contract_versions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9]+\\.[0-9]+$"
+      }
+    },
+    "resume": {
+      "type": "string",
+      "enum": [
+        "none",
+        "checkpoint",
+        "session"
+      ]
+    },
+    "telemetry": {
+      "type": "string",
+      "enum": [
+        "otlp",
+        "jsonl"
+      ]
+    },
+    "model_profiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "description": "model-profile artifact IDs the adapter supports"
+    },
+    "subagents": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "inherit_policy": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "supported",
+        "inherit_policy"
+      ]
+    },
+    "max_context_tokens": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "runtime",
+    "adapter",
+    "transport",
+    "capabilities",
+    "tools",
+    "sandbox_types",
+    "policy_hooks",
+    "lifecycle_hooks",
+    "middleware_contract_versions",
+    "resume",
+    "telemetry",
+    "model_profiles",
+    "subagents",
+    "max_context_tokens"
+  ]
+}

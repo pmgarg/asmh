@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/profile-definition.schema.json",
+  "title": "Profile Definition",
+  "description": "Project and domain profile (FR-AD-01, C10.7): additive interface kinds, layer order, verification methods, gate applicability additions.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ProfileDefinition"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "PROJECT",
+        "DOMAIN"
+      ]
+    },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "WEB_SAAS",
+        "BACKEND_SERVICE",
+        "MOBILE_APP",
+        "CLI_OR_LIBRARY",
+        "DATA_PIPELINE",
+        "EMBEDDED_REALTIME",
+        "TELECOM_PROTOCOL",
+        "SCIENTIFIC_COMPUTING",
+        "ML_SYSTEM",
+        "GENERIC"
+      ]
+    },
+    "interface_kinds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "UI_VIEW",
+          "API_OPERATION",
+          "DATA_ENTITY",
+          "EVENT_MESSAGE",
+          "PROTOCOL_MESSAGE",
+          "STATE_MACHINE",
+          "NUMERIC_ROUTINE",
+          "CLI_COMMAND",
+          "LIBRARY_API",
+          "HARDWARE_INTERFACE",
+          "DATA_PIPELINE_STAGE",
+          "CONFIG_SCHEMA",
+          "JOB"
+        ]
+      },
+      "minItems": 1
+    },
+    "layer_order": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "UI_VIEW",
+            "API_OPERATION",
+            "DATA_ENTITY",
+            "EVENT_MESSAGE",
+            "PROTOCOL_MESSAGE",
+            "STATE_MACHINE",
+            "NUMERIC_ROUTINE",
+            "CLI_COMMAND",
+            "LIBRARY_API",
+            "HARDWARE_INTERFACE",
+            "DATA_PIPELINE_STAGE",
+            "CONFIG_SCHEMA",
+            "JOB"
+          ]
+        },
+        "minItems": 1
+      },
+      "minItems": 1
+    },
+    "test_levels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "verification_methods": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "interface_kind": {
+            "type": "string",
+            "enum": [
+              "UI_VIEW",
+              "API_OPERATION",
+              "DATA_ENTITY",
+              "EVENT_MESSAGE",
+              "PROTOCOL_MESSAGE",
+              "STATE_MACHINE",
+              "NUMERIC_ROUTINE",
+              "CLI_COMMAND",
+              "LIBRARY_API",
+              "HARDWARE_INTERFACE",
+              "DATA_PIPELINE_STAGE",
+              "CONFIG_SCHEMA",
+              "JOB"
+            ]
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "interface_kind",
+          "methods"
+        ]
+      }
+    },
+    "extra_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "gate_additions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "gate": {
+            "type": "string",
+            "enum": [
+              "REQUIREMENTS",
+              "ARCHITECTURE",
+              "FUNCTIONALITY",
+              "REGRESSION",
+              "QUALITY",
+              "SECURITY",
+              "SUPPLY_CHAIN",
+              "DATA",
+              "COMPLIANCE",
+              "OPERATIONS"
+            ]
+          },
+          "item": {
+            "type": "string"
+          },
+          "mandatory": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "gate",
+          "item",
+          "mandatory"
+        ]
+      }
+    },
+    "removes_core_control": {
+      "const": false
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "profile_id",
+    "kind",
+    "domain",
+    "interface_kinds",
+    "layer_order",
+    "test_levels",
+    "verification_methods",
+    "removes_core_control"
+  ]
+}

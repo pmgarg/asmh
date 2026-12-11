@@ -1,0 +1,136 @@
+paper: P04
+title: "Building AI Coding Agents for the Terminal (OpenDev system report)"
+read_scope: "Read in full: §2.2.2-§2.2.7 (runtime, dual mode, lifecycle, multi-model routing, extended ReAct loop, subagents), §2.3.1-§2.3.6 (prompt composition, tool-result optimisation, dual memory, reminders, error recovery, adaptive compaction), §2.5.2 (operation log, shadow snapshots), §3.1-§3.5 (lessons). Skimmed: §1, §2.1, §2.2.1, §2.3.7, §2.4 (tool catalogue), §2.5.1/§2.5.3, §4-§5, appendices C, E, F, K. Not read: reference list."
+experimental_basis: "System report with design-evolution anecdotes; the only quantitative claims are internal (ACC reduces peak observation context about 54%, offloading extended sessions from 15-20 to 30-40 turns, lazy MCP discovery 40% -> under 5% of context). No controlled comparison; ASMH treats these as engineering rationale and keeps each mechanism configurable and evaluated (FR-EV-10)."
+cards:
+  - m: "Workload-class routing (action, thinking, critique, vision, compaction) with fallback chains"
+    prior: [0]
+    sec: "§2.2.5"
+    algorithm: "Five model roles, each with a fallback chain to the action model; capabilities cached with stale-while-revalidate."
+    motivation: "One model for all phases wastes cost or loses quality."
+    original: "Per-role model selection with fallback."
+    d4: "FR-MR-05, C05.3: routing per workload class with fallback chains of inventoried models and per-class cost and success reporting."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-MR-05], hld: ["HLD C05"], lld: [C05.3], contract: [K1], test: []}
+  - m: "Read-only planner enforced by the absence of write tools in its schema"
+    prior: [1]
+    sec: "§2.2.4 'Plan Mode', §3.3"
+    algorithm: "Planner subagent whose schema contains only read-only tools; plan file with goal, context, files, steps, verification criteria; user approves."
+    motivation: "A four-tool plan-mode state machine got stuck; schema gating makes write attempts impossible."
+    original: "Separation at the schema level instead of a runtime check."
+    d4: "FR-TG-07: pre-specification kinds (PLANNING) run with a read-only workspace mount and only their proposal kinds; C11.5, C03.1."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "ASMH enforces read-only by mount and sandbox outside the worker as the primary layer, because third-party runtimes cannot always drop built-in tools (see excluded); schema filtering is used where the runtime allows it. Stronger, not weaker."
+    links: {srs: [FR-TG-07], hld: ["HLD C03", "HLD C11"], lld: [C11.5, C03.1], contract: [K1, K2], test: []}
+  - m: "Doom-loop detection by fingerprint (tool, arguments) over a sliding window, with escalation to a real halt"
+    prior: [2]
+    sec: "§2.2.6, Alg. 1"
+    algorithm: "MD5 of tool name plus arguments; window 20; 3 repeats -> warning and skipped execution; recurrence -> approval pause."
+    motivation: "LLMs ignore injected text but cannot bypass a halt; coarse iteration caps react too late."
+    original: "Two-tier warning then halt."
+    d4: "FR-CX-03, C12.3: same fingerprint and window; three identical calls produce a warning event; a further repeat suspends the run for strategy change or human review."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CX-03], hld: ["HLD C12"], lld: [C12.3], contract: [K1], test: []}
+  - m: "Large tool output offloaded to a scratch file with a preview and a path; per-tool summaries; tool-aware recovery hints"
+    prior: [3]
+    sec: "§2.3.2, §2.4.3, §3.1"
+    algorithm: "Over 8,000 characters -> scratch file plus 500-character preview; hint chosen by the agent's own tool set."
+    motivation: "A single test run could take 30,000 tokens; offloading turns context consumption into retrieval."
+    original: "Offload and preview."
+    d4: "FR-RT-11 (cap 2,000 tokens, full output to a workspace file), FR-CX-02 (offload above threshold), C12.2."
+    d5: "Unchanged."
+    final: "Unchanged; byte-aware limits added under P02 (A-P02-1)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RT-11, FR-CX-02], hld: ["HLD C12"], lld: [C12.2], contract: [K1], test: []}
+  - m: "Graduated, staged compaction (70/80/85/90/99%) with an archived full history and an artifact index, calibrated from provider-reported token counts"
+    prior: [4]
+    sec: "§2.3.6, §3.1 lessons, App. K.4"
+    algorithm: "Warning, observation masking, fast pruning, aggressive masking, then LLM compaction with history archived to a file; the API's reported prompt_tokens is the calibration anchor."
+    motivation: "Binary late compaction loses information; local token counts underestimated and caused overflow."
+    original: "Budget-not-buffer context policy."
+    d4: "FR-CX-02 (continue, compact or reset per model and task; offload), compaction-guard middleware (FR-RT-16), handoff template; checkpoint carries the context bundle digest."
+    d5: "Unchanged."
+    final: "Amendment A-P04-1: the context guard measures pressure from the provider-reported prompt tokens of the previous call (local estimates only as fallback); stage thresholds are configuration of the context-strategy capability (A-P02-2) and full compaction archives the uncompacted history to the workspace and lists touched artifacts."
+    verdict: IMPROVED
+    deviation: "The specific thresholds are not fixed in ASMH; they are tuned by evaluation (P04 §3.5 itself says to prefer empirical tuning). P02 found aggressive compaction can lower success, so ASMH requires evaluation before change."
+    links: {srs: [FR-CX-02, FR-RT-16, FR-EV-10], hld: ["HLD C12"], lld: [C12.2], contract: [K1], test: []}
+  - m: "Dual memory for bounded thinking, template error-recovery hints by error class, event-driven reminders with per-type caps"
+    prior: [5]
+    sec: "§2.3.3, §2.3.4, §2.3.5, §3.2, App. F"
+    algorithm: "Episodic summary regenerated from full history every 5 messages plus 6 verbatim exchanges; 6 error classes with templates, 3 nudges per error sequence; 8 event detectors, user-role reminders, caps (todo nudges 2, error nudges 3)."
+    motivation: "System-prompt influence decays after 20-30 tool calls; summary-of-summary drifts."
+    original: "Context reinforcement at the point of decision."
+    d4: "FR-CX-04, C12.4: dual memory, error-recovery hints keyed by diagnosed class, event-driven reminders as OPTIONAL optimisable strategies."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Optional and evaluated rather than always on, because the paper reports no controlled measurement. Not a removal: all three remain available; the reminder for premature completion is replaced by the independent completion gate (see excluded)."
+    links: {srs: [FR-CX-04], hld: ["HLD C12"], lld: [C12.4], contract: [K1], test: []}
+  - m: "Approval persistence keyed by the approved operation"
+    prior: [6]
+    sec: "§3.3 'Approval persistence', App. K.2.3"
+    algorithm: "'Always allow' rules persisted to disk to prevent approval fatigue."
+    motivation: "Re-approving every session leads to blanket auto-approval."
+    original: "Persistent allow rules."
+    d4: "FR-POL-08, C04.1: an approval covers only its stated scope (action, target, parameters digest); denied actions not retried; rejection limit."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Persistence is bounded to the exact scope digest and the autonomy matrix (FR-POL-11) instead of open 'always allow' rules; this keeps the fatigue benefit for repeated identical actions without widening authority."
+    links: {srs: [FR-POL-08, FR-POL-11], hld: ["HLD C04"], lld: [C04.1], contract: [K6], test: []}
+  - m: "Defence in depth: dangerous-command deny floor, timeouts, server-like commands promoted to background, stale-read detection, per-step shadow snapshots for undo"
+    prior: [7]
+    sec: "§2.4.3, §2.5.2, §3.3, App. E"
+    algorithm: "Independent layers: schema gating, approval, dangerous-command detection, file freshness validation, shadow git write-tree per modifying step."
+    motivation: "No single layer is relied on; all filesystem changes reversible."
+    original: "Independent safety layers and reversible steps."
+    d4: "FR-POL-09 (non-overridable deny floor), FR-RT-11 (idle and absolute timeouts), checkpoints with workspace commit per step, C04.1, C11.6."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-POL-09, FR-RT-11], hld: ["HLD C04", "HLD C11"], lld: [C04.1, C11.6], contract: [K6, K1], test: []}
+  - m: "Lazy tool and skill discovery: metadata index at start, full schemas on use; discovery grants no permission"
+    prior: [8]
+    sec: "§2.4.7, §3.5"
+    algorithm: "Compact server summary at startup; full MCP schemas loaded on selection; skills two-phase."
+    motivation: "Eager MCP loading took 40% of context; lazy under 5%."
+    original: "On-demand loading."
+    d4: "FR-RT-12, C11.6: small default tool set, others on demand; discovery does not grant permission (policy decides)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RT-12], hld: ["HLD C11"], lld: [C11.6], contract: [K1], test: []}
+  - m: "Lifecycle hooks with blocking semantics, argument mutation and merged global and project configuration"
+    prior: [9]
+    sec: "§2.2.3 'Lifecycle hooks', §3.3"
+    algorithm: "Ten events; blocking events can deny, mutate arguments or override approvals; non-blocking fire asynchronously."
+    motivation: "Custom policy and CI integration without changing agent code."
+    original: "Extensible hook layer inside the agent."
+    d4: "FR-RT-16, C11.7: eight lifecycle hooks; six mandatory middleware entries (policy, budget, secret scan, completion gate, compaction guard, checkpoint), protected, blocking and enforced outside the worker."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Mandatory hooks run outside the worker and cannot be overridden by project configuration (P04 lets hooks override approvals); stricter for governance."
+    links: {srs: [FR-RT-16], hld: ["HLD C11"], lld: [C11.7], contract: [K1], test: [SR-22, SR-23, "excursion:middleware_hooks", NT-G09b]}
+excluded:
+  - t: "Hiding tools per role as the main safety layer"
+    why: "Third-party runtimes cannot always drop built-in tools; sandbox and policy outside the worker are the main layer (HLD 10.3). Schema filtering is used as an extra layer where supported."
+  - t: "Self-reported completion with open-todo check as the completion decision"
+    why: "Completion is decided by the independent verifier and the completion gate (A-PRN-4, P01 §3.4.3); todo checks remain a runtime-side hint."
+  - t: "Relaxed edit matchers, auto-installing missing dependencies"
+    why: "Runtime-internal tool ergonomics, left to the runtime adapter; auto-install conflicts with dependency admission (C19.5) and is not adopted."
+spec_amendments:
+  - id: A-P04-1
+    req: FR-CX-02
+    add: "The context guard shall measure context pressure from the provider-reported prompt tokens of the previous call, using local estimates only as a fallback; a full compaction shall archive the uncompacted history to the workspace and record the artifacts touched in the session."

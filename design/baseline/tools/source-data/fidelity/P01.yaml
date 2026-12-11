@@ -1,0 +1,124 @@
+# Research fidelity cards, paper P01 (draft.6). One card per mechanism. Read by me in full for draft.6.
+paper: P01
+title: "Harness-of-Harness: Multi-Day Autonomous Software Development with Continual Improvement (arXiv 2609.01481)"
+read_scope: "Read in full: abstract, §1-§6 (lines 1-906), Appendix A (A.1-A.5, prompts, Listing 1), Appendix B.5-B.7 and B.9. Skimmed: B.1-B.4 and C (benchmark task lists, per-task score tables). Not read: reference list."
+experimental_basis: "Three harness-model pairs on GameCraft-Bench (45 tasks), FrontierSWE (15) and ProgramBench; HoH@3 beats Vanilla in every configuration (Table 1); pass-matched Vanilla Continuation is lower at equal passes (Table 2); ablations w/o Plan Update -8.13, w/o Evidence Feedback -6.28, w/o Warm-Start -7.85 and +32% tokens (Table 3); one 70-loop FPS case (81 issues, 65 closed, 17 reopened). One run per task-condition (B.2), so the gains carry no per-task variance estimate."
+cards:
+  - m: "Bounded, locally complete objective per loop; planner reads A_{t-1} but cannot modify it"
+    prior: [1]
+    sec: "§3.2, §3.4.1, App. A.2 planner prompt"
+    algorithm: "Alg. 1 line 3: D_t <- ProjectPlanner(S, E_{t-1}; read_only(A_{t-1})). Planner prompt: blockers and regressions first, at most three priorities, each with an implementation target and an observable validation requirement; output has Priority Order, Preservation Gate and Acceptance Gate."
+    motivation: "§3.4.1: an isolated task omits dependencies; too many unrelated demands enlarge the change surface and make failures hard to localise. Ablation w/o Plan Update -8.13 (Table 3)."
+    original: "The planner turns S plus prior evidence into one bounded, locally complete objective with preservation and acceptance conditions; it cannot edit the artifact."
+    d4: "FR-TG-06 (at most 3 bounded objectives with completion checks), C03.6; planner has read-only access."
+    d5: "Unchanged from draft.4."
+    final: "Unchanged; the planner (agentic) chooses the objective; the controller only enforces the bound, the completion check and read-only access."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-TG-06], hld: ["HLD C03"], lld: [C03.6], contract: [K2, K5], test: ["scenario:change"]}
+  - m: "Risk-sensitive priority order: blockers and regressions before extensions, at most three priorities"
+    prior: [7]
+    sec: "App. A.2 planner prompt (/planning-policy), §3.2"
+    algorithm: "'Prioritize blockers and regressions before product extensions. Select at most three achievable priorities.'"
+    motivation: "§3.2: repair, extension and preservation are re-prioritised each loop so local work stays aligned with the end-to-end goal; Introduction: prevents collapse into repetitive local repair."
+    original: "A prompt-level policy that the planner follows; growth is still required each loop ('must both address outstanding problems and deliver a small yet concrete new capability', §1)."
+    d4: "FR-TG-10, C03.6: controller derives priorities (repair > preservation > investigation > growth, at most three, growth slot after three repair-only cycles); SR-24."
+    d5: "Unchanged."
+    final: "Unchanged. The ordering is enforced deterministically over the planner's candidates; the planner still proposes and justifies the candidates."
+    verdict: ADAPTED
+    deviation: "The paper leaves the ordering to the planner prompt; ASMH makes the ordering a controller rule and adds a growth slot after three repair-only cycles (from §1's 'both repair and new capability'). The planner's intelligence is kept for proposing candidates. Not a weakening: the paper's policy is preserved and made checkable."
+    links: {srs: [FR-TG-10], hld: ["HLD C03"], lld: [C03.6], contract: ["schema:artifacts/capability-register.schema.json"], test: [SR-24, "scenario:change", "scenario:second_increment"]}
+  - m: "Artifact state and evidence state as two separate cross-loop channels; deterministic Runtime freezes inputs, enforces permissions and output schema"
+    prior: [2]
+    sec: "§3.3 Eq. 2, §3.4, Fig. 3, App. A.1 Table 4, A.5"
+    algorithm: "(A_{t-1}, E_{t-1}) -> (A_t, E_t); D_t is not a third persistent channel (A.5). Outputs violating the schema trigger a retry (§1)."
+    motivation: "§3.3: code alone loses why changes were made, unresolved failures and validated behaviour; ablation w/o Evidence Feedback -6.28."
+    original: "Two persistent states; role invocations constrained by a deterministic runtime contract (inputs, tools, writes, output schema) without prescribing reasoning."
+    d4: "FR-CP-01, FR-CP-02, C02.2, C02.9: controller-owned state; typed proposals validated against schema; roles cannot write outside their scope."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CP-01, FR-CP-02], hld: ["HLD C02"], lld: [C02.2, C02.9], contract: [K2, "schema:events/proposal.schema.json"], test: []}
+  - m: "Single-writer developer warm-starting from A_{t-1}, with shift-left baseline-change-retest self-testing"
+    prior: [0]
+    sec: "§3.4.2, App. A.2 developer prompt, A.3, §4.3 ablation"
+    algorithm: "A_t <- Developer(A_{t-1}; S, D_t). Developer establishes a baseline, retests after each change; self-tests are inputs to verification, not acceptance."
+    motivation: "Ablation w/o Warm-Start -7.85 points and 11.12M vs 8.41M tokens (Table 3)."
+    original: "Only the developer writes; it continues from the previous artifact; its own tests never establish acceptance."
+    d4: "FR-CX-05 (artifact warm-start from the verified baseline mandatory, separate from conversation continuation), C12.5; single writer in C02; developer self-reports are CANDIDATE_REPORTED and never signed evidence."
+    d5: "Unchanged."
+    final: "Unchanged. Draft.6 also corrects a stale draft.3 'excluded' entry that called warm-start optimisable: it is mandatory (FR-CX-05); only conversation continuation is optimisable."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CX-05, FR-VR-14], hld: ["HLD C12", "HLD C02"], lld: [C12.5], contract: [K1], test: ["scenario:second_increment"]}
+  - m: "QA on a frozen, read-only candidate; unsupported claims recorded as gaps, never inferred as success"
+    prior: [3]
+    sec: "§3.4.3, App. A.2 QA prompt, A.4 Eq. 4-6, Listing 1"
+    algorithm: "E_t <- QATester(read_only(A_t); S, D_t, Runtime.check(A_t)); C_t = Claims(S, D_t); r_i = Observe(A_t, c_i); s_i = Assess(c_i, r_i); E_t = E_ver ∪ E_gap disjoint."
+    motivation: "§3.4.3: freezing gives every observation one candidate identity; read-only prevents silent repair; acceptance follows evidence, not the developer's claim."
+    original: "Each checkable claim gets candidate-bound records and a VERIFIED or GAP status; the bundle is a disjoint partition; verified claims become preservation constraints and gaps become update targets for the next planner."
+    d4: "FR-VR-14, C13.2: frozen read-only snapshot, unsupported claims as gaps. No explicit per-criterion partition handed to the planner."
+    d5: "Same as draft.4, plus product-validation sessions (C13.23) with per-journey verdicts."
+    final: "FR-VR-14 plus the draft.6 claim partition: every product-validation session records `claims` = {verified, gaps, planner_handoff} over the mandatory criteria covered by obligations; a criterion is VERIFIED only when every obligation covering it ran and PASSED in this session; MISSING or UNVERIFIABLE is a GAP (oracles.criteria_partition, schema product-validation-session.claims)."
+    verdict: IMPROVED
+    deviation: "Draft.4/5 kept frozen candidate and gaps but did not materialise Eq. 5-6 or the planner hand-off; draft.6 restores both."
+    links: {srs: [FR-VR-14, FR-VR-33], hld: ["HLD C13"], lld: [C13.2, C13.23], contract: [K3, "schema:artifacts/product-validation-session.schema.json"], test: [K-P01-partition-pass, K-P01-partition-gap, K-P01-partition-missing]}
+  - m: "Runtime.check plus scenario-specific black-box observation through ordinary inputs and rendered outputs; white-box inspection for diagnosis and corroboration; traces must replay through the public interface"
+    prior: [8]
+    sec: "Alg. 1 line 5, §3.4.3, App. A.2 QA prompt (/assessment-policy), A.3 Table 5, A.4"
+    algorithm: "Deterministic build and execution checks; QA derives checkable claims from S and D_t; black-box tests via public inputs; white-box inspection of source, configuration, runtime state and logs 'help diagnose failures and corroborate'; 'reject traces that cannot be reproduced through the public mouse, keyboard, and wait-event interface'; 'Source-code presence alone is not treated as behavioral verification'."
+    motivation: "§3.1 challenge (3): missing behaviour can go undetected and an incomplete artifact be accepted as complete. Benchmark adapters 'change how an artifact is launched and observed; they do not change the planning, coding, or testing roles' (A.3)."
+    original: "Runnable candidate is built and executed; QA chooses observations per claim; verdict from public-interface observations; white-box only corroborates; non-replayable traces are rejected."
+    d4: "Dropped. Only frozen candidate and gaps (FR-VR-14); no execution of the running product."
+    d5: "C13.23 product validation: lifecycle, manifest journeys, exploratory session, CRUD-shaped ShadowModel. Rated WEAKENED (review round 12): no white-box corroboration, no replay check of traces, claims fixed in a manifest, CRUD assumptions."
+    final: "Draft.6 C13.23 with pluggable adapters and requirement-derived oracles (oracles.py): (1) claims are verification obligations (journeys or checks with an oracle) derived by the QA role from the approved criteria and updated by versioned manifest replacement (K08) when requirements or D_t change; every session runs all of them; (2) each check's actions must be PUBLIC_OPS of its adapter channel; registration refuses others and a recorded non-public action is UNVERIFIABLE; (3) optional `corroborate` white-box inspections (logs, db, probe, sitemap, config, source; read-only) with a `corroboration_oracle` that can only turn PASS into FAIL; (4) execution mandatory at runnable boundaries (K04); (5) the claim partition above."
+    verdict: IMPROVED
+    deviation: "Resolves the draft.5 WEAKENED rating. One adaptation remains: the QA role proposes the claims as manifest obligations that the controller checks for coverage, instead of a free-form report normalised afterwards (A.2 'deterministic normalization of its report'). The intelligence of choosing claims and observations stays with the QA agent; the controller only checks coverage, public replayability and the verdict."
+    links: {srs: [FR-VR-32, FR-VR-33, FR-VR-35, FR-VR-37], hld: ["HLD §13"], lld: [C13.23], contract: [K3, "schema:artifacts/product-validation-session.schema.json", "schema:artifacts/application-runtime-manifest.schema.json"], test: [APV-01, APV-02, APV-14, APV-19, K-P01-nonpublic, K-P01-nonpublic-run, K-P01-whitebox-ok, K-P01-whitebox-contradicts, K-04-no-manifest]}
+  - m: "Reopened issues and convergence across loops (versioned issue history)"
+    prior: [4]
+    sec: "§5.2, §1 ('return to previously verified states', 'draw on evidence from earlier attempts')"
+    algorithm: "Issue table and evidence packets per loop; an issue reopens when a later change breaks verified behaviour; the reopened record carries the earlier verification history."
+    motivation: "§5.2: 17 of 81 issues reopened in 70 loops; keeping the history makes regression repair explicit planning work."
+    original: "Defect and capability records survive across loops and versions and are reopened on regression."
+    d4: "FR-TG-08, C03.6 capability reopen record and convergence (SR-17)."
+    d5: "Plus defect tickets with regression tests (FR-VR-38)."
+    final: "Plus draft.6 K09: project-level defect identity (defect_key), affected versions, verified_fixed_in, mandatory independent regression replay before PASS."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-TG-08, FR-VR-38], hld: ["HLD C03", "HLD §13"], lld: [C03.6, C13.23], contract: ["schema:artifacts/capability-register.schema.json", "schema:artifacts/defect-ticket.schema.json"], test: [SR-17, "scenario:change", K-09-fixed]}
+  - m: "Project lifecycle and versioned record per role and loop (return to previously verified states)"
+    prior: [5]
+    sec: "§1, §5.1 'Project State and Traceability', A.5"
+    algorithm: "Code and role artifacts committed after each agent stage; development document, command, logs, media manifest and QA report retained per iteration."
+    motivation: "§1: return to verified states after major regressions; A.5: make A_{t-1} -> A_t auditable without exposing evaluator data."
+    original: "Versioned, auditable trajectory per stage."
+    d4: "FR-CP-12, C02.10 project lifecycle; event log and artifact store."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CP-12], hld: ["HLD C02"], lld: [C02.10], contract: [K2], test: ["scenario:change"]}
+  - m: "Pass-matched baseline, ablations and evaluation isolation (evaluator output never returned to the loop)"
+    prior: [6]
+    sec: "§4.1, §4.3 Tables 2-3, App. B.5-B.6, A.5"
+    algorithm: "Vanilla, Vanilla Continuation at 1-3 passes, three single-channel ablations; hidden tests and scores never enter prompts or evidence."
+    motivation: "Separates HoH's structure from 'more passes' (Table 2) and attributes gains to each channel (Table 3)."
+    original: "Matched-budget comparison and isolation of hidden evaluation."
+    d4: "FR-EV-01 (same model and budget), FR-EV-02 (no tier-3 feedback), C17.3."
+    d5: "Unchanged."
+    final: "Unchanged. The vertical-slice evaluation plans (draft.6) use the same matched-budget rule."
+    verdict: PRESERVED
+    deviation: "P01 reports one run per task-condition (B.2); ASMH additionally requires repeated trials (FR-EV-03). Extension, not a change."
+    links: {srs: [FR-EV-01, FR-EV-02, FR-EV-03], hld: ["HLD C17"], lld: [C17.3], contract: ["schema:artifacts/eval-manifest.schema.json"], test: []}
+excluded:
+  - t: "Conversation continuation of the developer (as opposed to artifact warm-start) as a fixed rule"
+    why: "Kept as an optimisable context strategy (FR-CX-05, C12.2). Draft.3-5 wrongly worded this exclusion as 'warm-start'; artifact warm-start is mandatory."
+spec_amendments:
+  - id: A-P01-1
+    req: FR-VR-14
+    add: "Every product-validation session shall record a disjoint partition of the covered mandatory criteria into VERIFIED and GAP (a criterion is VERIFIED only when every obligation covering it ran in the session and passed), and hand the verified criteria to the next planning cycle as preservation constraints and the gaps as update targets."
+  - id: A-P01-2
+    req: FR-VR-33
+    add: "Each check shall act only through the public operations of its adapter channel; a check with a non-public action is refused at registration and a recorded non-public action is UNVERIFIABLE. Read-only white-box inspections (logs, stored state, configuration, source) may be attached to corroborate or diagnose; they can turn PASS into FAIL but never make a criterion verified."

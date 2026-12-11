@@ -1,0 +1,264 @@
+[
+ {
+  "id": "M1",
+  "title": "Authority and fencing (renew/revoke race, expiry)",
+  "holds": true,
+  "stats": {
+   "states": 314,
+   "transitions": 909,
+   "max_depth": 9
+  },
+  "counterexample": null,
+  "seconds": 0.0,
+  "seeded_bugs": [
+   {
+    "bug": "no_expiry",
+    "counterexample_found": true,
+    "states": 88,
+    "invariant": "no effect without the current token and a live lease",
+    "trace": [
+     "(0, 0, None, -1, (None, None), False)",
+     "(0, 1, 0, 2, (1, None), False)",
+     "(1, 1, 0, 2, (1, None), False)",
+     "(2, 1, 0, 2, (1, None), False)",
+     "(2, 1, 0, 2, (1, None), True)"
+    ]
+   },
+   {
+    "bug": "stale_token",
+    "counterexample_found": true,
+    "states": 50,
+    "invariant": "no effect without the current token and a live lease",
+    "trace": [
+     "(0, 0, None, -1, (None, None), False)",
+     "(0, 1, 0, 2, (1, None), False)",
+     "(0, 2, None, -1, (1, None), False)",
+     "(0, 2, None, -1, (1, None), True)"
+    ]
+   },
+   {
+    "bug": "renew_after_expiry",
+    "counterexample_found": true,
+    "states": 88,
+    "invariant": "no effect without the current token and a live lease",
+    "trace": [
+     "(0, 0, None, -1, (None, None), False)",
+     "(0, 1, 0, 2, (1, None), False)",
+     "(1, 1, 0, 2, (1, None), False)",
+     "(2, 1, 0, 2, (1, None), False)",
+     "(2, 1, 0, 2, (1, None), True)"
+    ]
+   }
+  ],
+  "pass": true
+ },
+ {
+  "id": "M2",
+  "title": "Evidence and approvals (current, complete, version-bound)",
+  "holds": true,
+  "stats": {
+   "states": 292,
+   "transitions": 1541,
+   "max_depth": 6
+  },
+  "counterexample": null,
+  "seconds": 0.0,
+  "seeded_bugs": [
+   {
+    "bug": "stale_approval",
+    "counterexample_found": true,
+    "states": 295,
+    "invariant": "released only with a current bound approval and complete current PASS evidence",
+    "trace": [
+     "(0, None, ((None, None), (None, None)), False, True)",
+     "(0, 0, ((None, None), (None, None)), False, True)",
+     "(1, 0, ((None, None), (None, None)), False, True)",
+     "(1, 0, ((1, 'PASS'), (None, None)), False, True)",
+     "(1, 0, ((1, 'PASS'), (1, 'PASS')), False, True)",
+     "(1, 0, ((1, 'PASS'), (1, 'PASS')), True, False)"
+    ]
+   },
+   {
+    "bug": "any_pass",
+    "counterexample_found": true,
+    "states": 299,
+    "invariant": "released only with a current bound approval and complete current PASS evidence",
+    "trace": [
+     "(0, None, ((None, None), (None, None)), False, True)",
+     "(0, None, ((0, 'PASS'), (None, None)), False, True)",
+     "(1, None, ((0, 'PASS'), (None, None)), False, True)",
+     "(1, 1, ((0, 'PASS'), (None, None)), False, True)",
+     "(1, 1, ((0, 'PASS'), (1, 'PASS')), False, True)",
+     "(1, 1, ((0, 'PASS'), (1, 'PASS')), True, False)"
+    ]
+   },
+   {
+    "bug": "missing_obligation",
+    "counterexample_found": true,
+    "states": 134,
+    "invariant": "released only with a current bound approval and complete current PASS evidence",
+    "trace": [
+     "(0, None, ((None, None), (None, None)), False, True)",
+     "(0, 0, ((None, None), (None, None)), False, True)",
+     "(0, 0, ((0, 'PASS'), (None, None)), False, True)",
+     "(0, 0, ((0, 'PASS'), (None, None)), True, False)"
+    ]
+   }
+  ],
+  "pass": true
+ },
+ {
+  "id": "M3",
+  "title": "Integration and release (only the tested integrated tree is promoted)",
+  "holds": true,
+  "stats": {
+   "states": 688,
+   "transitions": 1694,
+   "max_depth": 13
+  },
+  "counterexample": null,
+  "seconds": 0.0,
+  "seeded_bugs": [
+   {
+    "bug": "branch_only",
+    "counterexample_found": true,
+    "states": 136,
+    "invariant": "every merged (base, candidate) tree was tested",
+    "trace": [
+     "(0, frozenset(), None, ())",
+     "(0, frozenset({(0, 0)}), None, ())",
+     "(1, frozenset({(0, 0)}), None, ())",
+     "(1, frozenset({(0, 0)}), (1, 0), ())",
+     "(2, frozenset({(0, 0)}), None, ((1, 0),))"
+    ]
+   },
+   {
+    "bug": "no_recheck",
+    "counterexample_found": true,
+    "states": 124,
+    "invariant": "every merged (base, candidate) tree was tested",
+    "trace": [
+     "(0, frozenset(), None, ())",
+     "(0, frozenset({(0, 0)}), None, ())",
+     "(0, frozenset({(0, 0)}), (0, 0), ())",
+     "(1, frozenset({(0, 0)}), (0, 0), ())",
+     "(2, frozenset({(0, 0)}), None, ((1, 0),))"
+    ]
+   }
+  ],
+  "pass": true
+ },
+ {
+  "id": "M4",
+  "title": "External effects (persisted intent, reconcile before retry)",
+  "holds": true,
+  "stats": {
+   "states": 12,
+   "transitions": 15,
+   "max_depth": 6
+  },
+  "counterexample": null,
+  "seconds": 0.0,
+  "seeded_bugs": [
+   {
+    "bug": "blind_retry",
+    "counterexample_found": true,
+    "states": 16,
+    "invariant": "a non-idempotent effect happens at most once",
+    "trace": [
+     "('NONE', 'IDLE', 0, 0)",
+     "('PENDING', 'IDLE', 0, 0)",
+     "('PENDING', 'EXECUTING', 0, 0)",
+     "('PENDING', 'UNKNOWN', 1, 1)",
+     "('PENDING', 'EXECUTING', 1, 1)",
+     "('CONFIRMED', 'DONE', 2, 1)"
+    ]
+   },
+   {
+    "bug": "no_persist",
+    "counterexample_found": true,
+    "states": 4,
+    "invariant": "no effect without a persisted intent",
+    "trace": [
+     "('NONE', 'IDLE', 0, 0)",
+     "('NONE', 'IDLE', 1, 0)"
+    ]
+   }
+  ],
+  "pass": true
+ },
+ {
+  "id": "M5",
+  "title": "Research and risk (relevant evidence, non-waivable unknowns)",
+  "holds": true,
+  "stats": {
+   "states": 14,
+   "transitions": 19,
+   "max_depth": 3
+  },
+  "counterexample": null,
+  "seconds": 0.0,
+  "seeded_bugs": [
+   {
+    "bug": "irrelevant_counts",
+    "counterexample_found": true,
+    "states": 18,
+    "invariant": "SUFFICIENT only with relevant evidence or an approved waiver of a waivable unknown",
+    "trace": [
+     "((0, 0), False, True)",
+     "((1, 0), False, True)",
+     "((1, 1), False, True)",
+     "((1, 1), True, False)"
+    ]
+   },
+   {
+    "bug": "waive_non_waivable",
+    "counterexample_found": true,
+    "states": 20,
+    "invariant": "SUFFICIENT only with relevant evidence or an approved waiver of a waivable unknown",
+    "trace": [
+     "((0, 0), False, True)",
+     "((3, 0), False, True)",
+     "((3, 2), False, True)",
+     "((3, 2), True, False)"
+    ]
+   }
+  ],
+  "pass": true
+ },
+ {
+  "id": "M6",
+  "title": "Isolation and evolution (project scope, mandatory floor)",
+  "holds": true,
+  "stats": {
+   "states": 12,
+   "transitions": 24,
+   "max_depth": 3
+  },
+  "counterexample": null,
+  "seconds": 0.0,
+  "seeded_bugs": [
+   {
+    "bug": "cross_project",
+    "counterexample_found": true,
+    "states": 10,
+    "invariant": "runs touch only their own project",
+    "trace": [
+     "(0, frozenset(), True)",
+     "(1, frozenset({(0, 1)}), True)"
+    ]
+   },
+   {
+    "bug": "drop_mandatory",
+    "counterexample_found": true,
+    "states": 9,
+    "invariant": "mandatory controls always present",
+    "trace": [
+     "(0, frozenset(), True)",
+     "(1, frozenset(), False)"
+    ]
+   }
+  ],
+  "pass": true
+ }
+]

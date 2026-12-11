@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/run-result.schema.json",
+  "title": "Run result",
+  "description": "Shim to control plane (B2).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "lease_id": {
+      "type": "string"
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    },
+    "changed_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "digest",
+          "bytes",
+          "media_type"
+        ]
+      }
+    },
+    "local_tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "report_digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "command",
+          "passed",
+          "failed",
+          "skipped",
+          "report_digest"
+        ]
+      }
+    },
+    "proposal_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      },
+      "description": "proposals already submitted through the proposals endpoint"
+    },
+    "final_message": {
+      "type": "string",
+      "maxLength": 20000
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "tokens_in": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens_out": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens_cache_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "wall_seconds": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tokens_in",
+        "tokens_out",
+        "cost_usd",
+        "wall_seconds"
+      ]
+    },
+    "failure": {
+      "type": "object",
+      "properties": {
+        "class": {
+          "$ref": "../common.schema.json#/$defs/failureClass"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class",
+        "detail"
+      ]
+    }
+  },
+  "required": [
+    "run_id",
+    "lease_id",
+    "fencing_token",
+    "idempotency_key",
+    "task_id",
+    "status",
+    "changed_files",
+    "artifacts",
+    "local_tests",
+    "proposal_ids",
+    "final_message",
+    "claims",
+    "usage"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "FAILED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "failure"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "COMPLETED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "commit"
+        ],
+        "not": {
+          "required": [
+            "failure"
+          ]
+        }
+      }
+    }
+  ]
+}

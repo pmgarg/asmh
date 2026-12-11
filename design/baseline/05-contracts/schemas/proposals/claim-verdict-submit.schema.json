@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/claim-verdict-submit.schema.json",
+  "title": "Proposal body: claim_verdict.submit",
+  "description": "per-passage entailment verdicts; the controller derives each claim status (SR-12)",
+  "type": "object",
+  "properties": {
+    "relevance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "pattern": "^CLM-[0-9]+$"
+          },
+          "subtask_id": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "ANSWERS",
+              "DOES_NOT_ANSWER",
+              "ABSTAIN"
+            ]
+          },
+          "unknown_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "claim_id",
+          "subtask_id",
+          "verdict"
+        ]
+      },
+      "description": "draft.5 (J05): per (claim, subtask) relevance judged by the independent claim check; only ANSWERS lets a SUPPORTED claim accept the subtask"
+    },
+    "ledger": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "pattern": "^CLM-[0-9]+$"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "SUPPORTING",
+              "CONTRADICTING"
+            ]
+          },
+          "valid_quote": {
+            "type": "boolean"
+          },
+          "entailment": {
+            "type": "string",
+            "enum": [
+              "SUPPORTS",
+              "CONTRADICTS",
+              "NEUTRAL",
+              "ABSTAIN"
+            ]
+          },
+          "applicability": {
+            "type": "string",
+            "enum": [
+              "MATCH",
+              "PARTIAL",
+              "MISMATCH",
+              "UNKNOWN"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "claim_id",
+          "source_id",
+          "side",
+          "valid_quote",
+          "entailment"
+        ]
+      },
+      "minItems": 1
+    },
+    "report_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "report_statements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "material": {
+            "type": "boolean"
+          },
+          "matched_claim": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "SUPPORTED",
+              "LABELLED_CONTESTED",
+              "OVERSTATED",
+              "UNSUPPORTED"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "FACT",
+              "HYPOTHESIS",
+              "UNCERTAINTY",
+              "RECOMMENDATION"
+            ]
+          },
+          "labelled": {
+            "type": "boolean",
+            "description": "draft.4 (H06): the report itself labels this hypothesis or uncertainty as such"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "material",
+          "verdict"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "ledger",
+    "verdicts"
+  ]
+}

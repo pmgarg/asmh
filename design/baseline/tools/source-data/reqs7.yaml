@@ -1,0 +1,473 @@
+# Draft.3 requirements: closures for the second-round audit register G01-G22 (see document 14).
+# Every requirement here has executable contract evidence in tools/asmh_ref (CONTRACT_TESTED); none is IMPLEMENTED or RUNTIME_VERIFIED yet.
+- id: FR-CP-13
+  f:
+  - G05
+  t: The control plane shall compute every authoritative status (coverage, calibration, reproduction, verification, completion, selection, capability availability and the other fields marked x-asmh-derived)
+    from committed records with the named semantic rule, and shall reject any proposal that sets such a field; no agent output shall ever establish an authoritative verification, calibration, reproduction
+    or completion status.
+  p: Must
+  mc: true
+  ph: 0
+  ac: 'validate_contracts CHK-13 and CHK-14 pass: each of the nine audit counterexamples is rejected at the semantic layer, its positive control is accepted, and a proposal setting any derived field is
+    rejected by SR-00.'
+  vm: T
+  tr:
+  - A-PRN-1
+  - A-DM-01
+  - A-CMP-14
+  c:
+  - C02
+  k:
+  - K5
+  - K2
+- id: FR-SM-13
+  f:
+  - G22
+  t: The repository shall hold a reference kernel that executes the K2 state machines, guard predicates, semantic rules and external-operation contracts, and CI shall run the full-lifecycle scenario, its
+    negative variants, the reachability check (every transition and every proposal kind reached) and the property tests on every contract change; simulation results shall be reported as CONTRACT_TESTED
+    and never as runtime results.
+  p: Must
+  mc: false
+  ph: 0
+  ac: run_simulation reports 105/105 transitions and 27/27 proposal kinds reached, all variants and property tests pass, and a kernel mutant without coupling is detected (CHK-17, CHK-18). Reviewer 3 cases
+    RX3-10 and RX3-12 are rejected and the scenario uses kernel operations only for requirement changes, retirement and consultations.
+  vm: T
+  tr:
+  - A-SM-03
+  - A-RM-0
+  c:
+  - C02
+  k:
+  - K2
+  - K5
+- id: FR-EV-15
+  f:
+  - G10
+  t: Harness promotion (SR-23) shall require parallel-sampling, sequential-refinement and harness-scaling baselines run at a matched budget (within 5%) on the same eval projects, so that a harness gain
+    is distinguished from a budget gain (P08 §3.5, Fig. 1(d)); the phase 0 baselines include the harness-scaling series. Promotion shall be a control-plane operation that reads baseline and candidate results
+    from the evaluation service and requests a HARNESS_PROMOTION approval.
+  p: Should
+  mc: false
+  ph: 0
+  ac: 'SR-23 rule tests pass: a PROMOTE decision without the harness-scaling baseline, or with budgets more than 5% apart, is rejected. The harness_promotion excursion passes.'
+  vm: T
+  tr:
+  - A-PRN-8
+  - A-EVL-1
+  - A-EVL-2
+  c:
+  - C17
+  k:
+  - K5
+  pp:
+  - P08 §3.5, Fig. 1(d)
+- id: FR-SM-12
+  f:
+  - G06
+  t: Every transition guard shall be a named predicate of one of five classes (authorisation, derived, state, trigger fact, external observation), and the control plane shall evaluate all guards in the
+    same transaction that applies the effects (TOCTOU rule); coupled transitions shall apply in order in that transaction and commit only if the task-run pair invariants hold (INV-17); release shall recheck
+    approval, evidence and digest immediately before deployment. A requirement that is superseded or withdrawn shall make the approvals of that requirement and of every undeployed release that includes
+    it non-current, and L05, L10 and L11 shall refuse while the release's requirements are not current.
+  p: Must
+  mc: true
+  ph: 1
+  ac: 'CHK-15 passes: every guard resolves to a predicate; an approval or lease that goes stale between check and effect makes the transition abort (negative variants stale_approval and expired_lease).
+    Reviewer cases CX-3 and CX-3b (supersession after approval) are rejected. Reviewer 3 cases RX3-01, RX3-03, RX3-08 and RX3-09 and reviewer 4 case RX4-01 are rejected; NT-G06g, NT-G06h and NT-G06i detect the removed guards and
+    effect.'
+  vm: T
+  tr:
+  - A-SM-03
+  - A-VER-15
+  - A-SEC-11
+  - A-SM-08
+  c:
+  - C02
+  - C04
+  - C14
+  k:
+  - K2
+  - K6
+- id: FR-CP-14
+  f:
+  - G20
+  t: Every external operation shall declare an idempotency class (NATIVE, KEY_LOOKUP or NONE) and a settle window; the control plane shall hold at most one non-aborted intent per operation fingerprint,
+    shall treat an operation as absent only after the settle window has passed, and shall send a NONE-class operation with unknown outcome to MISMATCH for a human, never retrying it automatically. A MISMATCH
+    intent shall leave that state only through an owner's recorded resolution (observed PRESENT or ABSENT with an observation reference) under an ESCALATION approval, and only a PRESENT resolution shall
+    count as a completed deployment.
+  p: Must
+  mc: true
+  ph: 1
+  ac: 'The duplicate_effects and interrupted_deployment variants pass: crashes before and after the external call produce exactly one effect per fingerprint; INV-13 holds in every random walk. Reviewer
+    2 cases RX2-A2 and RX2-A2b are rejected; NT-G20c detects a prose-only I07. Reviewer 3 cases RX3-02 and RX3-02b and reviewer 4 case RX4-02 are rejected; NT-G20d and NT-G20e detect I02 and I04 without receipts.'
+  vm: T
+  tr:
+  - A-SM-11
+  - A-SM-09
+  - A-SM-10
+  c:
+  - C02
+  k:
+  - K2
+  - K5
+- id: FR-VR-22
+  f:
+  - G02
+  t: Verification work other than deterministic checks shall run as VERIFICATION_JOB records created only by the verification controller, with an assurance type (TEST_AUTHORING, SEMANTIC_JUDGE, CLAIM_CHECK,
+    TRACE_DISCOVERY, REQUIREMENT_REVIEW); a test-authoring job shall not mount the builder workspace, scratch workspace or product snapshot, and its tests become protected only when the controller commits
+    them.
+  p: Must
+  mc: true
+  ph: 1
+  ac: A job proposal from a builder or planner is rejected; ISO-5 in CHK-12 passes; an unauthorized change to a protected test is rejected (variant unauthorized_changes).
+  vm: T
+  tr:
+  - A-PRN-4
+  - A-VER-01
+  - A-SEC-01
+  - A-SEC-07
+  c:
+  - C13
+  k:
+  - K1
+  - K2
+  - K5
+- id: FR-VR-23
+  f:
+  - G04
+  t: The verification controller shall compute the expected obligation set of a task as every test obligation covering one of its criteria, and verification shall pass only when every expected obligation
+    has current passing evidence; a missing obligation shall make the result FAIL or PENDING, never PASS.
+  p: Must
+  mc: true
+  ph: 1
+  ac: The missing_evidence variant ends in a failed verification; the obligations property test holds for random obligation sets.
+  vm: T
+  tr:
+  - A-VER-05
+  - A-VER-08
+  - A-CMP-14
+  c:
+  - C13
+  k:
+  - K2
+  - K3
+- id: FR-RQ-11
+  f:
+  - G01
+  t: A design task shall decompose an approved requirement only through requirement.derive proposals; requirement.draft shall be accepted only from elicitation and discovery tasks; a derived child that
+    adds behaviour (SR-14) shall need its own SPEC approval, and one that appears to add none shall stay in DRAFT until an independent REQUIREMENT_REVIEW verification job (calibrated judge, or a QA human-review
+    decision before phase 4) confirms it stays within its parent's scope.
+  p: Must
+  mc: true
+  ph: 1
+  ac: A requirement.draft from a DESIGN task is rejected; a derived child with a new criterion stays unapproved until a SPEC approval; a child that cites a parent criterion but adds behaviour is not approved
+    (reviewer CX-1); the main scenario's derived child is approved only after the review job passes.
+  vm: T
+  tr:
+  - A-PRN-1
+  - A-CMP-06
+  - A-VER-15
+  c:
+  - C06
+  - C10
+  k:
+  - K2
+  - K5
+  pp:
+  - P15 §2.1, Alg. 1
+- id: FR-TG-10
+  f:
+  - G07
+  t: The scheduler shall select at most three priorities per planning cycle in the order repair, preservation, investigation, growth, computed by SR-24 from the planner's signals, never select a candidate
+    with budget fit 0, and reserve one growth slot after three repair-only cycles.
+  p: Should
+  mc: false
+  ph: 1
+  ac: 'SR-24 rule tests pass; in the change scenario a capability regression is selected before the new feature. Reviewer 3 case RX3-05 is rejected: no IMPLEMENTATION or REPAIR task before a planning cycle.'
+  vm: T
+  tr:
+  - A-CMP-03
+  - A-PRN-7
+  c:
+  - C03
+  k:
+  - K5
+  pp:
+  - P01 §3.2, §3.4, §5
+- id: FR-RT-16
+  f:
+  - G09
+  t: Runtime adapters shall expose the eight lifecycle hooks of the middleware baseline; the six mandatory middleware entries (policy, budget, secret scan, completion gate, compaction guard, checkpoint)
+    shall be protected, BLOCKING, versioned, pinned by digest and executed by the control plane outside the worker on every run; an optimisation candidate shall not remove, reorder or modify their implementation
+    files (SR-23), and a runtime whose manifest does not bind them with the pinned digests shall be rejected (SR-22).
+  p: Must
+  mc: true
+  ph: 1
+  ac: SR-22 and SR-23 rule tests pass; the middleware_hooks excursion shows a policy block, budget block, secret redaction, compaction guard and stale-token checkpoint block; NT-G09b (unpinned digest) is
+    detected. NT-G09c detects T07 without a checkpoint written through mw.checkpoint.
+  vm: T
+  tr:
+  - A-ARC-1
+  - A-ARC-2
+  - A-GOV-4
+  c:
+  - C11
+  k:
+  - K1
+  - K5
+  pp:
+  - P04 §2.4
+  - P22 §3.1
+  - P26 §3
+- id: FR-SM-14
+  f:
+  - G21
+  t: 'The control plane shall keep a capability register that states, per phase, which capabilities are available, and every guard that needs a later-phase capability shall name its fallback: a manual design
+    record with a REVIEW approval in phase 1, an expert-review route for level 2 research before phase 5, and HUMAN_REVIEW for any uncalibrated judge before phase 4.'
+  p: Must
+  mc: false
+  ph: 1
+  ac: CHK-16 passes; the early_phase_fallbacks variant completes each fallback path and rejects the same path without its approval.
+  vm: T
+  tr:
+  - A-RM-1
+  - A-ADP-2
+  - A-PRN-7
+  c:
+  - C03
+  k:
+  - K2
+  - K5
+- id: FR-RS-08
+  f:
+  - G03
+  t: 'Research spikes and experiments shall run under the research_experiment profile: a writable per-task scratch workspace, the product only as a read-only snapshot, network through the registry proxy
+    only, a separate experiment budget and a fenced lease; their results enter the project only as evidence that SR-16 replays and checks.'
+  p: Must
+  mc: true
+  ph: 2
+  ac: 'CHK-12 isolation rules pass for the research profile; a spike result whose replay digest differs is rejected (SR-16). Reviewer 3 case RX3-07 is rejected: product dependencies pass the same registry
+    admission.'
+  vm: T
+  tr:
+  - A-CMP-09
+  - A-SEC-03
+  - A-ADP-2
+  c:
+  - C09
+  - C11
+  - C19
+  k:
+  - K1
+  - K5
+  pp:
+  - P19 §2.2.3, App A.2
+- id: FR-RS-11
+  f:
+  - G16
+  t: A research task that fails or stops without resolution shall block its dependants, and the project shall leave the research phase only when every required research item is resolved, has an approved
+    expert review, or has an approved risk acceptance.
+  p: Must
+  mc: false
+  ph: 2
+  ac: 'The failed_research variant blocks design until a RISK_ACCEPTANCE approval; research_resolved predicate tests pass. Reviewer 3 case RX3-06 is rejected: the depth selector is derived by the controller
+    (C09.1).'
+  vm: T
+  tr:
+  - A-CMP-09
+  - A-SM-05
+  c:
+  - C09
+  k:
+  - K2
+  pp:
+  - P19 Alg. 2
+- id: FR-AC-08
+  f:
+  - G11
+  t: Design records shall keep design_state and implementation_state apart, implementation feedback shall adapt the nearest affected ancestor decision, and an architecture choice among alternatives shall
+    be derived by SR-25 from a comparison over eight dimensions. The architecture comparison (SR-25) shall be computed by the control plane, with estimated dimensions reviewed by an architect, and implementation
+    (P07) shall wait for a selection of the current compilation.
+  p: Should
+  mc: false
+  ph: 2
+  ac: SR-25 rule tests pass; an architecture comparison whose selected option is set by an agent is rejected by SR-00. NT-G11b detects P07 without architecture_selected.
+  vm: T
+  tr:
+  - A-CMP-10
+  - A-PRN-1
+  c:
+  - C10
+  k:
+  - K5
+  pp:
+  - P15 §4.1-§4.3, Alg. 1-3
+- id: FR-AC-09
+  f:
+  - G12
+  t: Each interface contract shall carry its semantic signature (the signature keys required for its kind, and postconditions) and each acceptance criterion shall map to executable test obligations; SR-08
+    and SR-10 shall reject contracts or obligation sets that miss them. An interface change whose compatibility cannot be decided shall wait for a REVIEW approval before implementation, and data-flow compatibility
+    shall be computed, never declared.
+  p: Must
+  mc: false
+  ph: 2
+  ac: SR-08 and SR-10 rule tests pass; the design scenario produces obligations for every approved criterion including derived ones. Reviewer 2 case RX2-A16 is rejected; NT-G12b detects P07 without interface_reviews_resolved.
+  vm: T
+  tr:
+  - A-CMP-10
+  - A-VER-06
+  c:
+  - C10
+  - C13
+  k:
+  - K5
+  pp:
+  - P15 §2.1
+- id: FR-DT-06
+  f:
+  - G13
+  t: The digital thread shall be a typed graph whose links are allowed only by the trace-edge rules; the control plane shall compute each link's assurance (structural, semantic, behavioural, release-bound,
+    with endpoint version currency) and a link shall become VALIDATED only when every level its edge rule lists is met (SR-11); only a TRACE_DISCOVERY verification job may submit independent discoveries;
+    before phase 2 the report shall fall back to STRUCTURAL_ONLY. Code endpoints shall be checked against the controller's code store (files observed from the frozen candidate or the repository index),
+    and release-bound assurance shall need both endpoints in the release manifest's computed contents.
+  p: Must
+  mc: false
+  ph: 2
+  ac: 'SR-11 rejects an edge type not in the rules; a link without every listed assurance level stays unvalidated; the traceability scenario and trace_and_regression excursion pass; a link written as INDEPENDENT_DISCOVERY
+    by a non-discovery task is rejected. Reviewer 2 cases RX2-A1 and RX2-A14 are rejected. Reviewer 3 case RX3-11 is rejected: links are append-only and every endpoint is checked at its version.'
+  vm: T
+  tr:
+  - A-CMP-18
+  - A-DM-03
+  c:
+  - C18
+  k:
+  - K5
+  pp:
+  - P16 §3.5.1, Alg. 2
+- id: FR-VR-25
+  f:
+  - G19
+  t: Judge calibration shall size its held-out set from the 95% Wilson upper bound (zero errors in n=30 bound the error at 11.35%; a 5% bound needs n>=73), expire calibration after 90 days or on any change
+    of judge model, prompt or rubric family, and compute rubric scores from item verdicts, never from a judge-reported total. The control plane shall look up the judge's calibration from its own reports
+    (rubric family, expiry, digest); an uncalibrated judge shall yield HUMAN_REVIEW settled only by a QA or owner decision; an empty rubric or one with no mandatory item shall never pass.
+  p: Must
+  mc: false
+  ph: 4
+  ac: 'The wilson and calibration property tests pass; a rubric whose total disagrees with its items is rejected (SR-07). Reviewer cases CX-4 (uncalibrated judge) and CX-9 (empty rubric) are rejected. Reviewer
+    3 case RX3-04 is rejected: evidence kinds are bound to the record they cite.'
+  vm: T
+  tr:
+  - A-VER-05
+  - A-SEC-14
+  c:
+  - C13
+  - C17
+  k:
+  - K5
+  pp:
+  - P06 §3.2, App C
+- id: FR-TG-11
+  f:
+  - G08
+  t: For components the risk class marks critical, the scheduler shall run N-version implementation in isolated workspaces, and the candidate shall be selected by SR-19 from harness-visible verification
+    only (eligibility and metrics read from the evidence store, never from the selection record), with selection criteria frozen before any candidate exists, equal budgets within 5%, separate workspaces,
+    and ties sent to a human.
+  p: Should
+  mc: false
+  ph: 5
+  ac: SR-19 rule tests pass; the nversion lifecycle excursion selects the candidate with the most passing obligations and rejects criteria changed after a candidate exists. Reviewer case CX-8 (winner citing
+    non-existent evidence) is rejected.
+  vm: T
+  tr:
+  - A-PRN-3
+  - A-PRN-4
+  - A-VER-03
+  c:
+  - C03
+  - C13
+  k:
+  - K5
+  pp:
+  - P03 §5.6
+- id: FR-RS-09
+  f:
+  - G14
+  t: Only research actions with an accepted reflection outcome shall execute, a research node shall run only when each dependency has accepted ledger evidence or a consistent replayed spike (an agent-set
+    SUCCEEDED alone does not count) or was WAIVED with a waiver, a FAILED node shall block its dependants, and the research outcome shall be derived by SR-09 (SUFFICIENT only when every unknown is answered
+    by a SUPPORTED decisive claim).
+  p: Should
+  mc: false
+  ph: 5
+  ac: SR-09 rejects a plan that runs a node after a failed dependency and an outcome set by the agent; the frontier property test holds. Reviewer case CX-7 is rejected.
+  vm: T
+  tr:
+  - A-CMP-09
+  - A-ADP-2
+  c:
+  - C09
+  k:
+  - K5
+  pp:
+  - P19 §2.2.1-§2.2.3, Alg. 2, Alg. 3
+- id: FR-RS-10
+  f:
+  - G15
+  t: Each research source shall record its quality class, version, origin and freshness; a decisive claim shall be SUPPORTED only with two independent origins or one fresh primary source plus matching applicability,
+    as derived by SR-12 from an independent claim check; and every material statement of the final research report shall match a SUPPORTED claim (SR-13) before its ADR can be accepted. Claim verdicts shall
+    change claim status only from a judge calibrated for claim checking, otherwise after a QA decision.
+  p: Should
+  mc: false
+  ph: 5
+  ac: SR-12 and SR-13 reject a single-origin decisive claim and a report with an unsupported material statement; the research outcome is SUFFICIENT only with a passing synthesis audit. Reviewer 2 case RX2-A3
+    is rejected. Source quality and freshness are derived by the controller from the tool gateway's fetch log and the curated source catalog; reviewer 4 case RX4-15 is rejected.
+  vm: T
+  tr:
+  - A-CMP-09
+  c:
+  - C09
+  k:
+  - K5
+  pp:
+  - P19 App A
+- id: FR-RS-12
+  f:
+  - G17
+  t: A paper contract shall be validated (SR-03) and frozen only by the control plane, and a repair to paper-to-code output shall preserve the frozen behaviour, re-verifying the impact closure over the
+    file dependency graph (reverify_units mandatory), and an edit to a passed protected unit shall need a GRANTED approval reference and a justification (SR-20).
+  p: Should
+  mc: false
+  ph: 5
+  ac: SR-03 rejects freezing an incomplete paper contract; an agent-submitted frozen contract is rejected; SR-20 rejects a self-authorised edit to a passed protected unit (reviewer CX-6); the paper_to_code
+    excursion passes.
+  vm: T
+  tr:
+  - A-CMP-09
+  - A-VER-01
+  c:
+  - C09
+  - C13
+  k:
+  - K5
+  pp:
+  - P20 §3.4
+- id: FR-VR-24
+  f:
+  - G18
+  t: Numerical results shall be compared against the frozen paper contract's metric, paper value, tolerance mode and stochastic protocol (seeds, aggregation, confidence test), and the reproduction verdict
+    shall be computed from those comparisons (SR-06), never taken from the agent and never REPRODUCED without a frozen contract.
+  p: Should
+  mc: false
+  ph: 5
+  ac: The numeric property test holds; a reproduction verdict set by an agent is rejected by SR-00; reviewer cases CX-5a/b/c (single seed, no comparisons, self-chosen tolerance) are rejected.
+  vm: T
+  tr:
+  - A-VER-05
+  - A-PRN-4
+  c:
+  - C13
+  k:
+  - K3
+  - K5
+  pp:
+  - P21 §3.3-§3.4, App B

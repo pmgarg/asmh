@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/capability-register.schema.json",
+  "title": "Capability Register",
+  "description": "C03 project capability register and convergence state (P01 \u00a73.4.1, \u00a75).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "CapabilityRegister"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^CAP-[0-9]+$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requirement_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/versionRef"
+            },
+            "minItems": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "NOT_STARTED",
+              "IN_PROGRESS",
+              "VERIFIED",
+              "REGRESSED",
+              "DESCOPED"
+            ],
+            "x-asmh-derived": {
+              "rule": "SR-17"
+            }
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/id"
+            }
+          },
+          "reopened_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "preserve": {
+            "type": "boolean"
+          },
+          "importance": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^CAP-[0-9]+$"
+            }
+          },
+          "obligations_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "obligations_passing": {
+            "type": "integer",
+            "minimum": 0,
+            "x-asmh-derived": {
+              "rule": "SR-17"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "requirement_refs",
+          "status",
+          "evidence_ids",
+          "reopened_count"
+        ]
+      }
+    },
+    "cycles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cycle": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "objectives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3
+          },
+          "verified_delta": {
+            "type": "integer"
+          },
+          "regressed_delta": {
+            "type": "integer"
+          },
+          "open_defects": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "spend_usd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "obligations_passing_delta": {
+            "type": "integer"
+          },
+          "mix": {
+            "type": "object",
+            "properties": {
+              "growth": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "repair": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "preservation": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "growth",
+              "repair",
+              "preservation"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "cycle",
+          "objectives",
+          "verified_delta",
+          "regressed_delta",
+          "open_defects",
+          "spend_usd"
+        ]
+      }
+    },
+    "convergence": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "PROGRESSING",
+            "STABILISING",
+            "STALLED",
+            "CONVERGED"
+          ]
+        },
+        "stalled_cycles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "stalled_cycles",
+        "rule"
+      ]
+    },
+    "planning": {
+      "type": "object",
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "objective": {
+                "type": "string"
+              },
+              "class": {
+                "type": "string",
+                "enum": [
+                  "PRESERVATION",
+                  "REPAIR",
+                  "GROWTH",
+                  "INVESTIGATION"
+                ]
+              },
+              "capability": {
+                "type": "string"
+              },
+              "signals": {
+                "type": "object",
+                "properties": {
+                  "importance": {
+                    "type": "number"
+                  },
+                  "severity": {
+                    "type": "number"
+                  },
+                  "dependency_criticality": {
+                    "type": "number"
+                  },
+                  "repair_cost": {
+                    "type": "number"
+                  },
+                  "regression_history": {
+                    "type": "number"
+                  },
+                  "budget_fit": {
+                    "type": "number"
+                  },
+                  "expected_gain": {
+                    "type": "number"
+                  },
+                  "evidence_uncertainty": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "importance",
+                  "severity",
+                  "dependency_criticality",
+                  "repair_cost",
+                  "regression_history",
+                  "budget_fit",
+                  "expected_gain",
+                  "evidence_uncertainty"
+                ]
+              },
+              "score": {
+                "type": "number"
+              },
+              "selected": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "objective",
+              "class",
+              "signals",
+              "score",
+              "selected"
+            ]
+          }
+        },
+        "policy": {
+          "type": "object",
+          "properties": {
+            "weights_digest": {
+              "$ref": "../common.schema.json#/$defs/digest"
+            },
+            "repair_streak": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "growth_floor": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "weights_digest",
+            "repair_streak",
+            "growth_floor"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "candidates",
+        "policy"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "capabilities",
+    "cycles",
+    "convergence"
+  ]
+}

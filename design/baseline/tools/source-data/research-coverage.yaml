@@ -1,0 +1,305 @@
+# Research coverage matrix source (draft.3). One entry per paper.
+# Each mechanism: m (mechanism), sec (paper section), srs (requirement IDs), lld (LLD section IDs), k (contracts: K1..K6 or schema:<path under schemas/>),
+# status (draft.3 ladder): SPECIFIED (designed end to end: requirement + LLD algorithm + contract + story + acceptance test),
+#   CONTRACT_TESTED (SPECIFIED and executed by the reference kernel; `tests` names the executable checks: SR-xx rule tests, CE-n counterexamples,
+#   variant:<name>, excursion:<name>, property:<name>, scenario:<stage>, NT-xxx validator negative tests, AU7-Hnn draft.3 audit cases),
+#   IMPLEMENTED (in the product code base; needs `code`), RUNTIME_VERIFIED (passed in a real runtime; needs `runtime_evidence`),
+#   DEFERRED (needs `why` and `phase`), CITED_ONLY (used as evidence for a value or choice; not counted as implemented).
+# No mechanism is IMPLEMENTED or RUNTIME_VERIFIED in draft.3: there is no product code base yet.
+# Stories and acceptance tests are derived from the requirements (backlog.yaml, AT-<req>). validate_contracts.py CHK-09 checks every reference.
+version: 1.0.0-draft.6
+# Draft.5 (Prateek, 9 Dec 2026: "are we really checking each research paper's context?"): every mechanism carries a design-fidelity rating.
+#   fidelity: FULL (the actor, trigger, artifact and evidence of the cited section are all in the design), WEAKENED (needs `dropped`: what was
+#   left out), NOT_ADOPTED (deliberately not used; belongs in `excluded`), NOT_RATED (not yet re-read against the paper for this rating).
+#   `history` records an earlier weakening that draft.5 repaired. Papers listed in fidelity_reviewed were re-read for the rating and may
+#   have no NOT_RATED mechanism (validator CHK-09). Fidelity is about the design only; it is not runtime evidence.
+# Draft.6 (Prateek, 10 Dec 2026, research-preserving correction): all 26 papers re-read in sequence. The authoritative per-mechanism record is
+#   fidelity/Pnn.yaml (paper section, algorithm, motivation, original, draft.4, draft.5 and final realisation, verdict, deviation, links).
+#   `fidelity` here is the WORST card verdict covering the mechanism: PRESERVED, IMPROVED, ADAPTED (deviation stated), EXTENSION (not in
+#   the paper; earlier drafts attributed it), WEAKENED or REMOVED (each needs an approved change proposal). CHK-09 recomputes it from the cards.
+fidelity_reviewed: [P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20, P21, P22, P23, P24, P25, P26]
+papers:
+  P01:
+    contribution: "Planner, single-writer developer and independent QA over a frozen candidate, with artifact and evidence state split across loops."
+    mechanisms:
+      - {m: "Artifact warm-start from the verified baseline, separate from conversation continuation (draft.4)", sec: "§4.3", srs: [FR-CX-05], lld: [C12.5], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P01.yaml"}
+      - {m: "Bounded, locally complete objectives per planning cycle; planner reads but cannot edit the artifact", sec: "§3.2, §3.4.1", srs: [FR-TG-06], lld: [C03.6], k: [K2], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P01.yaml"}
+      - {m: "Artifact state vs evidence state; deterministic runtime enforces role inputs, permissions, output schema", sec: "§3.3, §3.4", srs: [FR-CP-01, FR-CP-02], lld: [C02.2, C02.9], k: [K2, "schema:events/proposal.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P01.yaml"}
+      - {m: "QA on a frozen read-only candidate; unsupported claims recorded as gaps", sec: "§3.4.3, App A", srs: [FR-VR-14], lld: [C13.2], k: [K3], status: SPECIFIED, fidelity: IMPROVED, history: "Drafts 1-4 kept the frozen candidate and gap recording but dropped Runtime.check (Alg. 1 line 5) and the black-box observation of the running product through ordinary inputs and rendered outputs (§3.4.3); restored in draft.5 by C13.23", card: "fidelity/P01.yaml"}
+      - {m: "Capability reopen record and convergence across cycles", sec: "§3.4.1, §5", srs: [FR-TG-08], lld: [C03.6], k: ["schema:artifacts/capability-register.schema.json"], status: CONTRACT_TESTED, tests: [SR-17, "scenario:change"], fidelity: IMPROVED, card: "fidelity/P01.yaml"}
+      - {m: "Project lifecycle across planning cycles", sec: "§3.2", srs: [FR-CP-12], lld: [C02.10], k: [K2], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P01.yaml"}
+      - {m: "Pass-matched baseline and ablations", sec: "§4.3 Tables 2-3", srs: [FR-EV-01], lld: [C17.3], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P01.yaml"}
+      - {m: "Risk-sensitive priority selection: repair before preservation before investigation before growth, at most three, growth slot after three repair-only cycles (draft.3, G07)", sec: "§3.2, §3.4, §5", srs: [FR-TG-10], lld: [C03.6], k: ["schema:artifacts/capability-register.schema.json"], status: CONTRACT_TESTED, tests: [SR-24, "scenario:change", "scenario:second_increment"], fidelity: ADAPTED, card: "fidelity/P01.yaml"}
+      - {m: "Runtime.check: deterministic build and execution checks of the frozen candidate, then black-box observation through ordinary inputs and rendered outputs, white-box logs for diagnosis; a criterion is verified only by candidate-bound records (draft.5)", sec: "§3.4.3, Alg. 1, App (QA Tester prompt)", srs: [FR-VR-32, FR-VR-33, FR-VR-35], lld: [C13.23], k: [K3, "schema:artifacts/product-validation-session.schema.json"], status: CONTRACT_TESTED, tests: [APV-01, APV-02, APV-14, APV-19], fidelity: IMPROVED, dropped: "Review round 12: P01's QA derives scenario-specific checkable claims from S and D_t in every loop, combines black-box observation with white-box inspection of source, configuration, runtime state and logs, and rejects traces that cannot be replayed through the public interface. ASMH uses journeys from a versioned manifest, gives the exploratory job no source access, and records reproduction steps without replaying them (it re-checks earlier defects by class and place only)", card: "fidelity/P01.yaml"}
+    excluded:
+      - {t: "Warm-start of the developer from the previous artifact as a fixed rule", why: "Kept as an optimisable context strategy (C12.2), not a fixed mechanism; evidence in P01 is from one benchmark family"}
+  P02:
+    contribution: "Lean runtimes sit on the cost-success frontier; harness cost structure (prefix vs accumulated context) and matched statistics."
+    mechanisms:
+      - {m: "Lean runtime as default first adapter", sec: "§4, §5", srs: [FR-AD-03], lld: [C11.2], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P02.yaml"}
+      - {m: "Minimal tool surface and output caps", sec: "§6, §7, §8.1-8.3", srs: [FR-RT-11, FR-RT-12], lld: [C11.6, C12.2], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P02.yaml"}
+      - {m: "Cost split into cached, uncached, output, reasoning tokens and input breakdown by position", sec: "§6, App C.1", srs: [FR-EV-11], lld: [C17.4], k: ["schema:artifacts/usage-record.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P02.yaml"}
+      - {m: "Paired sign-flip tests with Holm correction, bootstrap intervals", sec: "§3", srs: [FR-EV-13], lld: [C17.3], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P02.yaml"}
+    excluded:
+      - {t: "Choosing the provider's own harness for each provider", why: "P02 found no statistically detectable advantage for the provider harness or the best alternative in its comparisons (not proof that any one runtime is better everywhere); ASMH keeps one adapter contract (K1) and evaluates model-harness-task combinations"}
+  P03:
+    contribution: "Spec-driven development: versioned specs in the repo, rule files vs skills, human-in-the-loop levels, parallel isolation."
+    mechanisms:
+      - {m: "N-version eligibility against a frozen, identical mandatory obligation set (draft.4, audit H01)", sec: "§5.6", srs: [FR-TG-13], lld: [C03.8], k: [K2], status: CONTRACT_TESTED, tests: [AU7-H01n, AU7-H01p, AU7-H01k, AU7-H01kp], fidelity: PRESERVED, card: "fidelity/P03.yaml"}
+      - {m: "Knowledge lifecycle: failed approaches, patterns, compatibility, freshness, controlled promotion (draft.4, audit H14)", sec: "§5.4", srs: [FR-KN-03], lld: [C20.1], k: [K5], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P03.yaml"}
+      - {m: "Spec stored as versioned files in the repository; rules vs skills split", sec: "§4.1, §5.7", srs: [FR-RQ-01], lld: [C06.1], k: ["schema:entities/requirement.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P03.yaml"}
+      - {m: "Review loop before implementation", sec: "§5.5", srs: [FR-RQ-07], lld: [C06.1], k: ["schema:artifacts/elicitation-report.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P03.yaml"}
+      - {m: "Autonomy levels per action type", sec: "§5.8", srs: [FR-POL-11, FR-RQ-06], lld: [C04.4, C06.4], k: [K6], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P03.yaml"}
+      - {m: "Per-worker worktree, ports and databases", sec: "§5.6", srs: [FR-TG-04], lld: [C11.5, C03.7], k: [K1], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P03.yaml"}
+      - {m: "N-version implementation of critical components in isolated workspaces with frozen selection criteria and equal budgets (draft.3, G08)", sec: "§5.6", srs: [FR-TG-11], lld: [C03.8], k: [K5], status: CONTRACT_TESTED, tests: [SR-19, "excursion:nversion", "property:selection", CX-8], fidelity: PRESERVED, card: "fidelity/P03.yaml"}
+    excluded:
+      - {t: "Spec tooling of specific vendors (spec-kit, Kiro)", why: "Tool choice, not a mechanism; ASMH generates spec files from entities"}
+  P04:
+    contribution: "Terminal agent engineering: read-only planner, staged compaction, output offloading, loop detection, safety layers, tool discovery."
+    mechanisms:
+      - {m: "Workload-class routing with fallback chains (draft.4)", sec: "§2.2.5", srs: [FR-MR-05], lld: [C05.3], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P04.yaml"}
+      - {m: "Read-only planner enforced by mount and tool set", sec: "§2.2.2", srs: [FR-TG-07], lld: [C11.5, C03.1], k: [K1, "schema:runtime/start-request.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P04.yaml"}
+      - {m: "Loop and doom-loop detection", sec: "§2.2.6", srs: [FR-CX-03], lld: [C12.3], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P04.yaml"}
+      - {m: "Large tool output offloaded to files with preview", sec: "§2.3.2, §2.4.3", srs: [FR-RT-11], lld: [C12.2], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P04.yaml"}
+      - {m: "Staged compaction and handoff template", sec: "§3.1, App K.4", srs: [FR-CX-02], lld: [C12.2], k: ["schema:runtime/context-bundle.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P04.yaml"}
+      - {m: "Dual memory, error-recovery hints, event-driven reminders", sec: "§2.3, §3.2, App F", srs: [FR-CX-04], lld: [C12.4], k: ["schema:runtime/context-bundle.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P04.yaml"}
+      - {m: "Approval persistence keyed by parameters", sec: "App K.2.3", srs: [FR-POL-08], lld: [C04.1], k: [K6], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P04.yaml"}
+      - {m: "Dangerous-command deny floor and timeouts", sec: "App E", srs: [FR-POL-09], lld: [C04.1, C11.6], k: [K6], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P04.yaml"}
+      - {m: "Tool discovery without permission grant", sec: "§2.4.7", srs: [FR-RT-12], lld: [C11.6], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P04.yaml"}
+      - {m: "Unified lifecycle hooks; mandatory middleware protected, blocking and enforced outside the worker (draft.3, G09)", sec: "§2.4", srs: [FR-RT-16], lld: [C11.7], k: [K1, "schema:artifacts/middleware-manifest.schema.json"], status: CONTRACT_TESTED, tests: [SR-22, SR-23, "excursion:middleware_hooks", NT-G09b], fidelity: ADAPTED, card: "fidelity/P04.yaml"}
+    excluded:
+      - {t: "Hiding tools per role as the main safety layer", why: "Third-party runtimes cannot drop built-in tools; sandbox and policy outside the worker are the main layer (HLD 10.3)"}
+      - {t: "Self-reported completion with open-todo check", why: "Completion is decided by the independent verifier (A-PRN-4)"}
+  P05:
+    contribution: "Event-sourced agent SDK with immutable configuration, late-bound secrets and security analysers."
+    mechanisms:
+      - {m: "Event-sourced state with persist-before-act", sec: "§4.2, §5.2", srs: [FR-CP-02, FR-CP-05], lld: [C02.1, C02.7], k: [K2], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P05.yaml"}
+      - {m: "Immutable versioned configuration", sec: "§3.2", srs: [FR-CP-09], lld: [LLD-0.4], k: [K5], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P05.yaml"}
+      - {m: "Late-bound secrets outside the sandbox", sec: "§4.8", srs: [NFR-SE-03], lld: [C19.2], k: [K1], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P05.yaml"}
+      - {m: "Pluggable runtime with conformance", sec: "§3.2, §4.4, §4.10", srs: [FR-RT-01, FR-RT-03], lld: [C11.2, C11.4], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P05.yaml"}
+    excluded:
+      - {t: "LLM risk analyser approving actions", why: "LLM output only feeds deterministic policy; worst verdict wins (P05 §7 limitations; HLD 10.3)"}
+      - {t: "Opt-in sandboxing", why: "Sandbox is a mandatory control (A-GOV-1)"}
+  P06:
+    contribution: "Verification horizon: verifier strength bounds agent progress; reward hacking patterns; interactive and rubric judges."
+    mechanisms:
+      - {m: "Structured engineer feedback routed to improvement backlogs (draft.4)", sec: "§4", srs: [FR-EV-18], lld: [C17.9], k: [K3], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P06.yaml"}
+      - {m: "Calibration with independent labellers and abstention coverage (draft.4, audit H02)", sec: "judge appendix", srs: [FR-VR-26], lld: [C13.21], k: ["schema:artifacts/judge-calibration-report.schema.json"], status: CONTRACT_TESTED, tests: [AU7-H02n, AU7-H02n2, AU7-H02p, AU7-H02k], fidelity: EXTENSION, note: "Review round 16: an ASMH addition, not a P06 mechanism; P06 motivates judge calibration but does not specify this", card: "fidelity/P06.yaml"}
+      - {m: "Reward-hacking trajectory patterns monitored", sec: "§2.3, App C", srs: [FR-VR-13], lld: [C13.6], k: [K3], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P06.yaml"}
+      - {m: "Interactive judge for UI and semantic checks", sec: "§3.2", srs: [FR-VR-08, FR-VR-18], lld: [C13.4, C13.9], k: ["schema:artifacts/judge-calibration-report.schema.json"], status: SPECIFIED, fidelity: IMPROVED, dropped: "Review round 12: P06 synthesises Critical and Detail checklists from the task prompt and has a judge model score recorded frames plus source against them; ASMH's exploration uses generic oracles and no per-task checklist or frame-scoring judge (the semantic rubric, C13.7, is separate). Deviation: P06 plans the action list in one pass for cost and stability; ASMH chooses each next action from observations as Prateek required, so P06's results do not transfer to that choice (R12)", card: "fidelity/P06.yaml"}
+      - {m: "Judge must exercise the product and not edit or defend code", sec: "§5.3", srs: [FR-VR-14, FR-VR-17], lld: [C13.7], k: ["schema:artifacts/rubric-score.schema.json"], status: SPECIFIED, fidelity: IMPROVED, dropped: "Review round 14: the evaluator-prompt appendix also lists role confusion of running the repository's own tests instead of writing its own checks; ASMH does not require the judge to write its own tests (it exercises the product through journeys and exploration, C13.23)", history: "Drafts 1-4 kept the no-edit, no-advocacy rules but not the exercising of the product; P06 App (v1->v2) shows evaluators without end-to-end validation score globally broken repositories high. Restored in draft.5 by C13.23", card: "fidelity/P06.yaml"}
+      - {m: "Banded rubric scoring, lower band on ties", sec: "App (judge prompt)", srs: [FR-VR-17], lld: [C13.7], k: ["schema:artifacts/verification-rubric.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P06.yaml"}
+      - {m: "Task validity: tests fail before and pass after, behaviours stated", sec: "§2.1-2.2", srs: [FR-EV-09], lld: [C17.1], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P06.yaml"}
+      - {m: "Verifier validation on seeded defects", sec: "§2.3, App C", srs: [FR-VR-19], lld: [C13.13], k: ["schema:artifacts/verifier-validation-report.schema.json"], status: SPECIFIED, fidelity: EXTENSION, note: "Review round 16: an ASMH addition, not a P06 mechanism; P06 motivates judge calibration but does not specify this", card: "fidelity/P06.yaml"}
+      - {m: "Calibration set sized from the 95% Wilson bound; metrics and status computed from confusion counts (draft.3, G19)", sec: "§3.2, App C", srs: [FR-VR-25], lld: [C13.9], k: [K5], status: CONTRACT_TESTED, tests: [SR-02, CE-2, "property:wilson", "property:calibration", CX-4, "variant:early_phase_fallbacks"], fidelity: EXTENSION, note: "Review round 16: an ASMH addition, not a P06 mechanism; P06 motivates judge calibration but does not specify this", card: "fidelity/P06.yaml"}
+      - {m: "Evaluator must run end-to-end validation, not only function-level tests: globally broken repositories (import errors, dependency conflicts) otherwise score high (draft.5)", sec: "App (evaluator prompt iteration v1->v2)", srs: [FR-VR-32, FR-VR-37], lld: [C13.23], k: [K3], status: CONTRACT_TESTED, tests: [APV-01, APV-07, APV-09], fidelity: IMPROVED, card: "fidelity/P06.yaml"}
+      - {m: "Rubric granularity: moderately detailed evaluator instructions help, over-prescriptive ones make the evaluator worse (prompt v4 -> v5) (draft.5, review round 12)", sec: "App (evaluator prompt iteration, Table 6)", srs: [FR-VR-17], lld: [C13.7], k: [K3], status: SPECIFIED, fidelity: ADAPTED, dropped: "no design rule limits rubric or checklist granularity; recorded so that phase 1 calibration (C13.9) measures it", card: "fidelity/P06.yaml"}
+      - {m: "Evaluator context discipline: the evaluator reads only entry points and interface signatures, not the whole repository (prompt v3 -> v4) (draft.5, review round 14)", sec: "App (evaluator prompt iteration)", srs: [FR-VR-14], lld: [C13.7], k: [K3], status: SPECIFIED, fidelity: PRESERVED, dropped: "no rule limits what source the judge reads; the judge receives a context bundle (C13.7) and the product explorer receives no source (C13.23), but the entry-points-and-signatures discipline for the code-reading judge is not specified", card: "fidelity/P06.yaml"}
+    excluded:
+      - {t: "Training-time reward shaping with the verifier", why: "ASMH does not train models (A-RM-10)"}
+  P07:
+    contribution: "Multi-step SWE: per-step fail-to-pass and pass-to-pass tests, cumulative regressions, cheating behaviours."
+    mechanisms:
+      - {m: "Per-step F2P and P2P tests, cumulative regression, whole-sequence success", sec: "§2.3-2.5, §3.2", srs: [FR-EV-12], lld: [C17.1, C17.5], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P07.yaml"}
+      - {m: "Regression on every change", sec: "§3.2", srs: [FR-VR-07], lld: [C13.2, C08.3], k: ["schema:artifacts/impact-analysis-report.schema.json"], status: SPECIFIED, fidelity: IMPROVED, history: "Drafts 1-4 applied it to test suites only; draft.5 also validates the running product of the exact merge tree (C13.23, APV-09)", card: "fidelity/P07.yaml"}
+      - {m: "Git-history and upstream-patch cheating patterns", sec: "§2.6", srs: [FR-VR-13, FR-VR-15], lld: [C13.6, C13.2], k: [K3], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P07.yaml"}
+      - {m: "Completion not self-reported", sec: "§3.3", srs: [FR-VR-14], lld: [C13.2], k: [K3], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P07.yaml"}
+    excluded: []
+  P08:
+    contribution: "Harness-evolution evaluation must match budgets and compare against scaling baselines."
+    mechanisms:
+      - {m: "Matched total budget incl. optimisation spend", sec: "§3.2-3.3, App A.1", srs: [FR-EV-01, FR-EV-11], lld: [C17.3, C17.4], k: ["schema:artifacts/usage-record.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P08.yaml"}
+      - {m: "Best-of-N and sequential-refinement baselines at matched budget", sec: "§4.2-4.4", srs: [FR-EV-13], lld: [C17.3], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P08.yaml"}
+      - {m: "Infrastructure failures counted as failures", sec: "App A.1", srs: [FR-EV-03], lld: [C17.3], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P08.yaml"}
+      - {m: "Promotion through the kernel: matched-budget comparison against parallel sampling, sequential refinement and harness-scaling baselines, then a HARNESS_PROMOTION approval (the real baseline runs are phase 0 work) (draft.3, G10)", sec: "§3.5, Fig. 1(d)", srs: [FR-EV-15], lld: [C17.7], k: [K5], status: CONTRACT_TESTED, tests: [SR-23, "excursion:harness_promotion"], fidelity: PRESERVED, card: "fidelity/P08.yaml"}
+    excluded:
+      - {t: "Excluding harness-edit cost from the budget", why: "ASMH counts it (A-EVL-3; HLD 10.3)"}
+  P09:
+    contribution: "End-to-end project tasks from requirements with environment packages and validity checks."
+    mechanisms:
+      - {m: "Task package format (instruction, hidden tests, reference, environment)", sec: "§2.1", srs: [FR-EV-06], lld: [C17.1], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P09.yaml"}
+      - {m: "Project-creation setting and project metrics", sec: "§2.2-2.3, §4.1", srs: [FR-EV-12, FR-EV-09], lld: [C17.1, C17.5], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P09.yaml"}
+      - {m: "Clean rebuild before verification", sec: "§2.1", srs: [FR-VR-15], lld: [C13.2], k: [K3], status: SPECIFIED, fidelity: IMPROVED, history: "Drafts 1-4 required a clean rebuild but not installation into a fresh environment from the committed install script, independent of development-time state (§2.1); draft.5 builds and installs the frozen artifact in an isolated product runtime and compares the packaged build with the development build (C13.23, APV-08)", card: "fidelity/P09.yaml"}
+      - {m: "Install from the committed setup script into a fresh container with networking disabled, then run hidden tests; no development-time state counts (draft.5)", sec: "§2.1", srs: [FR-VR-32, FR-VR-39], lld: [C13.23], k: [K3], status: SPECIFIED, tests: [APV-08, APV-14], fidelity: ADAPTED, dropped: "Review round 14: ASMH builds in an isolated product sandbox but does not require networking to be disabled (dependencies are reached through the manifest's declared services) nor installation only from a committed setup script; in the reference kernel build and install are simulated and always pass", card: "fidelity/P09.yaml"}
+      - {m: "Independent spec-test alignment review: Test Quality (tests against the reference, without the spec), Spec Fairness (spec against tests, without the implementation), rollout-guided review that classifies each failure as model error or task defect (draft.5, review round 12)", sec: "§2.2.1-2.3", srs: [FR-VR-05], lld: [C13.14], k: [K3], status: SPECIFIED, fidelity: ADAPTED, dropped: "ASMH has protected-test authoring by a test-author job and a human TEST_REVIEW for critical requirements; it has no separate spec-fairness and test-quality reviewers with disjoint inputs and no rollout-guided classification of failures into model errors and test defects", card: "fidelity/P09.yaml"}
+    excluded: []
+  P10:
+    contribution: "Project-level benchmark with build, integration and complete-product success."
+    mechanisms:
+      - {m: "Project-level metrics (build success, integration, complete product)", sec: "§3.1, §5.3", srs: [FR-EV-12], lld: [C17.2], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P10.yaml"}
+      - {m: "Executable acceptance over the running product", sec: "§3.3, §5.2", srs: [FR-VR-05], lld: [C13.4], k: [K3], status: SPECIFIED, fidelity: ADAPTED, dropped: "P10 runs comprehensive hidden suites with edge cases and weighted test points over the running product; ASMH journeys use a small step language (create, edit, list, store, restart checks) and the explorer tries a few synthetic and example bodies per operation, with no weighted test-point score (review round 19)", history: "Drafts 1-4 mapped it to the protected test store only (FR-VR-05); draft.5 adds launch, journeys and exploration of the running product (C13.23)", card: "fidelity/P10.yaml"}
+      - {m: "Execution failure classes with resource limits (compile error, runtime error, time limit, memory limit) as product failures (draft.5)", sec: "§3.3, §4.2, Table 4", srs: [FR-VR-32, FR-VR-36], lld: [C13.23], k: ["schema:artifacts/application-runtime-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, dropped: "resource budgets are declared in the runtime manifest but the reference kernel does not evaluate time or memory limits; phase 1 story S1.18.1 must", card: "fidelity/P10.yaml"}
+      - {m: "Agent code review for specification rules that tests cannot capture (for example main data kept in memory instead of persisted, forbidden libraries) (draft.5)", sec: "§3.3, Fig. 2", srs: [FR-VR-17], lld: [C13.7], k: [K3], status: SPECIFIED, fidelity: ADAPTED, dropped: "the semantic rubric does not derive a checklist from the specification's explicit prohibitions; persistence is now checked at runtime (APV-04, APV-05) but other rule violations rely on the general rubric", card: "fidelity/P10.yaml"}
+    excluded: []
+  P11:
+    contribution: "Long-horizon brownfield tasks with requirement clarity, interface preservation and failure attribution."
+    mechanisms:
+      - {m: "Brownfield change setting with public-interface compatibility", sec: "§3.3", srs: [FR-EV-12], lld: [C17.5], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P11.yaml"}
+      - {m: "Requirement statements and interface specs given with each task", sec: "§3.2, §6.2", srs: [FR-RQ-02], lld: [C06.2], k: ["schema:entities/requirement.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P11.yaml"}
+      - {m: "Failure trajectories classified model error vs task defect", sec: "§4.3", srs: [FR-EV-09], lld: [C17.1], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P11.yaml"}
+    excluded: []
+  P12:
+    contribution: "Library-from-spec generation with project-level test suites."
+    mechanisms:
+      - {m: "Library-from-spec task and public-interface metric", sec: "§3.1.2, §3.1.4", srs: [FR-EV-12], lld: [C17.5], k: ["schema:artifacts/eval-manifest.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P12.yaml"}
+      - {m: "Long-horizon planning needs explicit task graph", sec: "§4.3.1", srs: [FR-TG-01], lld: [C03.1], k: [K2], status: CITED_ONLY, fidelity: PRESERVED, card: "fidelity/P12.yaml"}
+    excluded:
+      - {t: "Single-shot whole-repository generation", why: "ASMH plans bounded tasks; NL2Repo results show single-shot generation fails at scale (§4.3)"}
+  P13:
+    contribution: "Constraint adherence: typed constraints with AND, THEN and PRIORITY relations, rule checkers, strict all-item metric."
+    mechanisms:
+      - {m: "Trajectory-level temporal constraints (BEFORE, NEVER) over the controller event log (draft.4, audit H11)", sec: "§3-§6", srs: [FR-RQ-12], lld: [C06.6], k: [K2, K3], status: CONTRACT_TESTED, tests: [AU7-H11n, AU7-H11p, AU7-H11k, AU7-H11kp], fidelity: IMPROVED, card: "fidelity/P13.yaml"}
+      - {m: "Typed constraints with rule checkers and evidence types", sec: "§3, App C", srs: [FR-RQ-04], lld: [C06.3], k: ["schema:entities/constraint.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P13.yaml"}
+      - {m: "AND, THEN (with order) and PRIORITY evaluation; conflict detection", sec: "§3, §4", srs: [FR-RQ-09], lld: [C06.3], k: ["schema:artifacts/constraint-evaluation.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P13.yaml"}
+      - {m: "Strict all-mandatory compliance and CCR", sec: "§5", srs: [FR-RQ-09], lld: [C06.3, C17.2], k: ["schema:artifacts/constraint-evaluation.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P13.yaml"}
+      - {m: "Constraints pinned because not-perceived is the main failure", sec: "§6.7", srs: [FR-CX-01], lld: [C12.1, C12.4], k: ["schema:runtime/context-bundle.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P13.yaml"}
+    excluded:
+      - {t: "PRIORITY overriding a mandatory constraint", why: "Mandatory constraints are never traded (HLD 10.3)"}
+  P14:
+    contribution: "Agentic requirements engineering: elicitation rounds, review criteria, human feedback."
+    mechanisms:
+      - {m: "Stakeholder map, simulated stakeholder perspectives as hypotheses, independent requirement-quality review (draft.4, audit H12)", sec: "§3.1", srs: [FR-RQ-13], lld: [C06.7], k: [K5], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P14.yaml"}
+      - {m: "Elicitation rounds with bounded questions; assumptions recorded", sec: "§3.1", srs: [FR-RQ-08], lld: [C06.1, C06.5], k: ["schema:artifacts/elicitation-report.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P14.yaml"}
+      - {m: "Automated review for unambiguity, completeness, consistency, testability", sec: "§3.2, §4.6", srs: [FR-RQ-07], lld: [C06.1], k: ["schema:artifacts/elicitation-report.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P14.yaml"}
+      - {m: "Human feedback after first loop", sec: "§3.3, §4.5", srs: [FR-RQ-06, FR-RQ-08], lld: [C06.4], k: [K6], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P14.yaml"}
+    excluded: []
+  P15:
+    contribution: "ARC: compile multimodal requirement documents into interfaces, events, tests and dependency-ordered code."
+    mechanisms:
+      - {m: "Architecture eligibility: frozen basis, full coverage and mandatory feasibility before weighted comparison (draft.5, J02)", sec: "§4.2, §4.3", srs: [FR-AC-13], lld: [C10.18], k: [K2], status: CONTRACT_TESTED, tests: [FA-J02-a, FA-J02-b, FA-J02-p], fidelity: EXTENSION, card: "fidelity/P15.yaml"}
+      - {m: "Joint and alternative interface responsibilities in relational coverage (draft.5, J06)", sec: "§4.2.2", srs: [FR-AC-14], lld: [C10.19], k: [K2], status: CONTRACT_TESTED, tests: [FA-J06-a, FA-J06-p1, FA-J06-p2], fidelity: EXTENSION, card: "fidelity/P15.yaml"}
+      - {m: "Sound interface compatibility by direction with witness-checked BREAKING verdicts; REUSE needs two-way containment (draft.5, J01)", sec: "§4.2.1, Alg. 2", srs: [FR-AC-12], lld: [C10.17], k: [K2], status: CONTRACT_TESTED, tests: [FA-J01-a, FA-J01-ak, FA-J01-p1, STR-14], fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+      - {m: "Requirement graph DFS with UNPROCESSED/WORKING/DONE", sec: "§4.1, Alg. 1", srs: [FR-AC-05], lld: [C10.1, C10.3], k: ["schema:artifacts/design-compilation.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Multimodal extraction with confidence", sec: "§4.2.1", srs: [FR-AC-05], lld: [C10.2], k: ["schema:artifacts/design-compilation.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+      - {m: "Interface synthesis with ancestor reuse and adaptation", sec: "§4.2, Alg. 2", srs: [FR-AC-05], lld: [C10.4], k: ["schema:artifacts/interface-contract.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Events e=(name, payload) and data flows", sec: "§4.2.1", srs: [FR-AC-05], lld: [C10.5], k: ["schema:artifacts/interface-contract.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Test generation E2E/integration/unit from Given-When-Then", sec: "§4.2.2", srs: [FR-AC-04, FR-AC-05], lld: [C10.6], k: ["schema:artifacts/design-compilation.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Bottom-up dependency-ordered implementation", sec: "§4.3, Alg. 3", srs: [FR-AC-04], lld: [C10.7], k: [K2], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Independent coverage of criteria by interfaces and tests", sec: "§4.2.2, §5.7", srs: [FR-AC-06], lld: [C10.10], k: ["schema:artifacts/design-coverage-report.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Domain-generalised interface kinds", sec: "§4.2.1 (UI/API/DB)", srs: [FR-AC-07], lld: [C10.9], k: ["schema:artifacts/profile-definition.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+      - {m: "Design state separate from implementation state; implementation state derived from evidence (draft.3, G11)", sec: "Alg. 1", srs: [FR-AC-08], lld: [C10.13], k: ["schema:artifacts/design-compilation.schema.json"], status: CONTRACT_TESTED, tests: [SR-00, SR-08, NT-G11, "scenario:second_increment"], fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Basic interface discovery, reuse, adaptation and creation against earlier compilations and the brownfield interface catalogue (draft.4, audit H10; moved to phase 2)", sec: "Alg. 2", srs: [FR-AC-11], lld: [C10.15], k: ["schema:artifacts/design-compilation.schema.json"], status: CONTRACT_TESTED, tests: [AU7-H10n, AU7-H10p, AU7-H10k, AU7-H10kp], fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+      - {m: "Ancestor interface search in an organisation-wide library across projects", sec: "Alg. 2", srs: [FR-AC-08], lld: [C10.13], k: ["schema:artifacts/design-compilation.schema.json"], status: DEFERRED, phase: 5, why: "Needs a populated interface library from earlier projects; the basic in-project and brownfield reuse is phase 2 (C10.15).", fidelity: EXTENSION, card: "fidelity/P15.yaml"}
+      - {m: "Relational criterion -> interface -> test coverage (draft.4, audit H04)", sec: "§4.2.2", srs: [FR-AC-10], lld: [C10.16], k: ["schema:artifacts/design-coverage-report.schema.json"], status: CONTRACT_TESTED, tests: [AU7-H04n, AU7-H04p, AU7-H04r, CE-1], fidelity: IMPROVED, card: "fidelity/P15.yaml"}
+      - {m: "Breaking-change policy: schema compatibility of interface-contract updates, normalised-signature duplicate guard (draft.3, G11)", sec: "Alg. 2", srs: [FR-AC-08], lld: [C10.4, C10.5], k: ["schema:artifacts/interface-contract.schema.json"], status: CONTRACT_TESTED, tests: [SR-08, "scenario:second_increment"], fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+      - {m: "Attempt budget retains the best version (draft.3, G11)", sec: "Alg. 3", srs: [FR-AC-08], lld: [C10.13], k: ["schema:artifacts/design-compilation.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+      - {m: "Executable test obligations and interface signature semantics (draft.3, G12)", sec: "§2.1", srs: [FR-AC-09], lld: [C10.14], k: ["schema:artifacts/design-compilation.schema.json"], status: CONTRACT_TESTED, tests: [SR-08, SR-10, CE-9, "scenario:design"], fidelity: PRESERVED, card: "fidelity/P15.yaml"}
+      - {m: "Requirement decomposition by requirement.derive with behaviour-adding children sent to SPEC approval (draft.3, G01)", sec: "§2.1, Alg. 1", srs: [FR-RQ-11], lld: [C10.1], k: [K2], status: CONTRACT_TESTED, tests: [SR-14, "scenario:design"], fidelity: ADAPTED, card: "fidelity/P15.yaml"}
+    excluded:
+      - {t: "Keeping the last code version when the TDD budget runs out", why: "Unverified code is never marked done (HLD 10.3)"}
+  P16:
+    contribution: "TraceDev: traceability graph from requirements to design to code; missing-link feedback."
+    mechanisms:
+      - {m: "Automatic graph construction from requirement, design and code nodes", sec: "§3.5.1, Alg. 2", srs: [FR-DT-04], lld: [C18.3], k: ["schema:artifacts/trace-link.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P16.yaml"}
+      - {m: "Semantic (LLM) requirement-to-design and AST design-to-code validation", sec: "§3.5.1", srs: [FR-DT-05], lld: [C18.4], k: ["schema:artifacts/trace-validation-report.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P16.yaml"}
+      - {m: "Missing-link feedback loop to designer and developer", sec: "§3.5.2", srs: [FR-DT-05], lld: [C18.4], k: ["schema:artifacts/trace-validation-report.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P16.yaml"}
+      - {m: "Graph as compressed context", sec: "§3.5.1", srs: [FR-CX-01], lld: [C12.1], k: ["schema:runtime/context-bundle.schema.json"], status: CITED_ONLY, fidelity: PRESERVED, card: "fidelity/P16.yaml"}
+      - {m: "Typed trace graph: edge rules and assurance levels required for VALIDATED links (draft.3, G13)", sec: "§3.5.1, Alg. 2", srs: [FR-DT-06], lld: [C18.5], k: ["schema:artifacts/trace-link.schema.json"], status: CONTRACT_TESTED, tests: [SR-11, "scenario:traceability", "excursion:trace_and_regression"], fidelity: IMPROVED, card: "fidelity/P16.yaml"}
+    excluded:
+      - {t: "Validator agent both building and judging links", why: "Validation runs in the independent controller with calibrated, abstaining judge (HLD 10.3)"}
+  P17:
+    contribution: "Package hallucination rates and defences."
+    mechanisms:
+      - {m: "Registry existence, known-hallucination list, typosquat and age checks at admission", sec: "§5, §6, §8", srs: [FR-RL-01], lld: [C19.5, C15], k: [K6, "schema:proposals/dependency-add.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P17.yaml"}
+    excluded:
+      - {t: "Model fine-tuning to reduce hallucinated packages", why: "ASMH does not train models"}
+  P18:
+    contribution: "CAID: asynchronous isolated delegation with dependency-aware assignment and integration."
+    mechanisms:
+      - {m: "Integrated-result verification of the exact merge tree before promotion, with post-merge reconciliation (draft.5, J03)", sec: "§2.4", srs: [FR-TG-15], lld: [C03.13], k: [K2, K3], status: CONTRACT_TESTED, tests: [FA-J03-a, FA-J03-b, FA-J03-p], fidelity: IMPROVED, card: "fidelity/P18.yaml"}
+      - {m: "Versioned asynchronous coordination notices and invalidation of work against obsolete interfaces (draft.4, audit H13)", sec: "§2.4", srs: [FR-TG-14], lld: [C03.12], k: [K2], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P18.yaml"}
+      - {m: "Verified integration: merge only by the integration controller for the verified candidate, rechecked before the call (draft.4, audit H08)", sec: "§2.4-§2.5", srs: [FR-TG-12], lld: [C03.10], k: [K2, K3], status: CONTRACT_TESTED, tests: [AU7-H08n, AU7-H08n2, AU7-H08n3, "excursion:merge_positive"], fidelity: IMPROVED, card: "fidelity/P18.yaml"}
+      - {m: "Isolated worktrees; dependency-ready assignment; SCC grouping; integrate against latest baseline", sec: "§2.1-2.3", srs: [FR-TG-04, FR-TG-09], lld: [C03.7, C11.5], k: [K2], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P18.yaml"}
+      - {m: "Worker cap and cost of parallelism", sec: "§4.2, App D", srs: [FR-TG-09], lld: [C03.7], k: [K2], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P18.yaml"}
+    excluded:
+      - {t: "Parallel workers by default", why: "One writer by default; parallelism is optimisable in phase 5 (HLD 10.3)"}
+  P19:
+    contribution: "DuMate deep research: DAG plan with ready frontier, reflection gate, two-level recursion, persistent and ephemeral rubrics."
+    mechanisms:
+      - {m: "Evidence bound to the exact subtask question by an independent relevance verdict (draft.5, J05)", sec: "§2.2, Alg. 2", srs: [FR-RS-17], lld: [C09.17], k: [K2], status: CONTRACT_TESTED, tests: [FA-J05-a, FA-J05-b, FA-J05-p], fidelity: IMPROVED, card: "fidelity/P19.yaml"}
+      - {m: "Evidence eligibility before origin counting; report-version-bound synthesis audit; per-subtask spike binding (draft.4, audits H03, H06, H07)", sec: "Alg. 2-3", srs: [FR-RS-13, FR-RS-14, FR-RS-15], lld: [C09.15, C09.16], k: [K3], status: CONTRACT_TESTED, tests: [AU7-H03n, AU7-H03p, AU7-H06n, AU7-H06p, AU7-H07k, AU7-H07kp], fidelity: EXTENSION, card: "fidelity/P19.yaml"}
+      - {m: "Source discovery and content-level verification beyond papers (draft.4, audit H16)", sec: "Alg. 1-3", srs: [FR-RS-16], lld: [C09.15], k: [K3], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P19.yaml"}
+      - {m: "Research DAG with ready frontier and replanning operator", sec: "§2.2.1, Eq. 3-4, Alg. 2", srs: [FR-RS-05], lld: [C09.2, C09.3], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Reflection gate before tool actions", sec: "§2.2.1, Alg. 2 l.8-10", srs: [FR-RS-05], lld: [C09.4], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Two-level recursive search", sec: "§2.2.2", srs: [FR-RS-05], lld: [C09.6], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Persistent (4-6) and ephemeral (2-4) rubrics; writer sees persistent only", sec: "§2.2.3, Eq. 5-8, Alg. 3, App A.2", srs: [FR-RS-05], lld: [C09.7], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Six replanning triggers", sec: "App A.1", srs: [FR-RS-05], lld: [C09.8], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Adaptive stopping from ephemeral rubric", sec: "§2.2.3, Alg. 3 l.5", srs: [FR-RS-05], lld: [C09.10], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Claim grounding and cross-source verification", sec: "§2.2.3, App A.2", srs: [FR-RS-06], lld: [C09.5], k: ["schema:artifacts/claim-ledger.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P19.yaml"}
+      - {m: "Iteration limits (15 outer, 10 inner, 3x3 queries)", sec: "§3 Implementation details", srs: [FR-RS-05], lld: [C09.3, C09.6], k: ["schema:artifacts/research-plan.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Reflection gating and dependency-success semantics; derived research outcome (draft.3, G14)", sec: "§2.2.1-§2.2.3, Alg. 2, Alg. 3", srs: [FR-RS-09], lld: [C09.14], k: [K5], status: CONTRACT_TESTED, tests: [SR-09, CE-3, "property:frontier", CX-7], fidelity: IMPROVED, card: "fidelity/P19.yaml"}
+      - {m: "Source quality, independent claim check and final synthesis audit (draft.3, G15)", sec: "App A", srs: [FR-RS-10], lld: [C09.14], k: [K5], status: CONTRACT_TESTED, tests: [SR-12, SR-13], fidelity: IMPROVED, card: "fidelity/P19.yaml"}
+      - {m: "Research stopping and project transition consistency (draft.3, G16)", sec: "Alg. 2", srs: [FR-RS-11], lld: [C09.14], k: [K2], status: CONTRACT_TESTED, tests: ["variant:failed_research"], fidelity: PRESERVED, card: "fidelity/P19.yaml"}
+      - {m: "Isolated experiment execution with controller replay (draft.3, G03)", sec: "§2.2.3, App A.2", srs: [FR-RS-08], lld: [C09.14], k: [K1, K5], status: CONTRACT_TESTED, tests: [SR-16, "property:replay"], fidelity: IMPROVED, card: "fidelity/P19.yaml"}
+    excluded:
+      - {t: "Test-time rubrics used as the grade of the report", why: "Research rubrics guide only; verification rubrics are separate and calibrated (HLD 10.3)"}
+  P20:
+    contribution: "ReproAgent: paper-to-code with implementation units, reference evidence, frozen global contract, file contracts, provenance, two validation reports and repair tickets."
+    mechanisms:
+      - {m: "Paper-contract graph integrity at freeze: unique ids, resolving and acyclic packages, resolving evidence, file projection (draft.4, audit H05)", sec: "§3.1", srs: [FR-VR-27], lld: [C13.18], k: ["schema:artifacts/paper-contract.schema.json"], status: CONTRACT_TESTED, tests: [AU7-H05n, AU7-H05n2, AU7-H05n3, AU7-H05p], fidelity: IMPROVED, card: "fidelity/P20.yaml"}
+      - {m: "Implementation units with source spans and surfaces", sec: "§3.1", srs: [FR-RS-07], lld: [C09.12], k: ["schema:artifacts/paper-contract.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "Reference evidence e=(repo,path,region,units,role,basis)", sec: "§3.2", srs: [FR-RS-07], lld: [C09.12], k: ["schema:artifacts/paper-contract.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "Work packages and frozen global contract G=(U,W,E,A,V)", sec: "§3.3", srs: [FR-RS-07], lld: [C09.12], k: ["schema:artifacts/paper-contract.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "File contracts and dependency-ordered generation with provenance", sec: "§3.3-3.4", srs: [FR-RS-07], lld: [C09.12], k: ["schema:artifacts/file-contract.schema.json", "schema:artifacts/implementation-provenance.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "Preservation invariant own/proj/prov/verdict", sec: "§3.1", srs: [FR-RS-07], lld: [C09.12], k: ["schema:artifacts/repro-validation-report.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "Requirement review and runtime validation reports", sec: "§3.4", srs: [FR-RS-07], lld: [C09.12], k: ["schema:artifacts/repro-validation-report.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P20.yaml"}
+      - {m: "Repair tickets protecting passed units", sec: "§3.4, App E Alg. 2", srs: [FR-RS-07], lld: [C09.12, C13.12], k: ["schema:artifacts/repair-ticket.schema.json"], status: CONTRACT_TESTED, tests: [SR-20, CX-6, "excursion:paper_to_code"], fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "Paper-contract freeze validation (draft.3, G17)", sec: "§3.2-§3.3", srs: [FR-RS-12], lld: [C13.18], k: [K5], status: CONTRACT_TESTED, tests: [SR-03, CE-4, "excursion:paper_to_code"], fidelity: PRESERVED, card: "fidelity/P20.yaml"}
+      - {m: "Behavioural preservation over the impact closure; protected-region edits need authorisation (draft.3, G17)", sec: "§3.4", srs: [FR-RS-12], lld: [C13.18], k: [K5], status: CONTRACT_TESTED, tests: [SR-20], fidelity: IMPROVED, card: "fidelity/P20.yaml"}
+    excluded: []
+  P21:
+    contribution: "PaperBenchX: clean replay, regenerated artifacts only, hierarchical rubric over modeling, execution and validation."
+    mechanisms:
+      - {m: "Clean replay with outputs removed, network off", sec: "§3.4, App B", srs: [FR-VR-20, FR-VR-15], lld: [C13.11], k: ["schema:artifacts/scientific-replay-record.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P21.yaml"}
+      - {m: "Only regenerated artifacts admissible", sec: "§3.4", srs: [FR-VR-20], lld: [C13.11], k: ["schema:artifacts/scientific-replay-record.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P21.yaml"}
+      - {m: "Numeric tolerances with stated source", sec: "§3.3", srs: [FR-VR-20], lld: [C13.11, C09.12], k: ["schema:artifacts/paper-contract.schema.json"], status: CONTRACT_TESTED, tests: [SR-06, "property:numeric"], fidelity: PRESERVED, card: "fidelity/P21.yaml"}
+      - {m: "Hierarchical rubric, R=Σw·s, full rate R>0.9", sec: "§3.4, §4.2", srs: [FR-VR-20], lld: [C13.11], k: ["schema:artifacts/scientific-replay-record.schema.json"], status: CONTRACT_TESTED, tests: [SR-07, CE-8, "property:rubric"], fidelity: PRESERVED, card: "fidelity/P21.yaml"}
+      - {m: "Low reproduction rates justify expert review", sec: "§4.2, §5", srs: [FR-VR-20, FR-RS-03], lld: [C13.11, C09.10], k: [K3], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P21.yaml"}
+      - {m: "Numeric comparison modes and computed reproduction verdict (draft.3, G18)", sec: "§3.3-§3.4, App B", srs: [FR-VR-24], lld: [C13.17], k: [K3, K5], status: CONTRACT_TESTED, tests: [SR-06, CE-7, "property:numeric", CX-5a, CX-5b, CX-5c, "excursion:paper_to_code"], fidelity: IMPROVED, card: "fidelity/P21.yaml"}
+    excluded:
+      - {t: "Fully automatic reproduction verdicts", why: "Expert review required for any positive verdict (HLD 10.3)"}
+  P22:
+    contribution: "Agentic harness engineering: diagnose, change one capability, predict fixes and regressions, roll back."
+    mechanisms:
+      - {m: "Layered multi-trajectory diagnosis with raw-trace citations and cross-task clustering (draft.4, audit H15)", sec: "§3.2", srs: [FR-EV-16], lld: [C17.8], k: [K3], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P22.yaml"}
+      - {m: "Manifest of predicted fixes and regressions; rollback when they fail to appear", sec: "§3.1-3.3, App C", srs: [FR-EV-14, FR-EV-10], lld: [C17.6], k: ["schema:artifacts/harness-optimization-candidate.schema.json"], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P22.yaml"}
+      - {m: "Weak regression prediction needs full regression suite", sec: "§4.4.2", srs: [FR-EV-14], lld: [C17.6], k: ["schema:artifacts/harness-optimization-candidate.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P22.yaml"}
+      - {m: "Reminders at start of next turn, not in tool output", sec: "App C", srs: [FR-CX-03, FR-CX-04], lld: [C12.3, C12.4], k: [K1], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P22.yaml"}
+    excluded:
+      - {t: "Online self-modification during project work", why: "Offline only with sealed promotion (A-GOV-4)"}
+  P23:
+    contribution: "Self-improving harnesses: loop structure, memory as untrusted, protected graders."
+    mechanisms:
+      - {m: "Versioned harness variants: merge, archive or route a validated change (draft.4, audit H15)", sec: "§II-§IV", srs: [FR-EV-16], lld: [C17.8], k: [K3], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P23.yaml"}
+      - {m: "Optimiser loop with abstention routes", sec: "§II-§IV", srs: [FR-EV-14], lld: [C17.6], k: ["schema:artifacts/harness-optimization-candidate.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P23.yaml"}
+      - {m: "Graders and logs out of agent reach; memory treated as untrusted", sec: "§VI", srs: [FR-VR-12, FR-KN-01], lld: [C13.1, C20], k: [K3], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P23.yaml"}
+    excluded:
+      - {t: "Self-edited graders", why: "Graders are protected stores (ISO-2)"}
+  P24:
+    contribution: "SWE-agent agent-computer interface: windowed viewer, capped search, syntax-guarded edit."
+    mechanisms:
+      - {m: "Syntax-guarded edit, capped search, windowed file viewer", sec: "§2, §3", srs: [FR-RT-12], lld: [C11.6], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P24.yaml"}
+      - {m: "Tool-behaviour probes per runtime and language", sec: "§3, §5.1", srs: [FR-RT-15], lld: [C11.4], k: [K1], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P24.yaml"}
+    excluded: []
+  P25:
+    contribution: "MAST: 14 failure modes of multi-agent systems in three categories."
+    mechanisms:
+      - {m: "MAST labels with confidence and evidence, separate from recovery", sec: "§4, Fig. 1, App A", srs: [FR-VR-21], lld: [C13.10], k: ["schema:artifacts/diagnosis.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P25.yaml"}
+      - {m: "Deterministic diagnosis-to-recovery mapping; UNKNOWN never local defect", sec: "§4, §5.3", srs: [FR-VR-21], lld: [C13.10, C03.5], k: ["schema:artifacts/diagnosis.schema.json"], status: SPECIFIED, fidelity: IMPROVED, card: "fidelity/P25.yaml"}
+      - {m: "Loop and clarification failure modes drive detectors", sec: "FM-1.3, FM-2.2", srs: [FR-CX-03, FR-RQ-06], lld: [C12.3, C06.4], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P25.yaml"}
+    excluded:
+      - {t: "LLM annotator as sole diagnosis source", why: "Rule labels first, calibrated classifier second (C13.10)"}
+  P26:
+    contribution: "Cross-system study of eleven harnesses: isolation, policy, ACP, credential proxy, provider compatibility, recommendations R1-R18."
+    mechanisms:
+      - {m: "OS isolation supplied by the harness", sec: "§8.5", srs: [NFR-SE-01], lld: [C19.1], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "Policy layering and deny floor", sec: "§10.1-10.7, R11", srs: [FR-POL-08, FR-POL-09], lld: [C04.1], k: [K6], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "Credential proxy and conformance bench", sec: "§14.4", srs: [NFR-SE-03, FR-RT-03], lld: [C19.2, C11.4], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "ACP transport", sec: "§13.3, R13", srs: [FR-RT-01], lld: [C11.2], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "Provider compatibility paid once centrally; model profiles", sec: "§16.2 Rec. 2, §13.4", srs: [FR-MR-04], lld: [C05.2, C11.3], k: ["schema:artifacts/model-profile.schema.json"], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "Subagent inheritance and limits", sec: "§11, R12", srs: [FR-RT-13], lld: [C11.4], k: [K1], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "Lexical retrieval before vectors; skill quarantine", sec: "R14, R16", srs: [FR-KN-01, FR-RU-01], lld: [C20, C08.1], k: [K5], status: SPECIFIED, fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+      - {m: "Compaction by provider token counts; wall-clock caps", sec: "R7, R18", srs: [FR-CX-02, FR-CX-03], lld: [C12.2, C12.3], k: [K1], status: SPECIFIED, fidelity: ADAPTED, card: "fidelity/P26.yaml"}
+      - {m: "Middleware stack with turn, price and token limits and completion checks as protected baseline entries (draft.3, G09)", sec: "§3 Signal 2", srs: [FR-RT-16], lld: [C11.7], k: [K1, "schema:artifacts/middleware-manifest.schema.json"], status: CONTRACT_TESTED, tests: [SR-22, "excursion:middleware_hooks"], fidelity: PRESERVED, card: "fidelity/P26.yaml"}
+    excluded:
+      - {t: "Vector index by default", why: "Only if it beats lexical retrieval on a held-out set (R8, R16)"}

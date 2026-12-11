@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/negotiate-request.schema.json",
+  "title": "Negotiation request",
+  "description": "Control plane to adapter manager (R01).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "adapter_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "required_policies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "egress_control",
+          "secret_isolation",
+          "tool_policy_hook",
+          "fs_confinement",
+          "subprocess_containment",
+          "resume",
+          "cancel",
+          "telemetry",
+          "subagent_inheritance",
+          "private_model_route"
+        ]
+      }
+    },
+    "required_model_features": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "IMAGES",
+          "LONG_CONTEXT",
+          "STRUCTURED_OUTPUT",
+          "REASONING_CONTROL",
+          "PARALLEL_TOOL_CALLS"
+        ]
+      }
+    },
+    "min_context_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "model_profile": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "run_id",
+    "adapter_digest",
+    "required_policies",
+    "required_model_features",
+    "min_context_tokens",
+    "model_profile"
+  ]
+}

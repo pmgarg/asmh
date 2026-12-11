@@ -1,0 +1,195 @@
+paper: P24
+title: 'SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering'
+read_scope: 'Read in full: abstract, §1, §2 (ACI design principles), §3 (search and navigation, file viewer, file editor with linter guard, context management), §4 (setup, $4 budget), §5 (results, §5.1
+  ACI ablations Table 3, §5.2 agent behaviour, failed-edit recovery), §7, App. A.1 (component details incl. flake8 select codes and the guardrail ordering drawback), App. B.4 (failure-mode labelling with
+  an LM validated on 15 hand-labelled instances). Skimmed: App. B.1-B.3, B.5-B.9 tables and heatmaps, App. C-D example trajectories, E. Not read: references.'
+experimental_basis: 'SWE-bench full 12.47% and Lite 18.00% (GPT-4 Turbo) vs shell-only 11.00% and RAG 2.67%. Ablations on Lite (one model): no edit tool 10.3%, edit without linting 15.0%, iterative search
+  12.0%, no search 15.7%, 30-line window 14.3%, full-file view 12.7%, full history 15.0%, no demonstration 16.3%. 51.7% of trajectories contain at least one failed edit; recovery odds fall with each further
+  failure. Single runs per configuration except the 6-run pass@k study; 2024 models.'
+cards:
+- m: Small, simple, compact builder tool set (ACI principles 1-2), other tools on demand
+  prior:
+  - 0
+  sec: §2, §3
+  algorithm: Few commands with concise documentation; consolidate navigation and editing into single actions.
+  motivation: The ACI raised resolution 64% relative to shell-only with the same model.
+  original: SWE-agent command set.
+  d4: C11.6 default set read_file, edit_file, search, shell, task_list; others via policy-filtered discovery (FR-RT-12).
+  d5: Unchanged.
+  final: Unchanged; reference behaviour in asmh_ref/aci.py.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-12
+    hld:
+    - HLD C11
+    lld:
+    - C11.6
+    contract:
+    - K1
+    test: []
+- m: 'Windowed file viewer: 100 lines, path, total lines, omitted counts, line numbers; view refreshed after each edit'
+  prior:
+  - 0
+  sec: §3, Table 3, App. A.1
+  algorithm: open/goto/scroll over a 100-line window with metadata.
+  motivation: 30 lines 14.3% and full file 12.7% vs 100 lines 18.0%.
+  original: File viewer.
+  d4: C11.6 read_file (windowed); window size and metadata unstated.
+  d5: Unchanged.
+  final: 'aci.view: 100-line window, header with path and total, omitted-above/below counts, numbered lines; edits return the refreshed view.'
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-12
+    - FR-RT-15
+    hld:
+    - HLD C11
+    lld:
+    - C11.6
+    contract:
+    - K1
+    test:
+    - K-P24-viewer
+    - K-P24-properties
+- m: Summarised search capped at 50 results; over the cap, no results and a request for a narrower query
+  prior:
+  - 0
+  sec: §3, §5.1, Fig. 5
+  algorithm: find_file / search_file / search_dir list matching files with counts; over 50 results nothing is shown.
+  motivation: Iterative next/prev search exhausted budgets (12.0%, worse than no search 15.7%).
+  original: Summarised search.
+  d4: C11.6 search max 50 results.
+  d5: Unchanged.
+  final: 'aci.search: per-file counts; above 50 matches returns no results with a refine message (not a truncated list).'
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-12
+    hld:
+    - HLD C11
+    lld:
+    - C11.6
+    contract:
+    - K1
+    test:
+    - K-P24-search-cap
+- m: 'Edit guard: an edit that introduces lint errors is discarded; the agent sees the would-be result and the original'
+  prior:
+  - 0
+  - 1
+  sec: §3, §5.1, App. A.1 Fig. 11
+  algorithm: Run flake8 (E999, E111-E113, F821, F822, F831, E902) after the edit; on a new error keep the file unchanged and show both versions.
+  motivation: Without linting 15.0% vs 18.0%; failed edits cascade (51.7% of trajectories have one).
+  original: Linter-guarded edit.
+  d4: C11.6 edit_file with a syntax check; FR-RT-15 conformance probe that multi-step edits valid as a batch are accepted.
+  d5: Unchanged.
+  final: 'aci.apply_edits and aci.replace_unique: guard on the batch result, blocks only a parseable-to-unparseable regression, file byte-identical on rejection, would-be and original shown. LLD C11.6 names
+    the per-language error set (P24''s flake8 codes for Python) via A-P24-1. Draft.6 round 2 (after independent review round 23; kernel-tested, not yet reviewed): the guard now runs lint, not only a parse:
+    for Python, compile (E999), pyflakes undefined names (F821, F822, F831) and indentation errors (E111 to E113); an edit is discarded when it introduces a finding the file did not already have (multiset
+    difference); .pyi and python-shebang files are guarded; a file that was already unparseable blocks only a parse regression (K-P24-lint-guard). Round 3 (after independent review round 24; kernel-tested,
+    not yet reviewed): Python is recognised by .py, .pyi, .pyw or any Python interpreter shebang (python, pypy, env -S), after a byte-order mark (K-R24-P24-hidden-python). The tools run in the runtime adapter,
+    not the control plane (WIRING_EXEMPT ADAPTER_TOOL); the kernel tests them as functions and the conformance suite probes the native tools.'
+  verdict: PRESERVED
+  deviation: The reference guard runs the P24 lint set for Python (compile E999, pyflakes F821, F822, F831, pycodestyle E111 to E113) and parse-only checks for JSON; other languages have no linter in the
+    reference kernel and are covered by the conformance suite against the real tools.
+  links:
+    srs:
+    - FR-RT-15
+    - FR-RT-12
+    hld:
+    - HLD C11
+    lld:
+    - C11.6
+    - C11.4
+    contract:
+    - K1
+    test:
+    - K-P24-guard-reject
+    - K-P24-guard-batch
+    - K-P24-guard-already-broken
+    - K-P24-replace-unique
+    - K-P24-properties
+- m: 'Concise feedback and history processing: explicit message for empty output; observations before the last 5 collapsed; only the first malformed-output error kept'
+  prior: []
+  sec: §3, Table 3
+  algorithm: History processor collapses old observations to one line each; 'ran successfully and did not produce any output'.
+  motivation: Full history 15.0% vs last-5 18.0%; avoids showing outdated file contents.
+  original: Context management.
+  d4: C12.2 compaction by provider token counts; no observation-collapse rule.
+  d5: Unchanged.
+  final: aci.observation and aci.history give the P24 behaviour as the default observation policy of the harness-supplied tools; context.strategy may replace it only after validation (A-P24-2).
+  verdict: PRESERVED
+  deviation: Earlier drafts had only token-triggered compaction; draft.6 restores the observation-collapse rule.
+  links:
+    srs:
+    - FR-CX-02
+    - FR-RT-12
+    hld:
+    - HLD C12
+    lld:
+    - C11.6
+    - C12.2
+    contract:
+    - K1
+    test:
+    - K-P24-history
+- m: Per-runtime tool-behaviour probes
+  prior:
+  - 1
+  sec: §3, §5.1
+  algorithm: ACI behaviour matters more than the command names; ASMH probes each runtime's native tools for the same behaviour.
+  motivation: Small interface differences move resolution by 3-8 points.
+  original: Not a paper mechanism as such; ablation evidence.
+  d4: FR-RT-15 conformance suite per runtime and language.
+  d5: Unchanged.
+  final: Unchanged; the conformance suite uses aci.py as the expected behaviour.
+  verdict: ADAPTED
+  deviation: SWE-agent fixes one ACI; ASMH must accept several runtimes, so it tests behaviour rather than mandating the tools.
+  links:
+    srs:
+    - FR-RT-15
+    hld:
+    - HLD C11
+    lld:
+    - C11.4
+    contract:
+    - K1
+    test: []
+- m: Per-instance cost budget with automatic submission of existing edits when exceeded
+  prior: []
+  sec: §4
+  algorithm: $4 per instance; on exceeding it the current edits are submitted.
+  motivation: Bounded cost for evaluation.
+  original: Budget cap.
+  d4: Budget middleware is mandatory and BLOCKING (C11.7); on exhaustion the run stops and is checkpointed.
+  d5: Unchanged.
+  final: 'Unchanged; ASMH never auto-submits on exhaustion: the candidate goes to verification like any other.'
+  verdict: ADAPTED
+  deviation: No automatic submission; exhaustion leads to checkpoint and verification, which is stricter.
+  links:
+    srs:
+    - FR-RT-16
+    hld:
+    - HLD C11
+    lld:
+    - C11.7
+    contract:
+    - K1
+    test:
+    - SR-22
+excluded:
+- m: Demonstrations in the system prompt
+  reason: 'Not excluded as a capability: prompts and skills are optimisable (prompts.role_templates); the ablation shows a 1.7-point effect, so it is left to validation.'
+spec_amendments:
+- id: A-P24-1
+  req: FR-RT-15
+  add: The edit guard rejects only errors the edit newly introduces; for Python the probe set is syntax and indentation errors, undefined names and duplicate arguments (P24 App. A.1); the file stays unchanged
+    and the agent sees the would-be result and the original.
+- id: A-P24-2
+  req: FR-RT-12
+  add: Harness-supplied tools use a 100-line viewer window with path, total and omitted counts, summarised search with no results above 50 matches, an explicit empty-output message, and collapse observations
+    older than the last 5 by default.

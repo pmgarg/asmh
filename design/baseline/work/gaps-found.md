@@ -1,0 +1,1 @@
+- P18: coordination.notice (LLD C03.12) has no JSON Schema; backlog phase 5

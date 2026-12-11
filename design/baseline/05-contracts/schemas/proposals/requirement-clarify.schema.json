@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/requirement-clarify.schema.json",
+  "title": "Proposal body: requirement.clarify",
+  "description": "New Requirement version or derives child",
+  "type": "object",
+  "properties": {
+    "requirement_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "criterion_ref": {
+      "$ref": "../common.schema.json#/$defs/criterionId"
+    },
+    "consultation_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "clarification": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "requirement_ref",
+    "consultation_id",
+    "clarification"
+  ]
+}

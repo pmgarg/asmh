@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/trace-link-propose.schema.json",
+  "title": "Proposal body: trace_link.propose",
+  "description": "Trace link in PROPOSED; only the verifier validates",
+  "type": "object",
+  "properties": {
+    "link": {
+      "allOf": [
+        {
+          "$ref": "../artifacts/trace-link.schema.json"
+        },
+        {
+          "properties": {
+            "validation": {
+              "properties": {
+                "status": {
+                  "const": "PROPOSED"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "link"
+  ]
+}

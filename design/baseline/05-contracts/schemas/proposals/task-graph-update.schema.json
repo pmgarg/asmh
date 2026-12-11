@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/task-graph-update.schema.json",
+  "title": "Proposal body: task_graph.update",
+  "description": "Task entities and dependency edges (DAG checked)",
+  "type": "object",
+  "properties": {
+    "objectives": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 3
+    },
+    "add_tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "client_ref": {
+            "type": "string"
+          },
+          "objective": {
+            "type": "string"
+          },
+          "completion_check": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "../common.schema.json#/$defs/taskKind"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "planner",
+              "builder",
+              "verifier",
+              "research"
+            ]
+          },
+          "requirement_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/versionRef"
+            }
+          },
+          "acceptance_criteria_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/criterionId"
+            }
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "interface_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required_policies": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "egress_control",
+                "secret_isolation",
+                "tool_policy_hook",
+                "fs_confinement",
+                "subprocess_containment",
+                "resume",
+                "cancel",
+                "telemetry",
+                "subagent_inheritance",
+                "private_model_route"
+              ]
+            }
+          },
+          "risk_class": {
+            "$ref": "../common.schema.json#/$defs/riskClass"
+          },
+          "budget": {
+            "$ref": "../common.schema.json#/$defs/budget"
+          },
+          "repairs_incident": {
+            "$ref": "../common.schema.json#/$defs/id",
+            "description": "Round 8 (K10): the open production incident this REPAIR task repairs; accepted only when the proposing task is that incident's own OPERATIONS task"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "client_ref",
+          "objective",
+          "completion_check",
+          "kind",
+          "role",
+          "requirement_refs",
+          "depends_on",
+          "required_policies",
+          "risk_class",
+          "budget"
+        ]
+      }
+    },
+    "remove_task_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "objectives",
+    "add_tasks",
+    "remove_task_ids"
+  ],
+  "minProperties": 1
+}

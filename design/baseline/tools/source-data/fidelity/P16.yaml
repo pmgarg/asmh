@@ -1,0 +1,103 @@
+paper: P16
+title: "TraceDev: A Traceability-Driven Multi-agent Framework for Requirement-to-Code Development (Chen et al., ISSTA 2026)"
+read_scope: "Read in full: abstract, §1, §2 (motivating example, missing traceability), §3.1-§3.5 (requirement refiner with formal syntactic constraint and iterative check, designer with class and sequence diagrams, developer and tester with Alg. 1 retry loop, validator with Alg. 2 graph construction, graph as compressed context, §3.5.2 missing-link refinement), §4 (datasets ETOUR and SMOS, baselines, metrics, human evaluation), §5.1-§5.3 (results, agent ablation, efficiency). Skimmed: §6 threats, §7 related work, prompt figures. Not read: references."
+experimental_basis: "Use-case datasets ETOUR and SMOS; Gemini-2.5-Flash and DeepSeek-V3.2; baselines ChatDev and MetaGPT. TraceDev reaches e.g. 44.78% success on SMOS where baselines stay below 17%; human executability above 3.6/4 (Krippendorff alpha 0.940). Ablation (ETOUR, DeepSeek): without the validator semantic coverage drops 54.78% to 39.91%; without the tester success drops to 13.9%; without the designer files drop 15.11 to 4.82 and LOC halves."
+cards:
+  - m: "Automatic traceability graph from requirement, design and code nodes"
+    prior: [0]
+    sec: "§3.5.1, Alg. 2"
+    algorithm: "Nodes: use-case actors, conditions, flow steps, quality requirements (regex); classes, methods, relations, messages (design); code files. Edges: requirement->design by LLM semantic match; design->code by AST syntactic match."
+    motivation: "Missing links reveal omitted functionality (ablation: coverage 54.78% vs 39.91% without the validator)."
+    original: "Validator agent builds the graph after generation."
+    d4: "Digital thread builds links from compiler outputs, implementation provenance, commit trailers, AST symbol mapping and coverage maps; each link has origin, version, evidence and status (FR-DT-04, C18.3)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: "ASMH links are also built from deterministic sources (provenance, coverage) rather than only an LLM match, and only the verifier or a human may set VALIDATED."
+    links: {srs: [FR-DT-04], hld: ["HLD C18"], lld: [C18.3], contract: ["schema:artifacts/trace-link.schema.json"], test: []}
+  - m: "Semantic requirement-to-design and AST design-to-code validation"
+    prior: [1]
+    sec: "§3.5.1, Alg. 2 lines 5-12"
+    algorithm: "LLM_SemanticMatch for requirement->design, AST_SyntacticMatch for design->code."
+    motivation: "Different artefact pairs need different checks."
+    original: "Hybrid semantic/structural validation."
+    d4: "Independent trace validator: structural (AST symbol and signature, coverage) and semantic (judge with abstention) checks, with completeness ratios (FR-DT-05, C18.4); behavioural trace validation by behaviour kind (C18.6)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-DT-05, FR-DT-07], hld: ["HLD C18"], lld: [C18.4, C18.6], contract: ["schema:artifacts/trace-validation-report.schema.json"], test: []}
+  - m: "Missing-link feedback to designer and developer"
+    prior: [2]
+    sec: "§3.5, §3.5.2"
+    algorithm: "Validator reports requirements without design and design without code, and sends targeted feedback for iterative refinement."
+    motivation: "Close completeness gaps during generation."
+    original: "Validator-driven refinement loop."
+    d4: "Report orphan requirements, unrealised criteria, unused design, unimplemented interfaces, untested functionality, unjustified changes and invalid edges (FR-DT-05); findings become planner work."
+    d5: "P01 claim partition: unverified criteria become update targets."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-DT-05, FR-TG-10], hld: ["HLD C18", "HLD C03"], lld: [C18.4], contract: [K2], test: [K-P01-partition-pass, K-P01-partition-missing]}
+  - m: "Graph as compressed context for agents"
+    prior: [3]
+    sec: "§3.5.1 (memory management)"
+    algorithm: "Pass key semantic and structural elements as nodes and edges instead of whole artefacts."
+    motivation: "Artefacts are too large for the context window."
+    original: "Graph-based context compression."
+    d4: "Context bundle built by the context manager may include trace-graph slices (FR-CX-01, C12.1)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CX-01], hld: ["HLD C12"], lld: [C12.1], contract: [K4], test: []}
+  - m: "Typed trace graph with edge rules and assurance levels before a link is VALIDATED"
+    prior: [4]
+    sec: "§3.5.1, Alg. 2"
+    algorithm: "Paper: untyped directed edges between three node sets."
+    motivation: "Edges of different kinds need different evidence."
+    original: "Directed edges, no assurance levels."
+    d4: "Typed edges with allowed source/target kinds and assurance levels required for VALIDATED (C18.5, G13)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: "ASMH adds typing and assurance levels because its graph is used for gates, not only for feedback."
+    links: {srs: [FR-DT-06], hld: ["HLD C18"], lld: [C18.5], contract: ["schema:artifacts/trace-link.schema.json"], test: []}
+  - m: "Requirement refiner: normalise terminology into a formal use-case grammar, checked by a parser with regeneration"
+    prior: []
+    sec: "§3.2, Fig. 3"
+    algorithm: "LLM rewrites the use case into Subject+Verb+Object steps under a BNF; a parser checks it and the LLM regenerates until it passes."
+    motivation: "Remove ambiguity before design."
+    original: "Grammar-constrained refinement loop."
+    d4: "Requirement proposals validated against JSON Schemas at the boundary (Given/When/Then criteria); automated reviewer pass for ambiguity (FR-RQ-07)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "ASMH validates structure by schema and ambiguity by review rather than a use-case BNF; a rejected proposal is regenerated by the requirements role within its budget."
+    links: {srs: [FR-RQ-01, FR-RQ-07], hld: ["HLD C06"], lld: [C06.1], contract: ["schema:proposals/requirement-draft.schema.json"], test: []}
+  - m: "Designer: class and sequence diagrams before code"
+    prior: []
+    sec: "§3.3, §5.2 ablation"
+    algorithm: "PlantUML class and sequence diagrams from the refined use case; code generated from them."
+    motivation: "Without the designer, code collapses into one or two files (15.11 to 4.82 files)."
+    original: "Design models as the code generator's input."
+    d4: "Architecture and interface design before implementation (C10.4, C10.5); architecture records (HLD C10)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "ASMH design artefacts are interface contracts and events (P15) rather than UML; sequence-level behaviour is checked through behavioural trace validation (C18.6)."
+    links: {srs: [FR-AC-05], hld: ["HLD C10"], lld: [C10.4, C10.5, C18.6], contract: [K2], test: []}
+  - m: "Tester: generate-test-refine loop with a retry cap"
+    prior: []
+    sec: "§3.4, Alg. 1, §5.2 ablation"
+    algorithm: "Generate unit tests for main and exception paths, execute, feed failures back, at most K retries; return the latest version with a warning."
+    motivation: "Without the tester, success falls to 13.9% although LOC is unchanged."
+    original: "Builder-side test loop."
+    d4: "Builder development tests and repair loop within budget; independent verifier (FR-VR-01, FR-VR-02)."
+    d5: "Plus product validation on the running product."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "As for P15, ASMH never treats the latest version as done when retries run out."
+    links: {srs: [FR-VR-01, FR-VR-02, FR-VR-32], hld: ["HLD C13"], lld: [C13.23], contract: [K3], test: []}
+excluded: []
+spec_amendments: []

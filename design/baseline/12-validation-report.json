@@ -1,0 +1,1384 @@
+{
+ "checks": [
+  {
+   "id": "CHK-00",
+   "name": "schemas",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-01",
+   "name": "enums",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-02",
+   "name": "state coupling and bootstrap",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-03",
+   "name": "API, authorization and B2 parity",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-04",
+   "name": "conditional payloads",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-05",
+   "name": "proposal kinds",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-06",
+   "name": "phases and prerequisites",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-07",
+   "name": "acceptance tests",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-08",
+   "name": "mandatory controls",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-09",
+   "name": "traceability and research coverage",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-10",
+   "name": "effect ownership",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-11",
+   "name": "release lifecycle",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-12",
+   "name": "isolation",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-13",
+   "name": "semantic rules and counterexamples",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-14",
+   "name": "derived-status authority",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-15",
+   "name": "guard predicates and TOCTOU",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-16",
+   "name": "cross-phase capability availability",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-17",
+   "name": "lifecycle simulation and reachability",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-18",
+   "name": "properties and random walks",
+   "status": "PASS",
+   "errors": []
+  },
+  {
+   "id": "CHK-19",
+   "name": "structural tests (root-cause types 1 to 4)",
+   "status": "PASS",
+   "errors": []
+  }
+ ],
+ "negative_tests": [
+  {
+   "id": "NT-F01a",
+   "finding": "F01",
+   "check": "CHK-02",
+   "mutation": "INTAKE allows only IMPLEMENTATION tasks (draft.1: every task needed an approved spec)",
+   "detected": true,
+   "first_error": "bootstrap: project state INTAKE does not allow DISCOVERY tasks"
+  },
+  {
+   "id": "NT-F01b",
+   "finding": "F01",
+   "check": "CHK-02",
+   "mutation": "discovery report can only be submitted by IMPLEMENTATION tasks",
+   "detected": true,
+   "first_error": "bootstrap: discovery_report.submit not allowed for DISCOVERY tasks"
+  },
+  {
+   "id": "NT-F01c",
+   "finding": "F01",
+   "check": "CHK-02",
+   "mutation": "task schema refuses PROJECT_REQUEST authorisation",
+   "detected": true,
+   "first_error": "bootstrap: a DISCOVERY task authorised by the project request is rejected by the task schema"
+  },
+  {
+   "id": "NT-F01d",
+   "finding": "F01",
+   "check": "CHK-05",
+   "mutation": "merge.request allowed for DISCOVERY tasks",
+   "detected": true,
+   "first_error": "merge.request allowed for pre-specification kinds"
+  },
+  {
+   "id": "NT-F02a",
+   "finding": "F02",
+   "check": "CHK-11",
+   "mutation": "staging authorisation requires ALL gates (draft.1 circular staging/production dependency)",
+   "detected": true,
+   "first_error": "staging authorisation must require exactly the PRE_STAGING gates"
+  },
+  {
+   "id": "NT-F02b",
+   "finding": "F02",
+   "check": "CHK-11",
+   "mutation": "DEPLOYED without a confirmed DEPLOY_FULL intent",
+   "detected": true,
+   "first_error": "INV-08: DEPLOYED reachable without a CONFIRMED DEPLOY_FULL intent"
+  },
+  {
+   "id": "NT-F02c",
+   "finding": "F02",
+   "check": "CHK-11",
+   "mutation": "DATA gate evidence produced only after production approval",
+   "detected": true,
+   "first_error": "L08: gate DATA required but its evidence states ['CANARY'] are not reachable before ['STAGING_VERIFIED'] (circular)"
+  },
+  {
+   "id": "NT-F02d",
+   "finding": "F02",
+   "check": "CHK-11",
+   "mutation": "production approval without RELEASE approval",
+   "detected": true,
+   "first_error": "PRODUCTION_APPROVED without RELEASE approval"
+  },
+  {
+   "id": "NT-F03a",
+   "finding": "F03",
+   "check": "CHK-12",
+   "mutation": "verifier sandbox that runs candidate code holds the controller identity (draft.1 Z3 design)",
+   "detected": true,
+   "first_error": "ISO-1: candidate_blackbox runs untrusted code with signing identity asmh-verification-controller"
+  },
+  {
+   "id": "NT-F03b",
+   "finding": "F03",
+   "check": "CHK-12",
+   "mutation": "candidate runner mounts the full protected test store",
+   "detected": true,
+   "first_error": "ISO-2: candidate_blackbox runs untrusted code and mounts protected stores ['protected_test_store']"
+  },
+  {
+   "id": "NT-F03c",
+   "finding": "F03",
+   "check": "CHK-12",
+   "mutation": "builder has a route to the signer",
+   "detected": true,
+   "first_error": "ISO-1: builder runs untrusted code with a route to the signer"
+  },
+  {
+   "id": "NT-F03d",
+   "finding": "F03",
+   "check": "CHK-12",
+   "mutation": "signer accepts the run-workload identity",
+   "detected": true,
+   "first_error": "ISO-3: signer accepts ['asmh-verification-controller', 'asmh-build-service', 'asmh-lifecycle-manager', 'run-workload']"
+  },
+  {
+   "id": "NT-F03e",
+   "finding": "F03",
+   "check": "CHK-12",
+   "mutation": "in-process runner gets network access",
+   "detected": true,
+   "first_error": "ISO-2: candidate_in_process runs untrusted code and mounts protected stores ['test_subset_per_criterion']"
+  },
+  {
+   "id": "NT-F03f",
+   "finding": "F03",
+   "check": "CHK-12",
+   "mutation": "verification controller marked as executing candidate code",
+   "detected": true,
+   "first_error": "ISO-1: verification_controller runs untrusted code with signing identity asmh-verification-controller"
+  },
+  {
+   "id": "NT-F04a",
+   "finding": "F04",
+   "check": "CHK-10",
+   "mutation": "scheduler transition starts the adapter directly (draft.1 adapter.start in T03)",
+   "detected": true,
+   "first_error": "effect adapter.start: direct external call pattern"
+  },
+  {
+   "id": "NT-F04b",
+   "finding": "F04",
+   "check": "CHK-10",
+   "mutation": "release transition performs the external deploy directly (draft.1 external.perform)",
+   "detected": true,
+   "first_error": "L05: external effect external.perform named directly in a transition (must be intent.create)"
+  },
+  {
+   "id": "NT-F04c",
+   "finding": "F04",
+   "check": "CHK-10",
+   "mutation": "runtime.start owned by the scheduler",
+   "detected": true,
+   "first_error": "effect runtime.start: owner is not the adapter manager"
+  },
+  {
+   "id": "NT-F04d",
+   "finding": "F04",
+   "check": "CHK-10",
+   "mutation": "runtime.start recorded by two transitions",
+   "detected": true,
+   "first_error": "runtime.start recorded by ['T04', 'R03'] (must be exactly one transition)"
+  },
+  {
+   "id": "NT-F04e",
+   "finding": "F04",
+   "check": "CHK-10",
+   "mutation": "effect missing from the registry",
+   "detected": true,
+   "first_error": "T12: effect notify.slack not in effect_registry"
+  },
+  {
+   "id": "NT-F05a",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "B2 lists only heartbeat, events, result (draft.1)",
+   "detected": true,
+   "first_error": "B2 ['events', 'heartbeat', 'result'] / K1 shim ops ['events', 'heartbeat', 'permission', 'proposals', 'result'] / OpenAPI run endpoints ['events', 'heartbeat', 'permission', 'proposals', 'result'] differ"
+  },
+  {
+   "id": "NT-F05b",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "approval grant without separation of duties",
+   "detected": true,
+   "first_error": "POST /v1/projects/{projectId}/approvals/{id}:grant: decision endpoint without separation_of_duties"
+  },
+  {
+   "id": "NT-F05c",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "mutating endpoint without Idempotency-Key",
+   "detected": true,
+   "first_error": "POST /v1/projects: mutating without Idempotency-Key"
+  },
+  {
+   "id": "NT-F05d",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "entity schema used as request body (draft.1 approval body)",
+   "detected": true,
+   "first_error": "POST /v1/projects/{projectId}/approvals/{id}:grant: entity schema used as request body (schemas/entities/approval.schema.json)"
+  },
+  {
+   "id": "NT-F05e",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "human principal on a run endpoint",
+   "detected": true,
+   "first_error": "POST /v1/runs/{runId}/heartbeat: principal human but security ['runAuth']"
+  },
+  {
+   "id": "NT-F05f",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "operation without x-asmh-permission",
+   "detected": true,
+   "first_error": "POST /v1/projects/{projectId}/releases: no x-asmh-permission"
+  },
+  {
+   "id": "NT-F05g",
+   "finding": "F05",
+   "check": "CHK-03",
+   "mutation": "heartbeat request schema without the shim header",
+   "detected": true,
+   "first_error": "K1 heartbeat: request lacks shim header {'fencing_token'}"
+  },
+  {
+   "id": "NT-F05h",
+   "finding": "F05",
+   "check": "CHK-04",
+   "mutation": "decision schema loses its MODIFY/ASK/DEFER conditionals (draft.1)",
+   "detected": true,
+   "first_error": "N01-allow-with-ask: invalid instance accepted by policy/decision.schema.json"
+  },
+  {
+   "id": "NT-F05i",
+   "finding": "F05",
+   "check": "CHK-04",
+   "mutation": "cancel-result terminated accepts strings (draft.1 'forced')",
+   "detected": true,
+   "first_error": "N06-cancel-result-forced-string: invalid instance accepted by runtime/cancel-result.schema.json"
+  },
+  {
+   "id": "NT-F05j",
+   "finding": "F05",
+   "check": "CHK-04",
+   "mutation": "approval states not conditional on record type (draft.1 single enum)",
+   "detected": true,
+   "first_error": "N21-approval-with-waiver-state: invalid instance accepted by entities/approval.schema.json"
+  },
+  {
+   "id": "NT-F05k",
+   "finding": "F05",
+   "check": "CHK-05",
+   "mutation": "proposal event without per-kind body discrimination",
+   "detected": true,
+   "first_error": "proposal kind task_graph.update has no body discriminator"
+  },
+  {
+   "id": "NT-F05l",
+   "finding": "F05",
+   "check": "CHK-00",
+   "mutation": "schema requires a property it does not declare (generator merge bug found in draft.2)",
+   "detected": true,
+   "first_error": "artifacts/claim-ledger.schema.json: required but not declared with additionalProperties false: ['checker_notes']"
+  },
+  {
+   "id": "NT-F06a",
+   "finding": "F06",
+   "check": "CHK-04",
+   "mutation": "claim ledger accepts SUPPORTED without checker",
+   "detected": true,
+   "first_error": "N11-claim-supported-without-checker: invalid instance accepted by artifacts/claim-ledger.schema.json"
+  },
+  {
+   "id": "NT-F06b",
+   "finding": "F06",
+   "check": "CHK-04",
+   "mutation": "research outcome without stopping reason",
+   "detected": true,
+   "first_error": "N26-research-outcome-without-reason: invalid instance accepted by artifacts/research-plan.schema.json"
+  },
+  {
+   "id": "NT-F07a",
+   "finding": "F07",
+   "check": "CHK-04",
+   "mutation": "COMPLETE design coverage with gaps accepted",
+   "detected": true,
+   "first_error": "N18-complete-coverage-with-gaps: invalid instance accepted by artifacts/design-coverage-report.schema.json"
+  },
+  {
+   "id": "NT-F07b",
+   "finding": "F07",
+   "check": "CHK-09",
+   "mutation": "C10 independent coverage section removed from the LLD",
+   "detected": true,
+   "first_error": "P15 'Independent coverage of criteria by inte': unknown LLD section C10.10"
+  },
+  {
+   "id": "NT-F08a",
+   "finding": "F08",
+   "check": "CHK-04",
+   "mutation": "trace link VALIDATED by an agent accepted",
+   "detected": true,
+   "first_error": "N13-trace-link-validated-by-agent: invalid instance accepted by artifacts/trace-link.schema.json"
+  },
+  {
+   "id": "NT-F08b",
+   "finding": "F08",
+   "check": "CHK-04",
+   "mutation": "trace validation COMPLETE with blocking findings",
+   "detected": true,
+   "first_error": "N24-trace-complete-with-blocking: invalid instance accepted by artifacts/trace-validation-report.schema.json"
+  },
+  {
+   "id": "NT-F09a",
+   "finding": "F09",
+   "check": "CHK-04",
+   "mutation": "REPRODUCED without expert review",
+   "detected": true,
+   "first_error": "N19-reproduced-without-expert: invalid instance accepted by artifacts/scientific-replay-record.schema.json"
+  },
+  {
+   "id": "NT-F09b",
+   "finding": "F09",
+   "check": "CHK-09",
+   "mutation": "ReproAgent mechanism marked SPECIFIED without an LLD algorithm",
+   "detected": true,
+   "first_error": "P20 'Paper-contract graph integrity at freeze': SPECIFIED without requirement, LLD and contract"
+  },
+  {
+   "id": "NT-F10a",
+   "finding": "F10",
+   "check": "CHK-04",
+   "mutation": "rubric score above zero without evidence",
+   "detected": true,
+   "first_error": "N17-rubric-score-without-evidence: invalid instance accepted by artifacts/rubric-score.schema.json"
+  },
+  {
+   "id": "NT-F10b",
+   "finding": "F10",
+   "check": "CHK-11",
+   "mutation": "gate without any mandatory item (averaging only)",
+   "detected": true,
+   "first_error": "gate FUNCTIONALITY: no mandatory item"
+  },
+  {
+   "id": "NT-F11a",
+   "finding": "F11",
+   "check": "CHK-02",
+   "mutation": "R09 no longer couples T10 (task terminal while run keeps running)",
+   "detected": true,
+   "first_error": "coupling T10->R09 not mirrored"
+  },
+  {
+   "id": "NT-F11b",
+   "finding": "F11",
+   "check": "CHK-02",
+   "mutation": "EXPIRED run can be resumed (draft.1)",
+   "detected": true,
+   "first_error": "INV-07: R06 leaves a dead run state"
+  },
+  {
+   "id": "NT-F11c",
+   "finding": "F11",
+   "check": "CHK-02",
+   "mutation": "cancel of a REQUESTED run impossible (draft.1 gap)",
+   "detected": true,
+   "first_error": "INV-12: task=LEASED with run REQUESTED has no direct cancel (the runtime would have to start first)"
+  },
+  {
+   "id": "NT-F11d",
+   "finding": "F11",
+   "check": "CHK-02",
+   "mutation": "T06 completes the task without coupling R12",
+   "detected": true,
+   "first_error": "INV-02 violated in reachable state task=RUNNING run=COMPLETED via T01 > T03 > R01 > R03 > T04+R04 > R12"
+  },
+  {
+   "id": "NT-F12",
+   "finding": "F12",
+   "check": "CHK-06",
+   "mutation": "dependency admission requirement moved to phase 4 while its story stays in phase 1",
+   "detected": true,
+   "first_error": "FR-RL-01: phase 4 but earliest story in phase 1"
+  },
+  {
+   "id": "NT-F13",
+   "finding": "F13",
+   "check": "CHK-01",
+   "mutation": "project lifecycle state removed from the schema enum",
+   "detected": true,
+   "first_error": "machine project: no schema enum equals its states ['DESIGN', 'DISCOVERY', 'IMPLEMENTATION', 'INTAKE', 'OPERATIONS', 'RELEASE', 'REQUIREMENTS', 'RESEARCH', 'RETIRED', 'RETIRING', 'VERIFICATION']"
+  },
+  {
+   "id": "NT-F14",
+   "finding": "F14",
+   "check": "CHK-04",
+   "mutation": "requirement draft with neither source nor assumption accepted",
+   "detected": true,
+   "first_error": "N27-requirement-draft-unsourced: invalid instance accepted by proposals/requirement-draft.schema.json"
+  },
+  {
+   "id": "NT-F15a",
+   "finding": "F15",
+   "check": "CHK-06",
+   "mutation": "phase without a functional acceptance check",
+   "detected": true,
+   "first_error": "phase 1: missing functional_acceptance"
+  },
+  {
+   "id": "NT-F15b",
+   "finding": "F15",
+   "check": "CHK-06",
+   "mutation": "phase 0 story depends on a phase 1 requirement",
+   "detected": true,
+   "first_error": "S0.1.1: prerequisite requirement FR-VR-16 delivered in phase 1"
+  },
+  {
+   "id": "NT-F16",
+   "finding": "F16",
+   "check": "CHK-09",
+   "mutation": "requirement assigned to C07 but no C07 LLD section",
+   "detected": true,
+   "first_error": "FR-RQ-05: component C07 has no LLD section"
+  },
+  {
+   "id": "NT-F17",
+   "finding": "F17",
+   "check": "CHK-04",
+   "mutation": "APPROXIMATE impact analysis with SELECTED scope accepted",
+   "detected": true,
+   "first_error": "N12-approximate-impact-selected-scope: invalid instance accepted by artifacts/impact-analysis-report.schema.json"
+  },
+  {
+   "id": "NT-F18",
+   "finding": "F18",
+   "check": "CHK-09",
+   "mutation": "research coverage references a missing LLD section",
+   "detected": true,
+   "first_error": "P04 'Staged compaction and handoff template': unknown LLD section C12.9"
+  },
+  {
+   "id": "NT-F19",
+   "finding": "F19",
+   "check": "CHK-09",
+   "mutation": "parallel integration protocol (C03.7) removed from the LLD",
+   "detected": true,
+   "first_error": "LLD references missing section C03.7"
+  },
+  {
+   "id": "NT-F20a",
+   "finding": "F20",
+   "check": "CHK-07",
+   "mutation": "matched-budget baseline requirement without acceptance criterion",
+   "detected": true,
+   "first_error": "AT-FR-EV-13: no usable acceptance criterion"
+  },
+  {
+   "id": "NT-F20b",
+   "finding": "F20",
+   "check": "CHK-06",
+   "mutation": "phase 0 story for matched-budget baselines removed",
+   "detected": true,
+   "first_error": "FR-EV-13: no story"
+  },
+  {
+   "id": "NT-F20c",
+   "finding": "F20",
+   "check": "CHK-04",
+   "mutation": "multi-step eval manifest without per-step scoring",
+   "detected": true,
+   "first_error": "N30-eval-scoring-without-cumulative: invalid instance accepted by artifacts/eval-manifest.schema.json"
+  },
+  {
+   "id": "NT-F21a",
+   "finding": "F21",
+   "check": "CHK-08",
+   "mutation": "optimiser key overlaps a mandatory key",
+   "detected": true,
+   "first_error": "optimisable and mandatory keys overlap: ['policy.deny_floor']"
+  },
+  {
+   "id": "NT-F21b",
+   "finding": "F21",
+   "check": "CHK-04",
+   "mutation": "optimiser proceeds on MODEL_CAPABILITY",
+   "detected": true,
+   "first_error": "N14-optimiser-proceeds-on-model-capability: invalid instance accepted by artifacts/harness-optimization-candidate.schema.json"
+  },
+  {
+   "id": "NT-F22",
+   "finding": "F22",
+   "check": "CHK-04",
+   "mutation": "UNKNOWN diagnosis allowed to REPAIR",
+   "detected": true,
+   "first_error": "N15-unknown-diagnosis-repairs: invalid instance accepted by artifacts/diagnosis.schema.json"
+  },
+  {
+   "id": "NT-F22b",
+   "finding": "F22",
+   "check": "CHK-01",
+   "mutation": "failure class added to schema without recovery routing row",
+   "detected": true,
+   "first_error": "LLD C03.5 recovery rows differ from failureClass enum: ['FLAKY_TEST']"
+  },
+  {
+   "id": "NT-F23b",
+   "finding": "F23",
+   "check": "CHK-04",
+   "mutation": "usage record without cache-read split",
+   "detected": true,
+   "first_error": "N29-usage-without-cache-split: invalid instance accepted by artifacts/usage-record.schema.json"
+  },
+  {
+   "id": "NT-F23",
+   "finding": "F23",
+   "check": "CHK-09",
+   "mutation": "paper with only cited mechanisms counted as implemented",
+   "detected": true,
+   "first_error": "P02: no SPECIFIED mechanism (cited-only papers do not count as implemented)"
+  },
+  {
+   "id": "NT-F24",
+   "finding": "F24",
+   "check": "CHK-09",
+   "mutation": "operations requirement points to a removed C16 section",
+   "detected": true,
+   "first_error": "FR-OP-01: component C16 has no LLD section"
+  },
+  {
+   "id": "NT-F25",
+   "finding": "F25",
+   "check": "CHK-09",
+   "mutation": "threat model loses the B4 (controller to candidate) rows",
+   "detected": true,
+   "first_error": "threat model has no STRIDE row for boundary B4"
+  },
+  {
+   "id": "NT-MC",
+   "finding": "F15",
+   "check": "CHK-08",
+   "mutation": "mandatory-control requirement verified only by inspection",
+   "detected": true,
+   "first_error": "NFR-SE-08: mandatory-control requirement not verified by test"
+  },
+  {
+   "id": "NT-K6",
+   "finding": "F05",
+   "check": "CHK-01",
+   "mutation": "K6 action table and decision-input enum diverge",
+   "detected": true,
+   "first_error": "K6 action table ['api.call'] differs from decision-input action enum"
+  },
+  {
+   "id": "NT-G01",
+   "finding": "G01",
+   "check": "CHK-17",
+   "mutation": "requirement.derive limited to ELICITATION again (draft.2 contradiction with C10.1)",
+   "detected": true,
+   "first_error": "main scenario: Rejected: task_kind: DESIGN task may not submit requirement.derive"
+  },
+  {
+   "id": "NT-G02a",
+   "finding": "G02",
+   "check": "CHK-17",
+   "mutation": "VERIFICATION_JOB not allowed in DESIGN (protected tests cannot be authored before implementation)",
+   "detected": true,
+   "first_error": "main scenario: Rejected: guard: T01: project_allows_kind: project DESIGN does not allow VERIFICATION_JOB"
+  },
+  {
+   "id": "NT-G02b",
+   "finding": "G02",
+   "check": "CHK-12",
+   "mutation": "test_author profile mounts the candidate workspace",
+   "detected": true,
+   "first_error": "ISO-5: test_author can read candidate or product code (G02: tests must be written without seeing the candidate)"
+  },
+  {
+   "id": "NT-G03",
+   "finding": "G03",
+   "check": "CHK-17",
+   "mutation": "experiment_dependency.add removed for RESEARCH (spikes cannot install anything; draft.2 AUTH-1 conflict)",
+   "detected": true,
+   "first_error": "main scenario: Rejected: task_kind: RESEARCH task may not submit experiment_dependency.add"
+  },
+  {
+   "id": "NT-G04",
+   "finding": "G04",
+   "check": "CHK-17",
+   "mutation": "T12 no longer requires a complete obligation set",
+   "detected": true,
+   "first_error": "main scenario: Rejected: guard: G04: gate_items_pass: mandatory items not PASS: ['FUN-1']"
+  },
+  {
+   "id": "NT-G05a",
+   "finding": "G05",
+   "check": "CHK-14",
+   "mutation": "judge calibration status no longer derived (agent may write CALIBRATED)",
+   "detected": true,
+   "first_error": "artifacts/judge-calibration-report.schema.json status is authoritative but not x-asmh-derived"
+  },
+  {
+   "id": "NT-G05b",
+   "finding": "G05",
+   "check": "CHK-14",
+   "mutation": "agents may set design coverage COMPLETE",
+   "detected": true,
+   "first_error": "artifacts/design-coverage-report.schema.json verdict: agents may set authoritative values ['COMPLETE']"
+  },
+  {
+   "id": "NT-G05c",
+   "finding": "G05",
+   "check": "CHK-13",
+   "mutation": "proposal kind names a semantic rule that does not exist",
+   "detected": true,
+   "first_error": "proposal kind adr.draft: unknown semantic rule SR-99"
+  },
+  {
+   "id": "NT-G06a",
+   "finding": "G06",
+   "check": "CHK-15",
+   "mutation": "T03 grants a lease without re-checking authorisation (draft.2 TOCTOU)",
+   "detected": true,
+   "first_error": "TOCTOU T03 grants a lease without re-checking ['task_authorized']"
+  },
+  {
+   "id": "NT-G06b",
+   "finding": "G06",
+   "check": "CHK-15",
+   "mutation": "executor claim I01 without intent_authorization_current",
+   "detected": true,
+   "first_error": "guard-predicates.yaml defines unused predicate intent_authorization_current"
+  },
+  {
+   "id": "NT-G06c",
+   "finding": "G06",
+   "check": "CHK-17",
+   "mutation": "L05 deploys to staging without re-checking the staging authorisation",
+   "detected": true,
+   "first_error": "stale approval: L05 refused: staging authorisation no longer current (recheck, G06): expected REJECT/guard, observed REJECT/guard: L05: release_digests_unchanged: release artifacts changed after authorisation (or no auth"
+  },
+  {
+   "id": "NT-G07",
+   "finding": "G07",
+   "check": "CHK-13",
+   "mutation": "planning rule SR-24 removed from semantic-rules.yaml",
+   "detected": true,
+   "first_error": "artifacts/capability-register.schema.json/properties/selected_by: x-asmh-derived names unknown rule SR-24"
+  },
+  {
+   "id": "NT-G08",
+   "finding": "G08",
+   "check": "CHK-14",
+   "mutation": "N-version winner chosen by an agent",
+   "detected": true,
+   "first_error": "artifacts/nversion-selection.schema.json selected is authoritative but not x-asmh-derived"
+  },
+  {
+   "id": "NT-G09",
+   "finding": "G09",
+   "check": "CHK-13",
+   "mutation": "middleware manifest hook list diverges from the baseline",
+   "detected": true,
+   "first_error": "middleware hook enum differs from middleware-baseline.yaml / semantic-rules.yaml"
+  },
+  {
+   "id": "NT-G10",
+   "finding": "G10",
+   "check": "CHK-14",
+   "mutation": "harness promotion decided by the optimiser without derived matched-budget baselines",
+   "detected": true,
+   "first_error": "artifacts/harness-optimization-candidate.schema.json promotion is authoritative but not x-asmh-derived"
+  },
+  {
+   "id": "NT-G11",
+   "finding": "G11",
+   "check": "CHK-14",
+   "mutation": "implementation state of a design node set by the planner",
+   "detected": true,
+   "first_error": "artifacts/design-compilation.schema.json nodes/*/implementation_state is authoritative but not x-asmh-derived"
+  },
+  {
+   "id": "NT-G12",
+   "finding": "G12",
+   "check": "CHK-13",
+   "mutation": "test obligation without an executable test contract",
+   "detected": true,
+   "first_error": "G12: artifacts/design-compilation.schema.json test_obligations/* does not require contract"
+  },
+  {
+   "id": "NT-G13a",
+   "finding": "G13",
+   "check": "CHK-13",
+   "mutation": "trace-link endpoint version optional again",
+   "detected": true,
+   "first_error": "G13: artifacts/trace-link.schema.json from does not require version"
+  },
+  {
+   "id": "NT-G13b",
+   "finding": "G13",
+   "check": "CHK-13",
+   "mutation": "trace-edge-rules.yaml loses the produced_by edge used for commit-task-requirement chains",
+   "detected": true,
+   "first_error": "trace-link edge enum differs from trace-edge-rules.yaml"
+  },
+  {
+   "id": "NT-G14",
+   "finding": "G14",
+   "check": "CHK-13",
+   "mutation": "research plan without recorded executions (reflection gate unverifiable)",
+   "detected": true,
+   "first_error": "G14: artifacts/research-plan.schema.json  does not require executions"
+  },
+  {
+   "id": "NT-G15",
+   "finding": "G15",
+   "check": "CHK-13",
+   "mutation": "claim ledger without source identity and quality",
+   "detected": true,
+   "first_error": "G15: artifacts/claim-ledger.schema.json  does not require sources"
+  },
+  {
+   "id": "NT-G16",
+   "finding": "G16",
+   "check": "CHK-17",
+   "mutation": "P05 no longer requires research to be resolved",
+   "detected": true,
+   "first_error": "failed research: P05 refused: outcome INCONCLUSIVE without RISK_ACCEPTANCE: expected REJECT/guard, observed ACCEPTED"
+  },
+  {
+   "id": "NT-G17",
+   "finding": "G17",
+   "check": "CHK-14",
+   "mutation": "paper contract frozen flag set by the agent",
+   "detected": true,
+   "first_error": "artifacts/paper-contract.schema.json frozen is authoritative but not x-asmh-derived"
+  },
+  {
+   "id": "NT-G18",
+   "finding": "G18",
+   "check": "CHK-13",
+   "mutation": "numeric comparison without numerical-health fields",
+   "detected": true,
+   "first_error": "G18: artifacts/scientific-replay-record.schema.json numeric_comparisons/* does not require numerics"
+  },
+  {
+   "id": "NT-G19",
+   "finding": "G19",
+   "check": "CHK-13",
+   "mutation": "judge calibration report without confusion counts (Wilson bound not computable)",
+   "detected": true,
+   "first_error": "G19: artifacts/judge-calibration-report.schema.json  does not require confusion"
+  },
+  {
+   "id": "NT-G20a",
+   "finding": "G20",
+   "check": "CHK-17",
+   "mutation": "I05 aborts an UNKNOWN intent without confirmed absence",
+   "detected": true,
+   "first_error": "duplicate_effects: Rejected: INV-13: operation TICKET->tracker already has non-ABORTED intent int_01J00000000000000000000007 (INTENDED)"
+  },
+  {
+   "id": "NT-G20b",
+   "finding": "G20",
+   "check": "CHK-17",
+   "mutation": "MESSAGE declared KEY_LOOKUP although delivery cannot be queried",
+   "detected": true,
+   "first_error": "duplicate_effects: Rejected: state: intent is not in MISMATCH"
+  },
+  {
+   "id": "NT-G21",
+   "finding": "G21",
+   "check": "CHK-16",
+   "mutation": "design compiler used in phase 1 with no fallback (draft.2 phase dependency)",
+   "detected": true,
+   "first_error": "design_compiler used in phase 1 (P07 DESIGN->IMPLEMENTATION) before phase 2 with no fallback"
+  },
+  {
+   "id": "NT-G22",
+   "finding": "G22",
+   "check": "CHK-17",
+   "mutation": "a transition that no path can reach",
+   "detected": true,
+   "first_error": "deployed_rollback: IndexError: list index out of range"
+  },
+  {
+   "id": "NT-G22c",
+   "finding": "G22",
+   "check": "CHK-09",
+   "mutation": "coverage mechanism marked CONTRACT_TESTED citing a test that does not exist",
+   "detected": true,
+   "first_error": "P01 'Capability reopen record and convergence': test property:does_not_exist does not exist in the reference kernel or validator"
+  },
+  {
+   "id": "NT-G22d",
+   "finding": "G22",
+   "check": "CHK-09",
+   "mutation": "coverage mechanism promoted to RUNTIME_VERIFIED on a document claim only",
+   "detected": true,
+   "first_error": "P19 'Evidence bound to the exact subtask ques': RUNTIME_VERIFIED without runtime evidence"
+  },
+  {
+   "id": "NT-G22e",
+   "finding": "G22",
+   "check": "CHK-09",
+   "mutation": "a G finding closed by a document change with no executable test",
+   "detected": true,
+   "first_error": "G07: closed without executable tests (document-only closure)"
+  },
+  {
+   "id": "NT-G05d",
+   "finding": "G05",
+   "check": "CHK-17",
+   "mutation": "a proposal kind names a semantic rule its commit handler never applies (paper-only rule binding)",
+   "detected": true,
+   "first_error": "proposal kind memory.propose names SR-04 but no commit handler applied it during the simulation (reviewer G05)"
+  },
+  {
+   "id": "NT-G06d",
+   "finding": "G06",
+   "check": "CHK-17",
+   "mutation": "requirement supersession no longer fans out (reviewer CX-3: canary deploys a release built for a superseded requirement)",
+   "detected": true,
+   "first_error": "reviewer counterexample CX-3b wrongly accepted: L05 accepted=True: {'id': 'rel_01J00000000000000000000001', 'state': 'DEPLOYING_STAGING', 'version': 5, 'project': 'prj"
+  },
+  {
+   "id": "NT-G03b",
+   "finding": "G03",
+   "check": "CHK-17",
+   "mutation": "experiment_dependency.add no longer bound to the research_experiment profile (reviewer CX-10)",
+   "detected": true,
+   "first_error": "reviewer counterexample CX-10 wrongly accepted: evil-pkg"
+  },
+  {
+   "id": "NT-G08b",
+   "finding": "G08",
+   "check": "CHK-17",
+   "mutation": "task_graph.update no longer declares SR-24 (priority and INVESTIGATION derivation unbound from the contract)",
+   "detected": true,
+   "first_error": "commit handler for task_graph.update applies SR-24 but proposal-kinds.yaml does not declare it (contract and kernel diverge)"
+  },
+  {
+   "id": "NT-G09b",
+   "finding": "G09",
+   "check": "CHK-17",
+   "mutation": "a mandatory middleware entry loses its pinned digest (hook implementation no longer verifiable)",
+   "detected": true,
+   "first_error": "main scenario: Rejected: guard: T03: runtime_negotiable: SR-22: baseline entry mw.policy is not pinned by digest"
+  },
+  {
+   "id": "NT-G20c",
+   "finding": "G20",
+   "check": "CHK-15",
+   "mutation": "I07 MISMATCH->RECONCILED back to a prose-only guard (reviewer 2, A2)",
+   "detected": true,
+   "first_error": "guard-predicates.yaml defines unused predicate mismatch_resolution_recorded"
+  },
+  {
+   "id": "NT-G06f",
+   "finding": "G06",
+   "check": "CHK-17",
+   "mutation": "L03 no longer freezes the release digest (reviewer 2, A6: manifest swapped after policy-authorised staging)",
+   "detected": true,
+   "first_error": "main scenario: Rejected: guard: L05: release_digests_unchanged: release artifacts changed after authorisation (or no authorised digest)"
+  },
+  {
+   "id": "NT-G20d",
+   "finding": "G20",
+   "check": "CHK-15",
+   "mutation": "I02 CONFIRMED without the executor's receipt (reviewer 3, AT3-02)",
+   "detected": true,
+   "first_error": "guard-predicates.yaml defines unused predicate executor_response_recorded"
+  },
+  {
+   "id": "NT-G20e",
+   "finding": "G20",
+   "check": "CHK-15",
+   "mutation": "I04 CONFIRMED without the reconciler observing PRESENT (reviewer 3, AT3-02)",
+   "detected": true,
+   "first_error": "guard-predicates.yaml defines unused predicate observed_present"
+  },
+  {
+   "id": "NT-G06g",
+   "finding": "G06",
+   "check": "CHK-15",
+   "mutation": "Q05 withdraw of an APPROVED requirement with no owner check (reviewer 3, AT3-03)",
+   "detected": true,
+   "first_error": "Q05: human-only transition to WITHDRAWN has no named guard predicate (who may take it is prose)"
+  },
+  {
+   "id": "NT-G06i",
+   "finding": "G06",
+   "check": "CHK-15",
+   "mutation": "Q04 SUPERSEDED although no new version is APPROVED (reviewer 3, AT3-03)",
+   "detected": true,
+   "first_error": "guard-predicates.yaml defines unused predicate new_version_approved"
+  },
+  {
+   "id": "NT-G06h",
+   "finding": "G06",
+   "check": "CHK-17",
+   "mutation": "a STALE gate keeps its evidence and re-PASSes on it (reviewer 3, AT3-09)",
+   "detected": true,
+   "first_error": "reviewer counterexample RX3-09 wrongly accepted: [PUBLIC fire] G04 from STALE=True; gate=PASS"
+  },
+  {
+   "id": "NT-G09c",
+   "finding": "G09",
+   "check": "CHK-17",
+   "mutation": "T07 suspends without a checkpoint written through mw.checkpoint (reviewer 3, G09)",
+   "detected": true,
+   "first_error": "task_and_run: Rejected: fencing: task tsk_01J00000000000000000000013 is SUSPENDED; this runtime call needs ['RUNNING'] and a live lease"
+  },
+  {
+   "id": "NT-G06j",
+   "finding": "G06",
+   "check": "CHK-17",
+   "mutation": "A02 deny without an authorised role (round 5, X03)",
+   "detected": true,
+   "first_error": "reviewer counterexample RX5-03 wrongly accepted: A02=True {'id': 'apr_01J00000000000000000000002', 'state': 'DENIED', 'version': 2, 'kind': 'SPEC', 'subject': ('requirem"
+  },
+  {
+   "id": "NT-G06k",
+   "finding": "G06",
+   "check": "CHK-17",
+   "mutation": "L16 abandon without an authorised session or a recorded refusal (round 6, B03b)",
+   "detected": true,
+   "first_error": "gates_and_waivers: Rejected: guard: L16: release rel_01J00000000000000000000001 is FAILED, L16 needs ['CANDIDATE', 'PRE_STAGING_CHECKS', 'STAGING_AUTHORIZED', 'STAGING_VERIFIED', 'READY_FOR_PRODUCTION_APPROVAL', 'PRODUCT"
+  },
+  {
+   "id": "NT-G11b",
+   "finding": "G11",
+   "check": "CHK-17",
+   "mutation": "P07 no longer requires the controller's architecture selection (SR-25 only in test code)",
+   "detected": true,
+   "first_error": "guard predicate architecture_selected never evaluated"
+  },
+  {
+   "id": "NT-H08a",
+   "finding": "H08",
+   "check": "CHK-17",
+   "mutation": "draft.3 merge.request: a RUNNING builder's request creates the MERGE intent directly",
+   "detected": true,
+   "first_error": "main scenario: KeyError: 'merge_request'"
+  },
+  {
+   "id": "NT-H08b",
+   "finding": "H08",
+   "check": "CHK-17",
+   "mutation": "I01 no longer rechecks the merge binding",
+   "detected": true,
+   "first_error": "remaining proposal kinds: a MERGE intent created without a controller authorisation is refused at I01: expected REJECT/guard, observed ACCEPTED"
+  },
+  {
+   "id": "NT-H09",
+   "finding": "H09",
+   "check": "CHK-17",
+   "mutation": "lease expiry no longer ends worker authority (draft.3)",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H09n (NEGATIVE) failed: art_01J00000000000000000000040"
+  },
+  {
+   "id": "NT-H01",
+   "finding": "H01",
+   "check": "CHK-17",
+   "mutation": "N-version selection without a frozen mandatory obligation set check (draft.3: evidence present is enough)",
+   "detected": true,
+   "first_error": "N-version implementation: criteria frozen after the candidates existed is refused: expected TRUE, observed []"
+  },
+  {
+   "id": "NT-H07",
+   "finding": "H07",
+   "check": "CHK-17",
+   "mutation": "one replayed spike accepts every SPIKE node (draft.3 boolean)",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H07n (NEGATIVE) failed: ['ST-1', 'ST-2']"
+  },
+  {
+   "id": "NT-H03",
+   "finding": "H03",
+   "check": "CHK-17",
+   "mutation": "UNVERIFIED sources count as independent origins again",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H03n (NEGATIVE) failed: {'status': 'SUPPORTED', 'independent_origins': 2}"
+  },
+  {
+   "id": "NT-H04",
+   "finding": "H04",
+   "check": "CHK-17",
+   "mutation": "coverage back to set membership (relational lists dropped)",
+   "detected": true,
+   "first_error": "main scenario: TypeError: NEG.<locals>.<lambda>.<locals>.<lambda>.<locals>.<lambda>() got an unexpected keyword argument 'alternatives_approved'"
+  },
+  {
+   "id": "NT-H02",
+   "finding": "H02",
+   "check": "CHK-17",
+   "mutation": "calibration ignores abstention and labeller independence again (draft.3)",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H02n (NEGATIVE) failed: {'cohen_kappa': 1.0, 'false_positive_rate': 0.0, 'false_negative_rate': 0.0, 'fpr_ci95_upper': 0.045818, 'fnr_ci95_upper"
+  },
+  {
+   "id": "NT-H05",
+   "finding": "H05",
+   "check": "CHK-17",
+   "mutation": "validate_before_freeze without the draft.4 graph-integrity rules",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H05n (NEGATIVE) failed: []"
+  },
+  {
+   "id": "NT-H06",
+   "finding": "H06",
+   "check": "CHK-17",
+   "mutation": "report audit back to draft.3 (no material-statement, recommendation or version-binding checks)",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H06n3 (NEGATIVE) failed: {'status': 'PASS', 'unsupported': []}"
+  },
+  {
+   "id": "NT-H10",
+   "finding": "H10",
+   "check": "CHK-17",
+   "mutation": "interface discovery always decides CREATE (no reuse or adaptation)",
+   "detected": true,
+   "first_error": "draft.3 audit case AU7-H10n (NEGATIVE) failed: ('CREATE', None, {})"
+  },
+  {
+   "id": "NT-H09b",
+   "finding": "H09",
+   "check": "CHK-17",
+   "mutation": "gateway fetch ignores the presented fencing token (stale worker after re-lease)",
+   "detected": true,
+   "first_error": "review round 7 attack RV7-H09-d not refused: (True, 'sha256:4039511016be9fd409b027671e524636a2b973c15ce85d89465092155f92c9f2', {'digest': 'sha256:4039511016be9fd409b"
+  },
+  {
+   "id": "NT-H09c",
+   "finding": "H09",
+   "check": "CHK-17",
+   "mutation": "lease renewal length uncapped again (worker chooses its own lease)",
+   "detected": true,
+   "first_error": "review round 8 attack RV8-H09-a not refused: (True, 1000000049, True, 'art_01J00000000000000000000039', 'lease_expires=1000000049')"
+  },
+  {
+   "id": "NT-H11b",
+   "finding": "H11",
+   "check": "CHK-17",
+   "mutation": "the T12 guard and merge authorisation stop evaluating the platform trajectory constraints",
+   "detected": true,
+   "first_error": "review round 8 attack RV8-H08-a not refused: (True, 'FAIL', 'apr_01J00000000000000000000007', True, 'CONFIRMED')"
+  },
+  {
+   "id": "NT-H07b",
+   "finding": "H07",
+   "check": "CHK-17",
+   "mutation": "a WAIVED subtask accepted on the agent's own waiver statement",
+   "detected": true,
+   "first_error": "review round 9 attack RV9-H07-a not refused: ('art_01J00000000000000000000008', ('artifact', 'art_01J00000000000000000000007'))"
+  },
+  {
+   "id": "NT-H08c",
+   "finding": "H08",
+   "check": "CHK-17",
+   "mutation": "expected obligations no longer frozen at lease (a later compilation can shrink them)",
+   "detected": true,
+   "first_error": "review round 9 attack RV9-H08-c not refused: (True, 'art_01J00000000000000000000041', ['TO-ADD', 'TO-ADD-NEG2'])"
+  },
+  {
+   "id": "NT-H11c",
+   "finding": "H11",
+   "check": "CHK-17",
+   "mutation": "host normalisation removed (trailing dot and IDNA spellings reach production)",
+   "detected": true,
+   "first_error": "review round 9 attack RV9-H11-a not refused: ((True, {'id': 'tsk_01J00000000000000000000011', 'state': 'SUCCEEDED', 'version': 6, 'kind': 'IMPLEMENTATION', 'role': '"
+  },
+  {
+   "id": "NT-S01",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "single runtime gate disabled (type 1)",
+   "detected": true,
+   "first_error": "structural test STR-03 failed: every RUNTIME operation passes the single gate: non-integer, stale and future to: [('renew_lease', 'stale token', True, 50), ('renew_lease', 'future token', True, 50), ('renew_lease', 'at l"
+  },
+  {
+   "id": "NT-S02",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "a runtime operation (checkpoint) left out of the classification (type 1)",
+   "detected": true,
+   "first_error": "check refused the mutated model: RuntimeError: unclassified public kernel methods (add them to surface.SURFACE): ['checkpoint']"
+  },
+  {
+   "id": "NT-S03",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "entry-point parameters no longer typed or canonicalised (type 2)",
+   "detected": true,
+   "first_error": "structural test STR-02 failed: every declared parameter refuses wrong types and values without a canonical form: [('submit', 'task_id', '1', None, 'KeyError(1)', True), ('submit', 'task_id', 'None', None, 'KeyError(None)"
+  },
+  {
+   "id": "NT-S04",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "percent-decoding and NFKC no longer repeated until stable (type 2)",
+   "detected": true,
+   "first_error": "structural test STR-06-a failed: canonical forms: generated spelling variants of hosts, URLs, routes and names ha: ([('host', 'prod-canary', '\uff50ro\uff44%2\uff44c\uff41\uff4ea\uff52\uff59.')], [], [])"
+  },
+  {
+   "id": "NT-S05",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "name canonical form weakened to lower case (type 2)",
+   "detected": true,
+   "first_error": "structural test STR-06-a failed: canonical forms: generated spelling variants of hosts, URLs, routes and names ha: ([('name', 'Dr. Bob Jones', '  Dr.\\tBob\\tJones '), ('name', 'Dr. Bob Jones', 'D\\u200dr. Bob Jones'), ('na"
+  },
+  {
+   "id": "NT-S06",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "an agent-writable status field removed from the claim register (type 3)",
+   "detected": true,
+   "first_error": "structural test STR-07 failed: every agent-writable status-like field of every proposal schema (36) is register: {'unregistered': ['research-plan-update.plan.subtasks[].status'], 'stale': [], 'unknown control': []}"
+  },
+  {
+   "id": "NT-S07",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "research unknowns may shrink (type 3)",
+   "detected": true,
+   "first_error": "structural test STR-09-b failed: research unknowns only grow: removing or swapping an unknown is refused; adding : (True, True, True, '')"
+  },
+  {
+   "id": "NT-S08",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "approval binding no longer compared with the current digest (type 4)",
+   "detected": true,
+   "first_error": "structural test STR-09-d failed: a SPEC approval is current after its own grant and goes stale when the requireme: (2, True, False)"
+  },
+  {
+   "id": "NT-S09",
+   "finding": "STRUCT",
+   "check": "CHK-19",
+   "mutation": "refused entry-point calls no longer rolled back (atomicity, type 1)",
+   "detected": true,
+   "first_error": "structural test STR-10 failed: generated attack sequences: 10 sequences x up to 25 steps (151 runtime calls, 4 : ([('refusal changed state', 'observation', \"['https://docs.example.org/../a not reachable']\")], None)"
+  },
+  {
+   "id": "NT-H11",
+   "finding": "H11",
+   "check": "CHK-09",
+   "mutation": "H11 claimed closed with its positive controls removed",
+   "detected": true,
+   "first_error": "H11: kernel negative RV7-H11-b not among its existing tests"
+  },
+  {
+   "id": "NT-R10a",
+   "finding": "STRUCT",
+   "check": "CHK-09",
+   "mutation": "a requirement id defined twice (review round 10 found FR-SM-14 in two files)",
+   "detected": true,
+   "first_error": "duplicate requirement id FR-CP-01"
+  },
+  {
+   "id": "NT-J08",
+   "finding": "J08",
+   "check": "CHK-09",
+   "mutation": "J08 (formal model) claimed CLOSED_KERNEL_TESTED",
+   "detected": true,
+   "first_error": "J08: must not be marked closed or kernel-complete (audit directive)"
+  },
+  {
+   "id": "NT-APV1",
+   "finding": "APV",
+   "check": "CHK-09",
+   "mutation": "Autonomous Product Validation claimed RUNTIME_VERIFIED on the simulated product",
+   "detected": true,
+   "first_error": "APV: claimed runtime-verified without a real product run"
+  },
+  {
+   "id": "NT-APV2",
+   "finding": "APV",
+   "check": "CHK-09",
+   "mutation": "a seeded-defect test listed for APV does not exist",
+   "detected": true,
+   "first_error": "APV: the nine seeded-defect tests are not all listed"
+  },
+  {
+   "id": "NT-FID1",
+   "finding": "FID",
+   "check": "CHK-09",
+   "mutation": "a fidelity card marked WEAKENED without an approved change proposal",
+   "detected": true,
+   "first_error": "P10 card 'Project-level metrics: build success, in': WEAKENED without an approved change proposal (id, approved_by, decision_ref)"
+  },
+  {
+   "id": "NT-FID2",
+   "finding": "FID",
+   "check": "CHK-09",
+   "mutation": "a prior mechanism of a paper left without a fidelity card",
+   "detected": true,
+   "first_error": "P06 'Structured engineer feedback routed to i': prior mechanism has no fidelity card"
+  },
+  {
+   "id": "NT-FID3",
+   "finding": "FID",
+   "check": "CHK-09",
+   "mutation": "a mechanism without a fidelity rating",
+   "detected": true,
+   "first_error": "P02 'Lean runtime as default first adapter': missing or bad fidelity rating None"
+  },
+  {
+   "id": "NT-FID4",
+   "finding": "FID",
+   "check": "CHK-09",
+   "mutation": "a fidelity card links a test that does not exist",
+   "detected": true,
+   "first_error": "P22 card 'ATTRIBUTE then ROLLBACK: intersect predi': test K-P22-nonexistent does not exist"
+  },
+  {
+   "id": "NT-FID5",
+   "finding": "FID",
+   "check": "CHK-09",
+   "mutation": "an ADAPTED card without a deviation",
+   "detected": true,
+   "first_error": "P24 card 'Per-runtime tool-behaviour probes': ADAPTED must state its deviation"
+  },
+  {
+   "id": "NT-FID6",
+   "finding": "FID",
+   "check": "CHK-09",
+   "mutation": "coverage rating disagrees with the worst covering card verdict",
+   "detected": true,
+   "first_error": "P13 'Trajectory-level temporal constraints (B': coverage says PRESERVED, cards say IMPROVED"
+  },
+  {
+   "id": "NT-J11",
+   "finding": "J11",
+   "check": "CHK-09",
+   "mutation": "J11 (real research-to-code slice) claimed RUNTIME_VERIFIED",
+   "detected": true,
+   "first_error": "J11: bad or runtime test scope RUNTIME_VERIFIED (nothing is IMPLEMENTED or RUNTIME_VERIFIED)"
+  },
+  {
+   "id": "NT-J01",
+   "finding": "J01",
+   "check": "CHK-09",
+   "mutation": "J01 closed with a test id that does not exist",
+   "detected": true,
+   "first_error": "J01: test FA-J01-zz does not exist"
+  },
+  {
+   "id": "NT-J03",
+   "finding": "J03",
+   "check": "CHK-09",
+   "mutation": "J03 closed with its positive control removed",
+   "detected": true,
+   "first_error": "J03: closed without a positive control"
+  },
+  {
+   "id": "NT-H24",
+   "finding": "H24",
+   "check": "CHK-09",
+   "mutation": "H24 (real vertical slices) claimed CLOSED_CONTRACT_TESTED with no executable test",
+   "detected": true,
+   "first_error": "H24: CLOSED_KERNEL_TESTED without kernel-path negative tests"
+  },
+  {
+   "id": "NT-G12b",
+   "finding": "G12",
+   "check": "CHK-17",
+   "mutation": "P07 no longer waits for the REVIEW of an interface change of unknown compatibility (reviewer 2, A16)",
+   "detected": true,
+   "first_error": "guard predicate interface_reviews_resolved never evaluated"
+  }
+ ],
+ "ok": true,
+ "workers": 3
+}

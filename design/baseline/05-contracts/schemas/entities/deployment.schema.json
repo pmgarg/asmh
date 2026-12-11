@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/deployment.schema.json",
+  "title": "Deployment",
+  "description": "Environment and rollout state of a release.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "release_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "environment": {
+      "type": "string",
+      "enum": [
+        "STAGING",
+        "PRODUCTION"
+      ]
+    },
+    "target": {
+      "type": "string"
+    },
+    "artifact_digests": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/digest"
+      },
+      "minItems": 1
+    },
+    "rollout": {
+      "type": "object",
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "CANARY",
+            "ALL_AT_ONCE"
+          ]
+        },
+        "stage_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "IN_PROGRESS",
+            "HEALTHY",
+            "ROLLED_BACK",
+            "FAILED"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "strategy",
+        "stage_percent",
+        "state"
+      ]
+    },
+    "verification_decision_id": {
+      "type": "string"
+    },
+    "intent_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "observed_digests": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/digest"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "release_ref",
+    "environment",
+    "target",
+    "artifact_digests",
+    "rollout",
+    "verification_decision_id",
+    "intent_id"
+  ]
+}

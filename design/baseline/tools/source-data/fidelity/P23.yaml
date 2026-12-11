@@ -1,0 +1,270 @@
+paper: P23
+title: 'Harnesses That Improve Themselves: a unifying framework for self-improving agent harnesses'
+read_scope: 'Read in full: abstract, §I, §II (four editable components, four-stage loop, Eq. 1 constrained optimisation with token cap B_tok and Stage-3 gate G_val), §III (multi-trajectory diagnosis, harness
+  flaw vs model limit, five families of discovered mechanisms), Table I, §IV (search topologies, modular evolution and merge passes, four anti-overfitting safeguards, Fig. 2), §V (external vs same-model
+  optimiser, two-tier cross-model evolution, cost), §VI (Table II failure modes, Table III safety boundaries and reporting standards), §VII (SWE-bench Lite experiment, Table IV), §VIII. Not read: references.'
+experimental_basis: 'Survey plus one small experiment: 60 SWE-bench Lite tasks (sympy dev 12 / val 8 / held-out 20; django OOD 20), one task model and one optimiser family. Modular gated evolution 40.0%
+  held-out at 46.7k tokens per task vs seed 5.0% at 114.8k and unconstrained full rewrite 42.5% at 451.6k; prompt-only rules 2.5% with unverified exits rising to 30%. Zero-shot transfer to a stronger model:
+  gated 37.5%, rewrite 30.0%. Small N (one or two tasks change a rate by 2.5-5 points); most other claims summarise cited systems.'
+cards:
+- m: 'Four-stage loop with abstention: separate harness flaws from model limits; abstain on model knowledge gaps'
+  prior:
+  - 1
+  sec: §II, §III, §V
+  algorithm: Stage 1 attributes a failure to the harness when reasoning was right but a tool, state or exit check failed; when tools ran cleanly and every rollout failed on domain logic, no harness edit
+    is proposed.
+  motivation: Search compute is not wasted on model capability gaps; prompt rules for such gaps cause regressions.
+  original: Diagnose, propose, validate, deploy.
+  d4: 'C17.6 optimise(): ABSTAIN routes for MODEL_CAPABILITY, MISSING_INFORMATION, VERIFICATION_LIMITATION (FR-EV-14).'
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-14
+    - FR-EV-08
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - schema:artifacts/harness-optimization-candidate.schema.json
+    test: []
+- m: 'Stage-3 acceptance gate G_val: modified code paths actually execute, runtime token cap B_tok, non-regression on held-out validation'
+  prior: []
+  sec: §II Eq. 1, §IV Safeguard 3, §VII
+  algorithm: Accept a candidate only if instrumentation shows its new code ran, mean tokens per task stay within B_tok, and held-out validation does not regress.
+  motivation: Unexecuted code can pass by chance; the unconstrained rewrite reached 42.5% only by quadrupling tokens (451.6k) and lost on transfer.
+  original: G_val(h, h0) = 1 and E[C] <= B_tok.
+  d4: SR-23 matched-budget baselines and sealed held-out win only; no execution check, no runtime token cap.
+  d5: Unchanged (gap not recorded in earlier drafts).
+  final: 'semantic.stage3_gate, called by Kernel.evaluate_harness_candidate after SR-23, from evaluation-service observations only: every changed file executed, tokens per task within a pre-registered cap,
+    non-regression via P22 promotion_attribution, now called on this path (draft.6 round 2, not yet reviewed); an empty change-file list is refused; attribute_manifest. Round 3 (after independent review
+    round 24; kernel-tested, not yet reviewed): the changed-file list is the diff the evaluation service observed when it built the candidate; the optimiser''s declared list must equal it, and a missing
+    observation refuses promotion (K-R24-P23-observed-diff).'
+  verdict: PRESERVED
+  deviation: Earlier drafts missed this mechanism; draft.6 restores it.
+  links:
+    srs:
+    - FR-EV-08
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test:
+    - K-P23-gate-pass
+    - K-P23-dead-code
+    - K-P23-token-cap
+    - K-P23-no-observation
+    - K-P23-properties
+    - excursion:harness_promotion
+- m: Separate development, validation and held-out test pools (Safeguard 4, Table III B1)
+  prior: []
+  sec: §IV, Table III
+  algorithm: Evolve on one pool, gate on another, report on a third with zero overlap; freeze the harness before OOD testing.
+  motivation: Evolving on benchmark subsets mistakes shortcuts for progress.
+  original: Disjoint task pools.
+  d4: FR-EV-08 TRAINING / VALIDATION / sealed held-out sets (specified).
+  d5: Unchanged.
+  final: 'Enforced in stage3_gate: three pools declared and pairwise disjoint; promotion scored on held-out tasks only.'
+  verdict: IMPROVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-08
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test:
+    - K-P23-pool-overlap
+    - K-P23-properties
+- m: 'Versioned harness variants: merge into default, archive, or route per task class; re-test archived variants when safety policies change'
+  prior:
+  - 0
+  sec: §II Stage 4, §IV, §VI
+  algorithm: Validated patches go to the default, to an archive, or to a router; cached archive scores go stale when permissions tighten.
+  motivation: Stale archive scores can keep unsafe older variants alive.
+  original: Deploy or route; archive re-testing.
+  d4: C17.8 variant registry sharing mandatory middleware (FR-EV-16).
+  d5: Unchanged.
+  final: 'Adds semantic.variant_eligible: a variant is routable only when validated under the current policy and mandatory-middleware digests, otherwise STALE. Round 5 (review round 26 found this overstated): variant_eligible is NOT_WIRED (risk R21) and no variant router exists yet; the rule is tested as a function only. A promoted candidate installs only onto the harness it was evaluated against.'
+  verdict: IMPROVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-16
+    hld:
+    - HLD C17
+    lld:
+    - C17.8
+    contract:
+    - K5
+    test:
+    - K-P23-variant-stale
+- m: 'Modular evolution: one module per step under the gate (Safeguard 1); small general edits tied to recurring failures (Safeguard 2)'
+  prior: []
+  sec: §IV, §VII, Fig. 2
+  algorithm: Update one of context, control, action, verification at a time; require repeated failures before a rule; cited systems shrink edit-size budgets across generations.
+  motivation: Full-harness edits break shared assumptions and bloat cost; single-run rules bloat prompts (Table II modes 1 and 3).
+  original: Block-coordinate module updates plus merge pass.
+  d4: C17.6 one small change to one optimisable key; C17.8 single-run causes labelled UNKNOWN or STOCHASTIC.
+  d5: Unchanged.
+  final: Unchanged; one key per candidate makes a merge pass unnecessary because candidates are promoted one at a time.
+  verdict: ADAPTED
+  deviation: No shrinking edit-size budget (an RRSI mechanism the paper cites, not its own); one key per candidate bounds scope instead.
+  links:
+    srs:
+    - FR-EV-14
+    - FR-EV-16
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    - C17.8
+    contract:
+    - K5
+    test: []
+- m: 'Safety boundaries: evaluator and logs read-only outside the sandbox; no privilege escalation by self-edits; memory and learned rules untrusted with origin'
+  prior:
+  - 2
+  sec: §VI, Table III A1-A3
+  algorithm: OS-level read-only isolation; an evolved harness never grants itself broader access than its parent; memory carries provenance and budgets.
+  motivation: Self-improvers weaken assertions, delete logs and plant unsafe rules when these are writable.
+  original: Practical safety boundaries.
+  d4: FR-VR-12 graders and evidence read-only outside sandboxes; FR-KN-01 memory writes validated with provenance; mandatory_config_keys disjoint from the optimisable registry (FR-EV-10).
+  d5: Unchanged.
+  final: Unchanged; SR-23 refuses any candidate that changes mandatory middleware files.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-12
+    - FR-KN-01
+    - FR-EV-10
+    hld:
+    - HLD C17
+    - HLD C20
+    lld:
+    - C13.1
+    - C20
+    - C17.6
+    contract:
+    - K3
+    test:
+    - excursion:harness_promotion
+- m: 'Two-tier cross-model evolution: shared core only if it improves or holds on all models; otherwise a per-model adapter'
+  prior: []
+  sec: §V
+  algorithm: Test structural patches across the model suite; branch model-specific patches.
+  motivation: Rank reversals across models; structural checks transfer better than prompt wording.
+  original: Shared core plus per-model adapters.
+  d4: C17.6 cross-model transfer, model_specific flag scoped to one model.
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test: []
+- m: Compute-matched baselines and separate search and runtime cost reporting (Table III B2, B3)
+  prior: []
+  sec: §V, Table III
+  algorithm: Compare against best-of-N and sequential refinement on the seed at the same budget; report search cost and runtime cost per attempted and per solved task; ablate evolved modules one by one.
+  motivation: Gains bought with more compute are not harness gains.
+  original: Reporting standards.
+  d4: SR-23 paired comparison against three matched-budget baselines; FR-EV-11 per-component cost.
+  d5: Unchanged.
+  final: Unchanged; Stage-3 token cap adds the runtime cost bound.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-13
+    - FR-EV-11
+    hld:
+    - HLD C17
+    lld:
+    - C17.7
+    contract:
+    - K5
+    test:
+    - excursion:harness_promotion
+- m: 'Discovered runtime mechanisms as deterministic code, not prompt rules: pre-stop verification, loop breaking, state persistence'
+  prior: []
+  sec: §III, §VII
+  algorithm: Block exit unless the diff is non-empty, code compiles and post-edit tests ran; stateful loop counters; persist working directory and environment.
+  motivation: A prompt rule forbidding empty exits still let unverified exits double (15% to 30%); the code hook removed them.
+  original: Five mechanism families.
+  d4: Completion checks and turn, price and token limits are protected baseline middleware (FR-RT-16, C11.7); loop detector C12.3 (FR-CX-03).
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RT-16
+    - FR-CX-03
+    hld:
+    - HLD C11
+    - HLD C12
+    lld:
+    - C11.7
+    - C12.3
+    contract:
+    - K1
+    test:
+    - SR-22
+    - excursion:middleware_hooks
+- m: 'Test the harness code itself: unit and fault-injection tests for LLM error-handling and recovery paths'
+  prior: []
+  sec: §IV, Table III A4
+  algorithm: Pair evolved modules with tests that cover error handling and recovery branches.
+  motivation: Audits find under half of LLM-handling harness code covered; pruning can strip rare recovery hooks.
+  original: Testing harness code.
+  d4: Not specified.
+  d5: Not specified.
+  final: 'Specified by amendment A-P23-2: a candidate that adds or changes harness code ships tests for its error and recovery paths, run in Stage 3.'
+  verdict: ADAPTED
+  deviation: Specified only; no reference-kernel check (coverage measurement belongs to the real phase-8 build).
+  links:
+    srs:
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test: []
+excluded:
+- m: Recursive self-improvement of the optimiser itself (DGM/MGM style)
+  reason: 'Frozen architecture: the optimiser is not an optimisable capability; offline harness edits only (A-GOV-4). The paper presents it as an option with higher risk, not as required.'
+- m: Unconstrained full-harness rewrite
+  reason: The paper's own result argues against it (cost and transfer); ASMH keeps one key per candidate.
+- m: Self-edited graders
+  reason: Graders are protected stores (ISO-2); the paper also requires this.
+spec_amendments:
+- id: A-P23-1
+  req: FR-EV-08
+  add: 'Promotion also requires the Stage-3 gate: every changed harness file executed during validation runs, mean runtime tokens per task within a pre-registered cap, and development, validation and held-out
+    pools declared and pairwise disjoint with scoring on held-out tasks only (LLD C17.6).'
+- id: A-P23-2
+  req: FR-EV-14
+  add: A candidate that adds or changes harness code includes unit and fault-injection tests for its error-handling and recovery paths; Stage 3 runs them.
+- id: A-P23-3
+  req: FR-EV-16
+  add: A harness variant is routable only when it was validated under the current policy and mandatory-middleware digests; otherwise it is STALE and must be re-tested.

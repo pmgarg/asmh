@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/spec-submit.schema.json",
+  "title": "API request: spec-submit",
+  "type": "object",
+  "properties": {
+    "requirement_versions": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+    },
+    "elicitation_report": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "requirement_versions",
+    "elicitation_report"
+  ]
+}

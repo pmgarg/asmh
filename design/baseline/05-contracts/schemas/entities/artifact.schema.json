@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/artifact.schema.json",
+  "title": "Artifact",
+  "description": "Code, document, build output or typed engineering record (content-addressed).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "SOURCE_COMMIT",
+        "BUILD_OUTPUT",
+        "CONTAINER_IMAGE",
+        "DOCUMENT",
+        "SBOM",
+        "REPORT",
+        "CONTEXT_BUNDLE",
+        "LOG",
+        "PROJECT_REQUEST",
+        "TYPED_RECORD"
+      ]
+    },
+    "artifact_schema": {
+      "type": "string",
+      "format": "uri",
+      "description": "$id of the typed-record schema when kind is TYPED_RECORD"
+    },
+    "artifact_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "uri": {
+      "type": "string"
+    },
+    "media_type": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "produced_by": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "source_commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "kind",
+    "artifact_digest",
+    "uri"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "TYPED_RECORD"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "artifact_schema"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,264 @@
+# ASMH v1.0 contract K2: machine-readable state machines. Normative. Version 1.0.0-draft.3.
+# Each transition: id, from (list), to, trigger, guard, effects. Optional structured fields read by tools/validate_contracts.py:
+#   couples: transition IDs in other machines that commit in the SAME transaction (C02.2)
+#   requires: {gates: PRE_STAGING|ALL, intents_confirmed: [intent kinds], approvals: [approval kinds], evidence_level5: bool}
+#   pre: guard predicates (guard-predicates.yaml). Draft.3: the guard text is explanatory; `pre` is normative. Every predicate is
+#        evaluated inside the transition's own transaction against current state (no time-of-check/time-of-use gap, G06).
+#        A predicate written name(ARG) is parameterised. The reference kernel (tools/asmh_ref) implements every predicate.
+#   Coupling (C02.2): coupled transitions commit in ONE transaction; after each one, every coupled machine whose entity is in a `from`
+#        state of a coupled transition takes the first such transition whose guard holds; if none applies, the transaction commits only
+#        if INV-01..06 still hold (INV-17), otherwise it aborts. Found by the draft.3 random-walk property test (T08 with a CANCELLING run).
+# Effects name entries of effect_registry (bottom). A transition only RECORDS effects; it never performs them.
+version: 1.0.0-draft.3
+
+project:
+  description: "Project lifecycle (owned by C02, driven by C03). States say which task kinds may be authorised; activities overlap and controlled returns are allowed, so this is not a waterfall. Hold is an attribute (on_hold, hold_reason), not a state."
+  states: [INTAKE, DISCOVERY, REQUIREMENTS, RESEARCH, DESIGN, IMPLEMENTATION, VERIFICATION, RELEASE, OPERATIONS, RETIRING, RETIRED]
+  initial: INTAKE
+  terminal: [RETIRED]
+  allowed_task_kinds:
+    INTAKE: [DISCOVERY, ELICITATION]
+    DISCOVERY: [DISCOVERY, ELICITATION, RESEARCH, PLANNING, VERIFICATION_JOB]
+    REQUIREMENTS: [ELICITATION, RESEARCH, PLANNING, VERIFICATION_JOB]
+    RESEARCH: [RESEARCH, ELICITATION, PLANNING, VERIFICATION_JOB]
+    DESIGN: [DESIGN, RESEARCH, ELICITATION, PLANNING, VERIFICATION_JOB]
+    IMPLEMENTATION: [IMPLEMENTATION, REPAIR, DESIGN, RESEARCH, ELICITATION, PLANNING, VERIFICATION_JOB]
+    VERIFICATION: [REPAIR, IMPLEMENTATION, PLANNING, RESEARCH, VERIFICATION_JOB]
+    RELEASE: [REPAIR, PLANNING, VERIFICATION_JOB]
+    OPERATIONS: [OPERATIONS, REPAIR, PLANNING, RESEARCH, ELICITATION, VERIFICATION_JOB]
+    RETIRING: [OPERATIONS]
+    RETIRED: []
+  transitions:
+    - {id: P01, from: [INTAKE], to: DISCOVERY, trigger: request.accepted, guard: "owner, risk class and profile set on the project; request text stored as a versioned PROJECT_REQUEST artifact", pre: [request_accepted], effects: ["planning_task.create(DISCOVERY)"]}
+    - {id: P02, from: [DISCOVERY], to: REQUIREMENTS, trigger: discovery.approved, guard: "DISCOVERY approval GRANTED for the current discovery report (greenfield) or the repository baseline index and discovery report (brownfield)", pre: [approval_current(DISCOVERY)], effects: ["planning_task.create(ELICITATION)"]}
+    - {id: P03, from: [REQUIREMENTS], to: RESEARCH, trigger: spec.approved, guard: "at least one requirement APPROVED and the depth selector returns level 2 or 3 for an approved requirement or open decision", pre: [requirement_approved, research_required], effects: ["planning_task.create(RESEARCH)"]}
+    - {id: P04, from: [REQUIREMENTS], to: DESIGN, trigger: spec.approved, guard: "at least one requirement APPROVED and no level 2 or 3 research is required", pre: [requirement_approved, no_research_required], effects: ["planning_task.create(DESIGN)"]}
+    - {id: P05, from: [RESEARCH], to: DESIGN, trigger: research.concluded, guard: "every required research plan is RESOLVED (C09.10 resolution table): outcome SUFFICIENT with a passing final-synthesis audit; or EXPERT_REVIEW_REQUIRED with a GRANTED REVIEW approval; or INCONCLUSIVE or BUDGET_EXHAUSTED with a GRANTED RISK_ACCEPTANCE approval bound to the plan digest and its unresolved limitations; SOURCE_UNAVAILABLE never resolves; resulting ADRs ACCEPTED", pre: [research_resolved, adrs_accepted], effects: ["planning_task.create(DESIGN)"]}
+    - {id: P06, from: [RESEARCH, DESIGN, IMPLEMENTATION, VERIFICATION], to: REQUIREMENTS, trigger: "requirement.change_needed", guard: "an approved requirement is superseded or withdrawn, a consultation answer changes scope, or research outcome INCONCLUSIVE leads the owner to change scope", pre: [change_needed], effects: ["invalidation.fan_out", "planning_task.create(ELICITATION)"]}
+    - {id: P07, from: [DESIGN], to: IMPLEMENTATION, trigger: design.compiled, guard: "design coverage report for the increment is COMPLETE (every approved criterion maps to an interface, a test obligation and a planned task); ADRs ACCEPTED; architecture checks registered with C13; interface changes of undecidable compatibility REVIEWED; architecture alternative selected by the controller (SR-25, risk class MEDIUM or above) with estimated dimensions REVIEWED", pre: [design_coverage_complete, adrs_accepted, arch_checks_registered, protected_suite_ready, capability_available(design_compiler), interface_reviews_resolved, architecture_selected], effects: ["planning_task.create(PLANNING)"]}
+    - {id: P08, from: [DESIGN, IMPLEMENTATION], to: RESEARCH, trigger: research.needed, guard: "depth selector returns level 2 or 3 for a new decision, or failure class INCOMPATIBLE_DEPENDENCY reopened a technology ADR", pre: [research_required], effects: ["planning_task.create(RESEARCH)"]}
+    - {id: P09, from: [IMPLEMENTATION, VERIFICATION], to: DESIGN, trigger: redesign.needed, guard: "failure class ARCHITECTURAL_LIMIT, or trace validation found an unimplementable interface", pre: [redesign_needed], effects: ["planning_task.create(DESIGN)"]}
+    - {id: P10, from: [IMPLEMENTATION], to: VERIFICATION, trigger: increment.complete, guard: "every IMPLEMENTATION task in release scope SUCCEEDED; capability register shows every in-scope capability VERIFIED; trace validation report has no blocking finding", pre: [increment_tasks_succeeded, capabilities_verified, trace_report_complete], effects: ["verification.enqueue(system)"]}
+    - {id: P11, from: [VERIFICATION], to: IMPLEMENTATION, trigger: verification.failed, guard: "system-level verification failed with a repairable class", pre: [system_verification_failed], effects: ["planning_task.create(PLANNING)"]}
+    - {id: P12, from: [VERIFICATION], to: RELEASE, trigger: release.candidate_created, guard: "system-level verification evidence for the release scope is PASS and CURRENT; an ACTIVE application runtime manifest bound to the current requirements covers every mandatory criterion (FR-VR-36)", pre: [system_evidence_current, runtime_manifest_current], effects: []}
+    - {id: P13, from: [RELEASE], to: OPERATIONS, trigger: release.deployed, guard: "the release machine reached DEPLOYED (L14)", couples: [L14], pre: [release_deployed], effects: []}
+    - {id: P14, from: [RELEASE], to: VERIFICATION, trigger: release.not_deployed, guard: "the release machine reached ROLLED_BACK or FAILED", pre: [release_not_deployed], effects: ["planning_task.create(PLANNING)"]}
+    - {id: P15, from: [OPERATIONS], to: REQUIREMENTS, trigger: change_request.accepted, guard: "owner accepted a change request for a new increment", pre: [change_request_accepted], effects: ["planning_task.create(ELICITATION)"]}
+    - {id: P16, from: [OPERATIONS], to: RETIRING, trigger: decommission.approved, guard: "owner approval (ESCALATION kind) for decommissioning; legal holds listed", pre: [approval_current(ESCALATION)], effects: ["planning_task.create(OPERATIONS)"]}
+    - {id: P17, from: [INTAKE, DISCOVERY, REQUIREMENTS, RESEARCH, DESIGN], to: RETIRING, trigger: human.abandon, guard: "owner role", pre: [owner_action], effects: ["tasks.cancel_all", "planning_task.create(OPERATIONS)"]}
+    - {id: P18, from: [RETIRING], to: RETIRED, trigger: retirement.complete, guard: "proof-of-deletion records exist for every non-retained data class, credentials and identities revoked, infrastructure decommissioned, archive exported or declined by the owner", pre: [retirement_complete], effects: []}
+
+task:
+  description: "Task (exactly the twelve v1.0 states, A-SM-02). Task kinds: VERIFICATION_JOB is the assurance kind (AUTH-4); DISCOVERY, ELICITATION, RESEARCH, PLANNING are pre-specification kinds and may be authorised by the accepted project request; DESIGN, IMPLEMENTATION, REPAIR require approved requirement versions; OPERATIONS requires an incident or a maintenance item plus the affected approved requirements. Attribute suspended_from records the state a SUSPENDED task came from."
+  states: [PENDING, BLOCKED, READY, LEASED, RUNNING, SUSPENDED, VERIFYING, SUCCEEDED, FAILED_RETRYABLE, FAILED_TERMINAL, CANCELLED, INVALIDATED]
+  initial: PENDING
+  terminal: [CANCELLED, INVALIDATED]
+  kinds:
+    pre_specification: [DISCOVERY, ELICITATION, RESEARCH, PLANNING]
+    specification_bound: [DESIGN, IMPLEMENTATION, REPAIR, OPERATIONS]
+    assurance: [VERIFICATION_JOB]
+  assurance_types: [TEST_AUTHORING, SEMANTIC_JUDGE, CLAIM_CHECK, TRACE_DISCOVERY, REQUIREMENT_REVIEW]
+  authorization_rules:
+    AUTH-1: "Pre-specification kind: authorization_basis.kind is PROJECT_REQUEST (or APPROVED_REQUIREMENTS for RESEARCH bound to a requirement); the request artifact is accepted; the project state allows the kind; role is planner or research; the product workspace is mounted ro; allowed proposal kinds are limited by proposal-kinds.yaml; no side-effect intent and no product dependency.add may be proposed. A RESEARCH task whose plan contains SPIKE or REPRODUCTION nodes runs in the research_experiment profile (trust-zones.yaml): a separate scratch workspace (rw, never merged), product repository read-only, dependencies only through experiment_dependency.add (C19.5 admission, scope SCRATCH), datasets mounted ro by digest from the approved registry, and a separate experiment budget reserved at T03. Spike results become evidence only after the verification controller replays them (C09.9)."
+    AUTH-2: "DESIGN, IMPLEMENTATION, REPAIR: authorization_basis.kind is APPROVED_REQUIREMENTS; every requirement_ref is APPROVED and not STALE; for IMPLEMENTATION and REPAIR acceptance_criteria_refs is non-empty and every referenced criterion belongs to a referenced requirement version."
+    AUTH-4: "VERIFICATION_JOB: created only by the verification controller (created_by = service asmh-verification-controller), never by a planner proposal; role verifier; assurance_type selects the execution profile (TEST_AUTHORING test_author, SEMANTIC_JUDGE and CLAIM_CHECK and REQUIREMENT_REVIEW semantic_judge, TRACE_DISCOVERY trace_discovery); inputs are an explicit allow-list per type (TEST_AUTHORING sees approved requirement versions, interface contracts and test obligations, never builder output or candidate code); outputs only through the proposal kinds listed for VERIFICATION_JOB; nothing a job proposes is authoritative until the controller applies the semantic rules (semantic-rules.yaml) and, for TEST_AUTHORING on critical requirements, a TEST_REVIEW approval is GRANTED."
+    AUTH-3: "OPERATIONS: authorization_basis.kind is INCIDENT or MAINTENANCE with the incident or maintenance item ID, plus requirement_refs of the affected components; repairs that change product behaviour are REPAIR tasks under AUTH-2."
+  transitions:
+    - {id: T01, from: [PENDING, BLOCKED], to: READY, trigger: scheduler.evaluate, guard: "all depends_on SUCCEEDED; authorization rule (AUTH-1, AUTH-2 or AUTH-3) for the task kind holds; project not on hold and its state allows the kind; no dependent intent unreconciled", pre: [deps_succeeded, task_authorized, project_allows_kind, project_not_on_hold, no_unreconciled_dependent_intent, capability_available(task_kind)], effects: []}
+    - {id: T02, from: [PENDING, READY], to: BLOCKED, trigger: scheduler.evaluate, guard: "a dependency is not SUCCEEDED, the authorization rule fails (missing or STALE approval), the project is on hold, or a dependent intent is unreconciled", pre: [not_ready], effects: []}
+    - {id: T03, from: [READY], to: LEASED, trigger: scheduler.lease, guard: "re-checked in the lease transaction: dependencies still SUCCEEDED, the authorization rule still holds against current requirement and approval versions, the project still allows the kind and is not on hold; a runtime not yet rejected for this task passes local negotiation for required_policies; write-lease free for builder tasks; budget reservation succeeds. If the task's run is SUSPENDED it is resumed (R06) or superseded by a restart (R08)", couples: [R06, R08], pre: [deps_succeeded, task_authorized, project_allows_kind, project_not_on_hold, no_unreconciled_dependent_intent, 'capability_available(task_kind)', runtime_negotiable, write_lease_free, budget_reserved], effects: ["lease.grant", "run.create_or_resume"]}
+    - {id: T04, from: [LEASED], to: RUNNING, trigger: run.started, guard: "the coupled run transition carries the current lease token", couples: [R04, R07], pre: [lease_token_current], effects: []}
+    - {id: T05, from: [LEASED], to: READY, trigger: run.not_started, guard: "the run was REJECTED by the adapter, failed or expired before running; lease-expiry count <= infra limit", couples: [R02, R13, R14], pre: [lease_expiry_within_limit], effects: ["lease.revoke", "runtime.exclude_if_rejected", "expiry.increment"]}
+    - {id: T06, from: [RUNNING], to: VERIFYING, trigger: run.completed, guard: "RunResult schema-valid; status COMPLETED; fencing token current; every proposal validated and committed or rejected", couples: [R12], pre: [run_result_valid, lease_token_current, proposals_settled], effects: ["verification.enqueue"]}
+    - {id: T07, from: [RUNNING, VERIFYING], to: SUSPENDED, trigger: "suspend.requested (budget.exhausted | approval.ask | consultation | loop.detected | human.pause)", guard: "a checkpoint for the run (from RUNNING) or for the verification job (from VERIFYING) was written at the current event sequence; suspended_from is recorded", couples: [R05], pre: [checkpoint_current], effects: ["lease.release", "escalation.create"]}
+    - {id: T08, from: [RUNNING], to: READY, trigger: run.expired, guard: "lease expired; lease-expiry count <= infra limit. The next lease starts a NEW run from the last checkpoint (restart); an EXPIRED run is never resumed", couples: [R14], pre: [lease_expiry_within_limit], effects: ["lease.revoke", "expiry.increment"]}
+    - {id: T09, from: [RUNNING], to: FAILED_RETRYABLE, trigger: run.failed, guard: "run status FAILED and the diagnosis maps to a retryable recovery class (C13.5)", couples: [R13], pre: [retryable_class], effects: []}
+    - {id: T10, from: [RUNNING, LEASED, VERIFYING], to: FAILED_TERMINAL, trigger: "policy.denied | unrecoverable | infra.limit", guard: "failure class POLICY or non-retryable, or lease-expiry count above infra limit; a live run is cancelled", couples: [R09, R13, R14, R16], pre: [terminal_condition], effects: ["escalation.create", "dependants.block", "lease.revoke"]}
+    - {id: T11, from: [SUSPENDED], to: READY, trigger: "human.resume | approval.granted | budget.raised", guard: "suspended_from is RUNNING; the suspension reason is resolved and recorded", pre: [suspended_from(RUNNING), suspension_resolved], effects: []}
+    - {id: T12, from: [VERIFYING], to: SUCCEEDED, trigger: verifier.done, guard: "the expected obligation set of the task (C13.2 required_obligations: acceptance criteria, mandatory rubric items, regression scope, constraints, trace checks) is non-empty for IMPLEMENTATION and REPAIR and every expected obligation has signed CURRENT evidence (missing evidence blocks); every mandatory obligation PASS; no monitor match; no unresolved gap; authorization still current", pre: [task_authorized, obligations_complete, mandatory_obligations_pass, evidence_current_signed, no_unresolved_gap], effects: ["scheduler.wake", "checkpoint.tag_last_good", "capability_register.update"]}
+    - {id: T13, from: [VERIFYING], to: FAILED_RETRYABLE, trigger: verifier.done, guard: "verification failed with a repairable recovery class; defect-report cap not reached", pre: [repairable_class, defect_cap_not_reached], effects: ["defect_report.deliver"]}
+    - {id: T14, from: [FAILED_RETRYABLE], to: READY, trigger: backoff.elapsed, guard: "attempt < max_attempts; the current diagnosis recovery action is RETRY, REPAIR, DIAGNOSE or SWITCH_MODEL_OR_STRATEGY", pre: [attempts_remaining, recovery_allows_retry], effects: ["attempt.increment"]}
+    - {id: T15, from: [FAILED_RETRYABLE], to: FAILED_TERMINAL, trigger: limit.reached, guard: "attempt >= max_attempts, defect-report cap reached, REPEATED_FAILURE without an allowed switch, or the current diagnosis recovery action is ESCALATE or SUSPEND (round 4)", pre: [attempts_exhausted], effects: ["escalation.create", "dependants.block"]}
+    - {id: T16, from: [FAILED_RETRYABLE], to: INVALIDATED, trigger: recovery.replan, guard: "recovery class REQUIREMENT_MISUNDERSTANDING, INCOMPATIBLE_DEPENDENCY or ARCHITECTURAL_LIMIT, or the current diagnosis recovery action is REPLAN, RESEARCH or REDESIGN (round 4)", pre: [replan_class], effects: ["planning_task.create(PLANNING)"]}
+    - {id: T17, from: [FAILED_TERMINAL], to: READY, trigger: human.reopen, guard: "ESCALATION approval GRANTED by the owner with a new attempt budget", pre: [approval_current(ESCALATION)], effects: ["attempt.reset"]}
+    - {id: T18, from: [PENDING, BLOCKED, READY, FAILED_RETRYABLE, FAILED_TERMINAL, SUSPENDED], to: CANCELLED, trigger: cancel.request, guard: "no live lease; a SUSPENDED run is closed in the same transaction", couples: [R15], pre: [no_live_lease], effects: ["dependants.block"]}
+    - {id: T19, from: [LEASED, RUNNING, VERIFYING], to: CANCELLED, trigger: cancel.confirmed, guard: "run reached CANCELLED (adapter confirmed, or cancel timeout passed with lease and credentials revoked and sandbox destroyed); for VERIFYING the verification job was stopped", couples: [R11, R16], pre: [run_cancelled], effects: ["dependants.block"]}
+    - {id: T20, from: [PENDING, BLOCKED, READY, LEASED, RUNNING, SUSPENDED, VERIFYING, SUCCEEDED, FAILED_RETRYABLE, FAILED_TERMINAL], to: INVALIDATED, trigger: dependency.new_version, guard: "a requirement, decision, code baseline, policy bundle or test suite the task depends on has a new version; live leases revoked first so late results fail the fencing check", couples: [R09, R11, R15, R16], pre: [dependency_new_version], effects: ["lease.revoke", "evidence.mark_stale", "planning_task.create(PLANNING)"]}
+    - {id: T21, from: [READY], to: FAILED_TERMINAL, trigger: scheduler.evaluate, guard: "every registered runtime was rejected for this task by negotiation (NO_COMPLIANT_RUNTIME)", pre: [all_runtimes_rejected], effects: ["escalation.create", "dependants.block"]}
+    - {id: T22, from: [SUSPENDED], to: VERIFYING, trigger: "human.resume | approval.granted | budget.raised", guard: "suspended_from is VERIFYING; the frozen candidate is still CURRENT; the verification job resumes from its checkpoint", pre: [suspended_from(VERIFYING), candidate_current, suspension_resolved], effects: ["verification.enqueue"]}
+
+execution_run:
+  description: "One attempt of one runtime on one task under one lease. RESUME continues a SUSPENDED session; RESTART is a new run that starts from the last checkpoint (start-request.checkpoint), used after EXPIRED, FAILED during resume, or when the adapter cannot resume."
+  states: [REQUESTED, NEGOTIATING, REJECTED, STARTING, RUNNING, SUSPENDED, RESUMING, CANCELLING, CANCELLED, COMPLETED, FAILED, EXPIRED, SUPERSEDED]
+  initial: REQUESTED
+  terminal: [REJECTED, CANCELLED, COMPLETED, FAILED, EXPIRED, SUPERSEDED]
+  transitions:
+    - {id: R01, from: [REQUESTED], to: NEGOTIATING, trigger: outbox.runtime.negotiate, guard: "", effects: ["runtime.negotiate"]}
+    - {id: R02, from: [NEGOTIATING], to: REJECTED, trigger: negotiation.fail, guard: "a required capability is missing or its probe failed", couples: [T05], effects: []}
+    - {id: R03, from: [NEGOTIATING], to: STARTING, trigger: negotiation.pass, guard: "", effects: ["sandbox.create", "runtime.start"]}
+    - {id: R04, from: [STARTING], to: RUNNING, trigger: runtime.start_ack, guard: "ack idempotency_key and fencing token match the current lease", couples: [T04], pre: [lease_token_current], effects: []}
+    - {id: R05, from: [RUNNING], to: SUSPENDED, trigger: task.T07, guard: "checkpoint written", couples: [T07], effects: ["sandbox.pause_or_destroy"]}
+    - {id: R06, from: [SUSPENDED], to: RESUMING, trigger: task.T03, guard: "new lease token; adapter declares resume=session and the checkpoint has an adapter_resume_token", couples: [T03], pre: [lease_token_current, resume_supported], effects: ["runtime.resume"]}
+    - {id: R07, from: [RESUMING], to: RUNNING, trigger: runtime.resume_ok, guard: "token current", couples: [T04], pre: [lease_token_current], effects: []}
+    - {id: R08, from: [SUSPENDED], to: SUPERSEDED, trigger: task.T03, guard: "resume not possible (no session resume or no resume token); a new run is created from the checkpoint in the same transaction", couples: [T03], pre: [resume_not_supported], effects: ["sandbox.destroy"]}
+    - {id: R09, from: [STARTING, RUNNING, RESUMING], to: CANCELLING, trigger: "cancel.request | task.T10 | task.T20", guard: "", couples: [T10, T20], alone: always, effects: ["runtime.cancel"]}
+    - {id: R10, from: [RESUMING], to: SUPERSEDED, trigger: runtime.resume_impossible, guard: "a new run is created from the checkpoint under the same lease (restart)", effects: ["sandbox.destroy", "run.create_restart"]}
+    - {id: R11, from: [CANCELLING], to: CANCELLED, trigger: "runtime.cancel_ack | cancel.timeout", guard: "on timeout: credentials revoked, lease revoked, sandbox destroyed", couples: [T19, T20], alone: if_no_partner, alone_partners: [T19], effects: ["sandbox.destroy"]}
+    - {id: R12, from: [RUNNING], to: COMPLETED, trigger: runtime.result, guard: "status COMPLETED and schema-valid", couples: [T06], pre: [run_result_valid], effects: ["sandbox.destroy"]}
+    - {id: R13, from: [STARTING, RUNNING, RESUMING], to: FAILED, trigger: "runtime.result | runtime.error", guard: "", couples: [T05, T09, T10], effects: ["sandbox.destroy"]}
+    - {id: R14, from: [NEGOTIATING, STARTING, RUNNING, RESUMING], to: EXPIRED, trigger: lease.expired, guard: "", couples: [T05, T08, T10], effects: ["credentials.revoke", "sandbox.destroy"]}
+    - {id: R15, from: [SUSPENDED], to: CANCELLED, trigger: "task.T18 | task.T20", guard: "", couples: [T18, T20], effects: ["sandbox.destroy"]}
+    - {id: R16, from: [REQUESTED, NEGOTIATING], to: CANCELLED, trigger: "cancel.request | task.T10 | task.T20", guard: "nothing was started; no sandbox exists", couples: [T10, T19, T20], effects: []}
+
+gate:
+  description: "Gate state is recomputed by the pure function in LLD-C14 on every relevant event; each change is logged as gate.state_changed. NOT_APPLICABLE is reachable only through the applicability rule. Pass rules and stages are in gates.yaml."
+  states: [PENDING, PASS, FAIL, BLOCKED, STALE, NOT_APPLICABLE, WAIVED]
+  initial: PENDING
+  transitions:
+    - {id: G01, from: ["*"], to: NOT_APPLICABLE, trigger: gate.evaluate, guard: "applicability rule false", pre: [gate_not_applicable], effects: []}
+    - {id: G02, from: ["*"], to: BLOCKED, trigger: gate.evaluate, guard: "an input dependency failed or is missing", pre: [gate_input_blocked], effects: []}
+    - {id: G03, from: ["*"], to: PENDING, trigger: gate.evaluate, guard: "evidence incomplete for the gate's current stage", pre: [gate_evidence_incomplete], effects: []}
+    - {id: G04, from: ["*"], to: PASS, trigger: gate.evaluate, guard: "signed, unrevoked, CURRENT evidence satisfies the typed pass_rule: every mandatory item PASS and the weighted score of non-mandatory items >= threshold", pre: [gate_items_pass], effects: []}
+    - {id: G05, from: ["*"], to: FAIL, trigger: gate.evaluate, guard: "a mandatory item FAIL or UNVERIFIABLE, or the threshold missed, with no valid waiver; or waiver expired", pre: [gate_items_fail], effects: []}
+    - {id: G06, from: [FAIL], to: WAIVED, trigger: waiver.activated, guard: "every failing item is waivable and covered by an ACTIVE waiver", pre: [waivers_cover_failures], effects: []}
+    - {id: G07, from: [PASS, FAIL, WAIVED, PENDING], to: STALE, trigger: dependency.new_version, guard: "bound requirement, code, policy, test suite or environment changed; the gate's collected evidence is discarded, so G04 needs evidence collected again (draft.3 reviewer 3, AT3-09)", pre: [dependency_new_version], effects: ["gate.invalidate_evidence"]}
+    - {id: G08, from: [WAIVED], to: FAIL, trigger: "waiver.expired | waiver.revoked", guard: "", effects: []}
+
+approval:
+  description: "Human approvals. Waivers are a separate entity and machine (waiver). Approval kinds: SPEC, DISCOVERY, TEST_REVIEW, ASK, ESCALATION, REVIEW, STAGING_DEPLOY, RELEASE, POLICY_CHANGE, HARNESS_PROMOTION, RISK_ACCEPTANCE."
+  states: [REQUESTED, GRANTED, DENIED, EXPIRED, STALE, REVOKED]
+  initial: REQUESTED
+  terminal: [DENIED, EXPIRED, STALE, REVOKED]
+  kinds: [SPEC, DISCOVERY, TEST_REVIEW, ASK, ESCALATION, REVIEW, STAGING_DEPLOY, RELEASE, POLICY_CHANGE, HARNESS_PROMOTION, RISK_ACCEPTANCE]
+  transitions:
+    - {id: A01, from: [REQUESTED], to: GRANTED, trigger: human.grant, guard: "approver is a human principal with the required role; separation of duties holds; expected_binds_digest equals the current binds digest", pre: [approver_authorised, separation_of_duties, binds_digest_current], effects: []}
+    - {id: A02, from: [REQUESTED], to: DENIED, trigger: human.deny, guard: "the denier holds a role that may decide this approval kind (round 5, N4)", pre: [approver_authorised], effects: []}
+    - {id: A03, from: [REQUESTED], to: EXPIRED, trigger: clock, guard: "expires_at passed (counts as deny for ASK and ESCALATION)", effects: []}
+    - {id: A04, from: [GRANTED, REQUESTED], to: STALE, trigger: dependency.new_version, guard: "a bound requirement, artifact, evidence or policy version changed", pre: [dependency_new_version], effects: []}
+    - {id: A05, from: [GRANTED], to: REVOKED, trigger: human.revoke, guard: "revoker has the required role", pre: [approver_authorised], effects: []}
+
+waiver:
+  description: "Gate waiver (A-VER-14). Separate entity from approval; carries authority, reason, accepted risk, compensating controls and expiry."
+  states: [REQUESTED, ACTIVE, DENIED, EXPIRED, REVOKED, STALE]
+  initial: REQUESTED
+  terminal: [DENIED, EXPIRED, REVOKED, STALE]
+  transitions:
+    - {id: W01, from: [REQUESTED], to: ACTIVE, trigger: human.grant, guard: "every item is waivable (K3 section 6); all waiver fields present; approver authority sufficient; approver is human and not the author", pre: [items_waivable, approver_authorised, separation_of_duties, binds_digest_current], effects: ["gate.evaluate"]}
+    - {id: W02, from: [REQUESTED], to: DENIED, trigger: "human.deny | rule.non_waivable", guard: "human branch: an authenticated session whose principal may decide waivers; rule branch: the waiver names a non-waivable item (round 6)", pre: [deny_authorised_or_rule], effects: []}
+    - {id: W03, from: [ACTIVE], to: EXPIRED, trigger: clock, guard: "expires_at passed", effects: ["gate.evaluate"]}
+    - {id: W04, from: [ACTIVE], to: REVOKED, trigger: human.revoke, guard: "the revoker holds a role that may decide waivers (round 5, N4)", pre: [approver_authorised], effects: ["gate.evaluate"]}
+    - {id: W05, from: [REQUESTED, ACTIVE], to: STALE, trigger: dependency.new_version, guard: "the waived evidence or release digest changed", pre: [dependency_new_version], effects: ["gate.evaluate"]}
+
+requirement:
+  states: [DRAFT, PROPOSED, APPROVED, SUPERSEDED, WITHDRAWN]
+  initial: DRAFT
+  terminal: [SUPERSEDED, WITHDRAWN]
+  transitions:
+    - {id: Q01, from: [DRAFT], to: PROPOSED, trigger: spec.submit, guard: "criteria linted; automated review report attached; the linked elicitation report has no BLOCKING ambiguity; every value not traced to a source is an assumption record", pre: [criteria_linted, no_blocking_ambiguity], effects: ["approval.request(SPEC)"]}
+    - {id: Q02, from: [PROPOSED], to: APPROVED, trigger: approval.granted, guard: "SPEC approval bound to this version; the approver acknowledged every UNVALIDATED assumption on MANDATORY requirements", pre: [approval_current(SPEC)], effects: []}
+    - {id: Q03, from: [PROPOSED], to: DRAFT, trigger: approval.denied, guard: "", effects: []}
+    - {id: Q04, from: [APPROVED], to: SUPERSEDED, trigger: requirement.new_version_approved, guard: "an APPROVED requirement version supersedes this one (draft.3 reviewer 3)", pre: [new_version_approved], effects: ["invalidation.fan_out"]}
+    - {id: Q06, from: [DRAFT], to: APPROVED, trigger: derivation.validated, guard: "derived requirement (requirement.derive from a DESIGN task, C10.1): the parent version is APPROVED and CURRENT; the controller found every child criterion traced to a parent criterion with no added behaviour (SR-14); otherwise the child must take Q01 and a SPEC approval", pre: [parent_approved_current, derivation_within_parent_scope], effects: []}
+    - {id: Q05, from: [DRAFT, PROPOSED, APPROVED], to: WITHDRAWN, trigger: human.withdraw, guard: "an authenticated principal holding the owner role (draft.3 reviewer 3, AT3-03)", pre: [owner_action], effects: ["invalidation.fan_out"]}
+
+side_effect_intent:
+  description: "External side effects. Exactly one owner performs each step: a transition records intent.create (in the same transaction); the outbox dispatcher hands intent.execute to the side-effect executor (C02.6), which alone calls the external system; the reconciler only observes."
+  states: [INTENDED, EXECUTING, CONFIRMED, UNKNOWN, MISMATCH, RECONCILED, ABORTED]
+  initial: INTENDED
+  terminal: [CONFIRMED, RECONCILED, ABORTED]
+  kinds: [MERGE, DEPLOY_STAGING, DEPLOY_CANARY, DEPLOY_FULL, ROLLBACK, TICKET, PUBLISH, MESSAGE]
+  transitions:
+    - {id: I01, from: [INTENDED], to: EXECUTING, trigger: executor.claim, guard: "policy ALLOW recorded for this params_digest; fencing token current; no other intent on the same target is EXECUTING or UNKNOWN", pre: [policy_allow_current, fencing_current, no_conflicting_intent, intent_authorization_current], effects: []}
+    - {id: I02, from: [EXECUTING], to: CONFIRMED, trigger: external.ok, guard: "external response observed by the executor: the executor's receipt for this intent is recorded (draft.3 reviewer 3, AT3-02)", pre: [executor_response_recorded], effects: []}
+    - {id: I03, from: [EXECUTING], to: UNKNOWN, trigger: "external.timeout | executor.crash_recovered", guard: "", effects: ["reconciler.enqueue"]}
+    - {id: I04, from: [UNKNOWN], to: CONFIRMED, trigger: reconciler.observed_done, guard: "the reconciler's receipt records the effect observed PRESENT at the target (draft.3 reviewer 3, AT3-02)", pre: [observed_present], effects: []}
+    - {id: I05, from: [UNKNOWN], to: ABORTED, trigger: reconciler.observed_not_done, guard: "CONFIRMED absence only (external-operations.yaml): the target supports authoritative lookup by idempotency key or operation fingerprint, the settle window has elapsed, and two consecutive observations agree. A retry is a NEW intent and is created only if retry_safe holds", pre: [confirmed_absent], effects: []}
+    - {id: I06, from: [UNKNOWN], to: MISMATCH, trigger: reconciler.observed_different, guard: "", pre: [observed_different], effects: ["escalation.create"]}
+    - {id: I07, from: [MISMATCH], to: RECONCILED, trigger: human.resolve, guard: "an owner resolved the mismatch through an ESCALATION approval bound to the intent, and the resolution records the observed external state (PRESENT or ABSENT) with an observation reference (draft.3 reviewer 2, A2)", pre: [mismatch_resolution_recorded, approval_current(ESCALATION)], effects: []}
+    - {id: I09, from: [UNKNOWN], to: MISMATCH, trigger: reconciler.indeterminate, guard: "the target cannot confirm presence or absence (no authoritative lookup, observation inconsistent, or max reconcile attempts reached): stop and escalate; no automatic retry", pre: [reconcile_indeterminate], effects: ["escalation.create"]}
+    - {id: I08, from: [INTENDED], to: ABORTED, trigger: "policy.denied | cancel", guard: "", effects: []}
+
+release:
+  description: "Staging authorisation and production release are separate decisions. Pre-staging gates are evaluated before staging; staging produces the level 5 evidence the Operations and Data gates need; all gates and the RELEASE approval are required before production. DEPLOYED requires a CONFIRMED full-rollout intent and a healthy observation window."
+  states: [DRAFT, CANDIDATE, PRE_STAGING_CHECKS, STAGING_AUTHORIZED, DEPLOYING_STAGING, STAGING_VERIFYING, STAGING_VERIFIED, READY_FOR_PRODUCTION_APPROVAL, PRODUCTION_APPROVED, CANARY, PROMOTING, DEPLOYED, ROLLING_BACK, ROLLED_BACK, FAILED]
+  initial: DRAFT
+  terminal: [ROLLED_BACK, FAILED]     # round 5: DEPLOYED can still be rolled back by an incident (L17)
+  transitions:
+    - {id: L01, from: [DRAFT], to: CANDIDATE, trigger: build.done, guard: "artifacts built by the build service with provenance and SBOM", pre: [build_provenance_present], effects: []}
+    - {id: L02, from: [CANDIDATE], to: PRE_STAGING_CHECKS, trigger: release.evaluate, guard: "", effects: ["verification.enqueue(release_pre_staging)", "gate.evaluate"]}
+    - {id: L03, from: [PRE_STAGING_CHECKS], to: STAGING_AUTHORIZED, trigger: staging.authorized, guard: "every applicable PRE_STAGING gate PASS or WAIVED; K3 section 5 verification for the staging target passed; K6 decision for deploy(staging) is ALLOW, or a STAGING_DEPLOY approval is GRANTED and bound to the artifact digests", requires: {gates: PRE_STAGING, approvals_or_allow: [STAGING_DEPLOY]}, pre: [gates_pass(PRE_STAGING), deploy_verify(STAGING), staging_authorization_current, release_admissible(STAGING)], effects: ["release.freeze_digest"]}
+    - {id: L04, from: [PRE_STAGING_CHECKS, STAGING_AUTHORIZED, STAGING_VERIFIED, READY_FOR_PRODUCTION_APPROVAL, PRODUCTION_APPROVED], to: CANDIDATE, trigger: "gate.not_ready | approval.stale | approval.revoked | evidence.stale | policy.changed", guard: "a required gate is FAIL, PENDING or STALE, a bound approval became STALE or REVOKED, bound evidence was revoked, or the policy bundle changed, before any deployment intent exists", pre: [release_authorization_stale], effects: []}
+    - {id: L05, from: [STAGING_AUTHORIZED], to: DEPLOYING_STAGING, trigger: deploy.start, guard: "staging authorisation (gates, K3 section 5 verification, ALLOW decision or STAGING_DEPLOY approval) still current and the release digests unchanged, checked in this transaction", pre: [release_requirements_current, staging_authorization_current, release_digests_unchanged, deploy_verify(STAGING), release_admissible(STAGING)], effects: ["intent.create(DEPLOY_STAGING)"]}
+    - {id: L06, from: [DEPLOYING_STAGING], to: STAGING_VERIFYING, trigger: intent.confirmed, guard: "DEPLOY_STAGING intent CONFIRMED and the deployed digests observed on the staging target", requires: {intents_confirmed: [DEPLOY_STAGING]}, pre: [intent_confirmed(DEPLOY_STAGING)], effects: ["verification.enqueue(level5_staging)"]}
+    - {id: L07, from: [STAGING_VERIFYING], to: STAGING_VERIFIED, trigger: staging.checks_passed, guard: "signed CURRENT level 5 evidence: smoke, recovery, rollback rehearsal and (when data changes) migration rehearsal PASS, bound to the release digests; CURRENT PASS STAGING product validation session for the release artifacts and no OPEN mandatory defect ticket (FR-VR-37)", requires: {evidence_level5: true}, pre: [staging_evidence_current, product_validation_pass(STAGING)], effects: ["gate.evaluate"]}
+    - {id: L08, from: [STAGING_VERIFIED], to: READY_FOR_PRODUCTION_APPROVAL, trigger: gates.evaluated, guard: "every applicable gate (both stages, including OPERATIONS and DATA) PASS or WAIVED with CURRENT evidence", requires: {gates: ALL}, pre: [gates_pass(ALL), product_evidence_current], effects: ["approval.request(RELEASE)"]}
+    - {id: L09, from: [READY_FOR_PRODUCTION_APPROVAL], to: PRODUCTION_APPROVED, trigger: approval.granted, guard: "RELEASE approval GRANTED, bound to artifact digests and evidence IDs; separation of duties", requires: {approvals: [RELEASE]}, pre: [approval_current(RELEASE), product_evidence_current], effects: []}
+    - {id: L10, from: [PRODUCTION_APPROVED], to: CANARY, trigger: deploy.canary, guard: "K3 section 5 verification passed again for the production target", pre: [release_requirements_current, approval_current(RELEASE), gates_pass(ALL), deploy_verify(PRODUCTION), release_digests_unchanged, product_evidence_current, release_admissible(PRODUCTION)], effects: ["intent.create(DEPLOY_CANARY)"]}
+    # L10 and the executor both re-check: intent I01 pre intent_authorization_current re-reads the RELEASE approval and digests just before the external call.
+    - {id: L11, from: [CANARY], to: PROMOTING, trigger: canary.healthy, guard: "DEPLOY_CANARY intent CONFIRMED; health signals within SLO for every canary stage", requires: {intents_confirmed: [DEPLOY_CANARY]}, pre: [release_requirements_current, approval_current(RELEASE), intent_confirmed(DEPLOY_CANARY), health_ok, product_evidence_current, release_admissible(PRODUCTION)], effects: ["intent.create(DEPLOY_FULL)"]}
+    - {id: L12, from: [DEPLOYING_STAGING, STAGING_VERIFYING, CANARY, PROMOTING], to: ROLLING_BACK, trigger: "health.breach | deploy.failed | staging.checks_failed | authorization.revoked", guard: "", effects: ["intent.create(ROLLBACK)"]}
+    - {id: L13, from: [ROLLING_BACK], to: ROLLED_BACK, trigger: intent.confirmed, guard: "ROLLBACK intent CONFIRMED and the previous digests observed on every target", requires: {intents_confirmed: [ROLLBACK]}, pre: [intent_confirmed(ROLLBACK)], effects: []}
+    - {id: L14, from: [PROMOTING], to: DEPLOYED, trigger: deploy.confirmed, guard: "DEPLOY_FULL intent CONFIRMED by the executor or reconciler (deployed digest observed on all production targets) and post-deployment health within SLO for the observation window", requires: {intents_confirmed: [DEPLOY_FULL]}, couples: [P13], pre: [intent_confirmed(DEPLOY_FULL), health_ok, product_evidence_current, release_admissible(PRODUCTION)], effects: []}
+    - {id: L15, from: [ROLLING_BACK], to: FAILED, trigger: "intent.mismatch | intent.aborted", guard: "rollback could not be confirmed; SEV1 incident opened", effects: ["escalation.create", "incident.create"]}
+    - {id: L16, from: [CANDIDATE, PRE_STAGING_CHECKS, STAGING_AUTHORIZED, STAGING_VERIFIED, READY_FOR_PRODUCTION_APPROVAL, PRODUCTION_APPROVED], to: FAILED, trigger: "verify.refused | human.abandon", guard: "K3 section 5 refused, or the owner abandoned the candidate", pre: [abandon_authorised_or_refused], effects: []}
+    - {id: L17, from: [DEPLOYED], to: ROLLING_BACK, trigger: incident.rollback, guard: "an open production-health incident of this release requires ROLLBACK (K10 policy for HIGH and CRITICAL risk; round 5)", pre: [incident_requires_rollback], effects: ["intent.create(ROLLBACK)"]}
+
+couplings_note: "A transition with couples: [X] commits atomically with X when both are enabled. A task transition with couples fires alone only when no coupled run transition is enabled and the run is not live. A run transition with couples fires alone only if alone: always, or alone: if_no_partner and none of its alone_partners (default: all coupled task transitions) is enabled; tools/validate_contracts.py explores the product state space of task x execution_run under these couplings and checks the invariants below."
+invariants:
+  - {id: INV-01, text: "Task LEASED implies its current run is REQUESTED, NEGOTIATING, STARTING, RESUMING or CANCELLING."}
+  - {id: INV-02, text: "Task RUNNING implies its current run is RUNNING or CANCELLING (cancel requested, confirmation pending)."}
+  - {id: INV-03, text: "Task VERIFYING implies its current run is COMPLETED."}
+  - {id: INV-04, text: "Task SUSPENDED implies its current run is SUSPENDED (suspended_from RUNNING) or COMPLETED (suspended_from VERIFYING)."}
+  - {id: INV-05, text: "Task PENDING, BLOCKED, READY, SUCCEEDED or FAILED_RETRYABLE implies no live run (current run absent, terminal, or SUSPENDED awaiting resume or restart); FAILED_TERMINAL additionally allows a CANCELLING run whose lease is already revoked (T10 coupled with R09)."}
+  - {id: INV-06, text: "Task CANCELLED or INVALIDATED implies the current run is absent, terminal or CANCELLING (late results fail the fencing check)."}
+  - {id: INV-07, text: "No transition resumes an EXPIRED, FAILED or SUPERSEDED run; recovery after those is a new run from the last checkpoint."}
+  - {id: INV-08, text: "Release DEPLOYED implies a CONFIRMED DEPLOY_FULL intent; ROLLED_BACK implies a CONFIRMED ROLLBACK intent."}
+  - {id: INV-09, text: "Every gate a release guard requires has its evidence producible in a release state reachable before that guard (no circular prerequisite)."}
+  - {id: INV-10, text: "Every effect is owned by exactly one module; external effects are performed only by the side-effect executor through an intent."}
+  - {id: INV-12, text: "From every reachable task state that is not terminal and not SUCCEEDED, CANCELLED is reachable; from every reachable non-terminal task state, INVALIDATED is reachable (cancel and invalidation are never blocked by the run state); a run that has not started (REQUESTED or NEGOTIATING) is cancelled without starting the runtime (R16)."}
+  - {id: INV-11, text: "A cancelled task with an EXECUTING or UNKNOWN intent keeps its dependants BLOCKED until the intent is CONFIRMED, ABORTED or RECONCILED."}
+  - {id: INV-13, text: "At most one intent per operation fingerprint (kind, target, params_digest) is non-ABORTED; a successor intent exists only if its predecessor was ABORTED by confirmed absence (I05) or the target declares native idempotency (external-operations.yaml). No external operation is performed twice (G20)."}
+  - {id: INV-14, text: "Task SUCCEEDED implies its expected obligation set was complete and every mandatory obligation had CURRENT signed PASS evidence at the time of T12; for IMPLEMENTATION and REPAIR the set is non-empty (G04)."}
+  - {id: INV-15, text: "No authoritative status (semantic-rules.yaml derived fields) is ever taken from an agent proposal: it is computed by the control plane or the verification controller from evidence, and a proposal that sets one is rejected (G05)."}
+  - {id: INV-17, text: "A transition commits only if every coupled machine either takes an applicable coupled transition in the same transaction or is left in a state that satisfies INV-01..06 (no task READY, SUCCEEDED or FAILED_RETRYABLE with a live or CANCELLING run). Found by the draft.3 random-walk property test: T08 (run.expired) could leave a READY task with a CANCELLING run."}
+  - {id: INV-16, text: "A lease, a deployment intent and an external call are issued only after their authorisation predicates were re-evaluated in the same transaction (G06): a revoked or STALE approval, requirement or evidence observed before that point prevents the action."}
+
+effect_registry:
+  # timing: in_txn = written in the same transaction as the transition; outbox = dispatched after commit by the outbox dispatcher (C02.8), at least once, handler idempotent by (event_id, effect).
+  # idempotency: TXN (atomic with the transition), KEYED (handler deduplicates by key), INTENT (external; executor + reconciler).
+  lease.grant: {timing: in_txn, owner: C03.leases, idempotency: TXN, external: false}
+  lease.release: {timing: in_txn, owner: C03.leases, idempotency: TXN, external: false}
+  lease.revoke: {timing: in_txn, owner: C03.leases, idempotency: TXN, external: false}
+  run.create_or_resume: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false, note: "creates a REQUESTED run (outbox runtime.negotiate) or applies R06/R08 to a SUSPENDED run"}
+  run.create_restart: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}
+  runtime.exclude_if_rejected: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}
+  runtime.negotiate: {timing: outbox, owner: C11.adapter_manager, idempotency: KEYED, external: false}
+  runtime.start: {timing: outbox, owner: C11.adapter_manager, idempotency: KEYED, external: false, single_site: true, note: "idempotency_key = run_id + fencing token; the adapter returns the same start-ack for a repeat (K1 section 4)"}
+  runtime.resume: {timing: outbox, owner: C11.adapter_manager, idempotency: KEYED, external: false, single_site: true}
+  runtime.cancel: {timing: outbox, owner: C11.adapter_manager, idempotency: KEYED, external: false}
+  sandbox.create: {timing: outbox, owner: C19.sandbox_manager, idempotency: KEYED, external: false}
+  sandbox.destroy: {timing: outbox, owner: C19.sandbox_manager, idempotency: KEYED, external: false}
+  sandbox.pause_or_destroy: {timing: outbox, owner: C19.sandbox_manager, idempotency: KEYED, external: false}
+  credentials.revoke: {timing: outbox, owner: C19.broker, idempotency: KEYED, external: false}
+  verification.enqueue: {timing: outbox, owner: C13.controller, idempotency: KEYED, external: false}
+  defect_report.deliver: {timing: outbox, owner: C13.sanitizer, idempotency: KEYED, external: false}
+  gate.evaluate: {timing: outbox, owner: C14.evaluator, idempotency: KEYED, external: false}
+  scheduler.wake: {timing: outbox, owner: C03.scheduler, idempotency: KEYED, external: false}
+  checkpoint.tag_last_good: {timing: outbox, owner: C02.checkpoints, idempotency: KEYED, external: false}
+  capability_register.update: {timing: in_txn, owner: C03.convergence, idempotency: TXN, external: false}
+  attempt.increment: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}
+  attempt.reset: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}
+  expiry.increment: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}     # round 5: T05/T08 restart counter
+  dependants.block: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}
+  escalation.create: {timing: in_txn, owner: C04.approvals, idempotency: TXN, external: false}
+  approval.request: {timing: in_txn, owner: C04.approvals, idempotency: TXN, external: false}
+  evidence.mark_stale: {timing: in_txn, owner: C18.thread, idempotency: TXN, external: false}
+  gate.invalidate_evidence: {timing: in_txn, owner: C14.release_gate, idempotency: TXN, external: false, note: "drops the STALE gate's collected evidence so that G04 cannot re-PASS on evidence for superseded dependencies (draft.3 reviewer 3, AT3-09)"}
+  release.freeze_digest: {timing: in_txn, owner: C14.release_gate, idempotency: TXN, external: false, note: "records the manifest digest authorised at L03; L05, L10 and L11 require it unchanged (draft.3 reviewer 2, A6)"}
+  invalidation.fan_out: {timing: in_txn, owner: C03.replanner, idempotency: TXN, external: false}
+  planning_task.create: {timing: in_txn, owner: C03.planner_queue, idempotency: TXN, external: false}
+  tasks.cancel_all: {timing: in_txn, owner: C03.scheduler, idempotency: TXN, external: false}
+  reconciler.enqueue: {timing: outbox, owner: C02.reconciler, idempotency: KEYED, external: false}
+  incident.create: {timing: in_txn, owner: C16.incidents, idempotency: TXN, external: false}
+  intent.create: {timing: in_txn, owner: C02.intents, idempotency: TXN, external: false, note: "creates an INTENDED intent and the outbox item intent.execute; refused unless retry_safe holds for the operation fingerprint (INV-13)"}
+  intent.execute: {timing: outbox, owner: C02.side_effect_executor, idempotency: INTENT, external: true, single_site: true, note: "the ONLY caller of external systems; never named directly in a transition"}

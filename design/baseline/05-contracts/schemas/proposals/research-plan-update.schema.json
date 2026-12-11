@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/research-plan-update.schema.json",
+  "title": "Proposal body: research_plan.update",
+  "description": "Artifact TYPED_RECORD research-plan (new version)",
+  "type": "object",
+  "properties": {
+    "plan": {
+      "$ref": "../artifacts/research-plan.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "plan"
+  ]
+}

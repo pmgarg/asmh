@@ -1,0 +1,456 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/verification-evidence.schema.json",
+  "title": "VerificationEvidence",
+  "description": "Signed verification evidence per contract K3.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "CRITERION",
+        "GATE_ITEM",
+        "RUBRIC",
+        "SCIENTIFIC_REPLAY",
+        "TRACE_VALIDATION",
+        "STAGING_LEVEL5",
+        "CONSTRAINTS"
+      ]
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "requirement": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "../common.schema.json#/$defs/id"
+            },
+            "version": {
+              "$ref": "../common.schema.json#/$defs/version"
+            },
+            "criterion_id": {
+              "$ref": "../common.schema.json#/$defs/criterionId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version"
+          ]
+        },
+        "gate_item": {
+          "type": "object",
+          "properties": {
+            "gate": {
+              "type": "string",
+              "enum": [
+                "REQUIREMENTS",
+                "ARCHITECTURE",
+                "FUNCTIONALITY",
+                "REGRESSION",
+                "QUALITY",
+                "SECURITY",
+                "SUPPLY_CHAIN",
+                "DATA",
+                "COMPLIANCE",
+                "OPERATIONS"
+              ]
+            },
+            "item": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "gate",
+            "item"
+          ]
+        },
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "artifact_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "artifact_digests"
+      ]
+    },
+    "test_suite": {
+      "type": "object",
+      "properties": {
+        "tier": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "suite_id": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tier",
+        "suite_id",
+        "digest"
+      ]
+    },
+    "environment_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "policy_bundle": {
+      "$ref": "../common.schema.json#/$defs/policyBundle"
+    },
+    "verifier": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "service",
+            "human"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "identity",
+        "version"
+      ]
+    },
+    "execution_profile": {
+      "type": "string",
+      "enum": [
+        "static",
+        "candidate_blackbox",
+        "candidate_in_process",
+        "semantic_judge",
+        "staging"
+      ]
+    },
+    "level": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "rubric_score": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "replay_record": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "trace_report": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "ERROR",
+            "UNVERIFIABLE"
+          ]
+        },
+        "details": {
+          "type": "string"
+        },
+        "logs_ref": {
+          "type": "string"
+        },
+        "logs_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "details",
+        "logs_digest",
+        "gaps"
+      ]
+    },
+    "supersedes": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "envelope_ref": {
+      "type": "string"
+    },
+    "obligation_id": {
+      "type": "string"
+    },
+    "observation": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "enum": [
+            "CONTROLLER_OBSERVED",
+            "CANDIDATE_REPORTED"
+          ]
+        },
+        "integrity": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "CANARY_AND_COUNT",
+            "DUAL_RUN"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "integrity"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "scope",
+    "subject",
+    "test_suite",
+    "environment_digest",
+    "policy_bundle",
+    "verifier",
+    "execution_profile",
+    "level",
+    "result",
+    "observation"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "CRITERION"
+          }
+        },
+        "required": [
+          "scope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "subject": {
+            "required": [
+              "requirement"
+            ],
+            "properties": {
+              "requirement": {
+                "required": [
+                  "criterion_id"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "GATE_ITEM"
+          }
+        },
+        "required": [
+          "scope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "subject": {
+            "required": [
+              "gate_item"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "RUBRIC"
+          }
+        },
+        "required": [
+          "scope"
+        ]
+      },
+      "then": {
+        "required": [
+          "rubric_score"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "SCIENTIFIC_REPLAY"
+          }
+        },
+        "required": [
+          "scope"
+        ]
+      },
+      "then": {
+        "required": [
+          "replay_record"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "TRACE_VALIDATION"
+          }
+        },
+        "required": [
+          "scope"
+        ]
+      },
+      "then": {
+        "required": [
+          "trace_report"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "STAGING_LEVEL5"
+          }
+        },
+        "required": [
+          "scope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "level": {
+            "const": 5
+          },
+          "execution_profile": {
+            "const": "staging"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "execution_profile": {
+            "const": "candidate_in_process"
+          }
+        },
+        "required": [
+          "execution_profile"
+        ]
+      },
+      "then": {
+        "properties": {
+          "observation": {
+            "properties": {
+              "channel": {
+                "const": "CANDIDATE_REPORTED"
+              },
+              "integrity": {
+                "enum": [
+                  "CANARY_AND_COUNT",
+                  "DUAL_RUN"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "execution_profile": {
+            "enum": [
+              "candidate_blackbox",
+              "static",
+              "staging"
+            ]
+          }
+        },
+        "required": [
+          "execution_profile"
+        ]
+      },
+      "then": {
+        "properties": {
+          "observation": {
+            "properties": {
+              "channel": {
+                "const": "CONTROLLER_OBSERVED"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

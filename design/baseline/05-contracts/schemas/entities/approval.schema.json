@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/approval.schema.json",
+  "title": "Approval",
+  "description": "Approval or waiver record (one table, two machines: K2 approval and waiver), bound to exact versions.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "record_type": {
+      "type": "string",
+      "enum": [
+        "APPROVAL",
+        "WAIVER"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "SPEC",
+        "DISCOVERY",
+        "TEST_REVIEW",
+        "ASK",
+        "ESCALATION",
+        "REVIEW",
+        "STAGING_DEPLOY",
+        "RELEASE",
+        "POLICY_CHANGE",
+        "HARNESS_PROMOTION",
+        "RISK_ACCEPTANCE",
+        "WAIVER"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "DENIED",
+        "EXPIRED",
+        "GRANTED",
+        "REQUESTED",
+        "REVOKED",
+        "STALE"
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "params_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "target"
+      ]
+    },
+    "binds": {
+      "type": "object",
+      "properties": {
+        "requirement_versions": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/versionRef"
+          }
+        },
+        "artifact_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          }
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/id"
+          }
+        },
+        "policy_bundle_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": []
+    },
+    "binds_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "required_role": {
+      "type": "string"
+    },
+    "approver": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "decided_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "expires_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "acknowledged_assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "waiver": {
+      "type": "object",
+      "properties": {
+        "gate": {
+          "type": "string",
+          "enum": [
+            "REQUIREMENTS",
+            "ARCHITECTURE",
+            "FUNCTIONALITY",
+            "REGRESSION",
+            "QUALITY",
+            "SECURITY",
+            "SUPPLY_CHAIN",
+            "DATA",
+            "COMPLIANCE",
+            "OPERATIONS"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "authority": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "risk_accepted": {
+          "type": "string"
+        },
+        "compensating_controls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gate",
+        "items",
+        "authority",
+        "reason",
+        "risk_accepted",
+        "compensating_controls"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "record_type",
+    "kind",
+    "state",
+    "scope",
+    "binds",
+    "binds_digest",
+    "required_role",
+    "expires_at"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "record_type": {
+            "const": "APPROVAL"
+          }
+        },
+        "required": [
+          "record_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "REQUESTED",
+              "GRANTED",
+              "DENIED",
+              "EXPIRED",
+              "STALE",
+              "REVOKED"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "SPEC",
+              "DISCOVERY",
+              "TEST_REVIEW",
+              "ASK",
+              "ESCALATION",
+              "REVIEW",
+              "STAGING_DEPLOY",
+              "RELEASE",
+              "POLICY_CHANGE",
+              "HARNESS_PROMOTION",
+              "RISK_ACCEPTANCE"
+            ]
+          }
+        },
+        "not": {
+          "required": [
+            "waiver"
+          ]
+        }
+      },
+      "else": {
+        "properties": {
+          "state": {
+            "enum": [
+              "REQUESTED",
+              "ACTIVE",
+              "DENIED",
+              "EXPIRED",
+              "REVOKED",
+              "STALE"
+            ]
+          },
+          "kind": {
+            "const": "WAIVER"
+          }
+        },
+        "required": [
+          "waiver"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "GRANTED",
+              "ACTIVE",
+              "DENIED",
+              "REVOKED"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "approver",
+          "decided_at"
+        ],
+        "properties": {
+          "approver": {
+            "properties": {
+              "kind": {
+                "const": "human"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

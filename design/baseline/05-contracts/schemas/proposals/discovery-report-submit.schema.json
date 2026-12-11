@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/discovery-report-submit.schema.json",
+  "title": "Proposal body: discovery_report.submit",
+  "description": "Artifact TYPED_RECORD discovery-report; DISCOVERY approval request",
+  "type": "object",
+  "properties": {
+    "report": {
+      "$ref": "../artifacts/discovery-report.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "report"
+  ]
+}

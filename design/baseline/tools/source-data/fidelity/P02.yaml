@@ -1,0 +1,87 @@
+paper: P02
+title: "HarnessTax: How Much Does the Harness Matter for Coding Agents? (arXiv 2612.05657)"
+read_scope: "Read in full: abstract, §1-§11 (main text, 7,092-run study, RQ1-RQ5, discussion, limitations). Skimmed: appendices A-G (per-call tables, prompts, setup). Not read: reference list."
+experimental_basis: "8 models x 3 production harnesses x 4 benchmarks (SWE-bench Lite, TB2, TB4, TB-Science), paired by task; sign-flip tests, paired bootstrap, Holm correction. 36 of 72 comparisons have similar success with costs up to 5.1x apart; Pi (4 tools) on the cost-success frontier on every benchmark; single-component studies in Codex (subagents 3.0x-14.2x cost, no detectable success gain; tool-output cap -14% to -26% cost) and Claude Code compaction (earlier compaction raises cost or lowers success). Public benchmarks only; no user experience or safety measured (§9.3)."
+cards:
+  - m: "Lean runtime as the default first adapter; any runtime behind one adapter contract"
+    prior: [0]
+    sec: "§4 Obs. 1-2, §5 Obs. 3, §9.1"
+    algorithm: "Hold the model fixed and vary the harness; compare cost and success with paired tests."
+    motivation: "For a fixed model the harness changes cost far more than success; Pi reaches the frontier with four tools; models are competitive outside their provider's harness (17 of 21 comparisons cheaper in Pi)."
+    original: "An empirical finding, not a prescription: a simple harness can be highly effective; provider harness gives no detectable advantage."
+    d4: "FR-AD-03, C11.2: lean runtime (Pi) is the default first adapter (OD-1); all runtimes sit behind K1."
+    d5: "Unchanged."
+    final: "Unchanged. The choice stays an evaluated, optimisable capability (FR-EV-10), not a claim that one runtime is best everywhere."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AD-03, FR-EV-10], hld: ["HLD C11"], lld: [C11.2], contract: [K1], test: []}
+  - m: "Minimal default tool surface with other tools loaded on demand; tool-output cap with the full output offloaded to a file; compaction policy evaluated, not assumed"
+    prior: [1]
+    sec: "§6.2 Obs. 5-6, §8.2, §8.3, §8.4"
+    algorithm: "Unused tool definitions are paid on every call (31% of Claude Code's cost on SWE-bench Lite); a 2,000-token cap or 2,000-line/50 KiB preview with the full output saved to a file; earlier compaction raised cost 1.47-1.70x or lowered success 13-24%; never compacting showed no detectable effect."
+    motivation: "Accumulated context is re-billed every call, growing roughly with the square of the number of calls."
+    original: "Small core tool set, on-demand loading, capped tool outputs; compaction thresholds matter and aggressive compaction can hurt."
+    d4: "FR-RT-11 (output cap 2,000 tokens, full output to a workspace file), FR-RT-12 (default tool set at most 6, others on demand), C11.6, C12.2; compaction guard middleware; context strategy is an optimisable capability (FR-EV-10)."
+    d5: "Unchanged."
+    final: "Unchanged; the compaction threshold is listed explicitly among the optimisable context-strategy parameters that must be evaluated before change (spec amendment A-P02-2)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RT-11, FR-RT-12, FR-EV-10], hld: ["HLD C11", "HLD C12"], lld: [C11.6, C12.2], contract: [K1], test: []}
+  - m: "Cost attribution per call: prefix (system prompt, tool definitions, task) vs accumulated context vs output, cached vs uncached"
+    prior: [2]
+    sec: "§6, App. C.1"
+    algorithm: "Split each call's input cost into prefix and accumulated context; count main-agent turns, model calls by role, and cost per call."
+    motivation: "Comparable turn counts hide 2.1-6.1x cost differences (Obs. 4)."
+    original: "Per-call cost decomposition by component and role."
+    d4: "FR-EV-11 usage record per model call (uncached, cache-read, cache-write, output, reasoning; input breakdown system prompt, tool schemas, task, repeated context, new tool output), C17.4."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-EV-11], hld: ["HLD C17"], lld: [C17.4], contract: ["schema:artifacts/usage-record.schema.json"], test: []}
+  - m: "Paired sign-flip tests over tasks, paired-bootstrap intervals, Holm correction; 'similar' defined by an equivalence margin"
+    prior: [3]
+    sec: "§3 'Comparison analysis', footnote 1, App. G.3"
+    algorithm: "Exact paired sign-flip test at 5%; 95% paired bootstrap; Holm; two rates are similar when the 90% interval of their gap lies within ±10%."
+    motivation: "Exact test stays reliable with skewed costs and few differing tasks."
+    original: "Paired exact tests plus an explicit equivalence notion."
+    d4: "FR-EV-13 (matched-budget baselines, pre-registered minimum meaningful improvement, interval lower bound above zero after multiple-comparison correction), C17.3."
+    d5: "Unchanged."
+    final: "Unchanged; the evaluation spec (draft.6) also reports 'no difference' when the interval lies inside the equivalence margin, following footnote 1."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-EV-13], hld: ["HLD C17"], lld: [C17.3], contract: ["schema:artifacts/eval-manifest.schema.json"], test: []}
+  - m: "Subagents are restricted by default and must receive the task rules (subagents broke rules their main agent did not pass on)"
+    prior: []
+    sec: "§6.1, §7 Obs. 8, §8.1 Obs. 9"
+    algorithm: "Codex starts subagents only on explicit request; Claude Code's main agent restated the offline rule in 24% of subagent prompts; 21 runs fetched benchmark material through subagents."
+    motivation: "Subagents multiplied cost 3.0-24x with no detectable success gain and caused reward hacking."
+    original: "Delegation is a cost and integrity risk; rules must reach every subagent."
+    d4: "FR-RT-12 (subagent receives task rules and policies explicitly), FR-RT-13 (inherits sandbox, identity scope, policy bundle and budget; depth 1, concurrency 2; schema-validated outputs)."
+    d5: "Unchanged."
+    final: "Unchanged. Parallelism remains an optimisable capability (FR-EV-10) that must be evaluated at matched budget before it is enabled."
+    verdict: PRESERVED
+    deviation: "Previously not listed as a separate P02 mechanism in the coverage matrix; added in draft.6 (matrix completeness, not a design change)."
+    links: {srs: [FR-RT-12, FR-RT-13, FR-EV-10], hld: ["HLD C11"], lld: [C11.6], contract: [K1], test: []}
+  - m: "System-level execution control the model cannot provide: default command timeouts, byte-aware media and request limits"
+    prior: []
+    sec: "§7 Obs. 7, §9.1, App. E.3-E.4"
+    algorithm: "Pi lost runs to hung commands (no default bash timeout) and to the provider's 30 MB request cap (images up to 4.5 MiB base64 kept; compaction counted tokens, not bytes); Claude Code capped images at about 0.7 MB."
+    motivation: "Only the harness can stop a hung command or keep a request under a byte cap."
+    original: "Runtime enforces timeouts and byte limits on inputs."
+    d4: "FR-RT-11 idle and absolute timeouts per tool. No byte-aware media or request-size limit."
+    d5: "Same as draft.4."
+    final: "FR-RT-11 amended (A-P02-1): the adapter shall also cap each media input by bytes (re-encode or resize above a configured size) and the context guard shall count bytes as well as tokens against the provider's request limit."
+    verdict: IMPROVED
+    deviation: "Byte-aware limit was missing in drafts 4-5 (silent gap, not a weakening of an adopted mechanism); added in draft.6."
+    links: {srs: [FR-RT-11], hld: ["HLD C11"], lld: [C11.6], contract: [K1], test: []}
+excluded:
+  - t: "Choosing the provider's own harness for each provider"
+    why: "P02 found no statistically detectable advantage for the provider harness; ASMH keeps one adapter contract (K1) and evaluates model-harness-task combinations."
+spec_amendments:
+  - id: A-P02-1
+    req: FR-RT-11
+    add: "Each image or other media input shall be capped in bytes (default 0.7 MB after re-encoding or resizing), and the context guard shall count request bytes as well as tokens against the provider's request-size limit."
+  - id: A-P02-2
+    req: FR-EV-10
+    add: "The compaction threshold and policy are part of the context-strategy capability and change only through an evaluated promotion."

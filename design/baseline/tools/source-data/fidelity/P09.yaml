@@ -1,0 +1,182 @@
+paper: P09
+title: 'E2E-SWE: Benchmarking LLMs on Building Working Codebases from Scratch (Ding et al.)'
+read_scope: 'Read in full: abstract, §1, §2.1 (task formulation, environment and networking, grading interface), §2.2 (building the test suite, writing the specification), §2.3 (static review, rollout-guided
+  review), §3 (setup, metric, results), §4 failure analysis. Skimmed: corpus statistics tables and the appendix audit of residual task defects. Not read: references.'
+experimental_basis: Tasks built from real repositories; agents start from an empty workspace with only the specification and must commit code plus setup.sh. Grading copies the code into a fresh container,
+  runs setup.sh with networking disabled and runs a hidden suite authored for the task; pass@1 needs every hidden test to pass (no partial credit). Thirteen frontier models range from 11.7% to 67.7% pass@1.
+  The refinement loop (static Test Quality and Spec Fairness review, then rollout-guided review) is how the authors remove task defects; the paper reports it qualitatively, not as an ablation.
+cards:
+- m: 'Task package format: specification, hidden tests, reference solution, environment declaration, per-test report'
+  prior:
+  - 0
+  sec: §2.1
+  algorithm: Each task directory holds instruction.md, tests/ (hidden suite emitting ctrf.json), solution/ and task.toml.
+  motivation: Language-agnostic, reproducible grading.
+  original: Harbor task format with per-test CTRF report.
+  d4: FR-EV-06 eval-manifest task package, C17.1.
+  d5: Unchanged.
+  final: Unchanged; per-test outcomes are also what the APV session records per obligation (checks projection).
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-06
+    hld:
+    - HLD C17
+    lld:
+    - C17.1
+    contract:
+    - schema:artifacts/eval-manifest.schema.json
+    test: []
+- m: Project-creation setting and all-or-nothing resolution metric
+  prior:
+  - 1
+  sec: §2.2-§2.3, §3 (metric)
+  algorithm: Empty workspace plus specification; a task is resolved only if every hidden test passes.
+  motivation: Partial credit hides broken products.
+  original: Greenfield project creation, pass@1 with full resolution.
+  d4: FR-EV-12 (project-level setting), FR-EV-09 (metrics), C17.5.
+  d5: Unchanged; the product gate already refuses on any failed mandatory obligation.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-12
+    - FR-EV-09
+    hld:
+    - HLD C17
+    lld:
+    - C17.1
+    - C17.5
+    contract:
+    - schema:artifacts/eval-manifest.schema.json
+    test: []
+- m: Clean rebuild before verification
+  prior:
+  - 2
+  sec: §2.1
+  algorithm: Code is copied into a new container; nothing from development carries over.
+  motivation: Results must not depend on build cache or scratch files.
+  original: Rebuild from committed state.
+  d4: FR-VR-15 clean rebuild, C13.2.
+  d5: Build and install of the frozen artifact in an isolated product runtime, packaged vs development comparison (C13.23, APV-08).
+  final: Unchanged, and the session record now states the sandbox was fresh (sandbox.fresh).
+  verdict: IMPROVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-15
+    - FR-VR-32
+    hld:
+    - HLD C13
+    lld:
+    - C13.2
+    - C13.23
+    contract:
+    - K3
+    test:
+    - APV-08
+- m: Install only from the committed setup script into a fresh container with networking disabled
+  prior:
+  - 3
+  sec: §2.1 (grading; environment and networking)
+  algorithm: Run the agent's setup.sh in a fresh container whose image already holds all dependencies; network is off in both implementation and grading.
+  motivation: A pass must be reproducible from what was committed, and the agent cannot fetch the target repository.
+  original: Fresh container, committed setup.sh, no network.
+  d4: Clean rebuild only (FR-VR-15); no install-script or network rule.
+  d5: Isolated product sandbox, but install was not tied to a committed script and egress was not restricted (WEAKENED, review round 14).
+  final: 'FR-VR-39 amended: the runtime manifest must name install.script as a repository-relative path (no absolute path, no ''..''); environment.network must be DENY_EXCEPT_DECLARED; the session records
+    sandbox {fresh, network, install_script}. A product that installs only with development-time state fails INSTALL; one that needs an undeclared host fails START.'
+  verdict: ADAPTED
+  deviation: The paper disables networking entirely. ASMH products may legitimately depend on services (database, queue), so egress is denied except to dependencies declared in the manifest. For eval tasks
+    of the P09 kind the eval manifest can declare no dependencies, which reduces to the paper's rule. Package fetches at install time go through the C10 supply-chain path (P17), not open network.
+  links:
+    srs:
+    - FR-VR-32
+    - FR-VR-39
+    hld:
+    - HLD C13
+    lld:
+    - C13.23
+    contract:
+    - K3
+    - schema:artifacts/application-runtime-manifest.schema.json
+    test:
+    - APV-08
+    - APV-14
+    - K-P09-no-script
+    - K-P09-abs-script
+    - K-P09-open-network
+    - K-P09-dev-state
+    - K-P09-undeclared-net
+    - K-P09-fresh-ok
+- m: Independent static review with disjoint inputs (Test Quality without the spec; Spec Fairness without the implementation) and rollout-guided failure triage
+  prior:
+  - 4
+  sec: §2.2.1-§2.3
+  algorithm: Two reviewers each see only part of the task; after real rollouts, each failure is classed as model error or task defect (underspecified contract, rigid assertion, flaky test) and the task
+    is repaired.
+  motivation: Static inspection misses defects that independently written code exposes; disjoint inputs keep each review honest.
+  original: Test Quality, Spec Fairness, rollout-guided review, repair agent.
+  d4: Protected tests by a test-author job, human TEST_REVIEW for critical requirements (FR-VR-05, C13.14).
+  d5: Unchanged (WEAKENED, review round 12).
+  final: 'FR-VR-05 amended. Kernel.hand_review_input refuses any input class not allowed for the review type: TEST_QUALITY_REVIEW gets tests, implementation and reference, never the specification; SPEC_FAIRNESS_REVIEW
+    gets specification and tests, never the implementation. Kernel.triage_failure classes each APV or test failure as IMPLEMENTATION_ERROR (repair ticket), SPEC_GAP (requirement clarification), RIGID_CHECK
+    or FLAKY (obligation repair); any class other than IMPLEMENTATION_ERROR needs a QA or owner human with a reason, and the ticket stays OPEN until the routed repair is verified. The reviewers stay agentic;
+    only their inputs and the routing are deterministic.'
+  verdict: ADAPTED
+  deviation: 'Reviewer round 23: the paper''s static review is a model reviewing code; ASMH keeps the disjoint-input rule and routes the review through the hand_review_input gate and a JUDGED checklist,
+    so the mechanism is adapted, not preserved verbatim.'
+  links:
+    srs:
+    - FR-VR-05
+    hld:
+    - HLD C13
+    lld:
+    - C13.14
+    contract:
+    - K3
+    - schema:artifacts/defect-ticket.schema.json
+    test:
+    - K-P09-disjoint-inputs
+    - K-P09-triage-auth
+    - K-P09-triage-qa
+- m: Tests through public interfaces asserting only observable behaviour; spec and tests aligned in both directions
+  prior: []
+  sec: §2.2.1-§2.2.2
+  algorithm: Hidden tests exercise user-facing scenarios; every tested behaviour is in the spec or a domain convention, every documented behaviour is tested.
+  motivation: Reference-repo tests depend on private helpers that a correct alternative need not keep.
+  original: Implementation-agnostic, bidirectionally aligned hidden suite.
+  d4: Not stated as a rule.
+  d5: Journeys drive the UI, but white-box inspections could decide a verdict.
+  final: Oracle actions must be public operations of the channel (oracles.PUBLIC_OPS); white-box inspections only corroborate. Every acceptance criterion needs a mandatory QA-authored obligation, and every
+    obligation names the criteria it covers (register_runtime_manifest).
+  verdict: ADAPTED
+  deviation: Alignment is enforced structurally (coverage both ways) rather than by an assertion-by-assertion author audit; the semantic audit is the Spec Fairness review above.
+  links:
+    srs:
+    - FR-VR-33
+    - FR-VR-34
+    hld:
+    - HLD C13
+    lld:
+    - C13.23
+    contract:
+    - schema:artifacts/application-runtime-manifest.schema.json
+    test:
+    - K-P01-nonpublic
+    - K-P01-nonpublic-run
+    - K-P01-whitebox-contradicts
+excluded: []
+spec_amendments:
+- id: A-P09-1
+  req: FR-VR-39
+  add: The application runtime manifest names install.script, a setup script committed in the repository (relative path, no '..'). Installation runs only that script in a fresh sandbox; environment.network
+    is DENY_EXCEPT_DECLARED (egress only to dependencies declared in the manifest). The validation session records sandbox {fresh, network, install_script}. Nothing from the coding-agent runtime carries
+    over.
+- id: A-P09-2
+  req: FR-VR-05
+  add: Test-quality review receives tests, implementation and reference but never the specification; spec-fairness review receives specification and tests but never the implementation (controller-enforced
+    input classes). Failures are triaged as IMPLEMENTATION_ERROR, SPEC_GAP, RIGID_CHECK or FLAKY; any class other than IMPLEMENTATION_ERROR needs a QA or owner human with a reason and routes to requirement
+    clarification or obligation repair; the defect ticket stays OPEN until the routed repair is verified.

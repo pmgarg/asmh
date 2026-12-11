@@ -1,0 +1,63 @@
+# Trust zones, execution profiles and stores (HLD section 5, LLD C13.1 and C19). Version 1.0.0-draft.3. Normative and machine-checked.
+# Rules checked by tools/validate_contracts.py (check ISOLATION):
+#   ISO-1 A profile with executes_untrusted_code: true mounts no store tagged protected, and has no route to a service tagged signing or protected.
+#   ISO-2 Exception: a profile with in_process_protected_tests: true may mount exactly one per-criterion test subset if network is none,
+#         persistence is none, output_channel is one_way_structured, lifetime is per_criterion and it holds no identity accepted by the signer.
+#   ISO-3 The signer accepts only identities held by trusted profiles or services.
+#   ISO-4 The run-endpoint list of boundary B2 equals the OpenAPI runAuth paths and the K1 shim-to-control-plane operations.
+version: 1.0.0-draft.3
+zones:
+  Z0: {name: Humans and integrations, trust: authenticated}
+  Z1: {name: Control plane, trust: trusted}
+  Z2: {name: Secrets and signing, trust: trusted}
+  Z3: {name: Verification controller, trust: trusted, note: "holds protected tests, expected answers, scoring configuration and the evidence producer; never executes candidate code"}
+  Z4: {name: Untrusted execution, trust: untrusted, note: "agent runtimes and every execution of candidate code, including during verification"}
+  Z5: {name: Build service, trust: trusted}
+  Z6: {name: Sealed evaluation, trust: trusted}
+stores:
+  event_log: {zone: Z1, tags: [authoritative]}
+  state_store: {zone: Z1, tags: [authoritative]}
+  artifact_store: {zone: Z1, tags: []}
+  evidence_store: {zone: Z1, tags: [protected]}
+  protected_test_store: {zone: Z3, tags: [protected]}
+  expected_answers: {zone: Z3, tags: [protected]}
+  scoring_config: {zone: Z3, tags: [protected]}
+  sealed_eval_store: {zone: Z6, tags: [protected]}
+  vault: {zone: Z2, tags: [protected, secret]}
+  workspace: {zone: Z4, tags: [untrusted_writable]}
+  frozen_candidate: {zone: Z1, tags: []}
+  context_bundle: {zone: Z1, tags: []}
+  scratch_workspace: {zone: Z4, tags: [untrusted_writable], note: "research experiment workspace; per task; never merged; destroyed with the task (G03)"}
+  product_snapshot: {zone: Z1, tags: [], note: "read-only snapshot of the product repository at a commit"}
+  dataset_registry: {zone: Z1, tags: [], note: "approved datasets, mounted read-only by digest"}
+  assurance_inputs: {zone: Z1, tags: [], note: "per assurance job, an explicit allow-list bundle (AUTH-4); for TEST_AUTHORING: approved requirement versions, interface contracts, test obligations; never builder output"}
+  test_subset_per_criterion: {zone: Z3, tags: [protected], note: "only the test module(s) of one criterion, copied for one in-process run"}
+services:
+  signer: {zone: Z2, tags: [signing], accepts_identities: [asmh-verification-controller, asmh-build-service, asmh-lifecycle-manager]}
+  kms: {zone: Z2, tags: [signing, protected], accepts_identities: [signer]}
+  broker: {zone: Z2, tags: [], accepts_identities: [run-workload]}
+  egress_proxy: {zone: Z2, tags: [], accepts_identities: [run-workload]}
+  control_plane_run_api: {zone: Z1, tags: [], accepts_identities: [run-workload]}
+  verification_controller: {zone: Z3, tags: [protected], accepts_identities: [asmh-control-plane]}
+  evidence_store_api: {zone: Z1, tags: [protected], accepts_identities: [asmh-verification-controller, asmh-control-plane]}
+profiles:
+  - {id: planner, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: workspace, mode: ro}, {store: context_bundle, mode: ro}], routes: [control_plane_run_api, egress_proxy, broker], network: proxy_only}
+  - {id: builder, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: workspace, mode: rw}, {store: context_bundle, mode: ro}], routes: [control_plane_run_api, egress_proxy, broker], network: proxy_only}
+  - {id: research, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: context_bundle, mode: ro}], routes: [control_plane_run_api, egress_proxy, broker], network: proxy_only}
+  - {id: research_experiment, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: scratch_workspace, mode: rw}, {store: product_snapshot, mode: ro}, {store: dataset_registry, mode: ro}, {store: context_bundle, mode: ro}], routes: [control_plane_run_api, egress_proxy], network: registry_proxy_only, lifetime: per_task, note: "spikes and paper reproduction (G03); writable scratch only; dependencies through experiment_dependency.add; separate experiment budget; results become evidence only after controller replay"}
+  - {id: test_author, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: assurance_inputs, mode: ro}], routes: [control_plane_run_api], network: none_external, lifetime: per_task, note: "VERIFICATION_JOB TEST_AUTHORING (G02); never sees builder output, candidate code, or the existing protected suite; submits protected_test.submit, which the control plane forwards to the Z3 staging area"}
+  - {id: trace_discovery, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: product_snapshot, mode: ro}, {store: assurance_inputs, mode: ro}], routes: [control_plane_run_api], network: none_external, lifetime: per_task, note: "VERIFICATION_JOB TRACE_DISCOVERY (G13); discovers requirement-to-code links independently of builder-proposed provenance, including brownfield code without ASMH metadata"}
+  - {id: candidate_build, zone: Z4, executes_untrusted_code: true, identity: none, mounts: [{store: frozen_candidate, mode: ro}], routes: [], network: registry_proxy_only, output_channel: one_way_structured, lifetime: per_candidate, note: "clean rebuild of the frozen candidate for verification (FR-VR-15); build scripts are candidate code so this is untrusted; output is the build log and artifact digests, collected by the controller"}
+  - {id: candidate_blackbox, zone: Z4, executes_untrusted_code: true, identity: none, mounts: [{store: frozen_candidate, mode: ro}], routes: [], network: test_interface_only, note: "the candidate application under test; reachable only by the verification controller through the declared test interface (HTTP, CLI over vsock, browser automation)"}
+  - {id: candidate_in_process, zone: Z4, executes_untrusted_code: true, in_process_protected_tests: true, identity: none, mounts: [{store: frozen_candidate, mode: ro}, {store: test_subset_per_criterion, mode: ro}], routes: [], network: none, persistence: none, output_channel: one_way_structured, lifetime: per_criterion}
+  - {id: semantic_judge, zone: Z4, executes_untrusted_code: true, identity: run-workload, mounts: [{store: context_bundle, mode: ro}], routes: [control_plane_run_api], network: test_interface_only, note: "LLM verifier session (level 4); receives spec, rubric and the candidate's test interface, never test code or expected answers; outputs schema-checked rubric scores only"}
+  - {id: verification_controller, zone: Z3, executes_untrusted_code: false, identity: asmh-verification-controller, mounts: [{store: protected_test_store, mode: ro}, {store: expected_answers, mode: ro}, {store: scoring_config, mode: ro}, {store: frozen_candidate, mode: ro}], routes: [signer, evidence_store_api], network: none_external}
+  - {id: build_service, zone: Z5, executes_untrusted_code: false, identity: asmh-build-service, mounts: [{store: frozen_candidate, mode: ro}], routes: [signer, artifact_store], network: registry_proxy_only, note: "runs pinned build workflows from the release commit; build scripts are reviewed code at the pinned commit"}
+  - {id: eval_runner, zone: Z6, executes_untrusted_code: false, identity: asmh-eval-runner, mounts: [{store: sealed_eval_store, mode: ro}], routes: [], network: none_external}
+boundaries:
+  B1: {from: Z0, to: Z1, rule: "OIDC human or integration identity; RBAC per OpenAPI x-asmh-permission"}
+  B2: {from: Z4, to: Z1, rule: "run-scoped token bound to run_id and current fencing token", run_endpoints: [heartbeat, events, permission, proposals, result]}
+  B3: {from: Z1, to: Z2, rule: "credential handles only; signature requests only from identities the signer accepts"}
+  B4: {from: Z3, to: Z4, rule: "verification controller drives candidate profiles through the test interface; candidates cannot initiate connections to Z3"}
+  B5: {from: Z3, to: Z1, rule: "evidence written append-only; defect reports leave only through the sanitizer"}
+  B6: {from: Z6, to: Z1, rule: "aggregate evaluation scores only"}

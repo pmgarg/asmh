@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/permission-request.schema.json",
+  "title": "Tool permission request",
+  "description": "Shim to control plane; answered with policy/decision (K6).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "lease_id": {
+      "type": "string"
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "tool": {
+      "type": "string"
+    },
+    "params": {
+      "type": "object"
+    },
+    "params_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    }
+  },
+  "required": [
+    "run_id",
+    "lease_id",
+    "fencing_token",
+    "idempotency_key",
+    "tool",
+    "params",
+    "params_digest"
+  ]
+}

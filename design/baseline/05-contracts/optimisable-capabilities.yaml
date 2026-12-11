@@ -1,0 +1,15 @@
+# Optimisable-capability registry (FR-EV-10, A-GOV-2). The optimiser (C17.3) may change only these keys.
+# mandatory_config_keys are flagged mc: true in the configuration schema; validate_contracts.py checks the two sets are disjoint.
+version: 1.0.0-draft.2
+optimisable:
+  model_and_runtime_choice: [router.table, adapters.default_runtime]
+  routing_escalation: [router.escalation_after_failures, router.fallbacks]
+  context_strategy: [context.strategy, context.compaction_thresholds, context.output_cap_tokens, context.dual_memory, context.reminders, context.error_recovery_hints]
+  prompts_and_skills: [prompts.role_templates, skills.catalogue]
+  tool_set: [tools.builder_default_set, tools.discovery]
+  planning: [planner.max_objectives, planner.replan_policy]
+  research_depth_thresholds: [research.novelty_threshold, research.limits]
+  verification_extras: [verifier.extra_levels, verifier.mutation_threshold]
+  parallelism: [scheduler.parallel_workers]
+  best_of_n: [selection.candidates]
+mandatory_config_keys: [sandbox.network_default_deny, egress.allowlist_policy, broker.secret_isolation, identity.token_ttl, policy.fail_closed, policy.deny_floor, tiers.separation, sanitizer.enabled, defect_reports.cap, signer.allowed_identities, approvals.separation_of_duties, approvals.required_kinds, gates.non_waivable_items, provenance.trust_policy, budget.suspend_on_exhaustion, audit.event_chain, privacy.redaction, gateway.provider_per_data_class, memory.project_isolation, dependencies.admission_policy]

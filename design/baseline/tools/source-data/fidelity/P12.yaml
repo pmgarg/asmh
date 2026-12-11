@@ -1,0 +1,79 @@
+paper: P12
+title: "NL2Repo-Bench: Long-Horizon Repository Generation from Natural-Language Specifications"
+read_scope: "Read in full: abstract, §1, §3.1.1-§3.1.4 (repository selection, project document writing with AST-assisted API inventory, environment building, verification and refinement), §3.2, §4.1-§4.3 (settings, main results, tool use, interaction turns, early termination and non-finish, tool-use patterns, context window), §4.4 (interaction-round limit ablation, revealing all tests ablation), §5. Skimmed: §2 related work, Fig. 4 and 6-8 (plots), appendix C. Not read: references."
+experimental_basis: "104 Python libraries (300 to 120k LOC) rebuilt from a ~18.8k-token natural-language document; graded by the upstream pytest suite (average test pass rate). Best average pass rate about 40% (Claude-Sonnet-4.5), very few fully passed tasks. Framework choice changed Sonnet-4.5 by under 1%. Planning-tool use correlates with score (r=0.711, 9 models). Early termination up to 49% (Qwen3-Thinking) and non-finish up to 84.5% (GPT-5 waiting for user input). Revealing all tests raised Sonnet-4.5 from 40.2% to 59.4% (3 to 18 fully passed). Raising the round limit from 50 to 200 helped; beyond 200 gains were marginal."
+cards:
+  - m: "Library-from-specification task with a project-level test suite and public-interface metric"
+    prior: [0]
+    sec: "§3.1.2, §3.1.4, §4.1"
+    algorithm: "Generate an installable repository from a structured document (description, supports, API usage guide, implementation notes); grade with the upstream tests."
+    motivation: "Measures whole-repository construction, not patches."
+    original: "Spec-to-repository task, average test pass rate."
+    d4: "FR-EV-12 multi-step and project-level metrics including public-interface compatibility (C17.5)."
+    d5: "Unchanged."
+    final: "Unchanged; the scientific-algorithm vertical slice (plan) is the closest ASMH analogue: a library exercised through a TEST_HOST adapter with NUMERICAL and PROPERTY oracles."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-EV-12], hld: ["HLD C17"], lld: [C17.5], contract: ["schema:artifacts/eval-manifest.schema.json"], test: [K-02-lib-reg, K-02-lib-pass]}
+  - m: "Specification completeness by AST inventory: every API exercised by the tests is documented with its signature"
+    prior: []
+    sec: "§3.1.2 (AST-assisted annotation), §3.1.4 (static coverage verification)"
+    algorithm: "An AST scanner extracts classes, functions and signatures; annotators document each one; a static coverage pass checks every core API appears in the specification with an accurate signature."
+    motivation: "An omitted or misaligned API makes the task unresolvable."
+    original: "Automated API inventory, coverage check of the specification."
+    d4: "Brownfield code index with symbol graph (FR-RU-01); interface discovery, reuse and creation (C10.15); specification validated for completeness before sign-off (FR-RQ-07)."
+    d5: "Unchanged."
+    final: "Unchanged for greenfield specs. For brownfield work the symbol graph is the inventory, and the K06 compatibility analyzers return UNKNOWN (never COMPATIBLE) for a public symbol that the architecture contracts do not declare, so an undocumented interface cannot be silently changed."
+    verdict: ADAPTED
+    deviation: "ASMH does not require every symbol of a codebase to appear in the requirements, because requirements state behaviour, not implementation; the inventory is used for interface contracts and compatibility instead."
+    links: {srs: [FR-RU-01, FR-RQ-07, FR-AC-12], hld: ["HLD C06", "HLD C10"], lld: [C10.15, C10.17], contract: [K2], test: []}
+  - m: "Explicit task planning and tracking"
+    prior: [1]
+    sec: "§4.3.1, §4.3.4, Tables 5 and 7"
+    algorithm: "Agents that used the task_tracker tool more scored higher; the thinking model that never used it terminated early most often."
+    motivation: "Long-horizon generation needs an explicit plan."
+    original: "Correlational evidence for explicit planning."
+    d4: "Controller-owned task graph (FR-TG-01, C03.1)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "The paper shows correlation, not causation; ASMH adopts the task graph for authority and traceability reasons as well."
+    links: {srs: [FR-TG-01], hld: ["HLD C03"], lld: [C03.1], contract: [K2], test: []}
+  - m: "Early termination and non-finish: an agent's own 'done' is not completion"
+    prior: []
+    sec: "§4.3.3, Fig. 5"
+    algorithm: "Measure finish calls before 100 turns (overconfidence) and sessions that never finish (waiting for user input or timeout)."
+    motivation: "Thinking models 'verify' internally and stop; others stop to ask for confirmation in an autonomous setting."
+    original: "Diagnostic rates, not a mechanism."
+    d4: "A builder never verifies its own work (FR-VR-01); integration only for an independently verified candidate (FR-TG-12); budget exhaustion suspends and escalates (FR-CP-08)."
+    d5: "Product validation must PASS on the running product before a gate (FR-VR-32)."
+    final: "Unchanged; P01's claim partition makes every unverified criterion an explicit update target, so an early stop leaves visible gaps rather than a false completion."
+    verdict: PRESERVED
+    deviation: "Non-finish caused by a question to the user is legitimate in ASMH when a human decision is required; the escalation path is the designed outcome, not a failure."
+    links: {srs: [FR-VR-01, FR-TG-12, FR-CP-08, FR-VR-32], hld: ["HLD C02", "HLD C13"], lld: [C13.23], contract: [K3], test: [K-P01-partition-missing]}
+  - m: "Hidden tests during development (revealing all tests is an upper bound, not the setting)"
+    prior: []
+    sec: "§4.4.2, Table 8"
+    algorithm: "Default hides the test suite; the ablation reveals it and pass rate rises 40.2% to 59.4%."
+    motivation: "Mimic real development and measure requirement inference."
+    original: "Hidden evaluation suite."
+    d4: "Three test tiers; protected acceptance tests visible only to the verifier and approved humans; sealed held-out sets (FR-VR-02); sanitized defect reports to the builder (FR-VR-03)."
+    d5: "QA-authored product obligations are held by the controller."
+    final: "Unchanged; the P06 source rule means the builder's own suite never covers a criterion alone."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-02, FR-VR-03], hld: ["HLD C13"], lld: [C13.4], contract: [K3], test: [K-P10-reg]}
+  - m: "Interaction budget: gains saturate once the round limit exceeds the model's natural working range"
+    prior: []
+    sec: "§4.4.1, Fig. 9"
+    algorithm: "Vary max rounds 50, 100, 200, 500, unlimited."
+    motivation: "Bounded settings are realistic; extra rounds beyond ~200 give little."
+    original: "Budget ablation."
+    d4: "Budget ledger per run and project, reservation before work (FR-CP-07), suspension on exhaustion (FR-CP-08)."
+    d5: "Unchanged."
+    final: "Unchanged; budget defaults are set per project in phase 0 from measured runs (backlog)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CP-07, FR-CP-08], hld: ["HLD C02"], lld: [C02.5], contract: [K1], test: []}
+excluded: []
+spec_amendments: []

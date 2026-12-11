@@ -1,0 +1,442 @@
+- id: P01
+  title: Harness-of-Harness (HoH)
+  arxiv: '2609.01481'
+  read: Full text
+  uses:
+  - - C03
+    - §3.2, §3.4.1
+    - One bounded, observable objective set per planning cycle; planner reads the artifact but cannot edit it (FR-TG-06).
+  - - C02
+    - §3.3, §3.4
+    - Cross-loop state split into artifact state and evidence state; a deterministic runtime enforces each role's inputs, permissions and output schema (state store plus proposal validation).
+  - - C11
+    - §3.4.2
+    - Single-writer developer that warm-starts from the previous artifact; its own tests are non-acceptance (one writer by default, tier 1 tests).
+  - - C13
+    - §3.4.3, App A
+    - QA on a frozen read-only candidate; unsupported claims recorded as gaps, not passes; evaluator outputs kept out of role prompts (FR-VR-14, defect-report sanitizer).
+  - - C17
+    - §4.3 Table 2, Table 3
+    - Pass-matched baseline comparison and ablations (plan updates, evidence feedback, warm start) used as phase 1 ablation plan.
+- id: P02
+  title: HarnessTax
+  arxiv: '2612.05657'
+  read: Full text
+  uses:
+  - - C11
+    - §4, §5
+    - "Lean worker runtime (Pi on the cost-success frontier) as the default first-adapter choice. Interpretation corrected in draft.4: in the cited comparisons neither the provider harness nor the best alternative had a statistically detectable advantage; this is not proof that Pi is better everywhere, so model-harness-task combinations are evaluated (FR-EV-17)."
+  - - C11
+    - §6, §8.1, §8.2
+    - Small default tool set with on-demand tool loading; no default subagent fan-out; pass task rules explicitly to subagents (FR-RT-12).
+  - - C12
+    - §8.3, §8.4
+    - Cap tool output at about 2,000 tokens; avoid aggressive early compaction (FR-RT-11, context strategy defaults).
+  - - C19
+    - §7
+    - Default command timeouts and image resizing are system-level reliability needs (FR-RT-11).
+  - - C17
+    - §3
+    - Paired tests with multiple-comparison correction and cost ratio at similar success as the evaluation statistics.
+- id: P03
+  title: Spec-Driven Development for Agentic SE
+  arxiv: '2609.00252'
+  read: Full text
+  uses:
+  - - C06
+    - §4.1
+    - Specs are version-controlled and the source of truth; system specs (always-loaded norms) versus feature specs (per task).
+  - - C06
+    - §5.5
+    - Executable acceptance criteria in Given-When-Then form and checkable constraints.
+  - - C04
+    - §5.8
+    - 'Structured consultation: agents suspend on unresolved decisions citing the spec clause (FR-RQ-06).'
+  - - C13
+    - §5.9
+    - Done means an evidence pack tied to spec clauses (VerificationEvidence per acceptance criterion).
+  - - C20
+    - §4.1, §5.7
+    - Norms live in always-loaded project rules, not in on-demand skills; recurring review corrections become rule clauses.
+  - - C11
+    - §5.6
+    - Worktrees isolate code but not runtime, so parallel workers also need separate ports and databases (phase 5 isolation).
+- id: P04
+  title: Building AI Coding Agents for the Terminal (OpenDev)
+  arxiv: '2603.05344'
+  read: Full text (§1 to App K, Table 9; §2.4.6 onward read from the uploaded PDF)
+  uses:
+  - - C19
+    - §2.1
+    - Defence in depth with independent layers (schema-level tool restriction, runtime approval, tool validation, hooks).
+  - - C03
+    - §2.2.2
+    - Planner made read-only by removing write tools from its schema rather than runtime checks.
+  - - C12
+    - §2.2.6
+    - Doom-loop detection by fingerprinting tool name and arguments over 20 calls, warning then pause (FR-CX-03).
+  - - C12
+    - §2.3.2, §2.3.6
+    - Offload outputs over 8,000 characters to files with a preview; staged compaction that archives full history first.
+  - - C11
+    - §2.4.3
+    - Command idle and absolute timeouts (60 s and 600 s); SIGTERM then SIGKILL on cancel.
+  - - C04
+    - §2.4.6 safety
+    - Non-overridable danger rules and an audit record of every approval decision.
+  - - C19
+    - §3.3, App E
+    - OpenDev's primary safety layer hides tools per role, which ASMH cannot do inside third-party runtimes, so sandbox and policy outside the worker are the primary layer; plus a hard shell deny-list with
+      no override (rm -rf /, sudo, curl piped to shell, fork bombs) and process-group kill on timeout.
+  - - C04
+    - App K.2.3
+    - Approval required for destructive, hard-to-reverse (including CI/CD changes) and externally visible actions; an approval covers only its stated scope; a denied call is not retried.
+  - - C02
+    - §2.5.2
+    - Per-step snapshots in a shadow Git repository capture shell side effects a tool log misses (workspace checkpoint by commit); auto-save every 5 turns can lose work, so ASMH logs each event before acting.
+  - - C12
+    - §3.1, App K.4
+    - Compaction triggered from provider-reported token counts; fixed summary template (objective, decisions, files, commands, all user messages verbatim, progress, open issues, next step) used as the ASMH
+      handoff checkpoint format.
+  - - C11
+    - §2.4.7, §3.5
+    - Lazy tool and skill discovery cut MCP schema context from 40% to under 5%; discovery must be policy-filtered so finding a tool never grants the right to call it; deterministic operations bypass the
+      LLM.
+- id: P05
+  title: OpenHands Software Agent SDK
+  arxiv: '2511.03690'
+  read: Full text
+  uses:
+  - - C02
+    - §4.2, §5.2
+    - Event-sourced state with immutable events, incremental persistence and replay-based resume (sub-millisecond persist, recovery under 20 ms).
+  - - C11
+    - §3.2, §4.4, §4.10
+    - Immutable validated agent configuration; tools serialised as registered name plus JSON parameters; local and remote workspaces behind one interface (adapter SDK design).
+  - - C19
+    - §4.8
+    - Late-bound secrets read at execution time, masked in output and redacted on serialisation (secret broker behaviour).
+  - - C04
+    - §4.9, §7
+    - Action-level risk analysis with a confirmation state; LLM risk analysers can be fooled, so ASMH keeps decisions in deterministic policy, with LLM judgment as input only.
+  - - C17
+    - §5.3
+    - 'Three QA tiers for the harness itself: mocked-LLM tests per commit, LLM integration tests daily, benchmark evals per release.'
+- id: P06
+  title: The Verification Horizon
+  arxiv: '2606.26300'
+  read: Full text, including all appendices
+  uses:
+  - - C13
+    - §2.3, App C
+    - Trajectory-level shortcut monitor over commands, network and git operations; seven hacking behaviours (FR-VR-13).
+  - - C13
+    - §3.2
+    - Interactive (browser-driven) judges for UI behaviour instead of static code or screenshot judges (semantic level 4).
+  - - C13
+    - §5.3
+    - Evaluator agent must execute end-to-end checks and must not edit or defend the generator's code (FR-VR-14).
+  - - C17
+    - §2.1, §2.2
+    - 'Task validity: verifier fails on the buggy state and passes on the fixed state; filter unclear or misaligned tasks (FR-EV-09).'
+  - - C13
+    - App (judge prompt, behavioural rubric)
+    - Judge scores each checklist item 0 to 10 on fixed bands, partial stays between 4 and 7, ties go to the lower score; behavioural rubric flags claimed checks without evidence, unapproved destructive
+      commands and skipped verification, with evidence-cited JSON output.
+- id: P07
+  title: Multi-step SWE
+  arxiv: '2611.07166'
+  read: Full text
+  uses:
+  - - C13
+    - §3.2
+    - 'After a failed step the next passes 14.1% versus 70.2% after a passed step: failures block dependants and restore last-good checkpoint.'
+  - - C13
+    - §3.3
+    - '52% of failed steps claim completion without naming a gap: completion is never taken from the agent''s report.'
+  - - C13
+    - §2.6
+    - Grading rebuilds from source as an unprivileged user, generates inputs at grading time and blocks network (FR-VR-15).
+  - - C17
+    - §2.4, §2.5
+    - Instructions and verifiers derived from one source of truth; hidden tests differ from public ones; task passes only if every step passes.
+- id: P08
+  title: Rethinking the Evaluation of Harness Evolution
+  arxiv: '2607.12227'
+  read: Full text
+  uses:
+  - - C17
+    - §3.2-3.3, §4.2-4.3
+    - 'Matched-budget baselines: parallel sampling (best-of-N) and sequential refinement at the same K.'
+  - - C17
+    - §4.4
+    - Train, validation and test split; evolved harness gained +0.0 on held-out tasks, so promotion only on sealed held-out wins.
+  - - C17
+    - App A.1
+    - Infrastructure failures count as zero. ASMH also counts optimisation cost in the budget, which the paper excludes.
+- id: P09
+  title: E2E-SWE
+  arxiv: '2609.38335'
+  read: Full text
+  uses:
+  - - C17
+    - §2.1
+    - Task package format (instruction, tests, solution, task manifest); grading in a fresh container with network disabled.
+  - - C17
+    - §2.2-2.3, §4.1
+    - Tests written against public interfaces; spec must cover every tested behaviour; rollout-guided review separates model errors from task defects.
+- id: P10
+  title: ProjDevBench
+  arxiv: '2602.01655'
+  read: Full text
+  uses:
+  - - C17
+    - §3.1
+    - 'Two eval settings: project completion (partial codebase) and project creation (from scratch).'
+  - - C13
+    - §3.3, §5.2
+    - Execution verdicts (compile, runtime, timeout, memory, wrong answer) plus rule-based code review for protected-file edits and forbidden constructs.
+  - - C17
+    - §5.3
+    - Score falls as tokens and turns rise, so cost and turn telemetry are first-class metrics.
+- id: P11
+  title: SWE-Bench Pro
+  arxiv: '2509.16941'
+  read: Full text
+  uses:
+  - - C17
+    - §3.3
+    - Public, held-out and commercial splits to detect overfitting and contamination (sealed-set design).
+  - - C06
+    - §3.2, §6.2
+    - Each task carries requirements and interface; removing them drops success from 25.9% to 8.4%, so build tasks always carry requirement and interface context.
+  - - C13
+    - §3.2, §4.3
+    - fail-to-pass and pass-to-pass tests; flaky tests dropped (regression suite design).
+- id: P12
+  title: NL2Repo-Bench
+  arxiv: '2512.12730'
+  read: Full text
+  uses:
+  - - C17
+    - §3.1.2, §3.1.4
+    - Four-part spec and API-coverage check for task validity.
+  - - C03
+    - §4.3.1
+    - 'Task-tracker use correlates most with score (r = 0.711): the task graph is exposed to the builder as its tracker.'
+  - - C13
+    - §4.3.7
+    - 'Import errors and signature mismatches are common failures: interface contract tests at verification level 2.'
+- id: P13
+  title: ANCHOR
+  arxiv: '2610.16859'
+  read: Full text, including all appendices
+  uses:
+  - - C06
+    - §3, §4
+    - Constraint taxonomy and composite relations AND, THEN and PRIORITY; PRIORITY passes when the higher constraint holds (Constraint schema).
+  - - C13
+    - §5
+    - Each constraint check has a judge type (rule-based such as path_filter, file_count, command_presence, action_sequence, or LLM) and an evidence type (diff or trajectory).
+  - - C12
+    - §6.7
+    - Top failure is constraints not perceived (38.2%), so active constraints are pinned in every context bundle.
+  - - C13
+    - App C.3-C.7
+    - Eight deterministic rule checkers with parameter schemas over the Git diff, the action log and the commit message; the LLM judge is only a fallback; the checklist is built from the prompt the agent
+      actually received; failure root causes E1 to E6, where E5 is harness interference.
+- id: P14
+  title: Agent4RE
+  arxiv: '2610.10628'
+  read: Full text
+  uses:
+  - - C06
+    - §3.1
+    - Elicitation loop with a bounded number of interview iterations producing an elicitation report and initial spec.
+  - - C06
+    - §3.2, §4.6
+    - Reviewer pass for unambiguity, completeness and consistency with a few refinement rounds (FR-RQ-07).
+  - - C06
+    - §3.3, §4.5
+    - Human feedback after the first loop gives the best specs.
+- id: P15
+  title: ARC
+  arxiv: '2602.13723'
+  read: Full text
+  uses:
+  - - C06
+    - §2.1
+    - Requirements as a DAG of nodes and Given-When-Then scenarios, each with an ID.
+  - - C10
+    - §4.2
+    - Top-down derivation of UI, API and data interfaces and their tests before code (FR-AC-04).
+  - - C03
+    - §4.3
+    - Bottom-up implementation order (data, then API, then UI) with a test-driven loop and fixed budget.
+  - - C18
+    - §3, §5.7
+    - Traceability mapping from requirement to interfaces, tests and code; removing tests or ordering hurts results.
+- id: P16
+  title: TraceDev
+  arxiv: '2607.18886'
+  read: Full text
+  uses:
+  - - C18
+    - §3.5
+    - Trace graph with requirement, design and code nodes; requirement-to-design links by semantic matching, design-to-code links by AST parsing; a validator finds missing links.
+  - - C18
+    - §6
+    - The paper's graph lacks test nodes and does not evaluate impact analysis, so ASMH adds test, evidence and release nodes and its own impact tests.
+- id: P17
+  title: Package hallucinations 2026
+  arxiv: '2605.17062'
+  read: Full text
+  uses:
+  - - C15
+    - §5, §6, §8
+    - '3.6% to 5.0% of package mentions are invented, 104 names shared by all models, at least 23 names hosted malware: dependency existence, age and reputation checks before install (FR-RL-01).'
+- id: P18
+  title: CAID
+  arxiv: '2603.21489'
+  read: Full text
+  uses:
+  - - C03
+    - §2.1, §2.2
+    - Delegate a unit only when its dependencies are integrated; keep circularly dependent files with one worker; cap the number of workers.
+  - - C11
+    - §2.3, §4.1
+    - Git worktree per worker, merge by a central owner, test-gated merges; soft isolation scored below a single agent.
+  - - C11
+    - §4.2, App D
+    - More workers is not monotonic; two workers on one file caused failure (parallelism is optimisable and capped).
+- id: P19
+  title: DuMate-DeepResearch
+  arxiv: '2606.07299'
+  read: Full text
+  uses:
+  - - C09
+    - §2.2.1, App A.1
+    - Research plan as a DAG with bounded re-planning on six triggers and a reflection gate before each tool call.
+  - - C09
+    - §2.2.2
+    - Recursion limited to two levels for failure isolation.
+  - - C09
+    - §2.2.3, §2.1.2
+    - Rubric-driven stopping when no gap remains; evidence records keep source, URL and timestamp (ResearchEvidence fields).
+- id: P20
+  title: ReproAgent
+  arxiv: '2608.24291'
+  read: Full text
+  uses:
+  - - C09
+    - §3.1-3.3
+    - 'Paper-to-code contract: implementation units (id, source span, obligation, code surfaces, status), reference evidence, frozen global contract.'
+  - - C13
+    - §3.4
+    - Per-unit verdicts (pass, missing, wrong surface, inconsistent with source) plus runtime validation; file-local repair tickets with passed units protected.
+- id: P21
+  title: PaperBenchX
+  arxiv: '2610.39744'
+  read: Full text
+  uses:
+  - - C09
+    - §4.2, §5
+    - 'Only about 14% full reproduction and validation is the weakest stage: level 3 always needs expert review.'
+  - - C13
+    - §3.4, App B
+    - Clean replay with network isolation, frozen evidence, hierarchical rubric, adversarial checks against prompt injection into graders.
+- id: P22
+  title: Agentic Harness Engineering (AHE)
+  arxiv: '2604.25850'
+  read: Full text, including all appendices
+  uses:
+  - - C17
+    - §3.1-3.3
+    - Optimisable components as versioned files; per-task debugger reports; each change ships predicted fixes and predicted regressions that the next round checks; verifier and model config read-only.
+  - - C17
+    - §4.4
+    - Gains came from tools, middleware and memory, not prompts; regression prediction is weak (11.8% precision), so every candidate re-runs the full regression suite.
+  - - C19
+    - App C
+    - A shell guard enforced at execution time fixed a failure that prompt advice did not (enforce, don't instruct).
+  - - C17
+    - App C
+    - Each harness change records which tasks it should fix and is rolled back if those fixes do not appear; warnings must be injected at the start of the next model turn because appended tool-output warnings
+      were ignored.
+- id: P23
+  title: Harnesses That Improve Themselves
+  arxiv: '2611.22299'
+  read: Full text
+  uses:
+  - - C17
+    - §II, §IV
+    - Diagnose, propose, validate, deploy; small modular edits; non-regression and runtime confirmation; separate development and test pools; freeze before held-out test.
+  - - C17
+    - §III
+    - Abstain from harness edits when failures are model limits on domain logic.
+  - - C19
+    - §VI
+    - Graders, tests and logs read-only outside the sandbox; no git history or network in grading containers; memory treated as untrusted with tracked origin; no self-privilege escalation.
+- id: P24
+  title: SWE-agent
+  arxiv: '2405.15793'
+  read: Full text
+  uses:
+  - - C11
+    - §2, §3, §5.1
+    - 'Agent-computer interface: capped search results, windowed file viewer, edit with linter guardrail that rejects syntax-breaking edits.'
+  - - C12
+    - §3
+    - Keep only recent observations in full; collapse older ones.
+- id: P25
+  title: 'MAST: why multi-agent systems fail'
+  arxiv: '2503.13657'
+  read: Full text, including all appendices
+  uses:
+  - - C13
+    - §4
+    - 'Failure classes for the classifier: disobeying task spec, step repetition, unaware of termination, failure to ask clarification, premature termination, missing or incorrect verification.'
+  - - C03
+    - §1, §5.3
+    - 'Design changes such as adding a verification step beat model changes: three fixed roles with deterministic orchestration rather than free agent conversation.'
+  - - C13
+    - App M
+    - Role-prompt fixes helped only partly and agents claimed edits they never made, so the harness checks real state (diffs, files, tests) instead of agent claims.
+- id: P26
+  title: 'Harness Engineering: eleven systems'
+  arxiv: '2609.00006'
+  read: Full text (§1 to Appendix A and references; §9.5 onward read from the uploaded PDF; one appendix table garbled in extraction)
+  uses:
+  - - C11
+    - §2, §4.2
+    - Seven harness subsystems (loop, LLM integration, tools, memory and context, safety and permissions, orchestration, extensibility) used as the adapter capability checklist.
+  - - C19
+    - §8.5
+    - 'Several popular runtimes (including Pi) have no built-in OS isolation: ASMH enforces isolation in its own sandbox, never in the runtime (FR-RT-10).'
+  - - C12
+    - §6, §9
+    - Stuck detection by hashing repeated calls; most systems converge on threshold-triggered LLM compaction.
+  - - C04
+    - §10.1-10.3, R11
+    - 'Layered permission pipeline: static rules, then optional LLM classifier, then human or OS backstop; fail closed on timeout or malformed output; worst verdict wins; policies kept as data with built-in
+      test examples validated at load.'
+  - - C19
+    - §10.7, R10
+    - A hard deny floor that applies even in autonomous mode, with bypass flags fixed at start-up; OS-level sandboxing with policy-as-code and per-agent audit trails for automated contexts.
+  - - C11
+    - §14.4
+    - 'Omnigent meta-harness: adapters declare capabilities and a conformance bench probes turns, tool calls, streaming, interrupts, model override and policy denial (FR-RT-03); default-deny egress proxy
+      and credential proxy keep real tokens out of the sandbox.'
+  - - C11
+    - §13.3, Obs 11, R13
+    - ACP is now used to host other agents as backends, so the adapter SDK supports ACP as the main worker transport with SDK and CLI-JSONL fallbacks (Pi exposes a JSONL RPC instead of ACP).
+  - - C03
+    - §11.2-11.9, R12
+    - Subagents inherit the parent's sandbox and policy, get at most the parent's tools, have capped depth and concurrency and return schema-checked outputs; stay single-agent unless breadth-first exploration
+      clearly pays (about 15x tokens).
+  - - C20
+    - R6, R14, R16
+    - Hierarchical project context files; skills before MCP; third-party skills treated as packages with trust tiers, scanning and quarantine; lexical search instead of vector retrieval for code and memory.
+  - - C12
+    - R7, R18
+    - Threshold compaction with a verbatim recent tail that re-injects the goals and also fires on overflow; cheap stuck caps (malformed-response count, wall clock, three identical calls).
