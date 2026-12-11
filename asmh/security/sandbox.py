@@ -33,6 +33,8 @@ import yaml
 from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 
 BENCHMARK_PROFILE = "builder"
+GUEST_INIT = "/asmh-init"          # evals/trial-rootfs/init.sh; the rootfs has no other init
+BOOT_ARGS_BASE = f"console=ttyS0 reboot=k panic=1 pci=off ro init={GUEST_INIT}"
 _SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
 _SECRETISH = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION)", re.I)
 _SECRET_VALUE = re.compile(r"(sk-ant-|sk-[A-Za-z0-9]{20}|ghp_|github_pat_|xox[bpa]-|AKIA[0-9A-Z]{16}|-----BEGIN)")
@@ -148,7 +150,7 @@ class TrialNetwork:
 
 def firecracker_config(env: BenchmarkEnvironment, kernel_path: str, rootfs_path: str, workspace_path: str,
                        net: TrialNetwork, guest_mac: str = "06:00:ac:10:00:02") -> dict:
-    boot_args = (f"console=ttyS0 reboot=k panic=1 pci=off ro "
+    boot_args = (f"{BOOT_ARGS_BASE} "
                  f"ip={net.guest_ip}::{net.host_ip}:255.255.255.252::eth0:off")
     return {
         "boot-source": {"kernel_image_path": kernel_path, "boot_args": boot_args},

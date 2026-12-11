@@ -105,6 +105,7 @@ def test_firecracker_config_read_only_root_single_nic_no_mmds():
     cfg = firecracker_config(env, "/k", "/r.ext4", "/w.ext4", net)
     assert check_firecracker_config(cfg) == []
     assert "ip=172.16.0.2::172.16.0.1:" in cfg["boot-source"]["boot_args"]
+    assert " init=/asmh-init" in cfg["boot-source"]["boot_args"]     # the rootfs has no /sbin/init
     bad = json.loads(json.dumps(cfg))
     bad["mmds-config"] = {"network_interfaces": ["eth0"]}
     bad["drives"][0]["is_read_only"] = False
