@@ -310,6 +310,19 @@ class SetRegistry:
                        (json.dumps(ub, sort_keys=True), reservation.set_id))
             self._event(db, ident, "final_complete", reservation.set_id, True, report_digest)
 
+    def abort_final(self, credential: str, reservation: Reservation, reason: str) -> None:
+        """A final run that failed before completing: RESERVED -> RETIRED with outcome ABORTED (never AVAILABLE)."""
+        ident = self._service(credential, "final_abort", reservation.set_id)
+        with self._tx() as db:
+            row = db.execute("SELECT state, used_by FROM sets WHERE id = ?", (reservation.set_id,)).fetchone()
+            ub = json.loads(row[1]) if row and row[1] else {}
+            if not row or row[0] != "RESERVED" or ub.get("reservation_id") != reservation.reservation_id:
+                raise Conflict("no matching reservation to abort")
+            ub.update(outcome="ABORTED", reason=str(reason)[:500])
+            db.execute("UPDATE sets SET state = 'RETIRED', used_by = ? WHERE id = ? AND state = 'RESERVED'",
+                       (json.dumps(ub, sort_keys=True), reservation.set_id))
+            self._event(db, ident, "final_abort", reservation.set_id, True, str(reason)[:200])
+
     def recover(self, credential: str) -> list[str]:
         """After a crash: every RESERVED set becomes RETIRED with outcome ABORTED (never AVAILABLE again)."""
         ident = self._service(credential, "recover", "*")

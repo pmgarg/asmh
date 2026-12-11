@@ -51,3 +51,25 @@ def test_refused_allow_all_still_uses_keys_for_lru():
     assert not k.allow("a")                                   # a kept (it was used), still empty
     assert k.allow("n")                                       # n kept its full bucket: nothing was taken
     assert k.allow("b")                                       # b was forgotten: full again
+
+
+def test_multi_key_eviction_order():
+    k = KeyedLimiter(2, 0, 3, clock)
+    assert k.allow("a") and k.allow("b") and k.allow("c")     # one token left each; a least recently used
+    assert k.allow_all(["n", "b", "m"]) is True               # n evicts a, b becomes recent, m evicts c
+    assert len(k) == 3
+    assert not k.allow("b")                                   # b kept and now empty; order n, m, b
+    assert k.allow("c", 2)                                    # c was forgotten: full again; evicts n
+    assert k.allow("n", 2)                                    # n was forgotten (it was least recently used)
+    assert k.allow("a", 2)                                    # a was forgotten by the allow_all call
+
+
+def test_refused_allow_all_changes_nothing():
+    k = KeyedLimiter(1, 0, 3, clock)
+    assert k.allow("a") and k.allow("b")                      # a is least recently used
+    for keys, cost in ((["a", "n"], 0), (["n", "a"], True), ([], 1), (["a", "p", "q", "r"], 1)):
+        with pytest.raises(ValueError):
+            k.allow_all(keys, cost)
+    assert len(k) == 2                                        # n, p, q, r got no bucket
+    assert k.allow("c") and k.allow("d")                      # d evicts a: no refused call marked it used
+    assert not k.allow("b") and k.allow("a")

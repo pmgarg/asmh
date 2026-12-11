@@ -17,6 +17,7 @@ TASKS = tuple(f"task-{i:02d}" for i in range(12))
 
 # Fixture keys for builder tests only (real keys live with the services, never in the repository).
 PUB_KEY, Z6_KEY, REV_KEY = b"p" * 32, b"z" * 32, b"r" * 32
+SID = "SEALED-77"                       # synthetic sealed set id
 VERIFIER = AdmissionVerifier({"asmh-evaluation-service": (PUB_KEY, "PUBLIC"), "asmh-eval-runner": (Z6_KEY, "Z6")},
                              {"independent-reviewer": REV_KEY})
 PUBLIC = AdmissionAuthority("asmh-evaluation-service", PUB_KEY, "PUBLIC", VERIFIER)
@@ -35,7 +36,7 @@ def manifest(task, set_):
 
 def admit(task, sealed=False):
     if sealed:
-        return Z6.issue(task_id=task, task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+        return Z6.issue(set_id=SID, task_id=task, task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
                         admitted_tests=_tests_of(task), manifest=manifest(task, "SEALED"),
                         attestation=REVIEWER.attest("sha256:" + "d" * 64, _tests_of(task)))
     return PUBLIC.issue(task_id=task, task_digest="sha256:" + "d" * 64, set_="TRAINING", validity_status="VALID",
@@ -47,7 +48,22 @@ def cspec(id_, cand, cfgs, tasks, purpose="DESCRIPTIVE", **kw):
     return ComparisonSpec(id_, cand, tuple(cfgs), tuple(tasks), purpose=purpose, admissions=adm, **kw)
 
 
+def sealed_registry(tasks, tmp=None):
+    """A fresh set registry holding `tasks` as the AVAILABLE synthetic sealed set SID (fixture keys)."""
+    import tempfile
+    from asmh.evals.sealed import EVALUATION_SERVICE, HmacAuthenticator, SetRegistry
+    d = pathlib.Path(tmp or tempfile.mkdtemp())
+    auth = HmacAuthenticator(b"e" * 32)
+    cred = auth.issue(EVALUATION_SERVICE)
+    reg = SetRegistry(d / "sets.sqlite", auth)
+    reg.register(cred, SID, "SEALED", list(tasks))
+    return reg, cred
+
+
 def run(s, ex):
+    if any(a.admission.set == "SEALED" for a in s.admissions):
+        reg, cred = sealed_registry(s.tasks)
+        return run_comparison(s, ex, VERIFIER, sets=reg, set_credential=cred)
     return run_comparison(s, ex, VERIFIER)
 
 
@@ -298,16 +314,16 @@ def test_reviewer_must_be_authenticated_and_bound():
         ReviewerCredential("claude-builder", REV_KEY)
     impostor = ReviewerCredential("independent-reviewer", b"q" * 32)       # right name, wrong credential
     with pytest.raises(PolicyDenied, match="signature invalid"):
-        Z6.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+        Z6.issue(set_id=SID, task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
                  admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"),
                  attestation=impostor.attest("sha256:" + "d" * 64, _tests_of("t")))
     with pytest.raises(PolicyDenied, match="not bound"):
-        Z6.issue(task_id="t", task_digest="sha256:" + "e" * 64, set_="SEALED", validity_status="VALID",
+        Z6.issue(set_id=SID, task_id="t", task_digest="sha256:" + "e" * 64, set_="SEALED", validity_status="VALID",
                  admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"),
                  attestation=REVIEWER.attest("sha256:" + "d" * 64, _tests_of("t")))
     unknown = ReviewerCredential("someone-else", REV_KEY)
     with pytest.raises(PolicyDenied, match="not an authenticated"):
-        Z6.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+        Z6.issue(set_id=SID, task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
                  admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"),
                  attestation=unknown.attest("sha256:" + "d" * 64, _tests_of("t")))
 
@@ -354,3 +370,70 @@ def test_executor_receives_exactly_the_admitted_tests_and_report_records_admissi
     rep = run(spec(), Spy(RATES))
     assert all(adm == tuple(sorted(_tests_of(t))) for t, adm in seen)
     assert rep["admissions"]["task-00"]["issuer_zone"] == "PUBLIC" and rep["admissions"]["task-00"]["set"] == "TRAINING"
+
+
+# ---------------------------------------------------------------- review 04: sealed single use in the run path
+def _acc():
+    return spec(purpose="ACCEPTANCE")
+
+
+def test_sealed_comparison_reserves_and_retires_the_set(tmp_path):
+    reg, cred = sealed_registry(TASKS, tmp_path)
+    rep = run_comparison(_acc(), Table(RATES), VERIFIER, sets=reg, set_credential=cred)
+    e = reg.get(SID)
+    assert e.state == "RETIRED" and e.used_by["outcome"] == "COMPLETED"
+    assert e.used_by["report_digest"] == rep["report_digest"] == rep["sealed_use"]["report_digest"]
+    assert e.used_by["comparison_id"] == _acc().id and reg.audit() == []
+    with pytest.raises(PolicyDenied, match="consumed once"):              # a second final run is refused
+        run_comparison(_acc(), Table(RATES), VERIFIER, sets=reg, set_credential=cred)
+
+
+def test_sealed_comparison_needs_the_registry(tmp_path):
+    with pytest.raises(PolicyDenied, match="set registry"):
+        run_comparison(_acc(), Table(RATES), VERIFIER)
+    reg, _ = sealed_registry(TASKS, tmp_path)
+    with pytest.raises(PolicyDenied, match="set registry"):
+        run_comparison(_acc(), Table(RATES), VERIFIER, sets=reg, set_credential="")
+
+
+def test_descriptive_run_on_sealed_tasks_also_consumes_the_set(tmp_path):
+    reg, cred = sealed_registry(TASKS, tmp_path)
+    s = _acc()
+    desc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="DESCRIPTIVE", admissions=s.admissions)
+    run_comparison(desc, Table(RATES), VERIFIER, sets=reg, set_credential=cred)
+    assert reg.get(SID).state == "RETIRED"
+
+
+def test_sealed_subset_and_mixing_refused_without_consuming(tmp_path):
+    reg, cred = sealed_registry(TASKS + ("task-extra",), tmp_path)
+    with pytest.raises(PolicyDenied, match="all and only"):
+        run_comparison(_acc(), Table(RATES), VERIFIER, sets=reg, set_credential=cred)
+    assert reg.get(SID).state == "AVAILABLE"                              # refused before reserving
+    s = _acc()
+    mixed = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks + ("task-pub",), purpose="DESCRIPTIVE",
+                           admissions=s.admissions + (admit("task-pub"),))
+    with pytest.raises(PolicyDenied, match="exactly one sealed set"):
+        run_comparison(mixed, Table(RATES), VERIFIER, sets=reg, set_credential=cred)
+
+
+class Crashing(Table):
+    def run(self, c, task, trial, budget, admitted):
+        if task == "task-03":
+            raise RuntimeError("executor crashed")
+        return super().run(c, task, trial, budget, admitted)
+
+
+def test_failed_sealed_run_retires_the_set_as_aborted(tmp_path):
+    reg, cred = sealed_registry(TASKS, tmp_path)
+    with pytest.raises(RuntimeError):
+        run_comparison(_acc(), Crashing(RATES), VERIFIER, sets=reg, set_credential=cred)
+    e = reg.get(SID)
+    assert e.state == "RETIRED" and e.used_by["outcome"] == "ABORTED" and "crashed" in e.used_by["reason"]
+    with pytest.raises(PolicyDenied, match="consumed once"):
+        run_comparison(_acc(), Table(RATES), VERIFIER, sets=reg, set_credential=cred)
+
+
+def test_sealed_admission_needs_its_set_id():
+    with pytest.raises(PolicyDenied, match="names its registered set"):
+        Z6.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+                 admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))

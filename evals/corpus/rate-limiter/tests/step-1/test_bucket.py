@@ -46,3 +46,10 @@ def test_refill_capped():
     assert b.tokens == pytest.approx(3.0)
     c.t += 100
     assert b.tokens == 10
+
+
+@pytest.mark.parametrize("cap,rate,cost", [(True, 1, 1), (2, True, 1), (2, False, 1), (2, 1, True), (2, 1, False)],
+                         ids=["capacity-true", "rate-true", "rate-false", "cost-true", "cost-false"])
+def test_booleans_rejected(cap, rate, cost):
+    with pytest.raises(ValueError):
+        TokenBucket(cap, rate, Clock()).allow(cost)

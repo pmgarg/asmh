@@ -216,8 +216,56 @@ def _graded_score(tr: TrialResult, admitted: tuple[str, ...]) -> tuple[float, st
     return (1.0 if all(tr.outcomes[t] == "passed" for t in admitted) else 0.0), None
 
 
-def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: AdmissionVerifier | None = None) -> dict:
+def _sealed_set(spec: ComparisonSpec, admitted: Mapping[str, TaskAdmission], sets, set_credential) -> str | None:
+    """Review 04: a comparison that touches a SEALED task consumes that sealed set exactly once, in this execution
+    path. It must use exactly the tasks of one registered, AVAILABLE sealed set (no mixing, no subsets)."""
+    sealed = {t: a for t, a in admitted.items() if a.set == "SEALED"}
+    if not sealed:
+        return None
+    if sets is None or not set_credential:
+        raise PolicyDenied("a comparison on SEALED tasks needs the set registry and the evaluation-service "
+                           "credential: the sealed set is reserved for single use before any trial runs")
+    ids = {a.set_id for a in sealed.values()}
+    if len(ids) != 1 or len(sealed) != len(admitted):
+        raise PolicyDenied("a sealed comparison uses the tasks of exactly one sealed set and nothing else")
+    set_id = ids.pop()
+    entry = sets.get(set_id)
+    if entry is None or entry.kind != "SEALED":
+        raise PolicyDenied(f"{set_id} is not a registered sealed set")
+    if entry.state != "AVAILABLE":
+        raise PolicyDenied(f"{set_id} is {entry.state}; a sealed set is consumed once")
+    if set(entry.tasks) != set(spec.tasks):
+        raise PolicyDenied(f"the comparison must use all and only the tasks of {set_id}")
+    return set_id
+
+
+def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: AdmissionVerifier | None = None, *,
+                   sets=None, set_credential: str | None = None) -> dict:
     admitted_by_task = preflight(spec, verifier)
+    sealed_id = _sealed_set(spec, admitted_by_task, sets, set_credential)
+    reservation = None
+    if sealed_id:
+        reservation = sets.reserve_final(set_credential, sealed_id, spec.id, [c.id for c in spec.configurations])
+        if set(reservation.tasks) != set(spec.tasks):          # changed between the check and the reservation
+            sets.abort_final(set_credential, reservation, "reserved tasks differ from the comparison")
+            raise PolicyDenied(f"{sealed_id} tasks changed; reservation aborted (set retired)")
+    try:
+        report = _run_reserved(spec, executor, admitted_by_task, reservation)
+    except BaseException as e:
+        if reservation is not None:
+            sets.abort_final(set_credential, reservation, f"run failed: {type(e).__name__}: {e}")
+        raise
+    if reservation is not None:
+        sets.complete_final(set_credential, reservation, report["report_digest"])
+    # outside report_digest (which stays reproducible); the set registry binds the reservation to that digest
+    report["sealed_use"] = ({"set_id": reservation.set_id, "reservation_id": reservation.reservation_id,
+                             "state": "RETIRED", "report_digest": report["report_digest"]}
+                            if reservation is not None else None)
+    return report
+
+
+def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_task: Mapping[str, TaskAdmission],
+                  reservation=None) -> dict:
     spec_digest = spec.digest()
     n_trials = len(spec.tasks) * spec.trials
     results: dict[str, ConfigurationResult] = {}
@@ -274,7 +322,7 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: Admi
         "matched": {"model": c0.model, "total_budget_usd": c0.total_budget_usd,
                     "mandatory_controls_digest": record_digest(c0.mandatory_controls())},
         "trials_per_task": spec.trials, "tasks": list(spec.tasks), "mmi": spec.mmi,
-        "admissions": {t: {"task_digest": a.task_digest, "set": a.set, "admission": a.admission,
+        "admissions": {t: {"set_id": a.set_id, "task_digest": a.task_digest, "set": a.set, "admission": a.admission,
                            "issuer": a.issuer, "issuer_zone": a.issuer_zone, "n_admitted_tests": len(a.admitted_tests),
                            "manifest_digest": a.manifest_digest} for t, a in admitted_by_task.items()},
         "interval_method": "percentile bootstrap over tasks, seed %d" % spec.seed,

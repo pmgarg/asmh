@@ -26,8 +26,14 @@ class KeyedLimiter:
     def __len__(self):
         return len(self._buckets)
 
+    def _check_cost(self, cost):
+        if type(cost) is not int or not 1 <= cost <= self._args[0]:
+            raise ValueError("cost must be an int between 1 and capacity")
+
     def allow(self, key, cost=1):
+        self._check_cost(cost)
         return self._bucket(key).allow(cost)
 
     def retry_after(self, key, cost=1):
+        self._check_cost(cost)
         return self._bucket(key).retry_after(cost)
