@@ -3,8 +3,8 @@
 The registry is read from asmh/core/contracts/optimisable-capabilities.yaml through the core configuration model: each
 capability names the configuration keys the optimiser (C17.3) may switch or tune; no mandatory-control key (x-asmh-mc)
 may appear. FR-EV-10 lists capabilities the frozen YAML does not carry yet (extra profile checks, retries and repair
-strategies, optional middleware, scheduling): CR-0002 proposes them; until it is approved `missing_fr_ev_10()` reports
-them and the story stays BLOCKED on that point.
+strategies, optional middleware, scheduling): they come from the approved CR-0002 overlay
+(design/overlays/CR-0002.optimisable-capabilities.yaml). `missing_fr_ev_10()` must be empty.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import ConfigModel, PolicyDenied, ValidationError, config_model, validate_config
 
-# FR-EV-10 capability list -> registry capability ids that realise it (None: not in the frozen registry, CR-0002).
+# FR-EV-10 capability list -> registry capability ids that realise it.
 FR_EV_10 = {
     "model and runtime choice": "model_and_runtime_choice",
     "routing": "routing_escalation",
@@ -23,10 +23,10 @@ FR_EV_10 = {
     "prompts": "prompts_and_skills",
     "tools": "tool_set",
     "skills": "prompts_and_skills",
-    "middleware": None,
-    "extra profile checks": None,
-    "retries and repair strategies": None,
-    "scheduling": None,
+    "middleware": "middleware_optional",                 # CR-0002 overlay
+    "extra profile checks": "profile_extras",            # CR-0002 overlay
+    "retries and repair strategies": "retries_and_repair",  # CR-0002 overlay
+    "scheduling": "scheduling",                          # CR-0002 overlay
 }
 
 

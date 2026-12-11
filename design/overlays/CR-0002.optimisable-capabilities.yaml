@@ -1,0 +1,9 @@
+# Approved overlay CR-0002 (owner Prateek, 2026-12-11 05:12 UTC, thread message "For CR-0002 yes added to the list").
+# Additive to design/baseline/05-contracts/optimisable-capabilities.yaml; no mandatory key is touched.
+cr: CR-0002
+applies_to: optimisable-capabilities.yaml 1.0.0-draft.2
+add_optimisable:
+  profile_extras: [profiles.extra_checks]
+  retries_and_repair: [scheduler.retry_budget, verifier.repair_strategy]
+  middleware_optional: [middleware.optional]
+  scheduling: [scheduler.policy]

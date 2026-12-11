@@ -6,7 +6,7 @@ import yaml
 
 from asmh.core.api import (PolicyDenied, ValidationError, apply_overrides, config_model, loosening,
                            validate_config)
-from asmh.core.config import _read, build_model
+from asmh.core.config import APPROVED_OVERLAYS, _read, apply_registry_overlays, build_model
 from asmh.evals.api import FR_EV_10, CapabilityRegistry
 
 BASE = {
@@ -21,9 +21,25 @@ BASE = {
 }
 
 
+def test_overlay_is_approved_copy_and_additive_only():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    name = "CR-0002.optimisable-capabilities.yaml"
+    assert (root / "design/overlays" / name).read_bytes() == _read(name).encode()
+    base = yaml.safe_load(_read("optimisable-capabilities.yaml"))
+    for bad in ({"tool_set": ["x.y"]}, {"new_cap": ["sandbox.network_default_deny"]}, {"new_cap": ["context.strategy"]}):
+        with pytest.raises(ValidationError):
+            apply_registry_overlays(base, [{"cr": "CR-X", "applies_to": "t", "add_optimisable": bad}])
+
+
+def _registry():
+    return apply_registry_overlays(yaml.safe_load(_read("optimisable-capabilities.yaml")),
+                                   [yaml.safe_load(_read(n)) for n in APPROVED_OVERLAYS])
+
+
 def test_model_mc_flags_match_registry_and_are_disjoint():
     m = config_model()
-    reg = yaml.safe_load(_read("optimisable-capabilities.yaml"))
+    reg = _registry()
     assert m.mandatory == frozenset(reg["mandatory_config_keys"]) and len(m.mandatory) == 20
     opt = {k for v in reg["optimisable"].values() for k in v}
     assert not opt & m.mandatory
@@ -35,11 +51,11 @@ def test_model_mc_flags_match_registry_and_are_disjoint():
 def test_model_refuses_mc_key_listed_as_optimisable():
     import json
     schema = json.loads(_read("config.schema.json"))
-    reg = yaml.safe_load(_read("optimisable-capabilities.yaml"))
+    reg = _registry()
     reg["optimisable"]["tool_set"].append("sandbox.network_default_deny")
     with pytest.raises(ValidationError, match="overlap"):
         build_model(schema, reg)
-    reg = yaml.safe_load(_read("optimisable-capabilities.yaml"))
+    reg = _registry()
     schema["properties"]["sandbox.network_default_deny"] = {"$ref": "#/$defs/optimisable"}
     with pytest.raises(ValidationError, match="mc flags"):
         build_model(schema, reg)
@@ -95,8 +111,8 @@ def test_registry_has_no_mandatory_control_and_reports_cr0002_gap():
     m = config_model()
     for cap in r.capabilities.values():
         assert cap.keys and not set(cap.keys) & m.mandatory
-    assert r.missing_fr_ev_10() == ["extra profile checks", "middleware", "retries and repair strategies",
-                                    "scheduling"]
+    assert r.missing_fr_ev_10() == []
+    assert {"profile_extras", "retries_and_repair", "middleware_optional", "scheduling"} <= set(r.ids())
     assert set(FR_EV_10) >= {"model and runtime choice", "routing", "context strategy", "research depth",
                              "parallelism", "prompts", "tools", "skills"}
 

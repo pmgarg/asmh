@@ -85,9 +85,34 @@ def build_model(schema: dict, registry_doc: dict) -> ConfigModel:
                        MappingProxyType(optim), mand)
 
 
+# Approved change-request overlays on the frozen registry (design/overlays/; runtime copies in contracts/).
+APPROVED_OVERLAYS = ("CR-0002.optimisable-capabilities.yaml",)
+
+
+def apply_registry_overlays(registry_doc: dict, overlays: list[dict]) -> dict:
+    """Additive merge of approved overlays: new capability ids only, never a mandatory key or an existing key."""
+    out = {**registry_doc, "optimisable": {k: list(v) for k, v in registry_doc["optimisable"].items()}}
+    known = {k for v in out["optimisable"].values() for k in v} | set(out["mandatory_config_keys"])
+    for ov in overlays:
+        if set(ov) != {"cr", "applies_to", "add_optimisable"}:
+            raise ValidationError(f"overlay {ov.get('cr')}: unexpected fields")
+        for cap, keys in ov["add_optimisable"].items():
+            if cap in out["optimisable"]:
+                raise ValidationError(f"overlay {ov['cr']}: capability {cap} already exists")
+            clash = sorted(set(keys) & known)
+            if clash:
+                raise ValidationError(f"overlay {ov['cr']}: keys already registered or mandatory: {clash}")
+            out["optimisable"][cap] = list(keys)
+            known |= set(keys)
+    out["overlays"] = [ov["cr"] for ov in overlays]
+    return out
+
+
 @lru_cache(maxsize=1)
 def config_model() -> ConfigModel:
-    return build_model(json.loads(_read("config.schema.json")), yaml.safe_load(_read("optimisable-capabilities.yaml")))
+    reg = apply_registry_overlays(yaml.safe_load(_read("optimisable-capabilities.yaml")),
+                                  [yaml.safe_load(_read(n)) for n in APPROVED_OVERLAYS])
+    return build_model(json.loads(_read("config.schema.json")), reg)
 
 
 def validate_config(cfg: Mapping[str, Any], model: ConfigModel | None = None) -> str:

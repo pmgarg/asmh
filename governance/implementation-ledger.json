@@ -1348,7 +1348,7 @@
    "independent_review": null
   },
   "FR-EV-10": {
-   "status": "BLOCKED",
+   "status": "IN_PROGRESS",
    "code_refs": [
     "asmh/evals/capabilities.py",
     "asmh/core/config.py",
@@ -1356,7 +1356,7 @@
    ],
    "evidence": [],
    "independent_review": null,
-   "note": "blocked on CR-0002 (4 FR-EV-10 capabilities absent from the frozen registry) and CR-0003 (config schema); A-P02-2 promotion path belongs to C17.3 later"
+   "note": "registry + switch/tune done (S0.2.2, CR-0002 approved); config typing PROPOSED CR-0003; A-P02-2 promotion path belongs to C17.3 later"
   },
   "FR-EV-11": {
    "status": "NOT_STARTED",
@@ -1661,7 +1661,7 @@
    "note": "mandatory-config loosening check uses the PROPOSED CR-0003 config schema; gate/item additivity does not depend on it"
   },
   "S0.2.2": {
-   "status": "BLOCKED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "candidates/batch-02b/"
    ],
@@ -1670,7 +1670,7 @@
     "branch": "phase0/batch-02b",
     "handoff": "governance/handoffs/batch-02b.md"
    },
-   "note": "registry, mc flags and switch/tune built and tested; acceptance 'lists every A-GOV-2 capability' fails: extra profile checks, middleware, retries/repair, scheduling missing from the frozen optimisable-capabilities.yaml (CR-0002 pending); mc typing via CR-0003 (PROPOSED)"
+   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags in config schema per PROPOSED CR-0003"
   },
   "S0.3.1": {
    "status": "NOT_STARTED",

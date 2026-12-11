@@ -1,6 +1,7 @@
-# Candidate handoff - Phase 0 batch 2b (S0.2.1 CANDIDATE_READY, S0.2.2 BLOCKED; nothing accepted)
+# Candidate handoff - Phase 0 batch 2b (S0.2.1, S0.2.2 CANDIDATE_READY; nothing accepted)
 
-* Baseline 1.0.0-draft.6 (unchanged). Approved CRs: none. This batch depends on PROPOSED CR-0002 and CR-0003.
+* Baseline 1.0.0-draft.6 (unchanged). Approved CRs: CR-0002 (owner, 2026-12-11 05:12 UTC). Proposed: CR-0003, on
+  which the mandatory-config tightening rules depend.
 * Branch `phase0/batch-02b` (contains batches 1 and 2a). CI evidence: see `candidates/batch-02b/`.
 * Stories: S0.2.1 (FR-AD-01, **mandatory control**), S0.2.2 (FR-EV-10). Research cards: none linked. Risks: none
   of the phase 0 risk list is closed by this batch.
@@ -13,7 +14,7 @@
 | S0.2.1 bundle integrity | closed file set, sha256 per file in `bundle.yaml`, no symlinks or directories | unlisted `hook.py`, a changed `profile.json`, and a sub-directory are refused |
 | S0.2.1 Web/SaaS profile v0 | `asmh/gates/profiles/web-saas/` (LLD C10.9 kinds UI_VIEW, API_OPERATION, DATA_ENTITY, JOB; LLD 1644 obligations) | six mandatory items WEB-FUN-1, WEB-QLT-1, WEB-SEC-1, WEB-SEC-2, WEB-ARC-1, WEB-QLT-2 added; core items unchanged; `bundle.yaml` checked in sync |
 | S0.2.2 "no mandatory control appears" + mc flag in config schema | `asmh/core/config.py` (`build_model` refuses overlap, mc flags must equal `mandatory_config_keys`), `asmh/evals/capabilities.py` (`tune` only a capability's own keys; mandatory key -> PolicyDenied) | `tests/dev/test_config_and_capabilities.py` |
-| S0.2.2 "Registry lists every A-GOV-2 capability" | **FAILS** | `missing_fr_ev_10()` returns extra profile checks, middleware, retries and repair strategies, scheduling (absent from the frozen YAML; CR-0002). Story recorded BLOCKED |
+| S0.2.2 "Registry lists every A-GOV-2 capability" | baseline `optimisable-capabilities.yaml` + approved overlay `design/overlays/CR-0002.optimisable-capabilities.yaml` (profile_extras, retries_and_repair, middleware_optional, scheduling), merged additively by `apply_registry_overlays` | `missing_fr_ev_10()` is empty; overlay that redefines a capability, reuses a key or adds a mandatory key is refused; runtime copy identical to the approved overlay |
 
 ## Builder interpretations (for the reviewer; none changes the baseline)
 1. Bundle format `asmh-profile-bundle/1` (manifest + profile.json + optional config.yaml) is not specified in the

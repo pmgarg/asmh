@@ -1,62 +1,208 @@
 {
- "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://schemas.asmh.local/v1/config/harness-config.schema.json",
- "title": "ASMH harness configuration",
- "description": "LLD-0.4 configuration keys (dotted names from optimisable-capabilities.yaml). x-asmh-mc marks mandatory-control keys; x-asmh-tighten says how a profile may change them.",
- "x-asmh-status": "PROPOSED-CR-0003",
- "type": "object",
- "additionalProperties": false,
- "$defs": {
-  "fixed_true": {"type": "boolean", "x-asmh-mc": true, "x-asmh-tighten": "fixed_true"},
-  "decrease": {"type": "integer", "exclusiveMinimum": 0, "x-asmh-mc": true, "x-asmh-tighten": "decrease"},
-  "subset": {"type": "array", "items": {"type": "string"}, "uniqueItems": true, "x-asmh-mc": true, "x-asmh-tighten": "subset"},
-  "superset": {"type": "array", "items": {"type": "string"}, "uniqueItems": true, "x-asmh-mc": true, "x-asmh-tighten": "superset"},
-  "subset_per_key": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}, "x-asmh-mc": true, "x-asmh-tighten": "subset_per_key"},
-  "fixed": {"type": "object", "x-asmh-mc": true, "x-asmh-tighten": "fixed"},
-  "optimisable": {"x-asmh-mc": false}
- },
- "properties": {
-  "sandbox.network_default_deny": {"$ref": "#/$defs/fixed_true"},
-  "egress.allowlist_policy": {"$ref": "#/$defs/subset"},
-  "broker.secret_isolation": {"$ref": "#/$defs/fixed_true"},
-  "identity.token_ttl": {"$ref": "#/$defs/decrease"},
-  "policy.fail_closed": {"$ref": "#/$defs/fixed_true"},
-  "policy.deny_floor": {"$ref": "#/$defs/superset"},
-  "tiers.separation": {"$ref": "#/$defs/fixed_true"},
-  "sanitizer.enabled": {"$ref": "#/$defs/fixed_true"},
-  "defect_reports.cap": {"$ref": "#/$defs/decrease"},
-  "signer.allowed_identities": {"$ref": "#/$defs/subset"},
-  "approvals.separation_of_duties": {"$ref": "#/$defs/fixed_true"},
-  "approvals.required_kinds": {"$ref": "#/$defs/superset"},
-  "gates.non_waivable_items": {"$ref": "#/$defs/superset"},
-  "provenance.trust_policy": {"$ref": "#/$defs/fixed"},
-  "budget.suspend_on_exhaustion": {"$ref": "#/$defs/fixed_true"},
-  "audit.event_chain": {"$ref": "#/$defs/fixed_true"},
-  "privacy.redaction": {"$ref": "#/$defs/fixed_true"},
-  "gateway.provider_per_data_class": {"$ref": "#/$defs/subset_per_key"},
-  "memory.project_isolation": {"$ref": "#/$defs/fixed_true"},
-  "dependencies.admission_policy": {"$ref": "#/$defs/fixed"},
-  "router.table": {"$ref": "#/$defs/optimisable"},
-  "adapters.default_runtime": {"$ref": "#/$defs/optimisable"},
-  "router.escalation_after_failures": {"$ref": "#/$defs/optimisable"},
-  "router.fallbacks": {"$ref": "#/$defs/optimisable"},
-  "context.strategy": {"$ref": "#/$defs/optimisable"},
-  "context.compaction_thresholds": {"$ref": "#/$defs/optimisable"},
-  "context.output_cap_tokens": {"$ref": "#/$defs/optimisable"},
-  "context.dual_memory": {"$ref": "#/$defs/optimisable"},
-  "context.reminders": {"$ref": "#/$defs/optimisable"},
-  "context.error_recovery_hints": {"$ref": "#/$defs/optimisable"},
-  "prompts.role_templates": {"$ref": "#/$defs/optimisable"},
-  "skills.catalogue": {"$ref": "#/$defs/optimisable"},
-  "tools.builder_default_set": {"$ref": "#/$defs/optimisable"},
-  "tools.discovery": {"$ref": "#/$defs/optimisable"},
-  "planner.max_objectives": {"$ref": "#/$defs/optimisable"},
-  "planner.replan_policy": {"$ref": "#/$defs/optimisable"},
-  "research.novelty_threshold": {"$ref": "#/$defs/optimisable"},
-  "research.limits": {"$ref": "#/$defs/optimisable"},
-  "verifier.extra_levels": {"$ref": "#/$defs/optimisable"},
-  "verifier.mutation_threshold": {"$ref": "#/$defs/optimisable"},
-  "scheduler.parallel_workers": {"$ref": "#/$defs/optimisable"},
-  "selection.candidates": {"$ref": "#/$defs/optimisable"}
- }
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/config/harness-config.schema.json",
+  "title": "ASMH harness configuration",
+  "description": "LLD-0.4 configuration keys (dotted names from optimisable-capabilities.yaml). x-asmh-mc marks mandatory-control keys; x-asmh-tighten says how a profile may change them.",
+  "x-asmh-status": "PROPOSED-CR-0003",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "fixed_true": {
+      "type": "boolean",
+      "x-asmh-mc": true,
+      "x-asmh-tighten": "fixed_true"
+    },
+    "decrease": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "x-asmh-mc": true,
+      "x-asmh-tighten": "decrease"
+    },
+    "subset": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "x-asmh-mc": true,
+      "x-asmh-tighten": "subset"
+    },
+    "superset": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "x-asmh-mc": true,
+      "x-asmh-tighten": "superset"
+    },
+    "subset_per_key": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "uniqueItems": true
+      },
+      "x-asmh-mc": true,
+      "x-asmh-tighten": "subset_per_key"
+    },
+    "fixed": {
+      "type": "object",
+      "x-asmh-mc": true,
+      "x-asmh-tighten": "fixed"
+    },
+    "optimisable": {
+      "x-asmh-mc": false
+    }
+  },
+  "properties": {
+    "adapters.default_runtime": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "approvals.required_kinds": {
+      "$ref": "#/$defs/superset"
+    },
+    "approvals.separation_of_duties": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "audit.event_chain": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "broker.secret_isolation": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "budget.suspend_on_exhaustion": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "context.compaction_thresholds": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "context.dual_memory": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "context.error_recovery_hints": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "context.output_cap_tokens": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "context.reminders": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "context.strategy": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "defect_reports.cap": {
+      "$ref": "#/$defs/decrease"
+    },
+    "dependencies.admission_policy": {
+      "$ref": "#/$defs/fixed"
+    },
+    "egress.allowlist_policy": {
+      "$ref": "#/$defs/subset"
+    },
+    "gates.non_waivable_items": {
+      "$ref": "#/$defs/superset"
+    },
+    "gateway.provider_per_data_class": {
+      "$ref": "#/$defs/subset_per_key"
+    },
+    "identity.token_ttl": {
+      "$ref": "#/$defs/decrease"
+    },
+    "memory.project_isolation": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "middleware.optional": {
+      "$ref": "#/$defs/optimisable",
+      "description": "CR-0002 overlay (approved)"
+    },
+    "planner.max_objectives": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "planner.replan_policy": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "policy.deny_floor": {
+      "$ref": "#/$defs/superset"
+    },
+    "policy.fail_closed": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "privacy.redaction": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "profiles.extra_checks": {
+      "$ref": "#/$defs/optimisable",
+      "description": "CR-0002 overlay (approved)"
+    },
+    "prompts.role_templates": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "provenance.trust_policy": {
+      "$ref": "#/$defs/fixed"
+    },
+    "research.limits": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "research.novelty_threshold": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "router.escalation_after_failures": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "router.fallbacks": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "router.table": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "sandbox.network_default_deny": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "sanitizer.enabled": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "scheduler.parallel_workers": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "scheduler.policy": {
+      "$ref": "#/$defs/optimisable",
+      "description": "CR-0002 overlay (approved)"
+    },
+    "scheduler.retry_budget": {
+      "$ref": "#/$defs/optimisable",
+      "description": "CR-0002 overlay (approved)"
+    },
+    "selection.candidates": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "signer.allowed_identities": {
+      "$ref": "#/$defs/subset"
+    },
+    "skills.catalogue": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "tiers.separation": {
+      "$ref": "#/$defs/fixed_true"
+    },
+    "tools.builder_default_set": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "tools.discovery": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "verifier.extra_levels": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "verifier.mutation_threshold": {
+      "$ref": "#/$defs/optimisable"
+    },
+    "verifier.repair_strategy": {
+      "$ref": "#/$defs/optimisable",
+      "description": "CR-0002 overlay (approved)"
+    }
+  }
 }
