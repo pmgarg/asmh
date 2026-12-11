@@ -24,7 +24,8 @@ import yaml
 
 from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
-from asmh.evals.stats import ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, PairedComparison, compare_paired
+from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
+                              compare_paired)
 
 REQUIRED_ARMS = {"A": "STANDALONE", "B": "SPEC_DRIVEN", "C": "BEST_OF_N", "D": "REFINEMENT", "E": "MINIMAL_HOH",
                  "F": "ASMH"}
@@ -34,6 +35,12 @@ REQUIRED_ENDPOINTS = ("complete_product_success", "mandatory_criteria", "missing
 REQUIRED_SLICES = ("SLICE-1", "SLICE-2", "SLICE-3")
 REQUIRED_BUDGET_PARTS = {"model_tokens", "infrastructure", "human_review_minutes", "harness_optimisation_spend"}
 REQUIRED_LABELS = ["PLANNED", "SIMULATED", "IMPLEMENTED", "RUNTIME_VERIFIED"]
+ENDPOINT_ANALYSES = ("PAIRED", "DESCRIPTIVE", "PIPELINE")
+RATE_PLACEHOLDER = "OWNER_TO_SET"
+
+
+def _positive_number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
 
 
 @lru_cache(maxsize=1)
@@ -76,6 +83,9 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     missing = REQUIRED_BUDGET_PARTS - set(b.get("includes") or [])
     if missing:
         out.append(f"budget.includes lacks {sorted(missing)}")
+    rate = b.get("human_review_rate")
+    if rate != RATE_PLACEHOLDER and not _positive_number(rate):
+        out.append("budget.human_review_rate must be a positive number (or the review placeholder while open)")
 
     a = p.get("analysis") or {}
     n = a.get("trials_per_arm_task")
@@ -104,6 +114,15 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     for e in p.get("endpoints") or []:
         if not e.get("measure") or e.get("direction") not in ("higher", "lower"):
             out.append(f"endpoint {e.get('id')} needs a measure and direction higher|lower")
+        if e.get("analysis") not in ENDPOINT_ANALYSES:
+            out.append(f"endpoint {e.get('id')} needs analysis in {ENDPOINT_ANALYSES} (none may be left unplanned)")
+    paired = [e.get("id") for e in p.get("endpoints") or [] if e.get("analysis") == "PAIRED"]
+    if paired != [a.get("primary_endpoint")]:
+        out.append("exactly the primary endpoint has PAIRED analysis")
+    if a.get("ablation_comparisons") is not True:
+        out.append("analysis.ablation_comparisons must be true (F against each F- arm)")
+    if not set(a.get("pipeline_arms") or []) <= {"E", "F"} or "F" not in (a.get("pipeline_arms") or []):
+        out.append("analysis.pipeline_arms must include F and only arms with a validation pipeline")
     if len(eps) != len(set(eps)):
         out.append("duplicate endpoint ids")
 
@@ -166,6 +185,8 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise PolicyDenied(f"review decision is {review.decision}")
     if not review.reviewer or review.reviewer == p.get("author"):
         raise PolicyDenied("the author cannot review their own protocol")
+    if not _positive_number((p.get("budget") or {}).get("human_review_rate")):
+        raise PolicyDenied("budget.human_review_rate must be set to a positive number before any run")
     open_ids = {o.get("id") for o in p.get("open_items") or []} - set(review.closed_items)
     if open_ids:
         raise PolicyDenied(f"open items not closed by the review: {sorted(open_ids)}")
@@ -177,7 +198,7 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
 
 
 def _task_means(p: Mapping[str, Any], arm: str, trials: Mapping[str, Sequence[float | None]],
-                tasks: Sequence[str]) -> dict[str, float]:
+                tasks: Sequence[str], bounded: bool = True) -> dict[str, float]:
     need = p["analysis"]["trials_per_arm_task"]
     fail = p["analysis"]["infrastructure_failure_score"]
     if set(trials) != set(tasks):
@@ -185,30 +206,148 @@ def _task_means(p: Mapping[str, Any], arm: str, trials: Mapping[str, Sequence[fl
     out = {}
     for t in tasks:
         xs = list(trials[t])
-        if len(xs) < need:
-            raise ValidationError(f"arm {arm} task {t}: {len(xs)} trials, protocol requires {need}")
+        if len(xs) != need:                       # IR14: equal registered trial counts in every arm and task
+            raise ValidationError(f"arm {arm} task {t}: {len(xs)} trials, protocol requires exactly {need}")
         vals = [fail if x is None else x for x in xs]
         for v in vals:
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1:
-                raise ValidationError(f"arm {arm} task {t}: scores must be finite numbers in [0, 1] or None")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) \
+                    or (bounded and not 0 <= v <= 1) or v < 0:
+                raise ValidationError(f"arm {arm} task {t}: values must be finite numbers"
+                                      f"{' in [0, 1]' if bounded else ' >= 0'} or None")
         out[t] = fmean(vals)
     return out
 
 
+@dataclass(frozen=True)
+class ArmRecord:
+    """What actually happened to one arm: matched budget, actual spend (all components, human review minutes at
+    the protocol rate) and the benchmark environment digest every trial ran in."""
+    budget_usd: float
+    model_and_infra_usd: float
+    human_review_minutes: float
+    optimisation_usd: float
+    environment_digest: str
+
+    def spent(self, rate_per_hour: float) -> float:
+        return self.model_and_infra_usd + self.optimisation_usd + self.human_review_minutes / 60.0 * rate_per_hour
+
+
+def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[str, ArmRecord]) -> list[str]:
+    b = p["budget"]
+    rate = b.get("human_review_rate")
+    out = []
+    if not _positive_number(rate):
+        return ["budget.human_review_rate is not a positive number: actual spend cannot be accounted"]
+    missing = [x for x in arms if x not in records]
+    if missing:
+        return [f"no accounting record for arms {missing}"]
+    ref = records[b["matched_to"]].budget_usd if b["matched_to"] in records else None
+    envs = {records[x].environment_digest for x in arms}
+    if len(envs) != 1:
+        out.append(f"arms ran in different environments: {sorted(envs)}")
+    for x in arms:
+        r = records[x]
+        for f in ("budget_usd", "model_and_infra_usd", "human_review_minutes", "optimisation_usd"):
+            v = getattr(r, f)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                out.append(f"arm {x}: {f} must be a finite number >= 0")
+        if out:
+            continue
+        if ref is None or abs(r.budget_usd - ref) > b["tolerance"] * ref:
+            out.append(f"arm {x}: budget {r.budget_usd} not matched to {b['matched_to']} ({ref})")
+        if r.spent(rate) > r.budget_usd * (1 + b["tolerance"]):
+            out.append(f"arm {x}: actual spend {r.spent(rate):.2f} exceeds its matched budget {r.budget_usd}")
+    return out
+
+
+def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_ids: Sequence[str],
+                   n_tasks: int) -> tuple[str, str]:
+    if n_tasks < p["analysis"]["acceptance_min_tasks"]:
+        return "DESCRIPTIVE", f"{n_tasks} paired tasks < {p['analysis']['acceptance_min_tasks']}"
+    try:
+        for sid in slice_ids:
+            run_authorised(p, review, sid)
+    except PolicyDenied as e:
+        return "DESCRIPTIVE", f"not an approved protocol: {e.detail}"
+    return "ACCEPTANCE", "approved protocol digest and enough paired tasks"
+
+
 def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]],
-            slice_ids: Sequence[str] | None = None, reviewed: bool = False) -> list[PairedComparison]:
-    """Registered analysis: F against each comparison arm, paired over the registered tasks of `slice_ids`
-    (default all), with the registered MMI. ACCEPTANCE only for a reviewed protocol with enough paired tasks."""
+            records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
+            review: ProtocolReview | None = None) -> dict:
+    """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
+    (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
+    authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
+    flag). Every arm's budget, actual spend and environment are checked first; any problem refuses the analysis."""
     ids = list(slice_ids or REQUIRED_SLICES)
-    tasks = [t for s in p["slices"] if s["id"] in ids for t in s["tasks"]]
-    if not tasks:
-        raise ValidationError("no registered tasks selected")
+    sl = [s for s in p["slices"] if s["id"] in ids]
+    if len(sl) != len(ids):
+        raise ValidationError(f"unknown slices in {ids}")
+    tasks = [t for s in sl for t in s["tasks"]]
     a = p["analysis"]
+    abl = {ab["id"]: s for s in sl for ab in s.get("ablations") or []}
     arms = [a["candidate"], *a["comparisons"]]
-    missing = [x for x in arms if x not in scores]
+    missing = [x for x in [*arms, *abl] if x not in scores]
     if missing:
         raise ValidationError(f"no scores for arms {missing}")
+    problems = _check_records(p, [*arms, *abl], records)
+    if problems:
+        raise PolicyDenied("analysis refused: arms not comparable", issues=problems)
+    qual, why = _qualification(p, review, ids, len(tasks))
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
-    qual = "ACCEPTANCE" if reviewed and len(tasks) >= a["acceptance_min_tasks"] else "DESCRIPTIVE"
-    return compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
+    main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
                           mmi=a["mmi"], qualification=qual)
+    ablations = []
+    for ab_id, s in abl.items():
+        st = list(s["tasks"])
+        q, _ = _qualification(p, review, [s["id"]], len(st))
+        cand = {t: means[a["candidate"]][t] for t in st}
+        ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
+                                    mmi=a["mmi"], qualification=q)
+    return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
+            "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations}
+
+
+def endpoint_table(p: Mapping[str, Any], values: Mapping[str, Mapping[str, Mapping[str, Sequence[float | None]]]],
+                   slice_ids: Sequence[str] | None = None) -> dict:
+    """DESCRIPTIVE endpoints: per arm, the mean over tasks and its bootstrap interval, and the mean paired
+    difference against F. No verdicts. Every DESCRIPTIVE endpoint must be reported (none silently dropped)."""
+    ids = list(slice_ids or REQUIRED_SLICES)
+    tasks = [t for s in p["slices"] if s["id"] in ids for t in s["tasks"]]
+    a = p["analysis"]
+    arms = [a["candidate"], *a["comparisons"]]
+    want = [e["id"] for e in p["endpoints"] if e["analysis"] == "DESCRIPTIVE"]
+    missing = [e for e in want if e not in values]
+    if missing:
+        raise ValidationError(f"descriptive endpoints not reported: {missing}")
+    out = {}
+    for e in want:
+        row = {}
+        means = {x: _task_means(p, x, values[e].get(x, {}), tasks, bounded=False) for x in arms}
+        for x in arms:
+            vals = [means[x][t] for t in tasks]
+            ci = bootstrap_mean_interval(vals)
+            diff = fmean(means[x][t] - means[a["candidate"]][t] for t in tasks)
+            row[x] = {"mean": fmean(vals), "ci95": [ci.low, ci.high], "paired_diff_vs_F": diff}
+        out[e] = row
+    return out
+
+
+def pipeline_rates(p: Mapping[str, Any], slice_id: str, arm: str, rejected: Mapping[str, bool]) -> dict:
+    """PIPELINE endpoints for one slice and one arm with a validation pipeline: share of seeded-defect variants
+    rejected (detection) and share of correct variants rejected (false alarm), over exactly the registered
+    variants."""
+    if arm not in p["analysis"]["pipeline_arms"] and not arm.startswith("F-"):
+        raise ValidationError(f"arm {arm} has no validation pipeline")
+    s = next((s for s in p["slices"] if s["id"] == slice_id), None)
+    if s is None:
+        raise ValidationError(f"unknown slice {slice_id}")
+    defects, controls = list(s["seeded_defects"]), list(s["false_alarm_controls"])
+    if set(rejected) != set(defects) | set(controls):
+        raise ValidationError(f"{slice_id}: results must cover exactly the registered variants")
+    if any(not isinstance(v, bool) for v in rejected.values()):
+        raise ValidationError("variant results must be booleans")
+    return {"seeded_defect_detection_rate": sum(rejected[d] for d in defects) / len(defects),
+            "false_alarm_rate": sum(rejected[c] for c in controls) / len(controls),
+            "missed": sorted(d for d in defects if not rejected[d]),
+            "false_alarms": sorted(c for c in controls if rejected[c])}

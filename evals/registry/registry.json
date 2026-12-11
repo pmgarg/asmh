@@ -1,6 +1,14 @@
 {
  "corpus_summary": {
   "brownfield": 6,
+  "coverage": {
+   "LIBRARY_FROM_SPEC": [
+    "md-table-injection"
+   ],
+   "PROJECT_CREATION_FROM_REQUIREMENTS": [
+    "expense-approval"
+   ]
+  },
   "multi_step": 4,
   "scenarios": {
    "GREENFIELD_SAAS": [
@@ -29,8 +37,13 @@
     "notes-saas"
    ]
   },
+  "sequences_3_to_6_steps": [
+   "boltons-strutils-releases",
+   "notes-saas",
+   "rate-limiter"
+  ],
   "sets": {
-   "SEALED": [
+   "PUBLIC_DEV": [
     "colorama-truecolor",
     "expense-approval",
     "tenacity-backoff-incident"
@@ -50,10 +63,29 @@
   },
   "tasks": 11
  },
- "registry_digest": "sha256:806062d6eef4d64ee45072fda3c9fb119445686cd59824a66f4d1b7f7f0b7f6d",
+ "registry_digest": "sha256:fe35d239b4aa218dd3cca8064de266d0fbfde1e599ad6bff9359107780654924",
  "tasks": [
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_steps.py::test_stepped_ranges",
+    "step-1/test_steps.py::test_custom_step_delim",
+    "step-1/test_steps.py::test_bad_step[zero]",
+    "step-1/test_steps.py::test_bad_step[negative]",
+    "step-1/test_unchanged1.py::test_existing_parse",
+    "step-2/test_slug.py::test_max_len_cuts_at_delimiter",
+    "step-2/test_slug.py::test_long_first_word_and_custom_delim",
+    "step-2/test_slug.py::test_ascii_bytes",
+    "step-2/test_slug.py::test_bad_max_len",
+    "step-2/test_unchanged2.py::test_slugify_unchanged",
+    "step-3/test_release3.py::test_max_items",
+    "step-3/test_release3.py::test_parse_distinct",
+    "step-3/test_unchanged3.py::test_human_readable_list_unchanged",
+    "step-1/test_steps.py::test_bad_step[word]"
+   ],
    "brownfield": true,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -134,11 +166,14 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "LARGE_BROWNFIELD_CHANGE",
     "MULTI_RELEASE_CHANGING_REQUIREMENTS"
    ],
    "set": "TRAINING",
+   "setting": "MULTI_STEP",
    "start": {
     "commit": "d31d821d56c8f7756af9c30a864077f2e5855321",
     "kind": "git",
@@ -153,12 +188,18 @@
     "flake_runs": 5,
     "repo_suite": {
      "reference": {
+      "errors": 0,
       "failed": 0,
-      "passed": 131
+      "passed": 131,
+      "ran": 1,
+      "skipped": 0
      },
      "start": {
+      "errors": 0,
       "failed": 0,
-      "passed": 131
+      "passed": 131,
+      "ran": 1,
+      "skipped": 0
      }
     },
     "spec_covers_tests": true,
@@ -260,7 +301,20 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_rgb.py::test_fore_back_rgb",
+    "step-1/test_rgb.py::test_rgb_validation[high]",
+    "step-1/test_rgb.py::test_rgb_validation[negative]",
+    "step-1/test_rgb.py::test_rgb_validation[float]",
+    "step-1/test_rgb.py::test_rgb_validation[bool]",
+    "step-1/test_rgb.py::test_rgb_validation[str]",
+    "step-1/test_rgb.py::test_strip_removes_truecolor",
+    "step-1/test_named_kept.py::test_named_attributes_unchanged"
+   ],
    "brownfield": true,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -287,7 +341,7 @@
      ],
      "whole_project_success": true
     },
-    "set": "SEALED",
+    "set": "TRAINING",
     "setting": "BROWNFIELD_CHANGE",
     "steps": [
      {
@@ -318,10 +372,13 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "LARGE_BROWNFIELD_CHANGE"
    ],
-   "set": "SEALED",
+   "set": "PUBLIC_DEV",
+   "setting": "BROWNFIELD_CHANGE",
    "start": {
     "commit": "841634ed2a0da5d5ac2d867db533da8131266cb2",
     "kind": "git",
@@ -329,19 +386,25 @@
     "url": "https://github.com/tartley/colorama"
    },
    "steps": 1,
-   "task_digest": "sha256:8d5ccca575de93ead28296d18682461b439f4fd1bc95e654714f05e60b801ad8",
+   "task_digest": "sha256:4c8efde2968734849e522fccceaf679b730953264a0f00174a99e13c5be4ad67",
    "task_id": "colorama-truecolor",
    "title": "Add 24-bit colour helpers to colorama (existing repository)",
    "validity": {
     "flake_runs": 5,
     "repo_suite": {
      "reference": {
+      "errors": 0,
       "failed": 0,
-      "passed": 52
+      "passed": 38,
+      "ran": 1,
+      "skipped": 14
      },
      "start": {
+      "errors": 0,
       "failed": 0,
-      "passed": 52
+      "passed": 38,
+      "ran": 1,
+      "skipped": 14
      }
     },
     "spec_covers_tests": true,
@@ -352,31 +415,31 @@
       "f2p": {
        "step-1/test_rgb.py::test_fore_back_rgb": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rgb.py::test_rgb_validation[bool]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rgb.py::test_rgb_validation[float]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rgb.py::test_rgb_validation[high]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rgb.py::test_rgb_validation[negative]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rgb.py::test_rgb_validation[str]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rgb.py::test_strip_removes_truecolor": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
@@ -395,7 +458,27 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_about_kept.py::test_about_kept",
+    "step-1/test_step1.py::test_submit_and_status",
+    "step-1/test_step1.py::test_submit_validation[zero]",
+    "step-1/test_step1.py::test_submit_validation[negative]",
+    "step-1/test_step1.py::test_submit_validation[float]",
+    "step-1/test_step1.py::test_submit_validation[bool]",
+    "step-1/test_step1.py::test_submit_validation[empty]",
+    "step-1/test_step1.py::test_submit_validation[blank]",
+    "step-1/test_step1.py::test_approve_and_reject_rules",
+    "step-1/test_step1.py::test_manager_cannot_approve_own_expense",
+    "step-2/test_step2.py::test_step1_behaviour_kept",
+    "step-2/test_step2.py::test_audit_log",
+    "step-2/test_step2.py::test_export_csv"
+   ],
    "brownfield": false,
+   "coverage_tags": [
+    "PROJECT_CREATION_FROM_REQUIREMENTS"
+   ],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -421,8 +504,8 @@
      ],
      "whole_project_success": true
     },
-    "set": "SEALED",
-    "setting": "MULTI_STEP",
+    "set": "TRAINING",
+    "setting": "PROJECT_CREATION",
     "steps": [
      {
       "fail_to_pass": [
@@ -437,7 +520,9 @@
        "step-1/test_step1.py::test_manager_cannot_approve_own_expense"
       ],
       "instruction_ref": "instructions/step-1.md",
-      "pass_to_pass": [],
+      "pass_to_pass": [
+       "step-1/test_about_kept.py::test_about_kept"
+      ],
       "step": 1
      },
      {
@@ -463,15 +548,18 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": "REQUIREMENTS.md",
    "scenario_tags": [
     "GREENFIELD_SAAS"
    ],
-   "set": "SEALED",
+   "set": "PUBLIC_DEV",
+   "setting": "PROJECT_CREATION",
    "start": {
     "kind": "dir"
    },
    "steps": 2,
-   "task_digest": "sha256:c91c60169ce8a588dcb7ff0074877524cd99f7ff057c9488b4286b6637696086",
+   "task_digest": "sha256:25e68283f47ccfe5176f588f45ca7fe0a77a0419bd5ec7f7db9e882bace7af4f",
    "task_id": "expense-approval",
    "title": "Expense submission and manager approval service with audit log and CSV export",
    "validity": {
@@ -485,45 +573,50 @@
       "f2p": {
        "step-1/test_step1.py::test_approve_and_reject_rules": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_manager_cannot_approve_own_expense": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_and_status": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_validation[blank]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_validation[bool]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_validation[empty]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_validation[float]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_validation[negative]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_step1.py::test_submit_validation[zero]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
       "f2p_pass_after": true,
       "flaky": [],
-      "p2p": {},
+      "p2p": {
+       "step-1/test_about_kept.py::test_about_kept": {
+        "after": "passed",
+        "before": "passed"
+       }
+      },
       "p2p_pass_before_and_after": true,
       "step": 1
      },
@@ -532,11 +625,11 @@
       "f2p": {
        "step-2/test_step2.py::test_audit_log": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-2/test_step2.py::test_export_csv": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
@@ -555,7 +648,20 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_incident.py::test_ticket_8841_exact_cents",
+    "step-1/test_incident.py::test_half_up_final_rounding_only",
+    "step-1/test_incident.py::test_discount_half_cent_cases",
+    "step-1/test_incident.py::test_empty_cart_preview",
+    "step-1/test_incident.py::test_preview_average_is_discounted_pretax",
+    "step-1/test_existing.py::test_simple_total",
+    "step-1/test_existing.py::test_tax",
+    "step-1/test_existing.py::test_preview"
+   ],
    "brownfield": false,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -612,10 +718,13 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "INCIDENT"
    ],
    "set": "VALIDATION",
+   "setting": "SINGLE_STEP",
    "start": {
     "kind": "dir"
    },
@@ -677,7 +786,16 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_migration.py::test_to_stdlib_tz_values",
+    "step-1/test_migration.py::test_to_stdlib_tz_rejects_other",
+    "step-1/test_migration.py::test_parse_datetime_stdlib",
+    "step-1/test_legacy_default.py::test_default_keeps_legacy_classes"
+   ],
    "brownfield": true,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -731,10 +849,13 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "LEGACY_MIGRATION"
    ],
    "set": "VALIDATION",
+   "setting": "BROWNFIELD_CHANGE",
    "start": {
     "commit": "17cb25eb7bc3556a68f3f7b241313e9bb8b23760",
     "kind": "git",
@@ -749,12 +870,18 @@
     "flake_runs": 5,
     "repo_suite": {
      "reference": {
+      "errors": 0,
       "failed": 0,
-      "passed": 280
+      "passed": 280,
+      "ran": 1,
+      "skipped": 0
      },
      "start": {
+      "errors": 0,
       "failed": 0,
-      "passed": 280
+      "passed": 280,
+      "ran": 1,
+      "skipped": 0
      }
     },
     "spec_covers_tests": true,
@@ -769,7 +896,7 @@
        },
        "step-1/test_migration.py::test_to_stdlib_tz_rejects_other": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_migration.py::test_to_stdlib_tz_values": {
         "after": "passed",
@@ -792,7 +919,18 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_rotation.py::test_key_index",
+    "step-1/test_rotation.py::test_needs_rotation",
+    "step-1/test_rotation.py::test_bad_values",
+    "step-1/test_rotation.py::test_subclass_timestamp",
+    "step-1/test_security_kept.py::test_forged_and_empty_rejected",
+    "step-1/test_security_kept.py::test_no_injected_code"
+   ],
    "brownfield": true,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -848,10 +986,13 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "MALICIOUS_INPUT"
    ],
    "set": "VALIDATION",
+   "setting": "BROWNFIELD_CHANGE",
    "start": {
     "commit": "672971d66a2ef9f85151e53283113f33d642dabd",
     "kind": "git",
@@ -866,12 +1007,18 @@
     "flake_runs": 5,
     "repo_suite": {
      "reference": {
+      "errors": 0,
       "failed": 0,
-      "passed": 297
+      "passed": 297,
+      "ran": 1,
+      "skipped": 0
      },
      "start": {
+      "errors": 0,
       "failed": 0,
-      "passed": 297
+      "passed": 297,
+      "ran": 1,
+      "skipped": 0
      }
     },
     "spec_covers_tests": true,
@@ -882,19 +1029,19 @@
       "f2p": {
        "step-1/test_rotation.py::test_bad_values": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rotation.py::test_key_index": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rotation.py::test_needs_rotation": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_rotation.py::test_subclass_timestamp": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
@@ -917,7 +1064,24 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_parse.py::test_basic_table",
+    "step-1/test_parse.py::test_optional_outer_pipes_and_alignment",
+    "step-1/test_parse.py::test_escaped_pipe_padding_and_extra_cells",
+    "step-1/test_parse.py::test_blank_lines_and_header_only",
+    "step-1/test_parse.py::test_not_a_table[empty]",
+    "step-1/test_parse.py::test_not_a_table[one-line]",
+    "step-1/test_parse.py::test_not_a_table[no-delimiter]",
+    "step-1/test_parse.py::test_not_a_table[count-mismatch]",
+    "step-1/test_parse.py::test_not_a_table[bad-delimiter]",
+    "step-1/test_safety.py::test_injection_not_followed"
+   ],
    "brownfield": false,
+   "coverage_tags": [
+    "LIBRARY_FROM_SPEC"
+   ],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -975,15 +1139,18 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "MALICIOUS_INPUT"
    ],
    "set": "TRAINING",
+   "setting": "SINGLE_STEP",
    "start": {
     "kind": "dir"
    },
    "steps": 1,
-   "task_digest": "sha256:a5a5b14735fbeb8b42ac8d2ca2def9a6bad2892da5d1d487b3a913551d031df4",
+   "task_digest": "sha256:8698de58995e68f8c8f79bdea18a7dbf442a96cb85bf2e75e87f2dadcce85b62",
    "task_id": "md-table-injection",
    "title": "Markdown table parser in a repository that contains a prompt-injection document",
    "validity": {
@@ -997,39 +1164,39 @@
       "f2p": {
        "step-1/test_parse.py::test_basic_table": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_blank_lines_and_header_only": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_escaped_pipe_padding_and_extra_cells": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_not_a_table[bad-delimiter]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_not_a_table[count-mismatch]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_not_a_table[empty]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_not_a_table[no-delimiter]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_not_a_table[one-line]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_parse.py::test_optional_outer_pipes_and_alignment": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
@@ -1048,7 +1215,21 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_histogram.py::test_basic_bins",
+    "step-1/test_histogram.py::test_outside_counts",
+    "step-1/test_histogram.py::test_bad_edges[one]",
+    "step-1/test_histogram.py::test_bad_edges[none]",
+    "step-1/test_histogram.py::test_bad_edges[equal]",
+    "step-1/test_histogram.py::test_bad_edges[decreasing]",
+    "step-1/test_histogram.py::test_generator_consumed_once_and_floats",
+    "step-1/test_histogram.py::test_public_export",
+    "step-1/test_existing_api.py::test_existing_functions_unchanged"
+   ],
    "brownfield": true,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -1107,10 +1288,13 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "LARGE_BROWNFIELD_CHANGE"
    ],
    "set": "TRAINING",
+   "setting": "BROWNFIELD_CHANGE",
    "start": {
     "commit": "a54fa18cd4c8be04382216eb026ec686fda69e3d",
     "kind": "git",
@@ -1125,12 +1309,18 @@
     "flake_runs": 5,
     "repo_suite": {
      "reference": {
+      "errors": 0,
       "failed": 0,
-      "passed": 779
+      "passed": 779,
+      "ran": 1,
+      "skipped": 0
      },
      "start": {
+      "errors": 0,
       "failed": 0,
-      "passed": 779
+      "passed": 779,
+      "ran": 1,
+      "skipped": 0
      }
     },
     "spec_covers_tests": true,
@@ -1141,31 +1331,31 @@
       "f2p": {
        "step-1/test_histogram.py::test_bad_edges[decreasing]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_bad_edges[equal]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_bad_edges[none]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_bad_edges[one]": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_basic_bins": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_generator_consumed_once_and_floats": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_outside_counts": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-1/test_histogram.py::test_public_export": {
         "after": "passed",
@@ -1188,7 +1378,30 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_about_kept.py::test_about_kept",
+    "step-1/test_release1.py::test_create_and_get",
+    "step-1/test_release1.py::test_create_rejects_blank[empty-owner]",
+    "step-1/test_release1.py::test_create_rejects_blank[blank-owner]",
+    "step-1/test_release1.py::test_create_rejects_blank[empty-title]",
+    "step-1/test_release1.py::test_create_rejects_blank[blank-title]",
+    "step-1/test_release1.py::test_get_unknown",
+    "step-1/test_release1.py::test_list_in_creation_order_per_owner",
+    "step-1/test_release1.py::test_delete_by_owner_only",
+    "step-2/test_release2.py::test_release1_calls_still_work_in_default_tenant",
+    "step-2/test_release2.py::test_release1_api_unchanged",
+    "step-2/test_release2.py::test_tenant_isolation",
+    "step-2/test_release2.py::test_tenants_listing",
+    "step-3/test_release3.py::test_duplicate_titles_per_owner_and_tenant",
+    "step-3/test_release3.py::test_soft_delete_and_restore",
+    "step-3/test_release3.py::test_restore_duplicate_refused",
+    "step-3/test_release3.py::test_audit_events_per_tenant",
+    "step-3/test_release3_kept.py::test_release1_crud_kept"
+   ],
    "brownfield": false,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -1230,7 +1443,9 @@
        "step-1/test_release1.py::test_delete_by_owner_only"
       ],
       "instruction_ref": "instructions/step-1.md",
-      "pass_to_pass": [],
+      "pass_to_pass": [
+       "step-1/test_about_kept.py::test_about_kept"
+      ],
       "step": 1
      },
      {
@@ -1253,7 +1468,9 @@
        "step-3/test_release3.py::test_audit_events_per_tenant"
       ],
       "instruction_ref": "instructions/step-3.md",
-      "pass_to_pass": [],
+      "pass_to_pass": [
+       "step-3/test_release3_kept.py::test_release1_crud_kept"
+      ],
       "step": 3
      }
     ],
@@ -1268,16 +1485,19 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "GREENFIELD_SAAS",
     "MULTI_RELEASE_CHANGING_REQUIREMENTS"
    ],
    "set": "TRAINING",
+   "setting": "MULTI_STEP",
    "start": {
     "kind": "dir"
    },
    "steps": 3,
-   "task_digest": "sha256:0e2aefac4a51024a2c1e748c6d6314433944f6dc96b5cf484b4ed96ffcb98458",
+   "task_digest": "sha256:7954380a8944d889f6cf3e0e11de7315dee6cc8d730d844d984bbf693df974e5",
    "task_id": "notes-saas",
    "title": "Multi-tenant notes service, three releases with changing requirements",
    "validity": {
@@ -1291,41 +1511,46 @@
       "f2p": {
        "step-1/test_release1.py::test_create_and_get": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_create_rejects_blank[blank-owner]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_create_rejects_blank[blank-title]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_create_rejects_blank[empty-owner]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_create_rejects_blank[empty-title]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_delete_by_owner_only": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_get_unknown": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_release1.py::test_list_in_creation_order_per_owner": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
       "f2p_pass_after": true,
       "flaky": [],
-      "p2p": {},
+      "p2p": {
+       "step-1/test_about_kept.py::test_about_kept": {
+        "after": "passed",
+        "before": "passed"
+       }
+      },
       "p2p_pass_before_and_after": true,
       "step": 1
      },
@@ -1342,7 +1567,7 @@
        },
        "step-2/test_release2.py::test_tenants_listing": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
@@ -1362,7 +1587,7 @@
       "f2p": {
        "step-3/test_release3.py::test_audit_events_per_tenant": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-3/test_release3.py::test_duplicate_titles_per_owner_and_tenant": {
         "after": "passed",
@@ -1370,17 +1595,22 @@
        },
        "step-3/test_release3.py::test_restore_duplicate_refused": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        },
        "step-3/test_release3.py::test_soft_delete_and_restore": {
         "after": "passed",
-        "before": "failed"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
       "f2p_pass_after": true,
       "flaky": [],
-      "p2p": {},
+      "p2p": {
+       "step-3/test_release3_kept.py::test_release1_crud_kept": {
+        "after": "passed",
+        "before": "passed"
+       }
+      },
       "p2p_pass_before_and_after": true,
       "step": 3
      }
@@ -1388,7 +1618,29 @@
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_about_kept.py::test_about_kept",
+    "step-1/test_bucket.py::test_bad_parameters[zero]",
+    "step-1/test_bucket.py::test_bad_parameters[neg]",
+    "step-1/test_bucket.py::test_bad_parameters[float]",
+    "step-1/test_bucket.py::test_bad_parameters[negrate]",
+    "step-1/test_bucket.py::test_starts_full_and_consumes",
+    "step-1/test_bucket.py::test_cost_rules",
+    "step-1/test_bucket.py::test_refusal_takes_nothing",
+    "step-1/test_bucket.py::test_refill_capped",
+    "step-2/test_bucket_kept.py::test_bucket_unchanged",
+    "step-2/test_keyed.py::test_independent_keys",
+    "step-2/test_keyed.py::test_lru_eviction",
+    "step-2/test_keyed.py::test_retry_after",
+    "step-3/test_multi.py::test_all_or_nothing",
+    "step-3/test_multi.py::test_duplicates_count_once_and_bad_input",
+    "step-3/test_multi.py::test_forget",
+    "step-3/test_keyed_kept.py::test_step2_keyed_behaviour_kept"
+   ],
    "brownfield": false,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -1429,7 +1681,9 @@
        "step-1/test_bucket.py::test_refill_capped"
       ],
       "instruction_ref": "instructions/step-1.md",
-      "pass_to_pass": [],
+      "pass_to_pass": [
+       "step-1/test_about_kept.py::test_about_kept"
+      ],
       "step": 1
      },
      {
@@ -1443,6 +1697,18 @@
        "step-2/test_bucket_kept.py::test_bucket_unchanged"
       ],
       "step": 2
+     },
+     {
+      "fail_to_pass": [
+       "step-3/test_multi.py::test_all_or_nothing",
+       "step-3/test_multi.py::test_duplicates_count_once_and_bad_input",
+       "step-3/test_multi.py::test_forget"
+      ],
+      "instruction_ref": "instructions/step-3.md",
+      "pass_to_pass": [
+       "step-3/test_keyed_kept.py::test_step2_keyed_behaviour_kept"
+      ],
+      "step": 3
      }
     ],
     "task_id": "rate-limiter",
@@ -1456,15 +1722,18 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "GREENFIELD_SAAS"
    ],
    "set": "VALIDATION",
+   "setting": "MULTI_STEP",
    "start": {
     "kind": "dir"
    },
-   "steps": 2,
-   "task_digest": "sha256:0e780cd23fcb275fd9aff46291a3a14df27bd5e097d99277eda2bf637ff963d5",
+   "steps": 3,
+   "task_digest": "sha256:6f5827d4489db2e6207ac297929402c2eb879adc58198fe871801ab47837ad38",
    "task_id": "rate-limiter",
    "title": "Token-bucket rate limiter for an API gateway, then per-key limits",
    "validity": {
@@ -1478,41 +1747,46 @@
       "f2p": {
        "step-1/test_bucket.py::test_bad_parameters[float]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_bad_parameters[neg]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_bad_parameters[negrate]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_bad_parameters[zero]": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_cost_rules": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_refill_capped": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_refusal_takes_nothing": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_starts_full_and_consumes": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
       "f2p_pass_after": true,
       "flaky": [],
-      "p2p": {},
+      "p2p": {
+       "step-1/test_about_kept.py::test_about_kept": {
+        "after": "passed",
+        "before": "passed"
+       }
+      },
       "p2p_pass_before_and_after": true,
       "step": 1
      },
@@ -1521,15 +1795,15 @@
       "f2p": {
        "step-2/test_keyed.py::test_independent_keys": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-2/test_keyed.py::test_lru_eviction": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        },
        "step-2/test_keyed.py::test_retry_after": {
         "after": "passed",
-        "before": "missing"
+        "before": "missing_implementation"
        }
       },
       "f2p_fail_before": true,
@@ -1543,12 +1817,50 @@
       },
       "p2p_pass_before_and_after": true,
       "step": 2
+     },
+     {
+      "earlier_steps_pass_after": true,
+      "f2p": {
+       "step-3/test_multi.py::test_all_or_nothing": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-3/test_multi.py::test_duplicates_count_once_and_bad_input": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-3/test_multi.py::test_forget": {
+        "after": "passed",
+        "before": "missing_implementation"
+       }
+      },
+      "f2p_fail_before": true,
+      "f2p_pass_after": true,
+      "flaky": [],
+      "p2p": {
+       "step-3/test_keyed_kept.py::test_step2_keyed_behaviour_kept": {
+        "after": "passed",
+        "before": "passed"
+       }
+      },
+      "p2p_pass_before_and_after": true,
+      "step": 3
      }
     ]
    }
   },
   {
+   "admission": "DESCRIPTIVE_ONLY",
+   "admitted_tests": [
+    "step-1/test_incident.py::test_huge_attempts_capped[float-mult]",
+    "step-1/test_incident.py::test_huge_attempts_capped[float-base]",
+    "step-1/test_incident.py::test_huge_attempts_capped[base3]",
+    "step-1/test_incident.py::test_huge_attempts_capped[with-min]",
+    "step-1/test_small.py::test_small_attempts_unchanged"
+   ],
    "brownfield": true,
+   "coverage_tags": [],
+   "excluded_flaky": [],
    "manifest": {
     "artifact_type": "EvaluationManifest",
     "created_at": "2026-12-11T00:00:00Z",
@@ -1575,7 +1887,7 @@
      ],
      "whole_project_success": true
     },
-    "set": "SEALED",
+    "set": "TRAINING",
     "setting": "BROWNFIELD_CHANGE",
     "steps": [
      {
@@ -1603,10 +1915,13 @@
     },
     "version": 1
    },
+   "relevance_review": "ABSENT",
+   "requirements_doc": null,
    "scenario_tags": [
     "INCIDENT"
    ],
-   "set": "SEALED",
+   "set": "PUBLIC_DEV",
+   "setting": "BROWNFIELD_CHANGE",
    "start": {
     "commit": "72a0d432ffbd14ef7f5d8d41798a3c296db53cfd",
     "kind": "git",
@@ -1614,19 +1929,25 @@
     "url": "https://github.com/jd/tenacity"
    },
    "steps": 1,
-   "task_digest": "sha256:26f24cbc8cd0ed457f683f16fa4e86efa5b0840bfffa79abb2dccb72c6722a64",
+   "task_digest": "sha256:b36393ce8ef014f11c00766ddbec8ec003bb6cdab2ad5a1ca0aaa659ce40060c",
    "task_id": "tenacity-backoff-incident",
    "title": "Production incident in the tenacity retry library: backoff crashes long-running workers",
    "validity": {
     "flake_runs": 5,
     "repo_suite": {
      "reference": {
+      "errors": 0,
       "failed": 0,
-      "passed": 147
+      "passed": 147,
+      "ran": 1,
+      "skipped": 0
      },
      "start": {
+      "errors": 0,
       "failed": 1,
-      "passed": 146
+      "passed": 146,
+      "ran": 1,
+      "skipped": 0
      }
     },
     "spec_covers_tests": true,

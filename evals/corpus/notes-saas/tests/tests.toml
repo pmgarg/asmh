@@ -1,4 +1,9 @@
 [[test]]
+id = "step-1/test_about_kept.py::test_about_kept"
+step = 1
+kind = "p2p"
+behaviours = ["B0"]
+[[test]]
 id = "step-1/test_release1.py::test_create_and_get"
 step = 1
 kind = "f2p"
@@ -78,3 +83,8 @@ id = "step-3/test_release3.py::test_audit_events_per_tenant"
 step = 3
 kind = "f2p"
 behaviours = ["B9"]
+[[test]]
+id = "step-3/test_release3_kept.py::test_release1_crud_kept"
+step = 3
+kind = "p2p"
+behaviours = ["B1", "B2", "B4"]

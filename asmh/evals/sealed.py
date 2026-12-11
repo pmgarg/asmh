@@ -1,164 +1,369 @@
-"""Set registry and Z6 sealed store (FR-EV-05 mandatory control, FR-EV-02 mandatory control; LLD C17.3; S0.3.3).
+"""Set registry and Z6 sealed store (FR-EV-05 mandatory control, FR-EV-02 mandatory control; LLD C17.3; S0.3.3;
+review 02 IR09, IR10).
 
-* Sets: TRAINING and VALIDATION may be used for iteration; each SEALED-n set is used for exactly one final
-  comparison and is then RETIRED (a second use is refused). The registry records which comparison and which
-  configurations consumed each sealed set.
-* Z6 store: hidden tests and sealed-set material are read only through `SealedStore.read`, which checks the caller's
-  identity against the zone policy and appends every attempt, granted or denied, to a hash-chained access log.
-  Selection (best-of-N), optimiser and builder identities are denied (FR-EV-02: selection uses only tier 1 results
-  and sanitized tier 2 reports).
-* Persistence: one JSON file for the registry and one JSONL file for the log, written atomically; the chain lets an
-  auditor detect edits or deletions of log entries.
+* Sets: TRAINING and VALIDATION may be used for iteration; PUBLIC_DEV sets (tasks whose hidden material is public or
+  known to the builder) may be used for development and descriptive reports only, never for a final comparison;
+  each SEALED-n set is consumed by exactly one final comparison. A sealed set found exposed is marked CONTAMINATED
+  and can never be consumed (IR09).
+* Single use is transactional (IR10). The registry is a SQLite database; every read goes to the database (no cached
+  state), every change runs in one `BEGIN IMMEDIATE` transaction together with its hash-chained audit event, and the
+  consuming step is a conditional update (`state = 'AVAILABLE'`), so two registry objects, threads or processes
+  racing for the same set cannot both win. Final use is two-phase: `reserve_final` (AVAILABLE -> RESERVED, tasks
+  released only after the commit) then `complete_final` (RESERVED -> RETIRED with the report digest). A crash
+  between them leaves RESERVED; `recover` turns every RESERVED set into RETIRED/ABORTED. A reserved set never becomes
+  AVAILABLE again: its material may already have been read.
+* Identity (IR10): callers present a credential; the registry and the store accept only identities proven by an
+  `Authenticator`. `HmacAuthenticator` verifies service tokens signed with a key held by the evaluation service.
+  This is authentication inside one process, NOT runtime Z6 isolation: in the real environment the store runs in its
+  own zone and binds to the platform workload identity (C19.2). No claim of runtime Z6 isolation is made here.
+* Z6 store: hidden tests and sealed material are read only through `SealedStore.read`; every attempt, granted or
+  denied, is appended under a file lock to a hash-chained access log.
+* Sealed material never lives in the public repository (IR09): `check_corpus` refuses SEALED tasks in the repository
+  corpus.
 """
 from __future__ import annotations
 
+import base64
+import fcntl
+import hashlib
+import hmac
 import json
 import os
+import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Protocol
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest
 
 EVALUATION_SERVICE = "asmh-evaluation-service"
-DENIED_IDENTITIES = ("asmh-selection", "asmh-optimiser", "agent:builder", "agent:planner", "agent:qa")
 ZONE_POLICY = {"Z6": frozenset({EVALUATION_SERVICE})}       # allow-list; everything else is denied
 GENESIS = "sha256:" + "0" * 64
+KINDS = ("TRAINING", "VALIDATION", "PUBLIC_DEV", "SEALED")
+ITERATION_KINDS = ("TRAINING", "VALIDATION", "PUBLIC_DEV")
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+# ---------------------------------------------------------------- authentication
+class Authenticator(Protocol):
+    def identity(self, credential: str) -> str:
+        """The authenticated identity of a credential; raises PolicyDenied when it does not verify."""
+        ...
 
 
+class HmacAuthenticator:
+    """Service tokens `v1.<identity>.<expiry>.<mac>`; the MAC key never leaves the evaluation service."""
+
+    def __init__(self, key: bytes, clock=time.time):
+        if not isinstance(key, bytes) or len(key) < 32:
+            raise ValidationError("authenticator key must be at least 32 random bytes")
+        self._key, self._clock = key, clock
+
+    def _mac(self, msg: str) -> str:
+        return base64.urlsafe_b64encode(hmac.new(self._key, msg.encode(), hashlib.sha256).digest()).decode().rstrip("=")
+
+    def issue(self, identity: str, ttl_s: int = 900) -> str:
+        if not identity or "." in identity:
+            raise ValidationError("identity must be non-empty and contain no '.'")
+        msg = f"v1.{identity}.{int(self._clock()) + int(ttl_s)}"
+        return f"{msg}.{self._mac(msg)}"
+
+    def identity(self, credential: str) -> str:
+        if not isinstance(credential, str) or credential.count(".") != 3:
+            raise PolicyDenied("credential is not a service token")
+        v, ident, exp, mac = credential.split(".")
+        if v != "v1" or not hmac.compare_digest(mac, self._mac(f"{v}.{ident}.{exp}")):
+            raise PolicyDenied("credential signature does not verify")
+        if not exp.isdigit() or int(exp) < self._clock():
+            raise PolicyDenied("credential expired")
+        return ident
+
+
+def _who(auth: Authenticator, credential: str) -> tuple[str | None, str]:
+    try:
+        return auth.identity(credential), ""
+    except PolicyDenied as e:
+        return None, str(e)
+
+
+# ---------------------------------------------------------------- Z6 store access log (file, locked)
 class AccessLog:
     def __init__(self, path: Path):
-        self.path = path
-        if not path.exists():
-            path.write_text("", encoding="utf-8")
+        self.path = Path(path)
+        self.path.touch(exist_ok=True)
 
     def entries(self) -> list[dict]:
         return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line]
 
     def append(self, identity: str, action: str, resource: str, granted: bool, reason: str = "") -> dict:
-        es = self.entries()
-        prev = es[-1]["digest"] if es else GENESIS
-        body = {"seq": len(es) + 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "identity": identity,
-                "action": action, "resource": resource, "granted": granted, "reason": reason, "prev": prev}
-        body["digest"] = record_digest(body)
-        with self.path.open("a", encoding="utf-8") as f:
+        with self.path.open("r+", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)              # read-last + append is one critical section across processes
+            lines = [ln for ln in f.read().splitlines() if ln]
+            prev = json.loads(lines[-1])["digest"] if lines else GENESIS
+            body = {"seq": len(lines) + 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "identity": identity, "action": action, "resource": resource, "granted": granted,
+                    "reason": reason, "prev": prev}
+            body["digest"] = record_digest(body)
+            f.seek(0, os.SEEK_END)
             f.write(json.dumps(body, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         return body
 
     def verify(self) -> list[str]:
-        prev, problems = GENESIS, []
-        for i, e in enumerate(self.entries(), 1):
-            d = e.get("digest")
-            body = {k: v for k, v in e.items() if k != "digest"}
-            if e.get("seq") != i or e.get("prev") != prev or record_digest(body) != d:
-                problems.append(f"access log broken at entry {i}")
-                break
-            prev = d
-        return problems
+        return _verify_chain(self.entries())
+
+
+def _verify_chain(entries: list[dict]) -> list[str]:
+    prev = GENESIS
+    for i, e in enumerate(entries, 1):
+        body = {k: v for k, v in e.items() if k != "digest"}
+        if e.get("seq") != i or e.get("prev") != prev or record_digest(body) != e.get("digest"):
+            return [f"audit chain broken at entry {i}"]
+        prev = e["digest"]
+    return []
 
 
 class SealedStore:
     """Z6: tier 3 material (hidden tests, sealed-set tasks). `root` is the store directory."""
 
-    def __init__(self, root: Path, log: AccessLog):
-        self.root, self.log = Path(root), log
+    def __init__(self, root: Path, log: AccessLog, auth: Authenticator):
+        self.root, self.log, self.auth = Path(root), log, auth
 
-    def read(self, identity: str, relpath: str) -> bytes:
+    def read(self, credential: str, relpath: str) -> bytes:
+        ident, why = _who(self.auth, credential)
         target = (self.root / relpath).resolve()
+        if ident is None:
+            self.log.append("unauthenticated", "read", relpath, False, why)
+            raise PolicyDenied(f"sealed store: {why}")
         if self.root.resolve() not in target.parents:
-            self.log.append(identity, "read", relpath, False, "path outside store")
+            self.log.append(ident, "read", relpath, False, "path outside store")
             raise PolicyDenied("path outside the sealed store")
-        if identity not in ZONE_POLICY["Z6"]:
-            self.log.append(identity, "read", relpath, False, "identity not allowed in Z6")
-            raise PolicyDenied(f"{identity} may not read the sealed store (Z6)")
+        if ident not in ZONE_POLICY["Z6"]:
+            self.log.append(ident, "read", relpath, False, "identity not allowed in Z6")
+            raise PolicyDenied(f"{ident} may not read the sealed store (Z6)")
         if not target.is_file():
-            self.log.append(identity, "read", relpath, False, "not found")
+            self.log.append(ident, "read", relpath, False, "not found")
             raise ValidationError(f"{relpath} not in the sealed store")
-        self.log.append(identity, "read", relpath, True)
+        self.log.append(ident, "read", relpath, True)
         return target.read_bytes()
 
 
-@dataclass
+# ---------------------------------------------------------------- set registry (SQLite, transactional)
+@dataclass(frozen=True)
 class SetEntry:
     id: str
-    kind: str                       # TRAINING | VALIDATION | SEALED
-    tasks: list[str]
-    state: str = "AVAILABLE"        # AVAILABLE | RETIRED (sealed only)
-    used_by: dict | None = None
+    kind: str
+    tasks: tuple[str, ...]
+    state: str                      # AVAILABLE | RESERVED | RETIRED | CONTAMINATED
+    used_by: dict | None
+
+
+@dataclass(frozen=True)
+class Reservation:
+    set_id: str
+    reservation_id: str
+    tasks: tuple[str, ...]
 
 
 class SetRegistry:
-    def __init__(self, path: Path, log: AccessLog):
-        self.path, self.log = Path(path), log
-        self.sets: dict[str, SetEntry] = {}
-        if self.path.exists():
-            for s in json.loads(self.path.read_text(encoding="utf-8"))["sets"]:
-                self.sets[s["id"]] = SetEntry(**s)
+    def __init__(self, path: Path, auth: Authenticator, timeout_s: float = 30.0):
+        self.path, self.auth = Path(path), auth
+        self._timeout = timeout_s
+        with self._tx() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS sets (id TEXT PRIMARY KEY, kind TEXT NOT NULL, tasks TEXT NOT "
+                       "NULL, state TEXT NOT NULL, used_by TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, body TEXT NOT NULL)")
 
-    def _save(self) -> None:
-        _atomic_write(self.path, json.dumps({"sets": [vars(s) for s in self.sets.values()]}, indent=1,
-                                            sort_keys=True) + "\n")
+    @contextmanager
+    def _tx(self):
+        db = sqlite3.connect(self.path, timeout=self._timeout, isolation_level=None)
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+        finally:
+            db.close()
 
-    def register(self, set_id: str, kind: str, tasks: Iterable[str]) -> None:
+    @staticmethod
+    def _event(db, identity: str, action: str, resource: str, granted: bool, detail: str = "") -> None:
+        row = db.execute("SELECT seq, body FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        seq, prev = (row[0] + 1, json.loads(row[1])["digest"]) if row else (1, GENESIS)
+        body = {"seq": seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "identity": identity,
+                "action": action, "resource": resource, "granted": granted, "reason": detail, "prev": prev}
+        body["digest"] = record_digest(body)
+        db.execute("INSERT INTO events (seq, body) VALUES (?, ?)", (seq, json.dumps(body, sort_keys=True)))
+
+    def _refuse(self, identity: str, action: str, resource: str, reason: str, exc):
+        with self._tx() as db:
+            self._event(db, identity, action, resource, False, reason)
+        raise exc(reason)
+
+    def _service(self, credential: str, action: str, resource: str) -> str:
+        ident, why = _who(self.auth, credential)
+        if ident is None:
+            self._refuse("unauthenticated", action, resource, why, PolicyDenied)
+        if ident != EVALUATION_SERVICE:
+            self._refuse(ident, action, resource, f"{ident} may not {action} sealed sets", PolicyDenied)
+        return ident
+
+    def _read(self, sql: str, args: tuple = ()) -> list:
+        db = sqlite3.connect(self.path, timeout=self._timeout)
+        try:
+            return db.execute(sql, args).fetchall()
+        finally:
+            db.close()
+
+    # -- reads (always from the database)
+    def get(self, set_id: str) -> SetEntry | None:
+        r = self._read("SELECT id, kind, tasks, state, used_by FROM sets WHERE id = ?", (set_id,))
+        if not r:
+            return None
+        r = r[0]
+        return SetEntry(r[0], r[1], tuple(json.loads(r[2])), r[3], json.loads(r[4]) if r[4] else None)
+
+    def all(self) -> list[SetEntry]:
+        return [self.get(r[0]) for r in self._read("SELECT id FROM sets ORDER BY id")]
+
+    def events(self) -> list[dict]:
+        return [json.loads(r[0]) for r in self._read("SELECT body FROM events ORDER BY seq")]
+
+    # -- changes
+    def register(self, credential: str, set_id: str, kind: str, tasks: Iterable[str]) -> None:
+        ident = self._service(credential, "register", set_id)
         tasks = sorted(tasks)
-        if kind not in ("TRAINING", "VALIDATION", "SEALED"):
+        if kind not in KINDS:
             raise ValidationError(f"unknown set kind {kind}")
-        if set_id in self.sets:
-            raise Conflict(f"set {set_id} already registered")
-        overlap = {t for s in self.sets.values() for t in s.tasks} & set(tasks)
-        if overlap:
-            raise Conflict(f"tasks already in another set: {sorted(overlap)}")
         if kind == "SEALED" and not set_id.startswith("SEALED-"):
             raise ValidationError("sealed set ids are SEALED-<n>")
-        self.sets[set_id] = SetEntry(set_id, kind, tasks)
-        self._save()
+        if not tasks or len(set(tasks)) != len(tasks):
+            raise ValidationError("a set needs distinct tasks")
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM sets WHERE id = ?", (set_id,)).fetchone():
+                raise Conflict(f"set {set_id} already registered")
+            rows = db.execute("SELECT tasks, state FROM sets").fetchall()
+            used = {t for ts, st in rows if st != "CONTAMINATED" for t in json.loads(ts)}
+            overlap = used & set(tasks)
+            if overlap:
+                raise Conflict(f"tasks already in another set: {sorted(overlap)}")
+            burnt = {t for ts, st in rows if st == "CONTAMINATED" for t in json.loads(ts)} & set(tasks)
+            if burnt and kind != "PUBLIC_DEV":
+                raise Conflict(f"contaminated tasks may only be registered as PUBLIC_DEV: {sorted(burnt)}")
+            db.execute("INSERT INTO sets (id, kind, tasks, state, used_by) VALUES (?, ?, ?, 'AVAILABLE', NULL)",
+                       (set_id, kind, json.dumps(tasks)))
+            self._event(db, ident, "register", set_id, True, kind)
 
-    def iteration_tasks(self, identity: str, set_ids: Iterable[str]) -> list[str]:
+    def iteration_tasks(self, credential: str, set_ids: Iterable[str]) -> list[str]:
+        ident = _who(self.auth, credential)[0] or "unauthenticated"
         out = []
         for sid in set_ids:
-            s = self.sets.get(sid)
+            s = self.get(sid)
             if s is None:
                 raise ValidationError(f"unknown set {sid}")
-            if s.kind == "SEALED":
-                self.log.append(identity, "iterate", sid, False, "sealed sets are for final comparisons only")
-                raise PolicyDenied(f"{sid} is sealed: iteration may use TRAINING and VALIDATION sets only")
+            if s.kind not in ITERATION_KINDS:
+                self._refuse(ident, "iterate", sid, f"{sid} is {s.kind}: iteration may use "
+                             f"{'/'.join(ITERATION_KINDS)} sets only", PolicyDenied)
             out += s.tasks
         return out
 
-    def use_for_final_comparison(self, identity: str, set_id: str, comparison_id: str,
-                                 configurations: list[str]) -> list[str]:
-        s = self.sets.get(set_id)
-        if s is None or s.kind != "SEALED":
-            raise ValidationError(f"{set_id} is not a sealed set")
-        if identity != EVALUATION_SERVICE:
-            self.log.append(identity, "final_use", set_id, False, "identity not allowed")
-            raise PolicyDenied(f"{identity} may not consume a sealed set")
-        if s.state != "AVAILABLE":
-            self.log.append(identity, "final_use", set_id, False, f"already used by {s.used_by}")
-            raise Conflict(f"{set_id} was already used for {s.used_by['comparison_id']} and is retired")
-        s.state = "RETIRED"
-        s.used_by = {"comparison_id": comparison_id, "configurations": sorted(configurations)}
-        self._save()
-        self.log.append(identity, "final_use", set_id, True, comparison_id)
-        return list(s.tasks)
+    def reserve_final(self, credential: str, set_id: str, comparison_id: str,
+                      configurations: list[str]) -> Reservation:
+        ident = self._service(credential, "final_use", set_id)
+        if not comparison_id or not configurations:
+            raise ValidationError("a final use names its comparison and configurations")
+        rid = record_digest({"set": set_id, "comparison": comparison_id, "nonce": os.urandom(16).hex()})
+        used_by = {"comparison_id": comparison_id, "configurations": sorted(configurations),
+                   "reservation_id": rid, "outcome": "IN_PROGRESS"}
+        err = None
+        with self._tx() as db:
+            row = db.execute("SELECT kind, state, used_by, tasks FROM sets WHERE id = ?", (set_id,)).fetchone()
+            if row is None or row[0] != "SEALED":
+                raise ValidationError(f"{set_id} is not a sealed set")
+            cur = db.execute("UPDATE sets SET state = 'RESERVED', used_by = ? WHERE id = ? AND state = 'AVAILABLE'",
+                             (json.dumps(used_by, sort_keys=True), set_id))
+            if cur.rowcount != 1:
+                reason = f"{set_id} is {row[1]}; a sealed set is consumed once"
+                self._event(db, ident, "final_use", set_id, False, reason)
+                err = Conflict(reason)
+            else:
+                self._event(db, ident, "final_use", set_id, True, f"reserve {comparison_id} {rid}")
+        if err:
+            raise err
+        return Reservation(set_id, rid, tuple(json.loads(row[3])))
+
+    def complete_final(self, credential: str, reservation: Reservation, report_digest: str) -> None:
+        ident = self._service(credential, "final_complete", reservation.set_id)
+        with self._tx() as db:
+            row = db.execute("SELECT state, used_by FROM sets WHERE id = ?", (reservation.set_id,)).fetchone()
+            ub = json.loads(row[1]) if row and row[1] else {}
+            if not row or row[0] != "RESERVED" or ub.get("reservation_id") != reservation.reservation_id:
+                raise Conflict("no matching reservation to complete")
+            ub.update(outcome="COMPLETED", report_digest=report_digest)
+            db.execute("UPDATE sets SET state = 'RETIRED', used_by = ? WHERE id = ? AND state = 'RESERVED'",
+                       (json.dumps(ub, sort_keys=True), reservation.set_id))
+            self._event(db, ident, "final_complete", reservation.set_id, True, report_digest)
+
+    def recover(self, credential: str) -> list[str]:
+        """After a crash: every RESERVED set becomes RETIRED with outcome ABORTED (never AVAILABLE again)."""
+        ident = self._service(credential, "recover", "*")
+        done = []
+        with self._tx() as db:
+            for sid, ub in db.execute("SELECT id, used_by FROM sets WHERE state = 'RESERVED'").fetchall():
+                u = json.loads(ub)
+                u["outcome"] = "ABORTED"
+                db.execute("UPDATE sets SET state = 'RETIRED', used_by = ? WHERE id = ?",
+                           (json.dumps(u, sort_keys=True), sid))
+                self._event(db, ident, "final_abort", sid, True, "crash recovery")
+                done.append(sid)
+        return done
+
+    def mark_contaminated(self, credential: str, set_id: str, reason: str) -> None:
+        """IR09: an exposed sealed set is burnt; its tasks may be re-registered only as PUBLIC_DEV."""
+        ident = self._service(credential, "contaminate", set_id)
+        if not reason:
+            raise ValidationError("a contamination record needs a reason")
+        with self._tx() as db:
+            row = db.execute("SELECT kind, used_by FROM sets WHERE id = ?", (set_id,)).fetchone()
+            if row is None or row[0] != "SEALED":
+                raise ValidationError(f"{set_id} is not a sealed set")
+            ub = json.loads(row[1]) if row[1] else {}
+            ub["contamination"] = reason
+            db.execute("UPDATE sets SET state = 'CONTAMINATED', used_by = ? WHERE id = ?",
+                       (json.dumps(ub, sort_keys=True), set_id))
+            self._event(db, ident, "contaminate", set_id, True, reason)
 
     def audit(self) -> list[str]:
-        """Every RETIRED sealed set used exactly once, and the log agrees."""
-        p = self.log.verify()
-        uses: dict[str, int] = {}
-        for e in self.log.entries():
-            if e["action"] == "final_use" and e["granted"]:
-                uses[e["resource"]] = uses.get(e["resource"], 0) + 1
-        for s in self.sets.values():
-            if s.kind == "SEALED":
-                n = uses.get(s.id, 0)
-                if (s.state == "RETIRED") != (n == 1) or n > 1:
-                    p.append(f"{s.id}: state {s.state} but {n} granted final uses in the log")
+        """Audit chain intact; every sealed set's state agrees with its granted events."""
+        evs = self.events()
+        p = _verify_chain(evs)
+        granted: dict[str, list[str]] = {}
+        for e in evs:
+            if e["granted"] and e["action"] in ("final_use", "final_complete", "final_abort", "contaminate"):
+                granted.setdefault(e["resource"], []).append(e["action"])
+        for s in self.all():
+            if s.kind != "SEALED":
+                continue
+            acts = granted.get(s.id, [])
+            uses = acts.count("final_use")
+            ends = acts.count("final_complete") + acts.count("final_abort")
+            if s.state == "CONTAMINATED":
+                if "contaminate" not in acts:
+                    p.append(f"{s.id}: CONTAMINATED without a contamination record")
+                continue
+            expect = {"AVAILABLE": (0, 0), "RESERVED": (1, 0), "RETIRED": (1, 1)}.get(s.state)
+            if expect != (uses, ends):
+                p.append(f"{s.id}: state {s.state} but {uses} granted uses and {ends} completions in the log")
+            if "contaminate" in acts:
+                p.append(f"{s.id}: contamination record but state {s.state}")
         return p
+
+    def export(self) -> dict:
+        return {"sets": [{"id": s.id, "kind": s.kind, "state": s.state, "tasks": list(s.tasks),
+                          "used_by": s.used_by} for s in self.all()]}

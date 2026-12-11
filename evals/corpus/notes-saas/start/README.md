@@ -1,3 +1,3 @@
 # notes
 
-Empty project. Python 3.12, standard library only.
+New project (only the `about` module exists). Python 3.12, standard library only.

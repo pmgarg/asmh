@@ -14,27 +14,37 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from asmh.core.api import record_digest, thaw  # noqa: E402
 from asmh.evals.corpus import check_corpus, corpus_summary, load_corpus  # noqa: E402
-from asmh.evals.sealed import AccessLog, SetRegistry  # noqa: E402
-from asmh.evals.validity import check_validity  # noqa: E402
+import os  # noqa: E402
+
+from asmh.evals.sealed import EVALUATION_SERVICE, HmacAuthenticator, SetRegistry  # noqa: E402
+from asmh.evals.validity import admission, admitted_tests, check_validity, relevance_review  # noqa: E402
 from asmh.schemas import k5  # noqa: E402
 
 CORPUS = ROOT / "evals/corpus"
 OUT = ROOT / "evals/registry"
 CATALOGUE_PROJECT = "prj_00000000000000000000000000"
 CREATED = "2026-12-11T00:00:00Z"
+# The frozen K5 eval-manifest enumerates TRAINING | VALIDATION | SEALED only. PUBLIC_DEV tasks (exposed former
+# SEALED-1, IR09) have the rights of TRAINING tasks (development and descriptive use, never a final comparison), so
+# their manifest says TRAINING; the registry keeps PUBLIC_DEV and the contamination record. CR-0005 proposes the enum.
+K5_SET = {"PUBLIC_DEV": "TRAINING"}
+CONTAMINATION = ("2026-12-11 independent review 02 IR09: hidden tests and reference solutions were authored by the "
+                 "builder and the repository became public; retired as contaminated, tasks re-registered as "
+                 "PUBLIC_DEV-1")
 
 
 def manifest(task, validity):
+    adm = set(admitted_tests(task, validity))            # IR11: flaky tests excluded from the admitted manifest
     steps = []
     for n in range(1, task.steps + 1):
         step = {"step": n, "instruction_ref": f"instructions/step-{n}.md",
-                "fail_to_pass": [t.id for t in task.tests_of(n, "f2p")],
-                "pass_to_pass": [t.id for t in task.tests_of(n, "p2p")]}
+                "fail_to_pass": [t.id for t in task.tests_of(n, "f2p") if t.id in adm],
+                "pass_to_pass": [t.id for t in task.tests_of(n, "p2p") if t.id in adm]}
         steps.append(step)
     m = {"artifact_type": "EvaluationManifest", "schema_version": "1.0.0-draft.3", "project_id": CATALOGUE_PROJECT,
          "version": 1, "created_at": CREATED,
          "produced_by": {"principal": {"id": "asmh-evaluation-service", "kind": "service"}},
-         "task_id": task.id, "setting": task.setting, "set": task.set, "scenario_tags": list(task.scenario_tags),
+         "task_id": task.id, "setting": task.setting, "set": K5_SET.get(task.set, task.set), "scenario_tags": list(task.scenario_tags),
          "steps": steps,
          "scoring": {"per_step": task.steps > 1, "cumulative_regression": task.steps > 1,
                      "whole_project_success": True, "project_metrics": list(task.project_metrics)},
@@ -50,11 +60,18 @@ def build(cache: Path) -> tuple[dict, list[str]]:
     for t in tasks:
         v = check_validity(t, cache)
         problems += [f"{t.id}: {p}" for p in v.problems if "flaky tests removed" not in p]
+        rr = relevance_review(t)
+        if rr["status"] in ("INVALID", "REJECTED"):
+            problems += [f"{t.id}: relevance review {rr['status']}: {x}" for x in rr["problems"]]
+        adm = admitted_tests(t, v)
         entries.append({
             "task_id": t.id, "title": t.title, "set": t.set, "brownfield": t.brownfield, "steps": t.steps,
             "scenario_tags": list(t.scenario_tags), "task_digest": v.task_digest, "start": thaw(t.start),
+            "setting": t.setting, "coverage_tags": list(t.coverage_tags), "requirements_doc": t.requirements_doc,
+            "admitted_tests": list(adm), "excluded_flaky": sorted({x.id for x in t.tests} - set(adm)),
+            "relevance_review": rr["status"], "admission": admission(v, rr),
             "validity": {"status": v.status, "flake_runs": v.flake_runs, "spec_covers_tests": v.spec_covers_tests,
-                         "repo_suite": {k: {"passed": a, "failed": b} for k, (a, b) in v.repo_suite.items()},
+                         "repo_suite": v.repo_suite,
                          "steps": [{"step": s.step, "f2p_fail_before": s.f2p_fail_before,
                                     "f2p_pass_after": s.f2p_pass_after,
                                     "p2p_pass_before_and_after": s.p2p_pass_before_and_after,
@@ -71,13 +88,22 @@ def build(cache: Path) -> tuple[dict, list[str]]:
     return reg, problems
 
 
-def sets_file(reg: dict, path: Path) -> None:
-    log = AccessLog(path.with_name("access-log.jsonl"))
-    sr = SetRegistry(path, log)
-    by = {"TRAINING": "TRAINING-1", "VALIDATION": "VALIDATION-1", "SEALED": "SEALED-1"}
-    for kind, sid in by.items():
-        if sid not in sr.sets:
-            sr.register(sid, kind, [e["task_id"] for e in reg["tasks"] if e["set"] == kind])
+EXPOSED_SEALED_1 = ["colorama-truecolor", "expense-approval", "tenacity-backoff-incident"]
+
+
+def sets_export(reg: dict) -> dict:
+    """Declarative export of the set registry. Built in a throw-away registry: the live registry database of the
+    evaluation service is runtime state outside the repository."""
+    with tempfile.TemporaryDirectory() as d:
+        auth = HmacAuthenticator(os.urandom(32))
+        cred = auth.issue(EVALUATION_SERVICE)
+        sr = SetRegistry(Path(d) / "sets.sqlite", auth)
+        sr.register(cred, "SEALED-1", "SEALED", EXPOSED_SEALED_1)       # history: it existed and is burnt
+        sr.mark_contaminated(cred, "SEALED-1", CONTAMINATION)
+        for kind, sid in (("TRAINING", "TRAINING-1"), ("VALIDATION", "VALIDATION-1"), ("PUBLIC_DEV", "PUBLIC_DEV-1")):
+            sr.register(cred, sid, kind, [e["task_id"] for e in reg["tasks"] if e["set"] == kind])
+        assert sr.audit() == []
+        return sr.export()
 
 
 if __name__ == "__main__":
@@ -91,9 +117,13 @@ if __name__ == "__main__":
         stored = (OUT / "registry.json").read_text() if (OUT / "registry.json").exists() else ""
         if stored != text:
             sys.exit("evals/registry/registry.json is out of date")
+        sets_text = json.dumps(sets_export(reg), indent=1, sort_keys=True) + "\n"
+        if (OUT / "sets.json").read_text() != sets_text:
+            sys.exit("evals/registry/sets.json is out of date")
         print(f"registry OK: {len(reg['tasks'])} tasks, all VALID")
         sys.exit(0)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "registry.json").write_text(text)
-    sets_file(reg, OUT / "sets.json")
+    (OUT / "sets.json").write_text(json.dumps(sets_export(reg), indent=1, sort_keys=True) + "\n")
+    (OUT / "access-log.jsonl").unlink(missing_ok=True)
     print(json.dumps(reg["corpus_summary"], indent=1))

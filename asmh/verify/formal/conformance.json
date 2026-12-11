@@ -1,27 +1,99 @@
 {
  "note": "Hand-written map from each fault that TLC finds in the independent models to reference-kernel regression cases that must REJECT the same fault (S0.5.3, FR-VR-30). Cases are re-run from the frozen kernel by tools/formal_conformance.py; nothing is read from a stored report. known_open lists kernel cases that still accept the fault (open risk), reported, never hidden.",
  "suites": {
-  "audit7_counterexamples": "run", "rev7_attacks": "run", "rev8_attacks": "run", "rev10_attacks": "run",
-  "rev14_attacks": "results", "rev15_attacks": "results", "rev28_attacks": "results", "rev30_attacks": "results",
-  "final_audit_cases": "run", "reviewer_counterexamples": "run", "reviewer3_counterexamples": "run",
+  "audit7_counterexamples": "run",
+  "rev7_attacks": "run",
+  "rev8_attacks": "run",
+  "rev10_attacks": "run",
+  "rev14_attacks": "results",
+  "rev15_attacks": "results",
+  "rev28_attacks": "results",
+  "rev30_attacks": "results",
+  "final_audit_cases": "run",
+  "reviewer_counterexamples": "run",
+  "reviewer3_counterexamples": "run",
   "reviewer5_counterexamples": "run"
  },
  "faults": {
-  "Lease/check_at_send": ["RV8-H09-g", "AU7-H09n"],
-  "Lease/no_expiry": ["AU7-H09n", "AU7-H09n2", "AU7-H09n3", "AU7-H09n4"],
-  "Lease/renew_after_expiry": ["RV7-H09-a", "RV7-H09-b", "RV10-H09-a", "RV8-H09-c"],
-  "Approval/id_binding": ["RV10-H11-a", "CX-3"],
-  "Approval/self_approval": ["RX5-04"],
-  "Approval/no_recheck": ["CX-3", "RV10-H11-a"],
-  "Merge/branch_only": ["FA-J03-a", "FA-J03-b", "FA-J03-e"],
-  "Merge/no_recheck": ["FA-J03-c", "FA-J03-d", "RV7-H08-c", "RV7-H08-d"],
-  "Intent/blind_retry": ["RX3-02", "RX3-02b"],
-  "Intent/no_persist": ["AU7-H08n3", "RX3-02b"],
-  "Release/no_recheck": ["RV28-DEP-a", "RV28-DEP-b"],
-  "Release/unverified": ["RV14-APV-a", "RV15-APV-e"],
-  "Release/rollback_unchecked": ["RV28-RB-a", "RV30-RB-a"]
+  "Lease/check_at_send": [
+   "RV8-H09-g",
+   "AU7-H09n"
+  ],
+  "Lease/no_expiry": [
+   "AU7-H09n",
+   "AU7-H09n2",
+   "AU7-H09n3",
+   "AU7-H09n4"
+  ],
+  "Lease/renew_after_expiry": [
+   "RV7-H09-a",
+   "RV7-H09-b",
+   "RV10-H09-a",
+   "RV8-H09-c"
+  ],
+  "Approval/id_binding": [
+   "RV10-H11-a",
+   "CX-3"
+  ],
+  "Approval/self_approval": [
+   "RX5-04"
+  ],
+  "Approval/no_recheck": [
+   "CX-3",
+   "RV10-H11-a"
+  ],
+  "Approval/ignore_revocation": [
+   "NEG-stale_approval-L10-revoked",
+   "NEG-stale_approval-I01-revoked",
+   "NEG-stale_approval-I01-no-call"
+  ],
+  "Merge/branch_only": [
+   "FA-J03-a",
+   "FA-J03-b",
+   "FA-J03-e"
+  ],
+  "Merge/no_recheck": [
+   "FA-J03-c",
+   "FA-J03-d",
+   "RV7-H08-c",
+   "RV7-H08-d"
+  ],
+  "Intent/blind_retry": [
+   "RX3-02",
+   "RX3-02b"
+  ],
+  "Intent/no_persist": [
+   "AU7-H08n3",
+   "RX3-02b"
+  ],
+  "Release/no_recheck": [
+   "RV28-DEP-a",
+   "RV28-DEP-b"
+  ],
+  "Release/unverified": [
+   "RV14-APV-a",
+   "RV15-APV-e"
+  ],
+  "Release/rollback_unchecked": [
+   "RV28-RB-a",
+   "RV30-RB-a"
+  ]
  },
  "known_open": {
   "RV30-RB-a": "R31 (round 30, published open): rollback restores the release whose production-health incident was just resolved"
+ },
+ "negative_checks": {
+  "NEG-stale_approval-L10-revoked": [
+   "stale_approval",
+   "L10 refused after the RELEASE approval was revoked"
+  ],
+  "NEG-stale_approval-I01-revoked": [
+   "stale_approval",
+   "executor claim (I01) refused: RELEASE approval revoked after the intent was created (TOCTOU, INV-16)"
+  ],
+  "NEG-stale_approval-I01-no-call": [
+   "stale_approval",
+   "no production call was made"
+  ]
  }
 }

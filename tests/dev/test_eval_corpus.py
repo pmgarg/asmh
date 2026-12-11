@@ -1,17 +1,26 @@
 """S0.3.1 (FR-EV-06), S0.3.2 (FR-EV-09), S0.3.3 (FR-EV-05, FR-EV-02 mandatory controls), S0.3.8 (FR-EV-12).
 Builder tests. Toy tasks are own code and run as local subprocesses; the real brownfield tasks run third-party code
 and are validated only by tools/build_eval_registry.py inside the offline runner container (CI job eval-corpus)."""
+import concurrent.futures
+import dataclasses
 import json
+import multiprocessing
 import pathlib
+import re
+import sqlite3
+import subprocess
 import textwrap
+from pathlib import Path
 
 import pytest
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError
-from asmh.evals.corpus import (SCENARIOS, check_corpus, corpus_summary, load_corpus, load_task, spec_coverage)
+from asmh.evals.corpus import (SCENARIOS, check_corpus, corpus_summary, load_corpus, load_task, materialise_start,
+                               spec_coverage)
 from asmh.evals.scoring import multi_step_scores, project_metrics
-from asmh.evals.sealed import EVALUATION_SERVICE, AccessLog, SealedStore, SetRegistry
-from asmh.evals.validity import FLAKE_RUNS, check_validity, classify_failed_attempt, task_digest
+from asmh.evals.sealed import EVALUATION_SERVICE, AccessLog, HmacAuthenticator, SealedStore, SetRegistry
+from asmh.evals.validity import (FLAKE_RUNS, admission, admitted_tests, relevance_review, run_repo_suite, check_validity,
+                                 classify_failed_attempt, task_digest)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "evals/corpus"
@@ -75,7 +84,50 @@ def test_toy_task_is_valid(tmp_path):
 def test_f2p_passing_before_change_is_invalid(tmp_path):
     r = toy(tmp_path, start_files={"calc.py": "def add(a, b):\n    return a + b\n"})
     v = check_validity(load_task(r), tmp_path / "cache")
-    assert v.status == "INVALID" and any("passes before the change" in p for p in v.problems)
+    assert v.status == "INVALID" and any("is passed before the change" in p for p in v.problems)
+
+
+# IR11: only behavioural failures and missing implementations are fail-before evidence
+@pytest.mark.parametrize("body, outcome", [
+    ("from calc import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n", "missing_implementation"),
+    ("import calc\n\ndef test_mul():\n    assert calc.mul(2, 3) == 6\n", "missing_implementation"),
+])
+def test_missing_implementation_is_valid_fail_before(tmp_path, body, outcome):
+    t = load_task(toy(tmp_path, tests={1: {"test_add.py": "from calc import add\n\ndef test_add():\n"
+                                                          "    assert add(2, 3) == 5\n"}, 2: {"test_mul.py": body}}))
+    v = check_validity(t, tmp_path / "cache")
+    assert v.status == "VALID", v.problems
+    assert v.steps[1].details["before"]["step-2/test_mul.py::test_mul"] == outcome
+
+
+@pytest.mark.parametrize("body, outcome", [
+    ("def test_mul(:\n    pass\n", "collection_error"),                       # syntax error in the test
+    ("import pytest\n\n@pytest.mark.skip\ndef test_mul():\n    pass\n", "skipped"),
+    ("import pytest\n\n@pytest.fixture\ndef fx():\n    raise RuntimeError('x')\n\ndef test_mul(fx):\n"
+     "    pass\n", "error"),
+])
+def test_non_behavioural_fail_before_is_invalid(tmp_path, body, outcome):
+    t = load_task(toy(tmp_path, tests={1: {"test_add.py": "from calc import add\n\ndef test_add():\n"
+                                                          "    assert add(2, 3) == 5\n"}, 2: {"test_mul.py": body}}))
+    v = check_validity(t, tmp_path / "cache")
+    assert v.status == "INVALID"
+    assert any(f"is {outcome} before the change" in p for p in v.problems), v.problems
+
+
+def test_flaky_start_state_test_is_excluded_everywhere(tmp_path):
+    counter = tmp_path / "count"
+    flaky = ("import pathlib\n\ndef test_add_flaky():\n"
+             f"    p = pathlib.Path({str(counter)!r})\n"
+             "    n = int(p.read_text()) if p.exists() else 0\n    p.write_text(str(n + 1))\n"
+             "    assert n % 2 == 1\n")
+    t = load_task(toy(tmp_path, tests={1: {"test_add.py": "from calc import add\n\ndef test_add():\n"
+                                                          "    assert add(2, 3) == 5\n", "test_flk.py": flaky},
+                                       2: {"test_mul.py": "from calc import mul\n\ndef test_mul():\n"
+                                                          "    assert mul(2, 3) == 6\n"}}))
+    v = check_validity(t, tmp_path / "cache")
+    assert "step-1/test_flk.py::test_add_flaky" in v.steps[0].flaky
+    assert "step-1/test_flk.py::test_add_flaky" not in admitted_tests(t, v)
+    assert set(admitted_tests(t, v)) == {"step-1/test_add.py::test_add", "step-2/test_mul.py::test_mul"}
 
 
 def test_reference_breaking_earlier_step_is_invalid(tmp_path):
@@ -143,7 +195,7 @@ def test_step_without_f2p_and_setting_mismatch_refused(tmp_path):
     with pytest.raises(ValidationError) as e:
         load_task(r)
     issues = " ".join(e.value.extensions["issues"])
-    assert "no fail-to-pass test" in issues and "MULTI_STEP if and only if" in issues
+    assert "no fail-to-pass test" in issues and "SINGLE_STEP task has exactly one step" in issues
 
 
 def test_task_metadata_immutable(tmp_path):
@@ -183,28 +235,49 @@ def test_stored_registry_matches_corpus_files():
         assert e["validity"]["status"] == "VALID" and e["manifest"]["validity"]["status"] == "VALID"
 
 
-# ---------------------------------------------------------------- S0.3.3 sealed store and set registry
+# ---------------------------------------------------------------- S0.3.3 sealed store and set registry (IR09, IR10)
+KEY = b"k" * 32
+
+
+def auth():
+    return HmacAuthenticator(KEY)
+
+
+def svc():
+    return auth().issue(EVALUATION_SERVICE)
+
+
 @pytest.fixture
 def store(tmp_path):
     (tmp_path / "z6").mkdir()
     (tmp_path / "z6" / "hidden.py").write_text("secret")
     log = AccessLog(tmp_path / "log.jsonl")
-    return SealedStore(tmp_path / "z6", log), log
+    return SealedStore(tmp_path / "z6", log, auth()), log
 
 
 @pytest.mark.parametrize("who", ["asmh-selection", "asmh-optimiser", "agent:builder", "agent:qa", "anyone"])
-def test_sealed_store_denies_and_logs(store, who):
+def test_sealed_store_denies_other_authenticated_identities_and_logs(store, who):
     s, log = store
     with pytest.raises(PolicyDenied):
-        s.read(who, "hidden.py")
+        s.read(auth().issue(who), "hidden.py")
     assert log.entries()[-1]["granted"] is False and log.verify() == []
+
+
+@pytest.mark.parametrize("cred", [EVALUATION_SERVICE, "v1.asmh-evaluation-service.9999999999.forged",
+                                  HmacAuthenticator(b"x" * 32).issue(EVALUATION_SERVICE),
+                                  HmacAuthenticator(KEY, clock=lambda: 0).issue(EVALUATION_SERVICE, ttl_s=1)])
+def test_identity_strings_forged_wrong_key_or_expired_tokens_refused(store, cred):
+    s, log = store
+    with pytest.raises(PolicyDenied):
+        s.read(cred, "hidden.py")
+    assert log.entries()[-1]["identity"] == "unauthenticated"
 
 
 def test_sealed_store_grants_service_and_refuses_traversal(store):
     s, log = store
-    assert s.read(EVALUATION_SERVICE, "hidden.py") == b"secret"
+    assert s.read(svc(), "hidden.py") == b"secret"
     with pytest.raises(PolicyDenied):
-        s.read(EVALUATION_SERVICE, "../log.jsonl")
+        s.read(svc(), "../log.jsonl")
     assert [e["granted"] for e in log.entries()] == [True, False]
 
 
@@ -213,7 +286,7 @@ def test_access_log_tamper_detected(store, mutate):
     s, log = store
     for who in ("agent:builder", EVALUATION_SERVICE, "asmh-selection"):
         try:
-            s.read(who, "hidden.py")
+            s.read(auth().issue(who), "hidden.py")
         except PolicyDenied:
             pass
     lines = log.path.read_text().splitlines()
@@ -227,66 +300,351 @@ def test_access_log_tamper_detected(store, mutate):
     assert log.verify() != []
 
 
+def test_access_log_concurrent_appends_keep_chain(tmp_path):
+    log = AccessLog(tmp_path / "log.jsonl")
+    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda i: AccessLog(tmp_path / "log.jsonl").append("x", "read", str(i), False), range(64)))
+    assert len(log.entries()) == 64 and log.verify() == []
+
+
+def registry(tmp_path):
+    return SetRegistry(tmp_path / "sets.sqlite", auth())
+
+
 def test_sealed_set_used_once_and_never_for_iteration(tmp_path):
-    log = AccessLog(tmp_path / "log.jsonl")
-    reg = SetRegistry(tmp_path / "sets.json", log)
-    reg.register("TRAINING-1", "TRAINING", ["a", "b"])
-    reg.register("SEALED-1", "SEALED", ["c"])
+    reg = registry(tmp_path)
+    reg.register(svc(), "TRAINING-1", "TRAINING", ["a", "b"])
+    reg.register(svc(), "SEALED-1", "SEALED", ["c"])
     with pytest.raises(Conflict):
-        reg.register("VALIDATION-1", "VALIDATION", ["b"])            # task in two sets
+        reg.register(svc(), "VALIDATION-1", "VALIDATION", ["b"])            # task in two sets
     with pytest.raises(PolicyDenied):
-        reg.iteration_tasks("asmh-optimiser", ["TRAINING-1", "SEALED-1"])
+        reg.register(auth().issue("asmh-optimiser"), "VALIDATION-2", "VALIDATION", ["z"])
+    with pytest.raises(PolicyDenied):
+        reg.iteration_tasks(auth().issue("asmh-optimiser"), ["TRAINING-1", "SEALED-1"])
     with pytest.raises(ValidationError):
-        reg.iteration_tasks("asmh-optimiser", ["NOPE"])
+        reg.iteration_tasks(auth().issue("asmh-optimiser"), ["NOPE"])
     with pytest.raises(PolicyDenied):
-        reg.use_for_final_comparison("asmh-optimiser", "SEALED-1", "cmp-1", ["asmh"])
-    assert reg.use_for_final_comparison(EVALUATION_SERVICE, "SEALED-1", "cmp-1", ["asmh", "bon"]) == ["c"]
+        reg.reserve_final(auth().issue("asmh-optimiser"), "SEALED-1", "cmp-1", ["asmh"])
+    with pytest.raises(PolicyDenied):
+        reg.reserve_final(EVALUATION_SERVICE, "SEALED-1", "cmp-1", ["asmh"])     # a bare identity string
+    r = reg.reserve_final(svc(), "SEALED-1", "cmp-1", ["asmh", "bon"])
+    assert r.tasks == ("c",)
     with pytest.raises(Conflict):
-        reg.use_for_final_comparison(EVALUATION_SERVICE, "SEALED-1", "cmp-2", ["asmh"])
-    again = SetRegistry(tmp_path / "sets.json", log)                  # persisted across restart
-    assert again.sets["SEALED-1"].state == "RETIRED" and again.audit() == []
+        reg.reserve_final(svc(), "SEALED-1", "cmp-2", ["asmh"])
+    reg.complete_final(svc(), r, "sha256:" + "1" * 64)
+    again = registry(tmp_path)                                               # persisted across restart
+    assert again.get("SEALED-1").state == "RETIRED" and again.audit() == []
     with pytest.raises(Conflict):
-        again.use_for_final_comparison(EVALUATION_SERVICE, "SEALED-1", "cmp-3", ["asmh"])
+        again.reserve_final(svc(), "SEALED-1", "cmp-3", ["asmh"])
 
 
-def test_audit_detects_registry_reset(tmp_path):
-    log = AccessLog(tmp_path / "log.jsonl")
-    reg = SetRegistry(tmp_path / "sets.json", log)
-    reg.register("SEALED-1", "SEALED", ["c"])
-    reg.use_for_final_comparison(EVALUATION_SERVICE, "SEALED-1", "cmp-1", ["asmh"])
-    d = json.loads((tmp_path / "sets.json").read_text())
-    d["sets"][0].update(state="AVAILABLE", used_by=None)                   # someone "un-retires" the set
-    (tmp_path / "sets.json").write_text(json.dumps(d))
-    assert SetRegistry(tmp_path / "sets.json", log).audit() != []
+def test_two_preinstantiated_registries_cannot_both_consume(tmp_path):
+    a, b = registry(tmp_path), registry(tmp_path)                            # both created before any use
+    a.register(svc(), "SEALED-1", "SEALED", ["c"])
+    assert b.get("SEALED-1").state == "AVAILABLE"
+    a.reserve_final(svc(), "SEALED-1", "cmp-a", ["asmh"])
+    with pytest.raises(Conflict):
+        b.reserve_final(svc(), "SEALED-1", "cmp-b", ["asmh"])               # no stale cached AVAILABLE
+
+
+def _race(path, key, n):
+    reg = SetRegistry(path, HmacAuthenticator(key))
+    cred = HmacAuthenticator(key).issue(EVALUATION_SERVICE)
+    try:
+        reg.reserve_final(cred, "SEALED-1", f"cmp-{n}", ["asmh"])
+        return "won"
+    except Conflict:
+        return "lost"
+
+
+def test_concurrent_consumption_threads_and_processes_single_winner(tmp_path):
+    registry(tmp_path).register(svc(), "SEALED-1", "SEALED", ["c"])
+    regs = [registry(tmp_path) for _ in range(16)]
+    with concurrent.futures.ThreadPoolExecutor(16) as ex:
+        res = list(ex.map(lambda i: _race(tmp_path / "sets.sqlite", KEY, i), range(16)))
+    assert res.count("won") == 1 and len(regs) == 16
+    registry(tmp_path).register(svc(), "SEALED-2", "SEALED", ["d"])
+    ctx = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(6, mp_context=ctx) as ex:
+        res = list(ex.map(_race2, [str(tmp_path / "sets.sqlite")] * 12, range(12)))
+    assert res.count("won") == 1
+    assert registry(tmp_path).audit() == []
+
+
+def _race2(path, n):
+    reg = SetRegistry(Path(path), HmacAuthenticator(KEY))
+    try:
+        reg.reserve_final(HmacAuthenticator(KEY).issue(EVALUATION_SERVICE), "SEALED-2", f"cmp-{n}", ["asmh"])
+        return "won"
+    except Conflict:
+        return "lost"
+
+
+def test_crash_after_reservation_never_returns_set(tmp_path):
+    reg = registry(tmp_path)
+    reg.register(svc(), "SEALED-1", "SEALED", ["c"])
+    reg.reserve_final(svc(), "SEALED-1", "cmp-1", ["asmh"])
+    del reg                                                                  # process dies before completing
+    again = registry(tmp_path)
+    assert again.get("SEALED-1").state == "RESERVED" and again.audit() == []
+    assert again.recover(svc()) == ["SEALED-1"]
+    s = again.get("SEALED-1")
+    assert s.state == "RETIRED" and s.used_by["outcome"] == "ABORTED"
+    with pytest.raises(Conflict):
+        again.reserve_final(svc(), "SEALED-1", "cmp-2", ["asmh"])
+    assert again.audit() == []
+
+
+def test_crash_inside_transaction_changes_nothing(tmp_path, monkeypatch):
+    reg = registry(tmp_path)
+    reg.register(svc(), "SEALED-1", "SEALED", ["c"])
+
+    def boom(*a, **k):
+        raise OSError("disk gone")
+    monkeypatch.setattr(SetRegistry, "_event", staticmethod(boom))
+    with pytest.raises(OSError):
+        reg.reserve_final(svc(), "SEALED-1", "cmp-1", ["asmh"])
+    monkeypatch.undo()
+    assert reg.get("SEALED-1").state == "AVAILABLE" and reg.audit() == []
+
+
+def test_contaminated_set_is_burnt(tmp_path):
+    reg = registry(tmp_path)
+    reg.register(svc(), "SEALED-1", "SEALED", ["c", "d"])
+    reg.mark_contaminated(svc(), "SEALED-1", "hidden tests public")
+    with pytest.raises(Conflict):
+        reg.reserve_final(svc(), "SEALED-1", "cmp-1", ["asmh"])
+    with pytest.raises(Conflict):
+        reg.register(svc(), "SEALED-2", "SEALED", ["c"])                     # cannot be sealed again
+    with pytest.raises(Conflict):
+        reg.register(svc(), "TRAINING-9", "TRAINING", ["d"])
+    reg.register(svc(), "PUBLIC_DEV-1", "PUBLIC_DEV", ["c", "d"])
+    assert reg.iteration_tasks(auth().issue("asmh-optimiser"), ["PUBLIC_DEV-1"]) == ["c", "d"]
+    assert reg.audit() == []
+
+
+def test_audit_detects_registry_reset_and_event_edits(tmp_path):
+    reg = registry(tmp_path)
+    reg.register(svc(), "SEALED-1", "SEALED", ["c"])
+    r = reg.reserve_final(svc(), "SEALED-1", "cmp-1", ["asmh"])
+    reg.complete_final(svc(), r, "sha256:" + "1" * 64)
+    db = sqlite3.connect(tmp_path / "sets.sqlite")
+    db.execute("UPDATE sets SET state = 'AVAILABLE', used_by = NULL")      # someone "un-retires" the set
+    db.commit()
+    assert registry(tmp_path).audit() != []
+    db.execute("UPDATE sets SET state = 'RETIRED'")
+    db.execute("DELETE FROM events WHERE seq = 2")
+    db.commit()
+    assert registry(tmp_path).audit() != []
+
+
+def test_repository_corpus_refuses_sealed_tasks(tmp_path):
+    d = toy(tmp_path)
+    t = (d / "task.toml").read_text()
+    (d / "task.toml").write_text(re.sub(r'set = "\w+"', 'set = "SEALED"', t))
+    with pytest.raises(ValidationError) as e:
+        load_task(d)
+    assert any("Z6 store outside the repository" in i for i in e.value.extensions["issues"])
 
 
 def test_stored_sets_match_registry():
     sets = json.loads((ROOT / "evals/registry/sets.json").read_text())["sets"]
     reg = json.loads((ROOT / "evals/registry/registry.json").read_text())
-    by = {s["kind"]: set(s["tasks"]) for s in sets}
+    by = {s["id"]: s for s in sets}
+    assert by["SEALED-1"]["state"] == "CONTAMINATED" and "IR09" in by["SEALED-1"]["used_by"]["contamination"]
+    assert not [s for s in sets if s["kind"] == "SEALED" and s["state"] == "AVAILABLE"]
+    kinds = {s["kind"]: set(s["tasks"]) for s in sets if s["state"] != "CONTAMINATED"}
     for e in reg["tasks"]:
-        assert e["task_id"] in by[e["set"]]
-    assert all(s["state"] == "AVAILABLE" for s in sets if s["kind"] == "SEALED")
+        assert e["task_id"] in kinds[e["set"]]
 
 
-# ---------------------------------------------------------------- S0.3.8 multi-step and project scoring
+# ---------------------------------------------------------------- S0.3.8 multi-step and project scoring (IR13)
+A_, M_ = "step-1/test_add.py::test_add", "step-2/test_mul.py::test_mul"
+
+
 def test_multi_step_scores_and_regression(tmp_path):
     t = load_task(toy(tmp_path))
-    a, m = "step-1/test_add.py::test_add", "step-2/test_mul.py::test_mul"
-    good = multi_step_scores(t, {1: {a: "passed"}, 2: {a: "passed", m: "passed"}})
-    assert good["whole_sequence_success"] and good["per_step_success_rate"] == 1.0
-    assert good["cumulative_regression"] == [] and good["cumulative_regression_rate"] == 0.0
-    bad = multi_step_scores(t, {1: {a: "passed"}, 2: {a: "failed", m: "passed"}})
-    assert bad["cumulative_regression"] == [{"test": a, "passed_after_step": 1, "broken_at_step": 2}]
-    assert bad["cumulative_regression_rate"] == 1.0 and not bad["whole_sequence_success"]
-    assert bad["per_step_success"] == {1: True, 2: True}
+    adm = [A_, M_]
+    good = multi_step_scores(t, {1: {A_: "passed"}, 2: {A_: "passed", M_: "passed"}}, adm)
+    assert good["strict_sequence_success"] and good["final_state_success"] and not good["recovered"]
+    assert good["per_step_success_rate"] == 1.0 and good["cumulative_regression"] == []
+    bad = multi_step_scores(t, {1: {A_: "passed"}, 2: {A_: "failed", M_: "passed"}}, adm)
+    assert bad["cumulative_regression"] == [{"test": A_, "passed_after_step": 1, "broken_at_step": 2}]
+    assert bad["cumulative_regression_rate"] == 1.0 and not bad["strict_sequence_success"]
+    assert not bad["final_state_success"] and bad["per_step_success"] == {1: True, 2: True}
+
+
+def test_intermediate_failure_then_recovery_is_not_strict_success(tmp_path):
+    t = load_task(toy(tmp_path))
+    r = multi_step_scores(t, {1: {A_: "failed"}, 2: {A_: "passed", M_: "passed"}}, [A_, M_])
+    assert r["final_state_success"] and r["recovered"]
+    assert not r["strict_sequence_success"] and not r["whole_sequence_success"]
+    assert r["per_step_success"] == {1: False, 2: True}
+
+
+def test_regression_then_repair_is_recovered_not_strict(tmp_path):
+    t = load_task(toy(tmp_path, steps=3, sol={1: {"calc.py": "def add(a, b):\n    return a + b\n"},
+                                               2: {"m.py": "def mul(a, b):\n    return a * b\n"},
+                                               3: {"s.py": "def sub(a, b):\n    return a - b\n"}},
+                      tests={1: {"test_add.py": "from calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n"},
+                             2: {"test_mul.py": "from m import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"},
+                             3: {"test_sub.py": "from s import sub\n\ndef test_sub():\n    assert sub(3, 1) == 2\n"}},
+                      instr={1: "[B1]", 2: "[B2]", 3: "[B3]"}))
+    s3 = "step-3/test_sub.py::test_sub"
+    m3 = "step-2/test_mul.py::test_mul"
+    r = multi_step_scores(t, {1: {A_: "passed"}, 2: {A_: "failed", m3: "passed"},
+                              3: {A_: "passed", m3: "passed", s3: "passed"}}, [A_, m3, s3])
+    assert r["recovered"] and not r["strict_sequence_success"] and r["cumulative_regression"]
+
+
+def test_flaky_excluded_tests_never_count(tmp_path):
+    t = load_task(toy(tmp_path, tests={
+        1: {"test_add.py": "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n"},
+        2: {"test_mul.py": "from calc import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n\n"
+                           "def test_mul_flaky():\n    assert mul(1, 1) == 1\n"}}))
+    flaky = "step-2/test_mul.py::test_mul_flaky"
+    out = {1: {A_: "passed"}, 2: {A_: "passed", M_: "passed", flaky: "failed"}}
+    assert multi_step_scores(t, out, [A_, M_])["strict_sequence_success"] is True     # flaky outcome ignored
+    assert multi_step_scores(t, out, [A_, M_, flaky])["strict_sequence_success"] is False
+    assert project_metrics(t, out[2], True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is True
+    with pytest.raises(ValidationError, match="no admitted test"):
+        multi_step_scores(t, {}, [M_])                       # step 1 would have nothing left
+    with pytest.raises(ValidationError, match="not in task"):
+        multi_step_scores(t, {}, [A_, M_, "step-9/x.py::y"])
 
 
 def test_project_metrics(tmp_path):
     t = load_task(toy(tmp_path))
-    a, m = "step-1/test_add.py::test_add", "step-2/test_mul.py::test_mul"
-    pm = project_metrics(t, {a: "passed", m: "failed"}, build_ok=True, interface_ok=None, repo_suite_ok=None)
+    adm = [A_, M_]
+    pm = project_metrics(t, {A_: "passed", M_: "failed"}, build_ok=True, interface_ok=None, repo_suite_ok=None,
+                         admitted=adm)
     assert pm["REQUIREMENT_COVERAGE"] == 0.5 and pm["COMPLETE_PRODUCT_SUCCESS"] is False
     assert pm["REPO_INTEGRATION"] is None                                  # greenfield: not applicable
-    pm = project_metrics(t, {a: "passed", m: "passed"}, build_ok=False, interface_ok=True, repo_suite_ok=True)
+    pm = project_metrics(t, {A_: "passed", M_: "passed"}, build_ok=False, interface_ok=True, repo_suite_ok=True,
+                         admitted=adm)
     assert pm["COMPLETE_PRODUCT_SUCCESS"] is False                         # build must succeed too
+
+
+def test_complete_product_needs_interface_compatibility_when_declared(tmp_path):
+    t = load_task(toy(tmp_path, extra_toml=""))
+    t = dataclasses.replace(t, project_metrics=("BUILD_SUCCESS", "PUBLIC_INTERFACE_COMPATIBILITY",
+                                                "COMPLETE_PRODUCT_SUCCESS"))
+    ok = {A_: "passed", M_: "passed"}
+    assert project_metrics(t, ok, True, True, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is True
+    broken = project_metrics(t, ok, True, False, None, [A_, M_])
+    assert broken["COMPLETE_PRODUCT_SUCCESS"] is False and broken["unmet_obligations"] == [
+        "PUBLIC_INTERFACE_COMPATIBILITY"]
+    assert project_metrics(t, ok, True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is False  # unestablished
+
+
+def test_complete_product_needs_repository_integration_for_brownfield(tmp_path):
+    t = dataclasses.replace(load_task(toy(tmp_path)), brownfield=True)
+    ok = {A_: "passed", M_: "passed"}
+    assert project_metrics(t, ok, True, None, True, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is True
+    reg = project_metrics(t, ok, True, None, False, [A_, M_])
+    assert reg["COMPLETE_PRODUCT_SUCCESS"] is False and reg["unmet_obligations"] == ["REPO_INTEGRATION"]
+    assert project_metrics(t, ok, True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is False
+
+
+# ---------------------------------------------------------------- IR17 brownfield materialisation from the pinned tree
+def _origin(tmp_path):
+    src = tmp_path / "origin"
+    src.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+    run = lambda *a: subprocess.run(["git", *a], cwd=src, env=env, check=True, capture_output=True,  # noqa: E731
+                                    text=True).stdout.strip()
+    run("init", "-q")
+    run("config", "uploadpack.allowReachableSHA1InWant", "true")
+    (src / "lib.py").write_text("X = 1\n")
+    (src / ".gitignore").write_text("*.log\n")
+    run("add", "-A")
+    run("commit", "-q", "-m", "c")
+    return src, run("rev-parse", "HEAD"), run("rev-parse", "HEAD^{tree}")
+
+
+def _git_task(tmp_path, src, commit, tree):
+    t = load_task(toy(tmp_path))
+    return dataclasses.replace(t, start={"kind": "git", "url": f"file://{src}", "commit": commit, "tree": tree})
+
+
+def test_brownfield_start_comes_from_pinned_tree(tmp_path):
+    src, commit, tree = _origin(tmp_path)
+    t = _git_task(tmp_path, src, commit, tree)
+    materialise_start(t, tmp_path / "ws1", tmp_path / "cache")
+    assert (tmp_path / "ws1" / "lib.py").read_text() == "X = 1\n" and not (tmp_path / "ws1" / ".git").exists()
+
+
+@pytest.mark.parametrize("contaminate", ["modify", "untracked", "ignored"])
+def test_contaminated_cache_checkout_is_refused(tmp_path, contaminate):
+    src, commit, tree = _origin(tmp_path)
+    t = _git_task(tmp_path, src, commit, tree)
+    materialise_start(t, tmp_path / "ws1", tmp_path / "cache")             # populate the cache
+    repo = tmp_path / "cache" / commit
+    if contaminate == "modify":
+        (repo / "lib.py").write_text("X = 666\n")
+    elif contaminate == "untracked":
+        (repo / "conftest.py").write_text("import os\n")
+    else:
+        (repo / "debug.log").write_text("x\n")
+    with pytest.raises(ValidationError, match="contaminated"):
+        materialise_start(t, tmp_path / "ws2", tmp_path / "cache")
+
+
+def test_wrong_pinned_tree_refused(tmp_path):
+    src, commit, tree = _origin(tmp_path)
+    t = _git_task(tmp_path, src, commit, "0" * 40)
+    with pytest.raises(ValidationError, match="pinned commit/tree"):
+        materialise_start(t, tmp_path / "ws", tmp_path / "cache")
+
+
+def test_repo_suite_records_skipped_separately(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "test_r.py").write_text("import pytest\n\ndef test_ok():\n    pass\n\n@pytest.mark.skip\ndef test_s():\n"
+                                  "    pass\n\ndef test_bad():\n    assert 0\n")
+    t = dataclasses.replace(load_task(toy(tmp_path)), run={"timeout_s": 60, "pythonpath": ["."],
+                                                          "repo_tests": ["test_r.py"]})
+    assert run_repo_suite(ws, t) == {"ran": 1, "passed": 1, "failed": 1, "errors": 0, "skipped": 1}
+
+
+# ---------------------------------------------------------------- IR11 independent relevance review records
+def _review(t, reviewer="independent-reviewer", **over):
+    rec = {"task_id": t.id, "task_digest": task_digest(t), "reviewer": reviewer, "reviewed_at": "2026-12-11",
+           "tests": {x.id: {"verdict": "RELEVANT", "note": ""} for x in t.tests}}
+    rec.update(over)
+    (t.root / "relevance-review.json").write_text(json.dumps(rec))
+
+
+def test_relevance_review_absent_means_descriptive_only(tmp_path):
+    t = load_task(toy(tmp_path))
+    v = check_validity(t, tmp_path / "cache")
+    assert relevance_review(t)["status"] == "ABSENT" and admission(v, relevance_review(t)) == "DESCRIPTIVE_ONLY"
+    _review(t)
+    assert relevance_review(t)["status"] == "CONFIRMED"
+    assert admission(v, relevance_review(t)) == "ACCEPTANCE_ELIGIBLE"
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"reviewer": "builder"}, "independent"),
+    ({"task_digest": "sha256:" + "0" * 64}, "different task digest"),
+    ({"tests": {}}, "exactly the task's tests"),
+    ({"task_id": "other"}, "another task"),
+])
+def test_bad_relevance_reviews_rejected(tmp_path, over, why):
+    t = load_task(toy(tmp_path))
+    _review(t, **over)
+    r = relevance_review(t)
+    assert r["status"] == "INVALID" and any(why in p for p in r["problems"])
+
+
+def test_review_voided_by_task_edit_and_not_relevant_test_blocks(tmp_path):
+    t = load_task(toy(tmp_path))
+    _review(t)
+    (t.root / "instructions" / "step-1.md").write_text("Add `add(a, b)` [B1]. Changed.")
+    assert relevance_review(t)["status"] == "INVALID"
+    _review(t, tests={x.id: {"verdict": "NOT_RELEVANT" if x.step == 2 else "RELEVANT"} for x in t.tests})
+    r = relevance_review(t)
+    assert r["status"] == "REJECTED"
+    v = check_validity(t, tmp_path / "cache")
+    assert admission(v, r) == "NOT_ADMITTED"

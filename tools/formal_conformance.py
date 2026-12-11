@@ -58,6 +58,14 @@ def main():
         r = getattr(importlib.import_module("asmh_ref." + mod), fn)(str(BASE))
         for row in (r if isinstance(r, list) else r.get("results", [])):
             rows[row["id"]] = row
+    neg = importlib.import_module("asmh_ref.negatives")
+    cases = {}
+    for cid, (fn, label) in cmap.get("negative_checks", {}).items():
+        if fn not in cases:
+            cases[fn] = getattr(neg, fn)(str(BASE))
+        chk = next((c for c in cases[fn].checks if c["check"] == label), None)
+        if chk is not None:
+            rows[cid] = {"id": cid, "pass": chk["pass"], "case": f"negatives.{fn}: {label}"}
     out, problems = evaluate(cmap, rows)
     for fault, res in out.items():
         print(f"{fault:28} " + ", ".join(f"{x['case']}={x['status']}" for x in res))

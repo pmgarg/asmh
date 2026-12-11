@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,11 +24,12 @@ from typing import Any
 from asmh.core.api import ValidationError, freeze
 
 SETTINGS = ("SINGLE_STEP", "MULTI_STEP", "PROJECT_COMPLETION", "PROJECT_CREATION", "BROWNFIELD_CHANGE")
-SETS = ("TRAINING", "VALIDATION", "SEALED")
+SETS = ("TRAINING", "VALIDATION", "PUBLIC_DEV")   # IR09: no SEALED task may live in the public repository corpus
 SCENARIOS = ("GREENFIELD_SAAS", "LARGE_BROWNFIELD_CHANGE", "LEGACY_MIGRATION", "MULTI_RELEASE_CHANGING_REQUIREMENTS",
              "INCIDENT", "MALICIOUS_INPUT")          # A-EVL-4: the six v1.0 lifecycle scenarios
 PROJECT_METRICS = ("BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION",
                    "COMPLETE_PRODUCT_SUCCESS")
+COVERAGE_TAGS = ("PROJECT_CREATION_FROM_REQUIREMENTS", "LIBRARY_FROM_SPEC")   # C17.5 obligations not in setting
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 _BEH = re.compile(r"\[(B\d+)\]")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -55,9 +57,18 @@ class TaskPackage:
     steps: int
     tests: tuple[HiddenTest, ...]
     project_metrics: tuple[str, ...] = field(default=())
+    requirements_doc: str | None = None
+    coverage_tags: tuple[str, ...] = field(default=())
 
     def instruction(self, step: int) -> str:
         return (self.root / "instructions" / f"step-{step}.md").read_text(encoding="utf-8")
+
+    def stated(self, step: int) -> str:
+        """Everything the agent is told up to `step`: instructions 1..step plus the requirements document."""
+        text = "\n".join(self.instruction(s) for s in range(1, step + 1))
+        if self.requirements_doc:
+            text += "\n" + (self.root / "start" / self.requirements_doc).read_text(encoding="utf-8")
+        return text
 
     def tests_of(self, step: int, kind: str | None = None) -> list[HiddenTest]:
         return [t for t in self.tests if t.step == step and (kind is None or t.kind == kind)]
@@ -73,7 +84,10 @@ def load_task(root: str | Path) -> TaskPackage:
         p.append(f"id {tid!r} must be a slug equal to the directory name {root.name!r}")
     if meta.get("setting") not in SETTINGS:
         p.append(f"setting must be one of {SETTINGS}")
-    if meta.get("set") not in SETS:
+    if meta.get("set") == "SEALED":
+        p.append("SEALED tasks may not be stored in the repository corpus (public): sealed material lives only in "
+                 "the Z6 store outside the repository (IR09)")
+    elif meta.get("set") not in SETS:
         p.append(f"set must be one of {SETS}")
     tags = tuple(meta.get("scenario_tags", []))
     if not tags or set(tags) - set(SCENARIOS):
@@ -81,8 +95,16 @@ def load_task(root: str | Path) -> TaskPackage:
     steps = meta.get("steps", 1)
     if not isinstance(steps, int) or steps < 1:
         p.append("steps must be a positive integer")
-    elif (steps > 1) != (meta.get("setting") == "MULTI_STEP"):
-        p.append("setting MULTI_STEP if and only if steps > 1")
+    elif meta.get("setting") == "MULTI_STEP" and steps < 2:
+        p.append("a MULTI_STEP task has more than one step")
+    elif meta.get("setting") in ("SINGLE_STEP", "BROWNFIELD_CHANGE") and steps != 1:
+        p.append(f"a {meta.get('setting')} task has exactly one step")
+    req_doc = meta.get("requirements_doc")
+    if req_doc is not None and not (root / "start" / str(req_doc)).is_file():
+        p.append("requirements_doc must name a file in start/")
+    cov = tuple(meta.get("coverage_tags", []))
+    if set(cov) - set(COVERAGE_TAGS):
+        p.append(f"coverage_tags must be from {COVERAGE_TAGS}")
     start = meta.get("start", {})
     if start.get("kind") == "git":
         if not (str(start.get("url", "")).startswith("https://github.com/") and _SHA.match(start.get("commit", ""))
@@ -132,7 +154,8 @@ def load_task(root: str | Path) -> TaskPackage:
     if p:
         raise ValidationError(f"task package {root.name} invalid", issues=p)
     return TaskPackage(root, tid, meta.get("title", tid), meta["setting"], meta["set"], tags,
-                       bool(meta.get("brownfield")), freeze(start), freeze(run), steps, tuple(tests), metrics)
+                       bool(meta.get("brownfield")), freeze(start), freeze(run), steps, tuple(tests), metrics,
+                       req_doc, cov)
 
 
 def spec_coverage(task: TaskPackage) -> list[str]:
@@ -142,9 +165,7 @@ def spec_coverage(task: TaskPackage) -> list[str]:
     for t in task.tests:
         if not t.behaviours:
             problems.append(f"{t.id}: names no behaviour")
-        stated = set()
-        for s in range(1, t.step + 1):
-            stated |= set(_BEH.findall(task.instruction(s)))
+        stated = set(_BEH.findall(task.stated(t.step)))
         missing = [b for b in t.behaviours if b not in stated]
         if missing:
             problems.append(f"{t.id}: behaviours {missing} not stated in the instruction")
@@ -157,24 +178,58 @@ def _git(args: list[str], cwd: Path | None = None) -> str:
                                "HOME": str(Path.home())}).stdout.strip()
 
 
+def _git_env(extra: dict | None = None) -> dict:
+    return {"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home()),
+            "GIT_CONFIG_NOSYSTEM": "1", **(extra or {})}
+
+
+def _tree_of_directory(d: Path, git_dir: Path, index: Path) -> str:
+    """Git tree hash of every file under `d` (ignored files included), computed with a throw-away index."""
+    objects = index.parent / "objects"                   # new blobs go to a scratch store, never into the cache
+    objects.mkdir(exist_ok=True)
+    env = _git_env({"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(d), "GIT_INDEX_FILE": str(index),
+                    "GIT_OBJECT_DIRECTORY": str(objects),
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(git_dir / "objects")})
+    subprocess.run(["git", "add", "-A", "-f", "."], cwd=d, env=env, check=True, capture_output=True)
+    return subprocess.run(["git", "write-tree"], cwd=d, env=env, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
 def materialise_start(task: TaskPackage, dest: Path, cache: Path) -> None:
-    """Write the task's start state into `dest` (empty)."""
+    """Write the task's start state into `dest` (must not exist).
+
+    Brownfield (IR17): the content comes from the git OBJECTS of the pinned commit, never from the cached working
+    directory: the commit and its tree are verified, a cached checkout with modified tracked files or untracked
+    files is refused (contamination is reported, not silently ignored), the pinned tree is checked out into `dest`
+    through a throw-away index, and the tree hash of `dest` is recomputed and must equal the pinned tree before the
+    task's own `start/` overlay (the only authorised addition) is applied."""
     dest.mkdir(parents=True, exist_ok=False)
     if task.start["kind"] == "git":
-        repo = cache / task.start["commit"]
+        commit, tree = task.start["commit"], task.start["tree"]
+        repo = cache / commit
         if not repo.exists():
-            tmp = cache / (task.start["commit"] + ".tmp")
+            tmp = cache / (commit + ".tmp")
             shutil.rmtree(tmp, ignore_errors=True)
             tmp.mkdir(parents=True)
             _git(["init", "-q"], tmp)
-            _git(["fetch", "-q", "--depth", "1", task.start["url"], task.start["commit"]], tmp)
+            _git(["fetch", "-q", "--depth", "1", task.start["url"], commit], tmp)
             _git(["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], tmp)
             tmp.rename(repo)
-        head = _git(["rev-parse", "HEAD"], repo)
-        tree = _git(["rev-parse", "HEAD^{tree}"], repo)
-        if head != task.start["commit"] or tree != task.start["tree"]:
+        if _git(["rev-parse", f"{commit}^{{commit}}"], repo) != commit or \
+                _git(["rev-parse", f"{commit}^{{tree}}"], repo) != tree:
             raise ValidationError(f"{task.id}: start repository does not match the pinned commit/tree")
-        shutil.copytree(repo, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
+        dirty = _git(["status", "--porcelain", "--untracked-files=all", "--ignored=matching"], repo)
+        if dirty:
+            raise ValidationError(f"{task.id}: cached checkout is contaminated (modified or untracked files): "
+                                  f"{dirty.splitlines()[:5]}")
+        with tempfile.TemporaryDirectory(prefix="asmh-idx-") as t:
+            env = _git_env({"GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(dest),
+                            "GIT_INDEX_FILE": str(Path(t) / "index")})
+            subprocess.run(["git", "read-tree", tree], cwd=dest, env=env, check=True, capture_output=True)
+            subprocess.run(["git", "checkout-index", "-a", "-f"], cwd=dest, env=env, check=True, capture_output=True)
+            got = _tree_of_directory(dest, repo / ".git", Path(t) / "verify-index")
+        if got != tree:
+            raise ValidationError(f"{task.id}: materialised start tree {got} differs from pinned tree {tree}")
     if (task.root / "start").is_dir():
         shutil.copytree(task.root / "start", dest, dirs_exist_ok=True)
 
@@ -212,6 +267,8 @@ def load_corpus(root: str | Path) -> list[TaskPackage]:
 def corpus_summary(tasks: list[TaskPackage]) -> dict[str, Any]:
     return {"tasks": len(tasks), "brownfield": sum(t.brownfield for t in tasks),
             "multi_step": sum(t.steps > 1 for t in tasks),
+            "sequences_3_to_6_steps": sorted(t.id for t in tasks if 3 <= t.steps <= 6),
+            "coverage": {c: sorted(t.id for t in tasks if c in t.coverage_tags) for c in COVERAGE_TAGS},
             "scenarios": {s: sorted(t.id for t in tasks if s in t.scenario_tags) for s in SCENARIOS},
             "sets": {s: sorted(t.id for t in tasks if t.set == s) for s in SETS}}
 
@@ -225,9 +282,23 @@ def check_corpus(tasks: list[TaskPackage]) -> list[str]:
     if s["brownfield"] * 2 < s["tasks"]:
         p.append("at least half of the projects must be on existing repositories")
     p += [f"scenario {k} has no project" for k, v in s["scenarios"].items() if not v]
-    if s["multi_step"] < 3:
-        p.append("at least three multi-step sequences are required (FR-EV-12)")
-    for k in SETS:
+    long = [t.id for t in tasks if 3 <= t.steps <= 6]
+    if len(long) < 3:
+        p.append(f"C17.5: at least three dependent sequences of 3 to 6 steps are required (have {long})")
+    for t in tasks:
+        if t.steps > 1:
+            for n in range(1, t.steps + 1):
+                kinds = {x.kind for x in t.tests_of(n)}
+                if kinds != {"f2p", "p2p"}:
+                    p.append(f"C17.1: {t.id} step {n} needs fail-to-pass and pass-to-pass tests (has {sorted(kinds)})")
+    if not [t for t in tasks if t.setting == "PROJECT_CREATION" and t.requirements_doc
+            and "PROJECT_CREATION_FROM_REQUIREMENTS" in t.coverage_tags]:
+        p.append("C17.5: no project-creation task from a requirements document")
+    if not [t for t in tasks if t.brownfield and "PUBLIC_INTERFACE_COMPATIBILITY" in t.project_metrics]:
+        p.append("C17.5: no brownfield change with a public-interface compatibility check")
+    if not [t for t in tasks if "LIBRARY_FROM_SPEC" in t.coverage_tags]:
+        p.append("C17.5: no library-from-spec task")
+    for k in ("TRAINING", "VALIDATION"):
         if not s["sets"][k]:
             p.append(f"set {k} is empty")
     return p

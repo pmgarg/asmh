@@ -12,6 +12,7 @@ isolation only: the microVM isolation of S0.3.7 is not available here (governanc
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -62,12 +63,33 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str]) -> b
         return False
 
 
-def _junit_outcomes(xml_path: Path, root: str) -> dict[str, str]:
-    out = {}
+MISSING_IMPL = ("ImportError", "ModuleNotFoundError", "cannot import name", "AttributeError", "NameError")
+# IR11: outcomes that are acceptable "fail before" evidence for a fail-to-pass test. Everything else (collection
+# errors such as a syntax error in the test, setup/fixture errors, skips, missing tests, timeouts, infrastructure
+# failures) says nothing about the missing behaviour and makes the step INVALID.
+VALID_FAIL_BEFORE = ("failed", "missing_implementation")
+OUTCOMES = ("passed", "failed", "missing_implementation", "collection_error", "error", "skipped", "missing",
+            "timeout", "infrastructure")
+
+
+def _missing_impl(text: str) -> bool:
+    return any(m in text for m in MISSING_IMPL)
+
+
+def _junit_outcomes(xml_path: Path, root: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(test node -> outcome, test module file -> collection outcome) from a pytest junit file."""
+    out, modules = {}, {}
     if not xml_path.exists():
-        return out
+        return out, modules
     for tc in ET.parse(xml_path).getroot().iter("testcase"):
         cls, name = tc.get("classname", ""), tc.get("name", "")
+        if not cls:                                     # collection failure of a whole module
+            parts = name.split(".")
+            if parts and parts[0] == root:
+                parts = parts[1:]
+            text = " ".join((c.get("message") or "") + (c.text or "") for c in tc)
+            modules["/".join(parts) + ".py"] = "missing_implementation" if _missing_impl(text) else "collection_error"
+            continue
         parts = cls.split(".")
         # classname is dotted path of the module (+ class); rebuild "<step>/<file>.py::<name>"
         if parts and parts[0] == root:
@@ -80,34 +102,43 @@ def _junit_outcomes(xml_path: Path, root: str) -> dict[str, str]:
         node = "/".join(mod_parts) + ".py::" + "::".join([*cls_parts, name])
         status = "passed"
         for child in tc:
-            if child.tag in ("failure", "error"):
-                status = "failed"
+            msg = (child.get("message") or "")
+            if child.tag == "failure":
+                status = "missing_implementation" if _missing_impl(msg.split("\n")[0]) else "failed"
+            elif child.tag == "error":
+                status = "error"                        # setup/teardown error: a test or fixture defect
             elif child.tag == "skipped":
                 status = "skipped"
         out[node] = status
-    return out
+    return out, modules
 
 
-def run_repo_suite(workspace: Path, task: TaskPackage) -> tuple[int, int]:
-    """The repository's own test suite (REPO_INTEGRATION): returns (passed, not passed)."""
+def run_repo_suite(workspace: Path, task: TaskPackage) -> dict[str, int]:
+    """The repository's own test suite (REPO_INTEGRATION): counts of passed, failed, errors and skipped tests
+    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed."""
     with tempfile.TemporaryDirectory(prefix="asmh-repo-") as tmp:
         ws = Path(tmp) / "ws"
         shutil.copytree(workspace, ws)
         out = Path(tmp) / "out"
         out.mkdir()
+        empty = {"ran": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0}
         if not _run_pytest(task, ws, out, list(task.run.get("repo_tests", []))):
-            return 0, 1
+            return {**empty, "timeout": 1}
         xml = out / "junit.xml"
         if not xml.exists():
-            return 0, 1
-        res = [c for c in ET.parse(xml).getroot().iter("testcase")]
-        bad = sum(1 for c in res if any(ch.tag in ("failure", "error") for ch in c))
-        return len(res) - bad, bad
+            return empty
+        res = {**empty, "ran": 1}
+        for c in ET.parse(xml).getroot().iter("testcase"):
+            tags = {ch.tag for ch in c}
+            key = "failed" if "failure" in tags else "errors" if "error" in tags else \
+                "skipped" if "skipped" in tags else "passed"
+            res[key] += 1
+        return res
 
 
 def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int]) -> dict[str, str]:
     """Copy `workspace` to scratch, add the hidden tests of `steps`, run them; return node id -> passed|failed|
-    skipped|missing. A collection error or timeout marks every selected test failed."""
+    skipped|missing|... (OUTCOMES). A module that fails to collect gives its tests that module's outcome."""
     with tempfile.TemporaryDirectory(prefix="asmh-validity-") as tmp:
         ws = Path(tmp) / "ws"
         shutil.copytree(workspace, ws)
@@ -120,9 +151,11 @@ def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int]) -> di
         out.mkdir()
         selected = [t for t in task.tests if t.step in steps]
         if not _run_pytest(task, ws, out, sorted({f"{HIDDEN_DIR}/{t.id.split('::')[0]}" for t in selected})):
-            return {t.id: "failed" for t in selected}
-        got = _junit_outcomes(out / "junit.xml", HIDDEN_DIR)
-        return {t.id: got.get(t.id, "missing") for t in selected}
+            return {t.id: "timeout" for t in selected}
+        if not (out / "junit.xml").exists():
+            return {t.id: "infrastructure" for t in selected}
+        got, modules = _junit_outcomes(out / "junit.xml", HIDDEN_DIR)
+        return {t.id: got.get(t.id) or modules.get(t.id.split("::")[0], "missing") for t in selected}
 
 
 @dataclass
@@ -156,10 +189,15 @@ class ValidityRecord:
                 "status": self.status}
 
 
+RELEVANCE_FILE = "relevance-review.json"
+BUILDER_IDENTITIES = ("builder", "asmh-builder", "claude-builder")
+
+
 def task_digest(task: TaskPackage) -> str:
+    """Digest of the task package (the independent relevance review file is excluded: it is bound TO this)."""
     files = {}
     for f in sorted(task.root.rglob("*")):
-        if f.is_file() and "__pycache__" not in f.parts:
+        if f.is_file() and "__pycache__" not in f.parts and f.name != RELEVANCE_FILE:
             files[str(f.relative_to(task.root))] = f.read_bytes().hex()
     return record_digest(files)
 
@@ -177,21 +215,24 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
             repo_suite["start"] = run_repo_suite(state, task)
         for n in range(1, task.steps + 1):
             sv = StepValidity(n)
-            before = run_hidden_tests(state, task, [n])
+            # IR11: the starting state is run repeatedly too, so an unstable "fail before" is not taken as evidence
+            befores = [run_hidden_tests(state, task, [n]) for _ in range(flake_runs)]
             ref = Path(tmp) / f"R{n}"
             shutil.copytree(state, ref)
             apply_solution(task, n, ref)
             runs = [run_hidden_tests(ref, task, list(range(1, n + 1))) for _ in range(flake_runs)]
-            stable = {k for k in runs[0] if all(r[k] == runs[0][k] for r in runs)}
-            sv.flaky = sorted(set(runs[0]) - stable)
-            after = runs[0]
+            unstable = {k for k in runs[0] if any(r[k] != runs[0][k] for r in runs)}
+            unstable |= {k for k in befores[0] if any(b[k] != befores[0][k] for b in befores)}
+            sv.flaky = sorted(unstable)
+            before, after = befores[0], runs[0]
             for t in task.tests_of(n):
                 if t.id in sv.flaky:
                     continue
                 if t.kind == "f2p":
-                    if before[t.id] == "passed":
+                    if before[t.id] not in VALID_FAIL_BEFORE:
                         sv.f2p_fail_before = False
-                        problems.append(f"step {n}: f2p {t.id} passes before the change")
+                        problems.append(f"step {n}: f2p {t.id} is {before[t.id]} before the change (valid fail-"
+                                        f"before evidence is a behavioural failure or a missing implementation)")
                     if after[t.id] != "passed":
                         sv.f2p_pass_after = False
                         problems.append(f"step {n}: f2p {t.id} is {after[t.id]} on the reference")
@@ -200,9 +241,10 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
                         sv.p2p_pass_before_and_after = False
                         problems.append(f"step {n}: p2p {t.id} before={before[t.id]} after={after[t.id]}")
             for t in task.tests:
-                if t.step < n and t.id not in sv.flaky and after[t.id] != "passed":
+                if t.step < n and t.id not in sv.flaky and t.id not in _flaky_so_far(steps) \
+                        and after[t.id] != "passed":
                     sv.earlier_steps_pass_after = False
-                    problems.append(f"step {n}: earlier-step test {t.id} fails on the reference")
+                    problems.append(f"step {n}: earlier-step test {t.id} is {after[t.id]} on the reference")
             if not [t for t in task.tests_of(n, "f2p") if t.id not in sv.flaky]:
                 problems.append(f"step {n}: no stable fail-to-pass test remains after flake removal")
             if sv.flaky:
@@ -211,14 +253,66 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
             steps.append(sv)
             state = ref
         if task.run.get("repo_tests"):
-            repo_suite["reference"] = run_repo_suite(state, task)
-            ok, bad = repo_suite["reference"]
-            if bad or not ok:
-                problems.append(f"repository suite on the reference: {ok} passed, {bad} failed")
+            repo_suite["reference"] = rs = run_repo_suite(state, task)
+            if not rs["ran"] or rs["failed"] or rs["errors"] or not rs["passed"]:
+                problems.append(f"repository suite on the reference: {rs}")
             # failures on the start state are recorded, not fatal: an incident's start state may break the suite
     fatal = [p for p in problems if "flaky tests removed" not in p]
     return ValidityRecord(task.id, "INVALID" if fatal else "VALID", flake_runs, not spec_coverage(task), steps,
                           problems, task_digest(task), repo_suite)
+
+
+def _flaky_so_far(steps: list[StepValidity]) -> set[str]:
+    return {x for s in steps for x in s.flaky}
+
+
+def admitted_tests(task: TaskPackage, validity: ValidityRecord) -> tuple[str, ...]:
+    """IR11: the tests that count anywhere after validity checking (manifest, scoring): every flaky test found at
+    any step is excluded everywhere."""
+    excluded = _flaky_so_far(validity.steps)
+    return tuple(t.id for t in task.tests if t.id not in excluded)
+
+
+def relevance_review(task: TaskPackage) -> dict:
+    """IR11: independent specification-to-test relevance review. A record (written by a reviewer, never by the
+    builder) is bound to the task digest and judges every hidden test RELEVANT or NOT_RELEVANT to the behaviours the
+    instruction states. Returns {"status": ABSENT | INVALID | CONFIRMED | REJECTED, "problems": [...]}; only
+    CONFIRMED makes a VALID task eligible for acceptance-grade use (otherwise descriptive only)."""
+    path = task.root / RELEVANCE_FILE
+    if not path.exists():
+        return {"status": "ABSENT", "problems": []}
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return {"status": "INVALID", "problems": ["relevance review is not JSON"]}
+    p = []
+    if rec.get("task_id") != task.id:
+        p.append("review names another task")
+    if rec.get("task_digest") != task_digest(task):
+        p.append("review is bound to a different task digest (task changed after review)")
+    reviewer = str(rec.get("reviewer") or "")
+    if not reviewer or reviewer.lower() in BUILDER_IDENTITIES:
+        p.append("review must be by an independent reviewer, not the builder")
+    verdicts = rec.get("tests") or {}
+    ids = {t.id for t in task.tests}
+    if set(verdicts) != ids:
+        p.append(f"review must judge exactly the task's tests (missing {sorted(ids - set(verdicts))}, extra "
+                 f"{sorted(set(verdicts) - ids)})")
+    bad = [k for k, v in verdicts.items() if (v or {}).get("verdict") not in ("RELEVANT", "NOT_RELEVANT")]
+    if bad:
+        p.append(f"tests without a RELEVANT/NOT_RELEVANT verdict: {sorted(bad)}")
+    if p:
+        return {"status": "INVALID", "problems": p}
+    rejected = sorted(k for k, v in verdicts.items() if v["verdict"] == "NOT_RELEVANT")
+    return {"status": "REJECTED" if rejected else "CONFIRMED", "problems": [f"not relevant: {rejected}"] if rejected
+            else [], "reviewer": reviewer}
+
+
+def admission(validity: ValidityRecord, review: dict) -> str:
+    """ACCEPTANCE_ELIGIBLE only for a VALID task with a CONFIRMED independent relevance review."""
+    if validity.status != "VALID" or review["status"] in ("INVALID", "REJECTED"):
+        return "NOT_ADMITTED"
+    return "ACCEPTANCE_ELIGIBLE" if review["status"] == "CONFIRMED" else "DESCRIPTIVE_ONLY"
 
 
 def classify_failed_attempt(validity: ValidityRecord, attempt: dict[str, str], infra_error: bool = False) -> str:
@@ -228,6 +322,6 @@ def classify_failed_attempt(validity: ValidityRecord, attempt: dict[str, str], i
         return "INFRASTRUCTURE"
     if validity.status != "VALID":
         return "TASK_DEFECT"
-    if all(v == "missing" for v in attempt.values()):
+    if all(v in ("missing", "infrastructure", "timeout") for v in attempt.values()):
         return "INFRASTRUCTURE"
     return "MODEL_ERROR"

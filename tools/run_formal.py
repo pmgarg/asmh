@@ -29,7 +29,7 @@ MODELS = {
               "faults": ["check_at_send", "no_expiry", "renew_after_expiry"]},
     "Approval": {"constants": "People = {p1, p2}\nAuthor = p1\nMaxVersion = 3",
                  "invariants": ["ShippedContentIndependentlyApproved"],
-                 "faults": ["id_binding", "self_approval", "no_recheck"]},
+                 "faults": ["id_binding", "self_approval", "no_recheck", "ignore_revocation"]},
     "Merge": {"constants": "Cands = {c1, c2}\nMaxHead = 3",
               "invariants": ["OnlyTestedTreesMerged"], "faults": ["branch_only", "no_recheck"]},
     "Intent": {"constants": "MaxCrashes = 2", "invariants": ["AtMostOnce", "NoEffectWithoutIntent"],
