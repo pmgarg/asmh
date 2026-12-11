@@ -1,0 +1,947 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/design-compilation.schema.json",
+  "title": "Design Compilation",
+  "description": "C10 requirement-to-design compiler output: decomposition graph, interfaces, events and data flows, test obligations, implementation order (P15 Alg. 1-3). Draft.3: a node's design_state DESIGNED never implies implementation; implementation_state is derived from evidence (P15 Alg. 1 DONE = verified and integrated).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "DesignCompilation"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "domain_profile": {
+      "type": "string"
+    },
+    "requirement_versions": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^RN-[0-9]+$"
+          },
+          "requirement": {
+            "$ref": "../common.schema.json#/$defs/versionRef"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "criterion": {
+                  "$ref": "../common.schema.json#/$defs/criterionId"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "given": {
+                        "type": "string"
+                      },
+                      "when": {
+                        "type": "string"
+                      },
+                      "then": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "given",
+                      "when",
+                      "then"
+                    ]
+                  },
+                  "minItems": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "criterion",
+                "steps"
+              ]
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_id": {
+                  "type": "string"
+                },
+                "modality": {
+                  "type": "string",
+                  "enum": [
+                    "TEXT",
+                    "IMAGE",
+                    "TABLE",
+                    "PDF",
+                    "CODE",
+                    "API_SPEC",
+                    "DIAGRAM"
+                  ]
+                },
+                "extraction": {
+                  "type": "string"
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "modality",
+                "confidence"
+              ]
+            }
+          },
+          "design_state": {
+            "type": "string",
+            "enum": [
+              "UNPROCESSED",
+              "WORKING",
+              "DESIGNED"
+            ]
+          },
+          "implementation_state": {
+            "type": "string",
+            "enum": [
+              "NOT_STARTED",
+              "IN_PROGRESS",
+              "IMPLEMENTED",
+              "VERIFIED",
+              "INTEGRATED"
+            ],
+            "x-asmh-derived": {
+              "rule": "SR-08",
+              "agent_may_set": [
+                "NOT_STARTED"
+              ]
+            }
+          },
+          "realised_dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "D_r: realised child interfaces (P15 Alg. 3 line 3)"
+          },
+          "provenance_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/artifactRef"
+            }
+          },
+          "attempt_budget": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "requirement",
+          "children",
+          "depends_on",
+          "scenarios",
+          "sources",
+          "design_state",
+          "implementation_state"
+        ]
+      },
+      "minItems": 1
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^IF-[A-Z0-9_-]+$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "UI_VIEW",
+              "API_OPERATION",
+              "DATA_ENTITY",
+              "EVENT_MESSAGE",
+              "PROTOCOL_MESSAGE",
+              "STATE_MACHINE",
+              "NUMERIC_ROUTINE",
+              "CLI_COMMAND",
+              "LIBRARY_API",
+              "HARDWARE_INTERFACE",
+              "DATA_PIPELINE_STAGE",
+              "CONFIG_SCHEMA",
+              "JOB"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "object",
+            "minProperties": 1,
+            "description": "kind-specific required keys are listed in semantic-rules.yaml SR-08 signature_keys and checked by the controller"
+          },
+          "consumes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "produces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "realises": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/criterionId"
+            },
+            "minItems": 1
+          },
+          "requirement_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "reuse": {
+            "type": "object",
+            "properties": {
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "NEW",
+                  "REUSED",
+                  "ADAPTED"
+                ]
+              },
+              "of": {
+                "type": "string"
+              },
+              "change": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "decision"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PROPOSED",
+              "STABLE",
+              "IMPLEMENTED",
+              "VERIFIED"
+            ],
+            "x-asmh-derived": {
+              "rule": "SR-08",
+              "agent_may_set": [
+                "PROPOSED"
+              ]
+            }
+          },
+          "binding": {
+            "type": "object",
+            "properties": {
+              "language": {
+                "type": "string",
+                "enum": [
+                  "C",
+                  "CPP",
+                  "RUST",
+                  "GO",
+                  "JAVA",
+                  "CSHARP",
+                  "PYTHON",
+                  "TYPESCRIPT",
+                  "OTHER"
+                ]
+              },
+              "encoding": {
+                "type": "string",
+                "enum": [
+                  "JSON",
+                  "PROTOBUF",
+                  "AVRO",
+                  "THRIFT",
+                  "BINARY",
+                  "SQL",
+                  "CSV",
+                  "OTHER"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "language",
+              "encoding"
+            ],
+            "description": "draft.6 (K06): selects the domain analyzer (semantic.analyzer_required); compatibility of a non-JSON contract is UNKNOWN without that analyzer's report"
+          },
+          "semantics": {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "type": "string"
+              },
+              "preconditions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "postconditions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "errors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "condition": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "code",
+                    "condition"
+                  ]
+                }
+              },
+              "state_effects": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "pure": {
+                "type": "boolean"
+              },
+              "idempotent": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": "string"
+              },
+              "breaking_change_policy": {
+                "type": "string",
+                "enum": [
+                  "NEW_VERSION",
+                  "FORBIDDEN"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "postconditions",
+              "errors",
+              "state_effects",
+              "idempotent",
+              "version"
+            ]
+          },
+          "verification": {
+            "type": "object",
+            "properties": {
+              "implements_links": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "evidence_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "../common.schema.json#/$defs/id"
+                }
+              },
+              "obligations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "implements_links",
+              "evidence_ids",
+              "obligations"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "location",
+          "signature",
+          "consumes",
+          "produces",
+          "realises",
+          "requirement_nodes",
+          "reuse",
+          "status",
+          "semantics"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "IMPLEMENTED",
+                    "VERIFIED"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "verification"
+              ],
+              "properties": {
+                "verification": {
+                  "properties": {
+                    "implements_links": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "VERIFIED"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "properties": {
+                "verification": {
+                  "properties": {
+                    "evidence_ids": {
+                      "minItems": 1
+                    },
+                    "obligations": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "payload_schema": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "payload_schema"
+        ]
+      }
+    },
+    "data_flows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "producer": {
+            "type": "string"
+          },
+          "consumer": {
+            "type": "string"
+          },
+          "compatibility": {
+            "type": "string",
+            "enum": [
+              "COMPATIBLE",
+              "INCOMPATIBLE",
+              "UNKNOWN"
+            ],
+            "x-asmh-derived": {
+              "rule": "SR-01"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "event",
+          "producer",
+          "consumer"
+        ]
+      }
+    },
+    "call_edges": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "test_obligations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^TO-[A-Z0-9_-]+$"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "UNIT",
+              "INTEGRATION",
+              "END_TO_END",
+              "CONTRACT",
+              "PROPERTY",
+              "NUMERICAL",
+              "PROTOCOL_CONFORMANCE",
+              "HIL_SIMULATION"
+            ]
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/criterionId"
+            },
+            "minItems": 1
+          },
+          "scenario_step": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "test_ref": {
+            "type": "string"
+          },
+          "fixtures_from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "contract": {
+            "type": "object",
+            "properties": {
+              "preconditions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fixtures": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "inputs": {
+                "type": "object"
+              },
+              "trigger": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "EVENT",
+                      "CALL",
+                      "UI_ACTION",
+                      "MESSAGE",
+                      "SCHEDULE",
+                      "CLI"
+                    ]
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "payload": {
+                    "type": "object"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "ref"
+                ]
+              },
+              "sequence": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "expected": {
+                "type": "object",
+                "properties": {
+                  "outputs": {
+                    "type": "object"
+                  },
+                  "state_changes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "events_emitted": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "side_effects": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "errors": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false,
+                "required": []
+              },
+              "assertions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "subject": {
+                      "type": "string"
+                    },
+                    "operator": {
+                      "type": "string",
+                      "enum": [
+                        "EQUALS",
+                        "NOT_EQUALS",
+                        "CONTAINS",
+                        "MATCHES",
+                        "LESS_THAN",
+                        "GREATER_THAN",
+                        "WITHIN_TOLERANCE",
+                        "RAISES",
+                        "EMITS",
+                        "STATE_IS"
+                      ]
+                    },
+                    "expected": {},
+                    "tolerance": {
+                      "type": "object",
+                      "properties": {
+                        "abs": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "rel": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": []
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "subject",
+                    "operator",
+                    "expected"
+                  ]
+                },
+                "minItems": 1
+              },
+              "timing": {
+                "type": "object",
+                "properties": {
+                  "max_ms": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "max_ms"
+                ]
+              },
+              "polarity": {
+                "type": "string",
+                "enum": [
+                  "POSITIVE",
+                  "NEGATIVE"
+                ]
+              },
+              "cleanup": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "preconditions",
+              "inputs",
+              "trigger",
+              "expected",
+              "assertions",
+              "polarity",
+              "cleanup"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "level",
+          "interfaces",
+          "criteria",
+          "tier",
+          "contract"
+        ]
+      },
+      "minItems": 1
+    },
+    "implementation_order": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "layer": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "step",
+          "interfaces",
+          "layer"
+        ]
+      },
+      "minItems": 1
+    },
+    "low_confidence_extractions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "question"
+        ]
+      }
+    },
+    "realisation_modes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "criterion": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "JOINT",
+              "ALTERNATIVE"
+            ]
+          },
+          "selected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "criterion",
+          "mode"
+        ]
+      },
+      "description": "draft.5 (final audit J06): how a criterion realised by several interfaces is realised. JOINT (default): every realiser needs a tier-2 obligation for the criterion, or one integration obligation targets all. ALTERNATIVE: only the selected realisers, and only after an architect reviewed the architecture selection of this compilation."
+    },
+    "nversion": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "string"
+        },
+        "candidate_no": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group_id",
+        "candidate_no"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "domain_profile",
+    "requirement_versions",
+    "nodes",
+    "interfaces",
+    "events",
+    "data_flows",
+    "call_edges",
+    "test_obligations",
+    "implementation_order",
+    "low_confidence_extractions"
+  ]
+}

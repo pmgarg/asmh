@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/cancel-request.schema.json",
+  "title": "Cancel request",
+  "description": "",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "reason": {
+      "type": "string"
+    },
+    "deadline": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "run_id",
+    "idempotency_key",
+    "reason",
+    "deadline"
+  ]
+}

@@ -1,0 +1,329 @@
+# Semantic rules (G05). Version 1.0.0-draft.4. Normative.
+# Schemas check shape; these rules check meaning. Each rule names where it is enforced and the function in the reference
+# implementation (tools/asmh_ref/semantic.py) that is its executable definition. Fields computed by a rule carry
+# x-asmh-derived: {rule, agent_may_set} in the schemas (SR-00). Validator CHK-13 runs the auditor's counterexamples against them.
+version: 1.0.0-draft.4
+signature_keys:
+  UI_VIEW:
+  - layout_ref
+  - events_out
+  - events_in
+  API_OPERATION:
+  - event_in
+  - operation
+  - event_out
+  DATA_ENTITY:
+  - entity
+  - attributes
+  EVENT_MESSAGE:
+  - name
+  - payload_schema
+  PROTOCOL_MESSAGE:
+  - message
+  - fields
+  - encoding
+  STATE_MACHINE:
+  - states
+  - transitions
+  NUMERIC_ROUTINE:
+  - inputs
+  - outputs
+  - units
+  - tolerance
+  CLI_COMMAND:
+  - command
+  - arguments
+  - exit_codes
+  LIBRARY_API:
+  - symbol
+  - parameters
+  - returns
+  HARDWARE_INTERFACE:
+  - bus
+  - registers
+  - timing
+  DATA_PIPELINE_STAGE:
+  - inputs
+  - outputs
+  - schedule
+  CONFIG_SCHEMA:
+  - schema
+  JOB:
+  - trigger
+  - operation
+rules:
+- id: SR-00
+  name: Derived-field authority
+  rule: Every field annotated x-asmh-derived is computed by the control plane or the verification controller; an agent proposal that sets it (other than the listed agent_may_set values) is rejected.
+  enforced_at: proposal pipeline step 'authority' (C02.9)
+  implementation: semantic.sr00_authority
+  closes:
+  - G05
+- id: SR-01
+  name: Design coverage recomputation
+  rule: 'The coverage report lists are recomputed from the compilation and the approved criteria; COMPLETE only when every blocking list is empty, including interfaces_without_test, dataflow_unknown_without_contract_test
+    and obligations_without_executable_contract. Draft.4 (audit H04): coverage is relational. Each approved criterion needs a tier-2 obligation that covers that criterion AND targets an interface realising
+    it; obligation, call-edge, order and criterion references must resolve; interface, obligation and order ids are unique; the implementation order lists every interface.'
+  enforced_at: C10.10 independent coverage check; P07 guard design_coverage_complete
+  implementation: semantic.derive_coverage / sr01_coverage_report
+  closes:
+  - G05
+  - G11
+  - G12
+  - H04
+- id: SR-02
+  name: Judge calibration
+  rule: 'Metrics and status are computed from confusion counts. CALIBRATED requires kappa, FPR and FNR within thresholds, the 95% Wilson upper bounds of FPR and FNR within thresholds, at least the required
+    negatives and positives (z^2(1-b)/b: 73 for a 5% bound), two independent labellers and an unexpired report. Draft.4 (audit H02): reference labels come from at least two distinct registered human principals,
+    none of them the judge; abstention is reported as coverage and the abstain rate must not exceed max_abstain_rate (default 0.2), also per risk class when supplied. Review round 7: max_abstain_rate may
+    only be tightened below the 0.2 policy ceiling; negative or non-integer counts are NOT_CALIBRATED.'
+  enforced_at: eval runner (C17.4) when it writes the report; judge use checks status
+  implementation: semantic.derive_calibration / sr02_calibration
+  closes:
+  - G05
+  - G19
+  - H02
+- id: SR-03
+  name: Paper-contract freeze
+  rule: 'A paper contract is frozen only if validate_before_freeze passes: every in-scope unit has a source passage, exactly one owning package (and matching owner_packages), a surface, a verification target,
+    metric tolerances with a source, a stochastic protocol for TRAINING, EVALUATION and METRIC units, a validation-plan check, and reference code reused locally has an allowed licence. Draft.4 (audit H05):
+    freeze also requires unique unit and package ids, package dependencies that resolve and are acyclic, package, unit and evidence references that resolve, implementation surfaces inside the declared file
+    tree, and validation-plan checks only for known units. Review round 7: duplicate evidence ids, a missing file tree when units declare surfaces, and evidence used by a unit outside its package fail;
+    the licence check reads every evidence entry.'
+  enforced_at: proposal pipeline (paper_contract.submit) and C09.11
+  implementation: semantic.validate_before_freeze / sr03_paper_contract
+  closes:
+  - G05
+  - G17
+  - H05
+- id: SR-04
+  name: ADR evidence
+  rule: At least two distinct options; the choice is one of them; ACCEPTED requires evidence_refs and at least one cited claim, every cited claim SUPPORTED or CONTESTED in the ledger, and unresolved limitations
+    at research level 2 or 3 covered by a GRANTED RISK_ACCEPTANCE approval.
+  enforced_at: proposal pipeline (adr.draft) and the ADR acceptance check
+  implementation: semantic.sr04_adr
+  closes:
+  - G05
+  - G15
+- id: SR-05
+  name: Gate catalogue integrity
+  rule: Gate IDs and item IDs are unique; each gate has a mandatory item; non-waivable classes are not waivable; thresholds are within [0,1].
+  enforced_at: policy bundle compile (C05) and validator CHK-13
+  implementation: semantic.sr05_gate_catalogue
+  closes:
+  - G05
+- id: SR-06
+  name: Computed reproduction verdict
+  rule: Numeric comparisons are evaluated with the declared mode (ABS, REL, ABS_OR_REL, ABS_AND_REL), the stochastic protocol (runs >= seeds_min, median or mean), numerical health (no NaN, Inf or overflow,
+    converged) and the baseline condition; the verdict is computed from replay status, rubric scores, numeric passes, platform policy and the expert decision. REPRODUCED requires total >= 0.9, all mandatory
+    leaves and numerics passing, and an accepting expert with approved tolerances.
+  enforced_at: verification controller (C09.12) when it writes the replay record
+  implementation: semantic.derive_replay / sr06_replay
+  closes:
+  - G05
+  - G18
+- id: SR-07
+  name: Rubric score recomputation
+  rule: 'Item verdicts are recomputed: PASS needs a score in a PASS band and at least one evidence item of a required kind; each mandatory item appears exactly once; aggregates are derived. An uncalibrated
+    judge yields HUMAN_REVIEW, never PASS.'
+  enforced_at: verification controller (C13.9)
+  implementation: semantic.derive_rubric / sr07_rubric_score
+  closes:
+  - G05
+  - G19
+- id: SR-08
+  name: Interface semantics and status
+  rule: The signature has the keys required for its kind (signature_keys); semantics has postconditions; IMPLEMENTED needs a VALIDATED implements link with structural PASS; VERIFIED additionally needs CURRENT
+    PASS evidence for every test obligation of the interface.
+  enforced_at: proposal pipeline (interface_contract.update, design_compilation.submit) and the verification controller
+  implementation: semantic.sr08_interface
+  closes:
+  - G05
+  - G11
+  - G12
+- id: SR-09
+  name: Research plan execution
+  rule: 'Only actions with an ACCEPTED reflection outcome execute; a node runs only when every dependency SUCCEEDED (with accepted evidence) or was WAIVED; a FAILED node blocks its dependants; WAIVED needs
+    a waiver; the outcome is derived (SUFFICIENT only with every unknown answered by a SUPPORTED decisive claim, an empty ephemeral-rubric gap set and a passing synthesis audit). Draft.4 (audit H07): a
+    SPIKE node is accepted only through a controller-replayed spike report bound to that subtask id and to the experiment-specification digest recorded at submission; one replay never accepts another subtask.
+    Review round 7: a replayed spike unlocks its subtask only while the subtask''s definition (question, type, unknowns) is unchanged in the plan being committed.'
+  enforced_at: research controller (C09.3, C09.4, C09.10)
+  implementation: semantic.ready_frontier / derive_outcome / sr09_research_plan
+  closes:
+  - G05
+  - G14
+  - G16
+  - H07
+- id: SR-10
+  name: Obligation completeness
+  rule: missing, complete and mandatory_pass are computed from the expected obligation set and the CURRENT observed evidence; controller-observed channel is required where the obligation says so; the expected
+    set is non-empty for IMPLEMENTATION and REPAIR tasks.
+  enforced_at: verification controller; T12 guards obligations_complete, mandatory_obligations_pass
+  implementation: semantic.derive_obligations / sr10_obligations
+  closes:
+  - G04
+  - G05
+- id: SR-11
+  name: Trace-link typing and assurance
+  rule: Endpoints carry versions; the (from type, edge, to type) triple is allowed by trace-edge-rules.yaml; VALIDATED requires the assurance levels listed for that edge and evidence.
+  enforced_at: proposal pipeline (trace_link.propose, trace_link.discover) and the trace validator (C18)
+  implementation: semantic.sr11_trace_link
+  closes:
+  - G05
+  - G13
+- id: SR-12
+  name: Claim status
+  rule: 'Claim status is derived from passage verdicts of the independent claim checker: contested when both sides are valid; a decisive claim is SUPPORTED only with two independent origins or one fresh
+    primary source, matching applicability and non-NONE experimental strength. Draft.4 (audit H03): UNVERIFIED or unclassified sources are filtered out before counting; independence is counted over origin
+    experiments as attributed by the independent claim check when it gives one. Review round 7: eligibility (allow-listed quality grades) applies to every claim; a claim with no eligible supporting passage
+    is UNSUPPORTED; independence is counted over the publisher when recorded.'
+  enforced_at: claim checker job (VERIFICATION_JOB CLAIM_CHECK) result applied by the controller
+  implementation: semantic.derive_claim / sr12_claims
+  closes:
+  - G05
+  - G15
+  - H03
+- id: SR-13
+  name: Final synthesis audit
+  rule: 'Every material statement extracted from the final research report must match a SUPPORTED claim; cited claims must be SUPPORTED or CONTESTED; overstated or unsupported material statements fail the
+    audit. Draft.4 (audit H06): the extraction is bound to the exact report version; a report with a recommendation or cited claims needs material statements, its recommendation must be extracted, at least
+    one material FACT or RECOMMENDATION must match a SUPPORTED claim, hypotheses and uncertainty must be labelled, and every cited claim must be matched by a statement. Review round 7: every material RECOMMENDATION
+    statement must be SUPPORTED and matched to a SUPPORTED DECISIVE claim; the version binding is required whenever the report version is known; P05 reads the latest report, which must itself be audited
+    PASS.'
+  enforced_at: research controller before P05
+  implementation: semantic.derive_report_audit / sr13_report
+  closes:
+  - G05
+  - G15
+  - H06
+- id: SR-14
+  name: Derived requirement scope
+  rule: The parent requirement version is APPROVED and current; adds_behaviour is computed (true if a child criterion has no parent criterion within the parent); Q06 auto-approval only if adds_behaviour
+    is false, otherwise Q01 and a SPEC approval.
+  enforced_at: proposal pipeline (requirement.derive); Q06 guard derivation_within_parent_scope
+  implementation: semantic.derive_adds_behaviour / sr14_derived_requirement
+  closes:
+  - G01
+- id: SR-15
+  name: Protected test admission
+  rule: A protected test has an executable contract (preconditions, trigger, expected, assertions, cleanup; tolerance for WITHIN_TOLERANCE), its author never saw candidate code, its criterion belongs to
+    an APPROVED requirement version and to the obligation, and the polarity matches the obligation.
+  enforced_at: proposal pipeline (protected_test.submit)
+  implementation: semantic.sr15_protected_test
+  closes:
+  - G02
+  - G12
+- id: SR-16
+  name: Spike replay
+  rule: 'A spike report is CLAIMED until the controller replays it; REPLAYED_CONSISTENT only if every claimed metric is reproduced within the relative tolerance; only then is it evidence. Draft.4 (audit
+    H07): a spike report names the SPIKE subtask it answers; its experiment specification is digested at submission and a replay of a changed specification fails. Review round 7: replay fails if the committed
+    plan changed the subtask''s definition.'
+  enforced_at: verification controller (C09.9)
+  implementation: semantic.derive_spike / sr16_spike
+  closes:
+  - G03
+  - G05
+  - H07
+- id: SR-17
+  name: Capability status
+  rule: 'Capability status is derived from criterion evidence: VERIFIED when all criteria have CURRENT PASS evidence; REGRESSED when a previously verified capability loses evidence.'
+  enforced_at: capability_register.update effect (C03.6)
+  implementation: semantic.derive_capability
+  closes:
+  - G05
+  - G07
+- id: SR-18
+  name: Verifier validation
+  rule: Verifier validation status, FNR and FPR are computed from the seeded-defect suite results; INVALID if a mandatory level exceeds the FNR threshold or FPR exceeds its threshold.
+  enforced_at: eval runner (C17.5)
+  implementation: semantic.derive_verifier_validation / sr18_verifier
+  closes:
+  - G05
+- id: SR-19
+  name: N-version selection
+  rule: 'Selection criteria are frozen before any candidate exists; candidates have equal budgets (spent within 5%) and separate workspaces; only candidates with mandatory PASS and evidence are eligible;
+    the winner is computed; ties go to a human. Draft.4 (audit H01): the mandatory obligation set is frozen with the criteria and is identical for every candidate; a candidate is eligible only with current,
+    signed, controller-observed PASS evidence for every frozen obligation; no frozen set means no selection.'
+  enforced_at: verification controller (C03.8)
+  implementation: semantic.derive_selection / sr19_selection
+  closes:
+  - G08
+  - H01
+- id: SR-20
+  name: Behavioural preservation
+  rule: Units to re-verify after a repair are the impact closure over the file dependency graph (not a textual diff); edits to a passed protected unit need an authorised protected_region_edits entry.
+  enforced_at: repair ticket admission (C09.11, C13.11)
+  implementation: semantic.derive_reverify / sr20_repair
+  closes:
+  - G17
+- id: SR-21
+  name: Guard predicates
+  rule: Every `pre` predicate named in state-machines.yaml is defined in guard-predicates.yaml and implemented by the reference kernel; authorisation predicates are re-evaluated in the transaction that
+    grants a lease, creates an intent or claims an intent.
+  enforced_at: state-machine engine (C02.2)
+  implementation: kernel.PREDICATES
+  closes:
+  - G06
+- id: SR-22
+  name: Middleware manifest
+  rule: Mandatory middleware from the approved baseline is present, protected, BLOCKING at its hook and enforced outside the worker; optional middleware has an evaluation record.
+  enforced_at: runtime negotiation (C11.3) before start
+  implementation: semantic.sr22_middleware
+  closes:
+  - G09
+- id: SR-23
+  name: Harness promotion
+  rule: 'PROMOTE requires parallel-sampling, sequential-refinement and harness-scaling baselines at a matched budget (within 5%) and a candidate lower CI bound above the best baseline by the minimum meaningful
+    improvement. Draft.4 (P08, review round 7): the comparison is PAIRED at task level on the same pre-registered tasks (at least 10); for each baseline the Bonferroni-corrected 95% lower bound of the mean
+    paired difference must reach the minimum meaningful improvement; an unpaired candidate interval against a baseline point estimate is refused.'
+  enforced_at: harness optimiser (C17.3)
+  implementation: semantic.sr23_optimisation
+  closes:
+  - G10
+  - H24
+- id: SR-24
+  name: Risk-sensitive planning (P01)
+  rule: Candidates are classified REPAIR (regressed capability or blocker severity >= 0.8), PRESERVATION, INVESTIGATION or GROWTH; at most three are selected; REPAIR before PRESERVATION before INVESTIGATION
+    before GROWTH, by weighted score of the eight signals within a class; candidates with budget_fit 0 are never selected; after three repair-only cycles one GROWTH slot is reserved. The selected set is
+    derived, never taken from the planner.
+  enforced_at: task_graph.update admission and capability_register.update (C03.6)
+  implementation: semantic.derive_priorities / sr24_planning
+  closes:
+  - G07
+- id: SR-25
+  name: Architecture comparison (ARC extension)
+  rule: 'Every alternative architecture is scored on all eight dimensions (requirement satisfaction, performance, security, maintainability, deployment complexity, resource efficiency, cost, migration compatibility)
+    with evidence; requirement satisfaction is recomputed by SR-01 for the alternative''s own compilation; only alternatives covering every approved criterion are eligible; the selection is derived from
+    the weighted score and ties go to a human. Draft.4 (audit section 4.5): an alternative with any mandatory feasibility constraint not PASS with evidence is ineligible whatever its weighted score.'
+  enforced_at: design controller before the ADR that chooses an architecture is ACCEPTED (C10.12)
+  implementation: semantic.derive_architecture_selection / sr25_architecture
+  closes:
+  - G11
+  - H21
+- id: SR-26
+  name: Trajectory constraints (P13 ANCHOR; draft.4 audit H11)
+  rule: 'Temporal constraints (BEFORE first/then, NEVER match) are evaluated deterministically over the controller''s own event log (transitions, approval grants, intent executions, tool calls), never over
+    agent reports or final code alone; every violation cites the offending event; strict_all_mandatory is PASS only if every MANDATORY constraint passes. Review round 7: BEFORE is subject-bound by default
+    and ignores a first event withdrawn before the second; gateway fetches are tool.call events; a MANDATORY FAIL opens a REVIEW and blocks the task''s verification until it is granted.'
+  enforced_at: verification of a task's trajectory and release gate evidence (C06.3, C13.6)
+  implementation: semantic.evaluate_trajectory
+  closes:
+  - H11
+- id: SR-27
+  name: Interface discovery, reuse, adaptation, creation (P15 ARC Alg. 2; draft.4 audit H10)
+  rule: 'Each interface of a design compilation is compared with every known interface (earlier compilations and the brownfield repository''s interface catalogue). Same kind and normalised signature under
+    a new id is REUSE and the compilation is refused; same operation with COMPATIBLE schemas is ADAPT; UNKNOWN or BREAKING is ADAPT_NEEDS_REVIEW; otherwise CREATE. Decisions and compatibility evidence are
+    recorded with the compilation. Review round 7: signatures are normalised for case, repeated whitespace and trailing slash; ADAPT_NEEDS_REVIEW opens an interface review that P07 waits on.'
+  enforced_at: design_compilation.submit (C10.4, C10.13), from phase 2
+  implementation: semantic.derive_interface_reuse
+  closes:
+  - H10
+middleware_hooks:
+- before_context_build
+- before_model_call
+- after_model_response
+- before_tool_call
+- after_tool_result
+- before_checkpoint
+- before_completion
+- after_verification

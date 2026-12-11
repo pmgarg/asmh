@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/protected-test.schema.json",
+  "title": "Protected Test",
+  "description": "Tier 2 acceptance test written by a TEST_AUTHORING verification job (C13.3, G02): the executable behavioural contract and the test body. Stored in Z3; builders never see it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ProtectedTest"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "obligation_id": {
+      "type": "string",
+      "pattern": "^TO-[A-Z0-9_-]+$"
+    },
+    "criterion": {
+      "$ref": "../common.schema.json#/$defs/criterionId"
+    },
+    "requirement": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "interface": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "BLACK_BOX",
+        "IN_PROCESS"
+      ]
+    },
+    "contract": {
+      "type": "object",
+      "properties": {
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fixtures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inputs": {
+          "type": "object"
+        },
+        "trigger": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "EVENT",
+                "CALL",
+                "UI_ACTION",
+                "MESSAGE",
+                "SCHEDULE",
+                "CLI"
+              ]
+            },
+            "ref": {
+              "type": "string"
+            },
+            "payload": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "ref"
+          ]
+        },
+        "sequence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expected": {
+          "type": "object",
+          "properties": {
+            "outputs": {
+              "type": "object"
+            },
+            "state_changes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "events_emitted": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "side_effects": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "errors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": []
+        },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "subject": {
+                "type": "string"
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "EQUALS",
+                  "NOT_EQUALS",
+                  "CONTAINS",
+                  "MATCHES",
+                  "LESS_THAN",
+                  "GREATER_THAN",
+                  "WITHIN_TOLERANCE",
+                  "RAISES",
+                  "EMITS",
+                  "STATE_IS"
+                ]
+              },
+              "expected": {},
+              "tolerance": {
+                "type": "object",
+                "properties": {
+                  "abs": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "rel": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false,
+                "required": []
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "subject",
+              "operator",
+              "expected"
+            ]
+          },
+          "minItems": 1
+        },
+        "timing": {
+          "type": "object",
+          "properties": {
+            "max_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_ms"
+          ]
+        },
+        "polarity": {
+          "type": "string",
+          "enum": [
+            "POSITIVE",
+            "NEGATIVE"
+          ]
+        },
+        "cleanup": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "preconditions",
+        "inputs",
+        "trigger",
+        "expected",
+        "assertions",
+        "polarity",
+        "cleanup"
+      ]
+    },
+    "body": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "content_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "entry": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "language",
+        "content_digest",
+        "entry"
+      ]
+    },
+    "authoring": {
+      "type": "object",
+      "properties": {
+        "job_task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "inputs_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "saw_candidate": {
+          "const": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "job_task_id",
+        "inputs_digest",
+        "saw_candidate"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PROPOSED",
+        "ACCEPTED",
+        "REJECTED",
+        "STALE"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-15",
+        "agent_may_set": [
+          "PROPOSED"
+        ]
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "obligation_id",
+    "criterion",
+    "requirement",
+    "interface",
+    "mode",
+    "contract",
+    "body",
+    "authoring",
+    "status"
+  ]
+}

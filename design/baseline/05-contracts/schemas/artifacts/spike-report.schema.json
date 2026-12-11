@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/spike-report.schema.json",
+  "title": "Spike Report",
+  "description": "Comparative feasibility experiment (C09 level 2 and 3).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "SpikeReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "hypothesis": {
+      "type": "string"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "setup": {
+      "type": "string"
+    },
+    "environment_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "seeds": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "option": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "runs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "ci95": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "option",
+          "value",
+          "unit",
+          "runs"
+        ]
+      },
+      "minItems": 1
+    },
+    "artifact_digests": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/digest"
+      }
+    },
+    "conclusion": {
+      "type": "string"
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subtask_id": {
+      "type": "string",
+      "description": "draft.4 (H07): the research-plan SPIKE subtask this experiment answers; replay evidence accepts only that subtask"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "CLAIMED",
+        "REPLAYED_CONSISTENT",
+        "REPLAY_FAILED"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-16",
+        "agent_may_set": [
+          "CLAIMED"
+        ]
+      }
+    },
+    "replay": {
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "option": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "option",
+              "value"
+            ]
+          }
+        },
+        "rel_tol": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "metrics",
+        "rel_tol"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "subtask_id",
+    "hypothesis",
+    "options",
+    "setup",
+    "environment_digest",
+    "commands",
+    "metrics",
+    "conclusion",
+    "limitations",
+    "status"
+  ]
+}

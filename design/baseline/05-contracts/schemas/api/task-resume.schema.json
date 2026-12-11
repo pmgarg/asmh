@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/task-resume.schema.json",
+  "title": "API request: task-resume",
+  "type": "object",
+  "properties": {
+    "note": {
+      "type": "string",
+      "minLength": 1
+    },
+    "budget_increase": {
+      "$ref": "../common.schema.json#/$defs/budget"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "note"
+  ]
+}

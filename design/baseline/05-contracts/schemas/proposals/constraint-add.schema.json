@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/constraint-add.schema.json",
+  "title": "Proposal body: constraint.add",
+  "description": "Constraint entity",
+  "type": "object",
+  "properties": {
+    "statement": {
+      "type": "string",
+      "minLength": 1
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "MANDATORY",
+        "PREFERRED"
+      ]
+    },
+    "rank": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "check_kind": {
+      "type": "string",
+      "enum": [
+        "RULE",
+        "TEST",
+        "LLM_JUDGE",
+        "MANUAL"
+      ]
+    },
+    "checker": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "params"
+      ]
+    },
+    "relation": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "AND",
+            "THEN",
+            "PRIORITY"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/versionRef"
+          },
+          "minItems": 2
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "FIRST_BEFORE_SECOND",
+            "ANY_ORDER"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "members"
+      ]
+    },
+    "evidence_type": {
+      "type": "string",
+      "enum": [
+        "DIFF",
+        "TRAJECTORY",
+        "RUNTIME",
+        "FINAL_RESPONSE",
+        "COMMIT_MESSAGE",
+        "SOURCE"
+      ],
+      "description": "Draft.6 (P13 \u00a75): TRAJECTORY is the controller event log; FINAL_RESPONSE is evidence only for reporting constraints (what the report states), never that an action happened"
+    },
+    "source_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/sourceLocator"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "statement",
+    "priority",
+    "check_kind",
+    "evidence_type"
+  ]
+}

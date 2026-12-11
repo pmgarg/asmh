@@ -1,0 +1,13 @@
+# K1 operations (normative list; generates the K1 operations table and is cross-checked against openapi.yaml and trust-zones.yaml B2).
+version: 1.0.0-draft.2
+operations:
+  - {op: declare,    direction: adapter_to_cp, request: null, response: runtime/capability-declaration, timeout: "-", endpoint: null}
+  - {op: negotiate,  direction: cp_to_adapter, request: runtime/negotiate-request, response: runtime/negotiate-result, timeout: "1 s", endpoint: null}
+  - {op: start,      direction: cp_to_adapter, request: runtime/start-request, response: runtime/start-ack, timeout: "30 s", endpoint: null}
+  - {op: heartbeat,  direction: shim_to_cp, request: runtime/heartbeat, response: runtime/heartbeat-ack, timeout: "every 30 s", endpoint: heartbeat}
+  - {op: events,     direction: shim_to_cp, request: runtime/telemetry-batch, response: null, timeout: "stream, batched", endpoint: events}
+  - {op: permission, direction: shim_to_cp, request: runtime/permission-request, response: policy/decision, timeout: "250 ms, fail closed", endpoint: permission}
+  - {op: propose,    direction: shim_to_cp, request: events/proposal, response: runtime/proposal-ack, timeout: "5 s", endpoint: proposals}
+  - {op: result,     direction: shim_to_cp, request: runtime/run-result, response: runtime/result-ack, timeout: "30 s", endpoint: result}
+  - {op: resume,     direction: cp_to_adapter, request: runtime/resume-request, response: runtime/resume-response, timeout: "60 s", endpoint: null}
+  - {op: cancel,     direction: cp_to_adapter, request: runtime/cancel-request, response: runtime/cancel-result, timeout: "60 s, then forced by the control plane", endpoint: null}

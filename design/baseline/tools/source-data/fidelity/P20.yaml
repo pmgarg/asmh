@@ -1,0 +1,127 @@
+paper: P20
+title: "ReproAgent: contract-driven paper-to-code reproduction with implementation requirements and reference evidence"
+read_scope: "Read in full: abstract, §1, §2 related work, §3.1 (implementation units u = (id, src, stmt, cite, surf, art, status), extraction, preservation invariant own/proj/prov/verdict with verdict set pass/missing/wrong-surface/inconsistent-with-source), §3.2 (reference evidence e = (repo, path, region, units, role, basis); content and structure evidence), §3.3 (work packages, frozen global contract G = (U, W, E, A, V), file contracts), §3.4 (dependency-ordered generation with provenance, requirement review and runtime validation reports, repair tickets protecting passed units), §4-§5 (PaperBench Code-Dev, comparisons, ablations), §7 limitations. Skimmed: appendix A examples, appendix E algorithms. Not read: references."
+experimental_basis: "PaperBench Code-Dev, 20 papers. Full-suite mean 73.7 (DeepCode 73.5). Same backbone (Gemini-3-Flash): 39.7 vs 19.3 BasicAgent, 20.6 IterAgent, 30.5 AiScientist. Ablation: removing reference evidence -18.1, removing implementation requirements -14.1; the full contract beats both ablations on all 20 papers."
+cards:
+  - m: "Implementation units with source spans and expected code surfaces"
+    prior: [1]
+    sec: "§3.1"
+    algorithm: "Extract code-facing obligations per section chunk; each unit names its source span, statement, citations, expected surfaces and artefacts."
+    motivation: "Ablation: removing the requirement channel costs 14.1 points."
+    original: "Unit records."
+    d4: "C09.12 level 3 paper-to-code (FR-RS-07)."
+    d5: "Unchanged."
+    final: "Unchanged; the scientific-algorithm vertical slice exercises it."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-07], hld: ["HLD C09"], lld: [C09.12], contract: [K2], test: []}
+  - m: "Reference evidence e = (repo, path, region, units, role, basis)"
+    prior: [2]
+    sec: "§3.2"
+    algorithm: "Content evidence (reuse or adapt) and structure evidence (file tree, entry points, stack) from cited repositories, bound to the owning work package."
+    motivation: "Ablation: removing evidence costs 18.1 points."
+    original: "Typed evidence records."
+    d4: "C09.12."
+    d5: "Unchanged."
+    final: "Unchanged; content marked 'reuse' passes the licence and verbatim-match check before it can be merged (supply-chain controls)."
+    verdict: PRESERVED
+    deviation: "ASMH adds a licence check on reused code, which the paper does not discuss."
+    links: {srs: [FR-RS-07], hld: ["HLD C09", "HLD C19"], lld: [C09.12], contract: [K2], test: []}
+  - m: "Work packages and frozen global contract G = (U, W, E, A, V)"
+    prior: [3]
+    sec: "§3.3"
+    algorithm: "Freeze active requirements, package ownership and evidence bindings; later stages may refine locally but not change G."
+    motivation: "Keep obligations visible through generation and repair."
+    original: "Frozen contract."
+    d4: "C09.12; paper-contract freeze validation (C13.18, G17)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-07, FR-RS-12], hld: ["HLD C09", "HLD C13"], lld: [C09.12, C13.18], contract: [K2], test: []}
+  - m: "Paper-contract graph integrity at freeze"
+    prior: [0]
+    sec: "§3.1-§3.3"
+    algorithm: "Implicit in the paper: units owned by packages, projected to files, evidence bound."
+    motivation: "A malformed contract silently loses obligations."
+    original: "Implicit consistency."
+    d4: "Unique ids, resolving and acyclic packages, resolving evidence, file projection checked at freeze (C13.18, audit H05, FR-VR-27)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-VR-27], hld: ["HLD C13"], lld: [C13.18], contract: [K2], test: [AU7-H05n, AU7-H05n2, AU7-H05n3, AU7-H05p]}
+  - m: "File contracts and dependency-ordered generation with provenance"
+    prior: [4]
+    sec: "§3.3-§3.4"
+    algorithm: "Each file has a contract (path, owner package, units, symbols, evidence, artefacts, checks); generation in dependency order with package-local evidence; each file returns provenance and inferred choices."
+    motivation: "Auditable files; no sibling evidence leaking as global context."
+    original: "File contracts and provenance."
+    d4: "C09.12."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-07], hld: ["HLD C09"], lld: [C09.12], contract: [K2], test: []}
+  - m: "Preservation invariant: own(u), proj(u), prov(u) non-empty and verdict(u) in Y for every active unit"
+    prior: [5]
+    sec: "§3.1"
+    algorithm: "A failed predicate creates a contract-violation report and repair obligation; an unresolved verdict after the budget stays in diagnostics."
+    motivation: "Silent loss of an obligation becomes a checkable failure."
+    original: "Coverage invariant."
+    d4: "C09.12."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-07], hld: ["HLD C09"], lld: [C09.12], contract: [K2], test: []}
+  - m: "Two validation reports: requirement review and runtime validation"
+    prior: [6]
+    sec: "§3.4"
+    algorithm: "Requirement review returns pass/missing/wrong-surface/inconsistent per unit; runtime validation installs dependencies, checks imports, runs entry points, smoke and benchmark commands."
+    motivation: "Runtime catches broken code; review catches runnable but paper-inconsistent code."
+    original: "Two typed reports."
+    d4: "C09.12 requirement review; runtime by verification (C13)."
+    d5: "Product validation in the product sandbox (C13.23)."
+    final: "Runtime validation is an APV session with a TEST_HOST or CLI adapter and NUMERICAL, PROPERTY or DIFFERENTIAL oracles derived from the paper's reported results; requirement review stays a verification job."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RS-07, FR-VR-32, FR-VR-33], hld: ["HLD C09", "HLD C13"], lld: [C09.12, C13.23], contract: [K3], test: [K-02-lib-pass, K-02-lib-fail, K-P07-diff-pass]}
+  - m: "Repair tickets that protect passed units"
+    prior: [7]
+    sec: "§3.4, App. E Alg. 2"
+    algorithm: "Ticket carries failed units, target files, evidence, required edits and passed units that must stay protected; repair is file-local unless an interface failure spans files; bounded budget."
+    motivation: "Repair without regenerating or regressing."
+    original: "Targeted repair tickets."
+    d4: "C13.12 repair tickets; C09.12."
+    d5: "Defect tickets with regression tests (FR-VR-38)."
+    final: "Unchanged; P01's claim partition gives the protected set as preservation constraints."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-07, FR-VR-38], hld: ["HLD C13"], lld: [C13.12, C09.12], contract: ["schema:artifacts/defect-ticket.schema.json"], test: [K-P01-partition-pass]}
+  - m: "Paper-contract freeze validation"
+    prior: [8]
+    sec: "§3.2-§3.3"
+    algorithm: "Freeze after evidence binding."
+    motivation: "Stable contract."
+    original: "Freeze step."
+    d4: "C13.18 (G17)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RS-12], hld: ["HLD C13"], lld: [C13.18], contract: [K2], test: []}
+  - m: "Behavioural preservation over the impact closure; protected-region edits need authorisation"
+    prior: [9]
+    sec: "§3.4"
+    algorithm: "Passed units protected; regions with unchanged contracts skip re-validation."
+    motivation: "Efficiency and no regressions."
+    original: "Protection by ticket content."
+    d4: "C13.18 (G17): preservation checked over the impact closure, protected-region edits require authorisation."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: "ASMH re-validates the impact closure rather than trusting 'unchanged contract' to skip checks."
+    links: {srs: [FR-RS-12], hld: ["HLD C13"], lld: [C13.18], contract: [K2], test: []}
+excluded: []
+spec_amendments: []

@@ -1,0 +1,249 @@
+version: 1.0.0-draft.5
+source: Independent final audit of draft.4, 09 Dec 2026 (ASMH_Draft4_Final_Audit_and_Claude_Handover.pdf)
+reproduction: 'Every executable claim (J01 five cases, J02, J04, J05, J06) was first run on the UNCHANGED draft.4 package with the audit''s inputs (script tools/repro/repro_draft4.py, output logs/draft4-reproduction.log and below). All nine reproduced: J01 a to e all COMPATIBLE; J02 selected the infeasible alternative for review (AWAITING_REVIEW, satisfaction 1.0); J04 returned CALIBRATED, then NOT_CALIBRATED, and judge_calibrated() stayed True; J05 returned SUFFICIENT; J06 returned COMPLETE. J03 is a gap that draft.4''s own README admitted (the merged tree was not modelled).'
+draft4_overstatements:
+- 'Document 15 marked H10 (interface reuse) CLOSED_KERNEL_TESTED; its compatibility comparator was unsound for five ordinary schema changes (J01).'
+- 'Document 15 marked H04 (relational coverage) CLOSED_KERNEL_TESTED; its rule was existential and accepted a criterion whose second realiser had no test for it (J06).'
+- 'Document 15 marked H02 (judge calibration) CLOSED_KERNEL_TESTED; an older passing calibration survived a newer failing one (J04).'
+- 'Document 15 marked H07 (per-subtask experiment binding) CLOSED_KERNEL_TESTED; a supported claim linked to a pruned subtask made research SUFFICIENT (J05).'
+- 'H08 (merge authorisation) was closed on branch evidence while the README said the integrated tree was not modelled (J03).'
+- 'FR-VR-30 (independent formal model) was listed with story S0.5.3 but no model existed (J08).'
+- 'Document 16 cited ISO/IEC 27031:2011 (superseded by the 2025 edition) and attributed quality in use to ISO/IEC 25010:2023 (it is ISO/IEC 25019:2023), and its waiver rule did not distinguish non-waivable controls (J09).'
+review_rounds:
+- round: 11
+  reviewer: Fresh independent reviewer with no earlier context (attack file tools/asmh_ref/rev11_attacks.py)
+  verdict: NO VERDICT (interrupted)
+  summary: An environment restart stopped the reviewer before it wrote a verdict. Its partial attack file (49 cases) found 16 bypasses of the J01, J02, J04, J05 and J06 fixes (bool/int and multipleOf in compatibility, feasibility evidence not bound to the constraint, a one-item risk subset, reuse of a revoked calibration set, comparator gaps) and 11 INFO observations.
+  action: All 16 fixed; INFO J04-b and J04-c fixed and turned into attacks; J02-d, J02-g, J05-d and J06-d recorded as residuals; J06 relabelled SEMANTIC_TESTED. Every ATTACK is now refused (document 13). Not re-reviewed until round 12.
+- round: 12
+  reviewer: Fresh independent reviewer with no earlier context (attack file tools/asmh_ref/rev12_attacks.py)
+  verdict: REJECT
+  summary: 29 cases, 10 bypasses - J02 feasibility evidence not bound to the alternative and not invalidated by a later FAIL; J04 recalibration by re-recording old data or relabelling the set; J06 per-interface fallback accepted a UNIT obligation listing several interfaces; product validation fooled by an untrusted manifest with empty journeys, by a narrower manifest after a failed merge tree, by closing tickets with another build's PASS, and by a merge executing after its validation went stale. Validator CHK-00 and CHK-01 failed (duplicate "version" in the runtime-manifest schema; PRODUCT_VALIDATION missing from the gate enum; draft.5 then moved the APV items into the FUNCTIONALITY gate so the frozen ten-gate catalogue is unchanged). It judged J02, J04, J06 and J07 statuses false, P01 Runtime.check and P06 interactive judge FULL ratings too generous, P09 spec/test review missing, and J08's non-vacuity claim overstated.
+  action: All 10 fixed (feasibility checks bound to the compilation, latest check decides; requalification only on fresh human-registered items; exact-interface rule for below-integration obligations; journeys need action and check steps; manifests cannot narrow; the product's own sitemap and dependency report widen the checks; tickets close only on a later PASS of the same subject with no recurrence; merge binding includes the session and I01 rechecks it). INFO fixes - type lists and huge bounds in compat, BREAKING updates need REVIEW, explorer fills the form the page shows, any 4xx from a UI-built request is a mismatch, PRODUCTION_HEALTH needs an approved production deployment, registers extended. Schema and enum fixed. Ratings and J08 wording corrected. Not re-reviewed until round 13.
+- round: 13
+  reviewer: Fresh independent reviewer with no earlier context (attack file tools/asmh_ref/rev13_attacks.py)
+  verdict: NO VERDICT (interrupted)
+  summary: 26 cases written before an environment restart stopped the reviewer; no verdict was written. Run on the draft, the partial file found 10 bypasses - reuse ADAPT ignored a schema part one side omits or a boolean schema (J01-b/c); a design that FAILED a feasibility check passed when re-submitted with a new timestamp, and an evidence-store record counted for any design (J02-a/b); after a failed requalification the original items could be re-registered because the first calibration recorded no item digests (J04-a); the explorer stopped silently when its 60-action budget ran out and the session was still PASS (J07-a); a manifest widened with decoy pages crowded out the real pages, giving a PASS release, closed tickets and an executed merge on a defective product (APV-a/b/c); the no-narrowing rule was evaded in two manifest versions (APV-d).
+  action: All 10 fixed - every schema part present on either side is compared (absent = unconstrained, boolean schemas compared, anything else needs review); feasibility checks also bind every compilation with the same design fingerprint, a spike no longer suffices once a design-specific check exists, and the evidence-store route is removed; every calibration needs human-registered item sets whose digests are recorded and never reused for the same judge configuration; the explorer visits pages the running product serves before manifest-only pages, its budget grows with the surfaces found (capped), and an exhausted budget makes the exploration incomplete (UNVERIFIABLE); manifests are checked against every earlier version and journey criteria must belong to a known requirement. INFO items (builder may register calibration items, duplicate realisation modes, explorer and validate not in the comparator register, code-only merges before the first manifest, restart probe scope, declared configuration digest) remain recorded as limits. Not re-reviewed until round 14.
+- round: 14
+  reviewer: Fresh independent reviewer with no earlier context (attack file tools/asmh_ref/rev14_attacks.py)
+  verdict: REJECT
+  summary: 13 attacks and 10 INFO cases; 6 bypasses. J01 - interface_contract.update of CONFIG_SCHEMA, DATA_ENTITY and NUMERIC_ROUTINE interfaces narrowed their schema-bearing keys (schema, attributes, inputs) at the same version and were ACCEPTED, because interface_change compared only payload_schema, parameters, returns and event_schemas (RV14-J01-a/b/c). J04 - the HIGH/CRITICAL breakdown was a free declaration in calibration data (RV14-J04-a). APV - release steps L08 to L14 passed on gate snapshots after a later STAGING session FAILED and opened a mandatory ticket (RV14-APV-a); a ticket closed after the next manifest dropped the journey that found it, because an absent check was read as NOT_RECURRED (RV14-APV-b). The round 13 fixes held. It judged doc 17's CLOSED_KERNEL_TESTED for J01, J04 and J07 false at the time, the P06 judge-role and P09 fresh-container ratings too generous, and found the P06 evaluator context discipline missing from the matrix. Simulation PASS in its copy; its validator passed CHK-00 to CHK-19 and 123/154 mutations before the review ended (no final result).
+  action: All 6 fixed - one definition of a signature change over EVERY signature key (schema-valued keys compared by direction or equivalence, any added, removed or changed key needs review), shared by interface_change and reuse; a risk-class breakdown must be backed by registered items tagged with that class, with matching counts; new guard product_evidence_current re-derives product evidence at L08, L09, L10, L11 and L14 (current RELEASE_CANDIDATE and STAGING PASS, latest session of every stage PASS, no open mandatory ticket); a ticket's regression counts as NOT_RECURRED only when the session re-ran the check that found it, and a journey with an open ticket may not be dropped from the manifest. Ratings corrected (P06 judge role and P09 fresh container WEAKENED; P06 evaluator context discipline added as WEAKENED). Not re-reviewed until round 15.
+- round: 15
+  reviewer: Fresh independent reviewer with no earlier context (attack file tools/asmh_ref/rev15_attacks.py)
+  verdict: REJECT
+  summary: 15 attacks and 6 INFO cases; 9 bypasses. J01 - the round 14 signature comparison used the duplicate guard's lossy form for non-schema values (it drops 'name' keys, case-folds, sorts lists and rewrites ':word' route segments), so an event rename, an API custom-method change, a units change (mV to MV), an SPI mode change and a field-order swap were ACCEPTED at the same version, and a different event was decided REUSE (RV15-J01-a to f). J02 - a numeric constraint id (7) let the design-agnostic spike decide PASS after the controller's check FAILED (RV15-J02-a). APV - the explorer never called API-only operations and had no oracle on list responses, so products whose import or audit-list operations answer 500 passed and were DEPLOYED (RV15-APV-a/b). The round 14 fixes held. Simulation PASS in its copy; its validator passed CHK-00 to CHK-19 and 110/154 mutations before the review ended (no final result).
+  action: All 9 fixed - non-schema signature values are compared exactly (names, case, order and route suffixes kept; only whitespace and the HTTP method's case ignored); constraint ids must be canonical text at freeze and in checks, and a non-text id never passes; the explorer exercises every API operation the product serves or the manifest declares (valid synthetic body, then invalid body) and treats any 5xx or crash, including on list calls, as a SERVER_ERROR finding. INFO items recorded as limits - MERGE_TREE_MISMATCH incidents and failed PRODUCTION_HEALTH sessions after deployment trigger nothing; item reuse compares declared digests verbatim; a restart that wipes the database is found by journeys, not by exploration. Not re-reviewed until round 16.
+- round: 16
+  reviewer: Fresh independent reviewer with no earlier context (attack file tools/asmh_ref/rev16_attacks.py)
+  verdict: REJECT
+  summary: 20 attacks and 6 INFO cases; 12 bypasses. J01 - compat's identical-schema shortcut stripped annotations before comparing, so a $dynamicRef into 'default' changed validation unseen (RV16-J01-a/b); an EVENT_MESSAGE payload was compared in the INPUT direction although consumers read it, so widening integer to number was accepted (RV16-J01-c/d). J02 - constraint ids with a zero-width space or a look-alike hyphen let a FAIL be filed apart (RV16-J02-a/c/d). J04 - a failing requalification spelled 'v2026-12-01' or 'sha256-...' was filed under another judge identity (RV16-J04-a/b). APV - journey steps compared as a multiset allowed a reordered or extended restart journey that no longer tests persistence (RV16-APV-a/b), and tickets closed on the identical artifact after an intermittent crash (RV16-APV-c). It judged CLOSED_KERNEL_TESTED for J01, J02, J04 and J07 misleading, three P06 FULL rows to be ASMH additions, and conformance 'REPRODUCED' overstated. Simulation PASS in its copy; validator passed CHK-00 to CHK-19 and 110/154 mutations before the review ended (no final result).
+  action: Structural pass on the shared causes (Prateek was asked whether to keep looping) - linking identifiers are exact ASCII codes (canon.code_id) and a feasibility check must name a constraint of the current frozen basis; judge identity uses one canonical version and digest form (canon.model_version, canon.digest_id); the identical-schema shortcut compares unstripped schemas and never applies when any reference or anchor keyword appears; schema keys are compared by direction only for kinds whose schemas the interface alone reads, otherwise by equivalence, and a kind change needs review; a registered journey is immutable while it counts, and a product with a durable store needs a write-restart-check journey; closing a ticket on the same artifact needs a QA or owner decision with a reason. Labels - J01, J02, J04 and J07 now FIXED_KERNEL_TESTED_NOT_ACCEPTED; three P06 rows NOT_IN_PAPER; conformance status renamed MAPPED. Not re-reviewed until the final review.
+- round: 17
+  reviewer: Fresh independent reviewer with no earlier context (after the structural pass; attack file tools/asmh_ref/rev17_attacks.py)
+  verdict: NO VERDICT (interrupted; provisional REJECT in its interim report)
+  summary: An environment restart stopped the reviewer before its final report. Its interim report (25 cases, 18 ATTACK, 7 INFO) gives a provisional REJECT with 7 bypasses - J01-a/b list-valued signature keys (whitespace collapse in _ident; nested patterns inside lists not compared as schemas); J01-c re-indexing a brownfield repository replaces an interface with no comparison; J02-a a REPLAYED_CONSISTENT spike counts as PASS for a mandatory constraint its own measurement does not meet; J02-c an untrusted basis can mark a constraint non-mandatory and MEASURED dimensions make the comparison DERIVED with no architect review; J04-a judge identity uses canon.name, so distinct model names can collide (Qwen2-57B vs Qwen2.5-7B); APV-a the durable-store journey rule keys on the manifest's own expect_stored steps, so a manifest that declares a database but no expect_stored step escapes it and a wiping product was DEPLOYED. All the round 16 structural fixes it tested held (J01-d, J03, J04-c/d, J05, J06 and APV-d controls). Simulation PASS in its copy. Ratings J01, J02, J04, J07 PARTIAL; J03, J05 COVERED (kernel); J06, J08 PARTIAL honestly labelled; J09 COVERED; J10 to J12 PARTIAL, honestly labelled.
+  action: Prateek asked for all 7 to be fixed (9 Dec). Fixed - nested signature values compared exactly (only a top-level identifier loses surrounding space); a brownfield re-index goes through interface_change and an incompatible change waits as a PENDING_REVIEW contract (one definition per id); a spike counts only for a constraint with a frozen machine-checkable target that every claimed and replayed value meets; every architecture selection needs an architect's REVIEW approval; judge provider and model names keep every character except case; the persistence-journey rule is keyed on what the product declares or its running sitemap shows. INFO items fixed too - decision sites, the interface catalogue and the calibration thresholds are registered with STR probes. Not re-reviewed until round 18.
+- round: 18
+  reviewer: Fresh independent reviewer with no earlier context (after the round 17 fixes; attack file tools/asmh_ref/rev18_attacks.py)
+  verdict: REJECT
+  summary: 19 attacks and 7 INFO cases; 12 bypasses. J01 and J07 - the schema checker failed open when its own validator raised (an ECMA-262 named group, \p{..}, multipleOf 0) because the error dropped every enum value and an empty set was 'contained' (RV18-J01-a, a2, b, d, e, RV18-J07-a), and it used Python's regex dialect, where \d matches non-ASCII digits, instead of the ECMA-262 dialect JSON Schema prescribes (RV18-J01-c). J02 - a newer comparison of the same compilation that found no eligible alternative did not invalidate the older reviewed selection (RV18-J02-a). J04 - a failing requalification on the same golden items was refused as reuse, so no record suspended the judge (RV18-J04-a), and the rubric family name was compared verbatim (RV18-J04-b). APV - the persistence-journey rule ignored write kinds other than create and the dependency the running product reports (RV18-APV-a), and journeys and the explorer read back ids but not values (RV18-APV-b). It judged the THRESHOLD_SITES label of the basis target inaccurate. The round 17 controls (J03, J05, J06) held.
+  action: Prateek asked for all of them to be fixed (9 Dec). Fixed - compat fails closed on any validator error, an invalid schema or a pattern outside an ASCII fragment on which ECMA-262 and Python agree (compat.safe_pattern, compat.well_formed), and a format in the containing schema is never proven; the latest comparison of the current compilation decides P07; a non-passing result on reused or stale items is recorded (and suspends the judge) while a passing one is still refused; the rubric family is canonical (NFKC, case-folded, trimmed); every operation kind that is not a known read kind is a write, a product-reported dependency counts, and journeys and the explorer compare submitted values on read-back and after a restart. The basis target is labelled caller data reviewed through the comparison. STR-13 probes added for each class. INFO items J02-b (spike evidence not bound to the alternative's option), J07-b (release subject string) and APV-c/d (explorer input space and oracles) remain recorded limits. Not re-reviewed until round 19.
+- round: 19
+  reviewer: Fresh independent reviewer with no earlier context (after the round 18 fixes; attack file tools/asmh_ref/rev19_attacks.py)
+  verdict: REJECT
+  summary: 8 attacks and 5 INFO cases; 7 bypasses. APV - an Edit control whose handler stores nothing passed, because only writes returning a new id were read back and journeys could not check an update (RV19-APV-a); a mandatory edit journey compared the create body, so the defective product passed and the correct one failed (RV19-APV-b); the write-restart-check rule was met once per product, so a second entity kept only in memory was DEPLOYED (RV19-APV-c). J04 - a failing requalification with abstentions was refused instead of recorded (RV19-J04-a). Lower severity - the coverage guard read any reviewed comparison (RV19-J06-a), a non-finite constraint target was accepted (RV19-J07-a), and bounds beyond 2^53 were decided with exact arithmetic (RV19-J01-a). It fuzzed about 15,000 in-fragment schema pairs with no unsound verdict. It judged P10 'executable acceptance over the running product' WEAKENED rather than FULL, J06 CLOSED_SEMANTIC_TESTED slightly overstated, and the APV-2 gate text, SR-02 abstention text, 'journeys derived from requirements' and the APV residual-risk text overstated.
+  action: Prateek's standing instruction is to fix every bypass. Fixed - the explorer reads back every write against the merged expected state of its record (edits included, using a real record id and different values), retries refused writes with the journeys' example bodies, restart-checks every record it wrote, and any write operation neither it nor a journey restart-checks makes the session UNVERIFIABLE; journey checks compare the merged state of every record written in the journey; abstentions count towards the item total; the coverage guard uses the latest comparison like P07; constraint targets must be finite; numbers beyond 2^53 make a schema pair UNKNOWN. P10 rating changed to WEAKENED, J06 relabelled FIXED_SEMANTIC_TESTED_NOT_ACCEPTED, APV-2 text names the release subject, and the journey and residual wording corrected. INFO items J01-b/c (precision and annotation defaults), J06-b (no per-criterion approval of an ALTERNATIVE), APV-d (INCREMENT stage not required) and APV-e (resource budgets not evaluated) remain recorded limits. Not re-reviewed until round 20.
+- round: 20
+  reviewer: Fresh independent reviewer with no earlier context (after the round 19 fixes; attack file tools/asmh_ref/rev20_attacks.py)
+  verdict: REJECT
+  summary: 11 attacks and 7 INFO cases; 8 bypasses. J01 - possessive quantifiers (a*+), which Python 3.13 compiles and ECMA-262 rejects, passed the pattern restriction (RV20-J01-a, a2). J02 - a feasibility check stayed valid after the constraint it checked was redefined under the same id (RV20-J02-a). J04 - a suspended judge's score counted because it cited a rubric of another family (RV20-J04-a). APV - a product keeping only its latest record, a list that loses data on restart while the table keeps it, and an Add button wired to the list call were all DEPLOYED (RV20-APV-a, a2, b, c). It found no unsound schema verdict outside the regex dialect, and judged the README counts stale and P06 'evaluator must run end-to-end validation' borderline FULL.
+  action: Prateek asked why issues kept recurring. Root cause - rounds 17 to 20 had been fixed case by case again; their 34 bypasses come from three design flaws - (1) the schema checker took its truth from Python's validator, not the declared ECMA-262 and double-number dialect; (2) product validation checked one symptom per oracle and had no model of the product's state; (3) every guard chose 'the current record' itself. He chose a structural fix and one more review. Done - (1) a differential test against ajv and JavaScript RegExp (STR-17, tools/jsval) on generated patterns and schema pairs, with the pattern grammar tightened until it agrees; (2) one expected-state model shared by journeys and explorer, every view of an entity compared with the whole model after each write and each restart, unclassified writes UNVERIFIABLE, and a generative differential test on 400 random faulty products (STR-15; the previous oracle let 41 of them pass, the model lets none); (3) one current-evidence resolver (asmh_ref/current.py) keyed on all inputs of a decision, latest record decides, the judge family fixed by what the score decides, enforced by a scan of arts() reads (STR-16). Reviewed in round 21.
+- round: 21
+  reviewer: Fresh independent reviewer with no earlier context (after the structural redesign; attack file tools/asmh_ref/rev21_attacks.py, run as a regression suite since the round 21 fix; no fixture edited)
+  verdict: REJECT
+  summary: 10 attacks and 8 INFO cases; 9 bypasses, all of classes the redesign did not reach. J01/J07 - interface_change compares only signature, kind and version, so a same-version update changing idempotency, adding a precondition, removing an error code or changing the produced event is ACCEPTED with no REVIEW (RV21-J01-a to d). J04 - a clearly failing requalification whose decided plus abstained count is off by one, or whose abstention count is wrong, is refused instead of recorded, so the older PASS stays current (RV21-J04-a/b). APV - the expected-state model compares only list views and the durable store, so a search view that shows nothing, a detail (get) view with a wrong value, and a rendered page whose table is empty all PASS (RV21-APV-a to c; the reviewer notes APV-c needed rows added to the simulated page). INFO - STR-16 scans arts() reads and cannot see reads by id (compare_architectures reads the basis by id), and current.integration_for_tree returns the first record, not the latest; ShadowModel and run_journeys are not in the comparator register; STR-15's property covers only reads the session made, and 47 of its 400 generated faulty products PASS because the session never observes the fault (some equivalent mutants, some real faults such as a dropped store on a 4th write); STR-17's generator leaves out type lists, boolean subschemas, additionalProperties, items, uniqueItems and format, although the reviewer's wider fuzz of about 8,700 COMPATIBLE verdicts against ajv refuted none. It found five overstated claims (every view, 'none' of 400, negative results always recorded, guards read only through the resolver, non-schema values outside signature) and judged the J items as J01, J04, J06, J07, J08 PARTIAL and the rest COVERED at kernel or specification level.
+  action: Per Prateek's decision (structural fix, then one review, then publish with its verdict), draft.5 is published with this REJECT. The overstated claims were corrected in the README, LLD and current.py docstring; the 9 bypasses and the INFO items are open risk R16. No code was changed after this review, so the simulation and validator runs are on the reviewed code. On 10 Dec Prateek asked to fix the 9 and to find why fixes kept missing cases. Root cause - each checker still chose WHAT to examine from a hand-written list (signature only, list views only, well-formed runs only) and treated every other part as fine, and the generative tests drew from the same lists; the round 20 redesign had fixed HOW parts are compared, not WHICH parts. Structural fix - every checker is total; every interface part has a rule and an unlisted part is UNKNOWN; a writer refuses without a record only when it cannot name the evidence key (current.WRITER_REFUSALS), otherwise the attempt is recorded (INVALID_RUN) and survives the rollback; every view kind has a projection of the expected-state model and anything it cannot compare is UNVERIFIABLE; STR-18 checks the inventories, the generators draw from every view kind and the STR-15 property covers every answer. Also - compare_architectures needs the current basis, cited feasibility checks must be the latest, integration_for_tree returns the latest, STR-16 lists reads by id, the new decision functions are in the comparator register. All 18 round 21 cases pass (9 ATTACK refused, 9 INFO). Reviewed in round 22.
+new_requirements:
+- id: APV
+  title: Autonomous Product Execution and Validation (Prateek, 9 Dec 2026)
+  scope: Extension of C13; no new permanent agent or plane. Product runtime separate from the coding-agent runtime.
+  reqs: [FR-VR-32, FR-VR-33, FR-VR-34, FR-VR-35, FR-VR-36, FR-VR-37, FR-VR-38, FR-VR-39, FR-EV-21]
+  lld: [C13.23]
+  stories: [S1.18.1, S1.18.2, S1.18.3, S1.18.4, S2.8.1, S2.8.2, S2.8.3, S2.8.4]
+  tests: [APV-01, APV-02, APV-03, APV-04, APV-05, APV-06, APV-07, APV-08, APV-09, APV-09p, APV-09n, APV-10, APV-11, APV-11p, APV-12, APV-13, APV-14, APV-15, APV-16, APV-17, APV-18, APV-19, APV-20, APV-21, APV-22, APV-23, APV-24]
+  seeded_defect_tests: [APV-01, APV-02, APV-03, APV-04, APV-05, APV-06, APV-07, APV-08, APV-09]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: CONTRACT_TESTED_ON_SIMULATED_PRODUCT
+  runtime_status: NOT_RUNTIME_VERIFIED
+  review_note: Round 12 REJECT for APV - four bypasses (empty-journey manifest, narrowed manifest, ticket closed by another build, stale validation at merge time) and eight INFO observations; all fixed and kept as attack cases RV12-APV-a to h. Not re-reviewed until round 13. Round 13 (interrupted; partial file) found 4 more APV bypasses - decoy-widened manifests crowding out real pages (release, ticket close, merge) and two-step narrowing; fixed (product-served pages first, budget exhaustion is UNVERIFIABLE, narrowing checked against every version, criteria must be known). Not re-reviewed until round 14. Round 14 REJECT for APV - gate snapshots after a later STAGING failure (RV14-APV-a) and a ticket closed by dropping its journey (RV14-APV-b); fixed (guard product_evidence_current at L08 to L14; regression NOT_RECURRED only when the check re-ran; a journey with an open ticket cannot be dropped). Not re-reviewed until round 15. Round 15 REJECT for APV - API-only operations and list responses were not explored (RV15-APV-a/b); fixed (every API operation exercised, any 5xx is a finding). Not re-reviewed until round 16. Round 16 REJECT for APV - reordered or extended journeys and same-artifact ticket closure (RV16-APV-a to c); fixed (journeys immutable, persistence journey required with a durable store, same-artifact closure needs a QA decision). Round 17 (interrupted) and round 18 REJECT for APV - write kinds other than create and product-reported dependencies escaped the persistence-journey rule, and values were not compared on read-back (RV17-APV-a, RV18-APV-a/b); fixed (fail-closed write kinds, reported dependencies count, value read-back before and after restart). Not re-reviewed until round 19.
+  residual: The product, the browser and API adapters and the exploratory agent are simulated (product_validation.SimProduct and a deterministic Explorer); resource budgets are declared but not evaluated; the nine seeded-defect tests on a real product are FR-EV-21 (S1.18.x, S2.8.4). Usability, security, performance and reliability validation (capability 8) and per-task checklists are specified but not modelled; the regression check re-detects a defect by class and place rather than replaying its reproduction; root-cause routing is a class-to-route table. Until the real-product tests pass, nothing about APV is RUNTIME_VERIFIED.
+findings:
+- id: J01
+  p: P0
+  title: Interface schema compatibility is unsound
+  verdict: VALID
+  check: Reproduced on draft.4; all five audit changes returned COMPATIBLE. The audit's witness {"x":5} is accepted by the old INPUT schema and rejected by the new one.
+  fix: New containment checker (asmh_ref/compat.py) over a declared fragment; BREAKING only with a validator-checked witness, UNKNOWN outside the fragment (needs REVIEW); used by interface_change, the commit path and REUSE (two-way); commit stores both digests, verdicts and witnesses.
+  reqs: [FR-AC-12]
+  lld: [C10.17]
+  stories: [S2.7.8]
+  tests: [FA-J01-a, FA-J01-b, FA-J01-c, FA-J01-d, FA-J01-e, FA-J01-ak, FA-J01-bk, FA-J01-ck, FA-J01-dk, FA-J01-ek, FA-J01-p1, FA-J01-p2, STR-14]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: FIXED_KERNEL_TESTED_NOT_ACCEPTED
+  label_note: Independent reviewers in rounds 12 to 16 each found new bypasses of this item. FIXED_KERNEL_TESTED_NOT_ACCEPTED means every recorded attack (all rounds) is refused by the reference kernel and its positive controls pass, but no independent reviewer has accepted the item.
+  review_note: Round 12 INFO - type lists crashed the checker and huge integer bounds overflowed; both now give a decision or UNKNOWN (fuzzed with type lists, 0 unsound verdicts); a BREAKING interface update now waits for REVIEW. Fixed, not re-reviewed. Round 13 (partial file) - reuse ADAPT skipped a schema part that one side omitted or that was a boolean schema (RV13-J01-b/c); now every part on either side is compared. Fixed, not re-reviewed. Round 14 REJECT - interface_change ignored schema-bearing keys of other kinds (schema, attributes, inputs) (RV14-J01-a/b/c); every signature key is now compared. Fixed, not re-reviewed. Round 15 REJECT - non-schema values were compared in the lossy duplicate-guard form (RV15-J01-a to f); now exact. Fixed, not re-reviewed. Round 16 REJECT - $dynamicRef through stripped annotations, event payloads compared by direction (RV16-J01-a to d); fixed. Round 18 REJECT - validator errors and the regex dialect made compat fail open (RV18-J01-a to e); fixed (fail closed on validator error, invalid schema or non-safe pattern). Not re-reviewed until round 19. Round 19 REJECT - numbers beyond 2^53 were decided with exact arithmetic although ECMA-262 validators use doubles (RV19-J01-a); fixed (such schemas are UNKNOWN). Not re-reviewed until round 20.
+  residual: $ref, oneOf and conditional keywords give UNKNOWN by design; real catalogue and brownfield extraction arrive in phase 2.
+- id: J02
+  p: P0
+  title: Architecture selection ignores mandatory feasibility and coverage
+  verdict: VALID
+  check: Reproduced; the no-tests, no-encryption alternative was selected for review with satisfaction 1.0, and the schema had no feasibility field.
+  fix: Frozen architecture basis (criteria, weights, quality targets) before comparison; eligibility needs full coverage and controller-evidenced PASS on every mandatory feasibility check; only eligible alternatives ranked; NO_ELIGIBLE_ALTERNATIVE outcome; schema gains coverage, eligibility, feasibility and basis fields.
+  reqs: [FR-AC-13]
+  lld: [C10.18, C10.12]
+  stories: [S2.7.9]
+  tests: [FA-J02-a, FA-J02-b, FA-J02-c, FA-J02-d, FA-J02-e, FA-J02-g, FA-J02-h, FA-J02-p]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: FIXED_KERNEL_TESTED_NOT_ACCEPTED
+  label_note: Independent reviewers in rounds 12 to 16 each found new bypasses of this item. FIXED_KERNEL_TESTED_NOT_ACCEPTED means every recorded attack (all rounds) is refused by the reference kernel and its positive controls pass, but no independent reviewer has accepted the item.
+  review_note: Round 12 REJECT - a check recorded for one design counted for another, and a later FAIL did not invalidate the selection (RV12-J02-a/b). Checks are now bound to the compilation digest and the latest check per constraint and design decides. Fixed, not re-reviewed. Round 13 (partial file) - a FAILED design passed when re-submitted with a new timestamp, and an evidence-store record counted for any design (RV13-J02-a/b); checks now also bind the design fingerprint, a spike no longer suffices once a design-specific check exists, and the evidence-store route is removed. Fixed, not re-reviewed. Round 15 REJECT - a numeric constraint id defeated the FAIL check (RV15-J02-a); ids are now canonical text. Fixed, not re-reviewed. Round 16 REJECT - confusable constraint ids (RV16-J02-a/c/d); ids are now exact ASCII codes and must name a basis constraint. Round 18 REJECT - a newer NO_ELIGIBLE comparison did not invalidate the older selection (RV18-J02-a); fixed (latest comparison of the current compilation decides). Not re-reviewed until round 19. Round 19 - a non-finite constraint target was accepted (RV19-J07-a); fixed (finite targets only, a non-finite value never PASSES). Not re-reviewed until round 20.
+  residual: Feasibility evidence is simulated in the kernel. Quality targets in the basis are recorded but not evaluated against measurements (RV11-J02-d), and the completeness of the basis (which constraints must be mandatory) is not derived from the requirements (RV11-J02-g); both rest on the architect's and reviewer's judgement until phase 2.
+- id: J03
+  p: P0
+  title: The integrated merge tree is not verified before promotion
+  verdict: VALID
+  check: Confirmed by reading draft.4; its README said the merged base-plus-branch result was not modelled.
+  fix: Prospective merge tree per (target revision, candidate), integration CI on that tree, authorisation bound to tree and integration evidence, recheck before the call, post-merge reconciliation with MISMATCH incident.
+  reqs: [FR-TG-15]
+  lld: [C03.13]
+  stories: [S1.17.12]
+  tests: [FA-J03-a, FA-J03-b, FA-J03-c, FA-J03-d, FA-J03-e, FA-J03-f, FA-J03-p]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: CLOSED_KERNEL_TESTED
+  residual: Git host, merge queue and CI are simulated; enforcement on real Git and CI is story S1.17.12 (phase 1).
+- id: J04
+  p: P0
+  title: A failed requalification does not revoke the judge
+  verdict: VALID
+  check: Reproduced; CALIBRATED then NOT_CALIBRATED, and judge_calibrated() still True.
+  fix: The latest report for (family, configuration digest) decides; expiry and revocation enforced; a HIGH/CRITICAL job needs a breakdown for its class that meets the thresholds and, since round 14, is backed by registered items tagged with that class; revoke_judge_calibration added; a valid recalibration restores authority.
+  reqs: [FR-VR-31]
+  lld: [C13.22, C13.9]
+  stories: [S1.17.13]
+  tests: [FA-J04-a, FA-J04-b, FA-J04-c, FA-J04-d, FA-J04-e, FA-J04-f, FA-J04-p, FA-J04-p2]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: FIXED_KERNEL_TESTED_NOT_ACCEPTED
+  label_note: Independent reviewers in rounds 12 to 16 each found new bypasses of this item. FIXED_KERNEL_TESTED_NOT_ACCEPTED means every recorded attack (all rounds) is refused by the reference kernel and its positive controls pass, but no independent reviewer has accepted the item.
+  review_note: Round 12 REJECT - authority came back by re-recording the old passing data or relabelling the set (RV12-J04-a/b). Requalification after a failure or revocation now needs human-registered item sets newer than the failure, with no reused item. Fixed, not re-reviewed; no domain dimension in the judge identity (residual). Round 13 (partial file) - the original items could be re-registered after a failure because the first calibration recorded no item digests (RV13-J04-a); every calibration now needs registered item sets and records their digests. Fixed, not re-reviewed. Round 14 REJECT - the risk-class breakdown was a free declaration (RV14-J04-a); it must now be backed by registered items tagged with the class. Residual (INFO) - confusion counts are declarations checked only against label totals; item reuse is scoped to one judge configuration. Fixed, not re-reviewed. Round 16 REJECT - judge identity spelled differently (RV16-J04-a/b); one canonical version and digest form. Round 18 REJECT - a failing requalification on reused items was refused instead of recorded, and the family name was not canonical (RV18-J04-a/b); fixed. Not re-reviewed until round 19. Round 19 REJECT - a failing requalification with abstentions was refused by the label-count check instead of recorded (RV19-J04-a); fixed (decided plus abstained must equal the items; the abstention bound applies). Not re-reviewed until round 20.
+  residual: Calibration data and labellers are simulated.
+- id: J05
+  p: P0
+  title: Research sufficiency accepts evidence that does not answer the question
+  verdict: VALID
+  check: Reproduced at the semantic-function level (SUFFICIENT for a pruned subtask); as the audit says, this was a semantic weakness, not a demonstrated end-to-end bypass.
+  fix: Subtask specification digest; independent relevance verdict per subtask stored by the controller; agent answer links dropped; counting only through SUCCEEDED subtasks the claim answers; changed question invalidates the binding.
+  reqs: [FR-RS-17]
+  lld: [C09.17]
+  stories: [S2.7.10]
+  tests: [FA-J05-a, FA-J05-b, FA-J05-c, FA-J05-d, FA-J05-p]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: CLOSED_KERNEL_TESTED
+  residual: Relevance is judged by a model-backed checker whose accuracy is a calibration question; SPIKE relevance relies on one experiment per subtask.
+- id: J06
+  p: P1
+  title: Coverage does not distinguish joint and alternative responsibilities
+  verdict: VALID
+  check: Reproduced; the audit's A/B example returned COMPLETE.
+  fix: JOINT by default; ALTERNATIVE only with an approved selection whose interfaces all realise the criterion; criterion_responsibility_uncovered reported; duplicate and dangling links refused.
+  reqs: [FR-AC-14]
+  lld: [C10.19, C10.16]
+  stories: [S2.7.8]
+  tests: [FA-J06-a, FA-J06-b, FA-J06-c, FA-J06-d, FA-J06-e, FA-J06-p1, FA-J06-p2]
+  test_scope: SEMANTIC_TESTED
+  status: FIXED_SEMANTIC_TESTED_NOT_ACCEPTED
+  label_note: Relabelled from CLOSED_KERNEL_TESTED after review round 11 (RV11-J06-e) - the cases exercise the coverage derivation and the design-coverage predicate, not every guarded commit path; trace links carry no link versions (RV11-J06-d), so a re-pointed link is not detected by version.
+  review_note: Round 12 REJECT - the per-interface fallback accepted a UNIT obligation listing several interfaces (RV12-J06-a/b); the earlier RV11-J06-a fix had covered only the joint path. Below integration level an obligation now counts only for the one interface it targets. Fixed, not re-reviewed. Round 19 REJECT (low severity) - the coverage guard read any reviewed comparison while P07 read the latest (RV19-J06-a); fixed (one rule). Relabelled FIXED_SEMANTIC_TESTED_NOT_ACCEPTED. Not re-reviewed until round 20.
+  residual: Integration obligations that prove a combination are expressed as an obligation naming several interfaces; supporting-dependency semantics beyond that are not modelled.
+- id: J07
+  p: P1
+  title: Three defect classes fixed only for the cases found
+  verdict: VALID
+  check: Confirmed; draft.4 document 15 listed store provenance, threshold authority and fail-open comparators as limits without class tests.
+  fix: Registers PROVENANCE_STORES, THRESHOLD_SITES and COMPARATORS with class-level tests STR-11 to STR-13; versioned policy thresholds that data can only tighten; origin tags on candidate refs and index entries.
+  reqs: [FR-SM-16]
+  lld: [C02.24]
+  stories: [S1.17.14]
+  tests: [STR-11, STR-12, STR-13]
+  test_scope: FULL_KERNEL_CONTRACT_TESTED
+  status: FIXED_KERNEL_TESTED_NOT_ACCEPTED
+  label_note: Independent reviewers in rounds 12 to 16 each found new bypasses of this item. FIXED_KERNEL_TESTED_NOT_ACCEPTED means every recorded attack (all rounds) is refused by the reference kernel and its positive controls pass, but no independent reviewer has accepted the item.
+  review_note: Round 12 - the registers did not list the draft.5 stores (manifest, product-validation session, defect ticket, integration verification, calibration reports) or the new positive decisions; added, with STR-13 probes for them. Fixed, not re-reviewed. Round 13 (partial file) - explorer budget exhaustion was recorded as a completed exploration (RV13-J07-a); now incomplete and UNVERIFIABLE. Explorer, validate and regressions are still outside the comparator register (INFO). Round 14 INFO - interface_change and regressions() were decision sites outside the comparator register; signature_change_verdicts, exercised, regressions and Explorer.run are now registered with STR-13 probes. Round 15 - identifier comparison was a fail-open site (RV15-J01, RV15-J02); identifier forms are now fixed per purpose (duplicate guard vs change decision). Round 18 REJECT - comparator class 'the oracle itself errors' was not covered (RV18-J07-a); fixed with STR-13 probes. Not re-reviewed until round 19. Round 19 - a non-finite threshold at a registered site (RV19-J07-a) and the numeric dialect (RV19-J01-a); fixed with STR-13 probes. Not re-reviewed until round 20.
+  residual: A register covers only the sites listed in it; an unregistered site is not covered.
+- id: J08
+  p: P1
+  title: No independent formal model
+  verdict: VALID
+  check: Confirmed; FR-VR-30 had no model in draft.4.
+  fix: Six bounded explicit-state models written from the requirements (tools/formal/check.py), each with seeded faults that must give a counterexample; model-to-kernel conformance map (conformance.py) with three faults reported as gaps; TLA+ text for two models.
+  reqs: [FR-VR-30]
+  lld: [C17.11, C17.12]
+  stories: [S0.5.3]
+  tests: [formal:M1, formal:M2, formal:M3, formal:M4, formal:M5, formal:M6]
+  test_scope: SEMANTIC_TESTED
+  status: PARTLY_CLOSED_MODEL_CHECKED
+  review_note: Round 12 PARTIAL - in M1, M2, M5 and M6 the invariant largely restates the guard, so seeded faults show only that the checker notices a changed guard; M3 and M4 have small real dynamics; conformance is a hand-written map of faults to kernel tests, not counterexample replay. The earlier wording that seeded faults show the invariants are not vacuous was overstated and is withdrawn.
+  residual: Bounded, not a proof; TLC was not run (the TLA+ tools could not be downloaded in the build environment); runtime fault injection not done; three model faults have no kernel counterpart.
+- id: J09
+  p: P1
+  title: Standards editions and waiver semantics
+  verdict: VALID
+  check: Confirmed in draft.4 document 16; editions re-checked on the publishers' pages on 09 Dec 2026.
+  fix: ISO/IEC 25019:2023 for quality in use; ISO/IEC 27031:2025; ISO/IEC/IEEE 12207:2026 kept; an exception class (NON-WAIVABLE, WAIVABLE scoped and expiring, LEGAL authority-permitted only) on every row of both matrices.
+  reqs: [FR-AD-06]
+  lld: [C04.3]
+  stories: [S0.5.4, S0.5.1]
+  tests: []
+  test_scope: SPECIFIED
+  status: SPECIFIED
+  residual: Clause-level mapping still needs the licensed texts (S0.5.1); no compliance claim.
+- id: J10
+  p: P1
+  title: No agent-readable product repository package
+  verdict: VALID
+  check: Confirmed; draft.4 had no specified package layout.
+  fix: Generated package (AGENTS.md, specs, architecture decisions/contracts/boundaries, engineering) from digital-thread entities with digests; stale and hand-edited files detected; protected items excluded.
+  reqs: [FR-DT-08]
+  lld: [C18.7]
+  stories: [S2.7.7]
+  tests: []
+  test_scope: SPECIFIED
+  status: SPECIFIED
+  residual: Not implemented.
+- id: J11
+  p: P1
+  title: No real research-to-code slice before phase 5
+  verdict: VALID
+  check: Confirmed; draft.4 put research-to-code slices at phase 5.
+  fix: A thin genuine research-to-code workflow is an exit obligation of phase 2 with real model, runtime and tools and a paired baseline.
+  reqs: [FR-EV-19]
+  lld: [C17.13]
+  stories: [S2.7.6]
+  tests: []
+  test_scope: SPECIFIED
+  status: OPEN_PLANNED
+  residual: Not run; nothing about it is runtime-verified.
+- id: J12
+  p: P1
+  title: Controlled greenfield, brownfield and research evaluations
+  verdict: PARTLY_VALID
+  check: Draft.4 already specified the three slices and baselines (C17.10, FR-EV-17); the audit adds Spec Kit or equivalent, ASMH ablations, cost including human time and the feasibility-not-superiority caveat, which were missing.
+  fix: C17.14 and FR-EV-20 add those; protocol in S0.5.2, runs in S5.4.6.
+  reqs: [FR-EV-20, FR-EV-17]
+  lld: [C17.14, C17.10]
+  stories: [S0.5.2, S5.4.6]
+  tests: []
+  test_scope: SPECIFIED
+  status: OPEN_PLANNED
+  residual: No evaluation has been run; no superiority claim is made.

@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/start-request.schema.json",
+  "title": "Start request",
+  "description": "Control plane to adapter (runtime.start effect).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "START",
+        "RESTART"
+      ]
+    },
+    "checkpoint": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "workspace_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "context_bundle_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "workspace_commit",
+        "context_bundle_digest"
+      ]
+    },
+    "lease": {
+      "$ref": "../common.schema.json#/$defs/lease"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "planner",
+        "builder",
+        "verifier",
+        "research"
+      ]
+    },
+    "task_kind": {
+      "$ref": "../common.schema.json#/$defs/taskKind"
+    },
+    "middleware_manifest": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "context_bundle": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "digest"
+      ]
+    },
+    "credentials_handle": {
+      "type": "string"
+    },
+    "tool_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "policy_bundle": {
+      "$ref": "../common.schema.json#/$defs/policyBundle"
+    },
+    "model": {
+      "$ref": "../common.schema.json#/$defs/model"
+    },
+    "model_profile": {
+      "type": "string"
+    },
+    "budget": {
+      "$ref": "../common.schema.json#/$defs/budget"
+    },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ro",
+            "rw"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "mode"
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "cmd_idle_s": {
+          "type": "integer"
+        },
+        "cmd_abs_s": {
+          "type": "integer"
+        },
+        "output_cap_tokens": {
+          "type": "integer"
+        },
+        "subagent_depth": {
+          "type": "integer"
+        },
+        "subagent_concurrency": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cmd_idle_s",
+        "cmd_abs_s",
+        "output_cap_tokens",
+        "subagent_depth",
+        "subagent_concurrency"
+      ]
+    }
+  },
+  "required": [
+    "task_id",
+    "run_id",
+    "idempotency_key",
+    "mode",
+    "lease",
+    "role",
+    "task_kind",
+    "context_bundle",
+    "credentials_handle",
+    "tool_allowlist",
+    "policy_bundle",
+    "model",
+    "model_profile",
+    "budget",
+    "workspace",
+    "limits"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "RESTART"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "required": [
+          "checkpoint"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "task_kind": {
+            "enum": [
+              "DISCOVERY",
+              "ELICITATION",
+              "RESEARCH",
+              "PLANNING"
+            ]
+          }
+        },
+        "required": [
+          "task_kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "workspace": {
+            "properties": {
+              "mode": {
+                "const": "ro"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

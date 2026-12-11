@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/spike-report-submit.schema.json",
+  "title": "Proposal body: spike_report.submit",
+  "description": "Artifact TYPED_RECORD spike-report in status CLAIMED; the controller replays it and derives REPLAYED_CONSISTENT or REPLAY_FAILED (C09.9)",
+  "type": "object",
+  "properties": {
+    "report": {
+      "$ref": "../artifacts/spike-report.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "report"
+  ]
+}

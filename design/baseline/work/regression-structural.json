@@ -1,0 +1,82 @@
+{
+ "draft.4": {
+  "requirements_missing": [],
+  "mandatory_control_lowered": [],
+  "priority_changed": [],
+  "schemas_missing": [],
+  "lld_sections_missing": [],
+  "guards_missing": [],
+  "transitions_missing": [],
+  "components_changed": [],
+  "phases": [
+   9,
+   9
+  ],
+  "counts": {
+   "reqs": [
+    239,
+    259
+   ],
+   "sch": [
+    121,
+    128
+   ],
+   "secs": [
+    164,
+    177
+   ],
+   "gids": [
+    96,
+    99
+   ],
+   "trans": [
+    105,
+    105
+   ],
+   "comps": [
+    20,
+    20
+   ]
+  }
+ },
+ "draft.5": {
+  "requirements_missing": [],
+  "mandatory_control_lowered": [],
+  "priority_changed": [],
+  "schemas_missing": [],
+  "lld_sections_missing": [],
+  "guards_missing": [],
+  "transitions_missing": [],
+  "components_changed": [],
+  "phases": [
+   9,
+   9
+  ],
+  "counts": {
+   "reqs": [
+    259,
+    259
+   ],
+   "sch": [
+    128,
+    128
+   ],
+   "secs": [
+    176,
+    177
+   ],
+   "gids": [
+    99,
+    99
+   ],
+   "trans": [
+    105,
+    105
+   ],
+   "comps": [
+    20,
+    20
+   ]
+  }
+ }
+}

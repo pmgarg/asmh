@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/trace-validation-report.schema.json",
+  "title": "Trace Validation Report",
+  "description": "Independent traceability completeness assessment (C18.4).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "TraceValidationReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "baseline": {
+      "type": "object",
+      "properties": {
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "requirement_set_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "compilation": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "requirement_set_digest",
+        "compilation"
+      ]
+    },
+    "checked_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "integer"
+        },
+        "edges": {
+          "type": "integer"
+        },
+        "validated": {
+          "type": "integer"
+        },
+        "rejected": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "nodes",
+        "edges",
+        "validated",
+        "rejected"
+      ]
+    },
+    "orphan_requirements": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unrealised_criteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unused_design_elements": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unimplemented_interfaces": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "untested_functionality": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unjustified_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "string"
+          },
+          "commit": {
+            "$ref": "../common.schema.json#/$defs/commit"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "lines",
+          "commit"
+        ]
+      }
+    },
+    "invalid_edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "link_id",
+          "reason"
+        ]
+      }
+    },
+    "completeness": {
+      "type": "object",
+      "properties": {
+        "requirement_to_design": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "design_to_code": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "code_to_test": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "criterion_to_evidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirement_to_design",
+        "design_to_code",
+        "code_to_test",
+        "criterion_to_evidence"
+      ]
+    },
+    "blocking_findings": {
+      "type": "integer",
+      "minimum": 0,
+      "x-asmh-derived": {
+        "rule": "SR-11"
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "INCOMPLETE"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-11"
+      }
+    },
+    "criteria_without_behavioural_evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "discovered_links": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "discovered_not_proposed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "baseline",
+    "checked_by",
+    "counts",
+    "orphan_requirements",
+    "unrealised_criteria",
+    "unused_design_elements",
+    "unimplemented_interfaces",
+    "untested_functionality",
+    "unjustified_changes",
+    "invalid_edges",
+    "completeness",
+    "blocking_findings",
+    "verdict",
+    "criteria_without_behavioural_evidence"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "COMPLETE"
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "then": {
+        "properties": {
+          "blocking_findings": {
+            "const": 0
+          }
+        }
+      }
+    }
+  ]
+}

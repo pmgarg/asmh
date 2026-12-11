@@ -1,0 +1,216 @@
+paper: P13
+title: 'ANCHOR: constraint adherence of coding agents beyond task completion'
+read_scope: 'Read in full: abstract, §1, §3 (taxonomy: 10 categories, 34 mid-level, 78 leaves), §4 Steps 1-5 (context card, leaf selection, atomic instantiation, composite construction with AND/THEN/PRIORITY,
+  query synthesis), §4.1 human audit, §5 (checklist generation, hybrid rule/LLM judging, Table 4 rule types), §5.1 judge validation and disagreement patterns, §5.2 metrics (ACR, CCR, IPR, FCCR), §6.2, §6.5-§6.7
+  (composite difficulty, compliance vs completion, error attribution E1-E6), §7.1-§7.2, appendix A (full taxonomy table). Skimmed: §6.3-§6.4 per-category and scaffold tables, appendix B-C prompts. Not read:
+  references.'
+experimental_basis: 'Tasks from SWE-Compass (8 languages) with 2,836 atomic and 600 relation items; 18 model/scaffold configurations (OpenCode, Cline). Completion and IPR correlate (Spearman 0.87-0.91)
+  but e.g. Claude Opus 4.8 under Cline completes 43.6% with 19.0% FCCR, so at least 24.6% of tasks complete without full compliance. LLM judge vs five-engineer consensus: kappa 0.78 overall, 0.86 on rule-verifiable
+  items, 0.69 on THEN/PRIORITY relations; judge disagreements are partial evidence (41.2%), temporal boundary (26.7%), intent versus action (19.4%). Attributed failures: not perceived 38.2%, deprioritized
+  21.9%, partial compliance 14.5%. Constraint audit (50 instances): feasibility 94%, repository consistency 94%, realism 96%.'
+cards:
+- m: Trajectory-level temporal constraints (BEFORE, NEVER) evaluated over the controller event log
+  prior:
+  - 0
+  sec: §3 (C2 workflow, C8 security), §5 (trajectory evidence), §6.5
+  algorithm: Workflow-order and prohibition constraints are checked against the execution trajectory, not the final diff.
+  motivation: Final code cannot show whether reproduction preceded the fix or a forbidden command was run.
+  original: Trajectory evidence judged by rules or an LLM.
+  d4: SR-26 BEFORE/NEVER over the controller's own event log, subject-bound, withdrawn approvals ignored, hosts canonicalised (FR-RQ-12, C06.6).
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: IMPROVED
+  deviation: ASMH evaluates temporal constraints deterministically over controller-recorded events, never over the agent's own report; the paper's judge was least reliable exactly on temporal relations
+    (kappa 0.69).
+  links:
+    srs:
+    - FR-RQ-12
+    hld:
+    - HLD C06
+    lld:
+    - C06.6
+    contract:
+    - schema:artifacts/constraint-evaluation.schema.json
+    test:
+    - AU7-H11n
+    - AU7-H11p
+    - AU7-H11k
+    - AU7-H11kp
+- m: Typed constraints with rule checkers and evidence types
+  prior:
+  - 1
+  sec: §3, §5 (checklist items with judge type and evidence type), Table 4, App. A
+  algorithm: 'Each checklist item has a question, pass condition, judge type and evidence target (diff, trajectory, commit message); rule judges: path_filter, file_count, line_count, command_presence, command_arg_check,
+    action_sequence, import_check, regex_match.'
+  motivation: Scope, file budget and import rules reduce to symbolic checks; others need a judge.
+  original: Hybrid rule/LLM judging over typed evidence.
+  d4: Constraint entity with check_kind RULE|TEST|LLM_JUDGE|MANUAL and RULE checkers path_filter, file_count, command_presence, action_sequence, diff_size, commit_message, dependency_set, network_usage
+    (FR-RQ-04, C06.3).
+  d5: Unchanged.
+  final: 'The rule checker list now includes every Table 4 type: line_count, command_arg_check, import_check and regex_match are added (semantic.RULE_CHECKERS). Each constraint records its evidence type
+    (DIFF, TRAJECTORY = controller event log, RUNTIME, FINAL_RESPONSE, COMMIT_MESSAGE, SOURCE). The design intends LLM_JUDGE constraints to use the P06 JUDGED decision (critical items all-or-nothing, current qualification required), but that is not built: see the deviation. Round 4 (review round 25 found this overstated):
+    the design keeps typed checkers, but in the reference kernel run_constraint_checks takes the checker outcome as a simulated tool observation (env.constraint_outcomes);
+    the RULE_CHECKERS functions are tested on their own and not called from it (risk R25). Round 6 (review round 27 found the kind list wrong): the check_kind vocabulary is RULE, TEST, LLM_JUDGE and MANUAL; RULE and TEST constraints are checked
+    automatically; MANUAL and LLM_JUDGE constraints need a check recorded by a QA human for the merge tree, else the merge is refused. Round 8 (review round 29): at release, QA records the result for the merged tree (record_merged_constraint_check), so an accepted manual constraint is not a dead end.'
+  verdict: ADAPTED
+  deviation: 'Round 5 (review round 26): the paper judges constraints with rule checkers and an LLM judge; in ASMH LLM_JUDGE and MANUAL constraints are
+    decided by a QA human for the merge tree (the P06 judge is not used for constraints yet), and the reference kernel simulates the rule-checker
+    outcomes (risk R25). Rule results cannot be overridden by hand.'
+  links:
+    srs:
+    - FR-RQ-04
+    hld:
+    - HLD C06
+    lld:
+    - C06.3
+    contract:
+    - schema:entities/constraint.schema.json
+    test: []
+- m: AND, THEN (ordered) and PRIORITY composites; conflict detection before the task
+  prior:
+  - 2
+  sec: §4 Step 4, §5, §6.5
+  algorithm: AND = joint satisfaction; THEN = satisfaction and order (right end state in wrong order fails); PRIORITY passes iff the higher constraint holds; each atom in at most one composite.
+  motivation: Real instructions have structure; relation items are the hardest to satisfy.
+  original: Typed composite graph.
+  d4: 'Deterministic constraint-graph evaluator specified (FR-RQ-09, C06.3): AND/THEN/PRIORITY, contradiction and cycle detection, PREFERRED conflicts by rank, MANDATORY conflicts escalated.'
+  d5: Unchanged (specified only; not in the reference kernel).
+  final: 'Implemented in the reference kernel (semantic.constraint_graph_conflicts, semantic.evaluate_constraint_graph): THEN uses the first satisfying event sequence numbers from controller evidence; missing
+    ordered evidence is UNKNOWN; a PRIORITY edge may only sacrifice a PREFERRED constraint (a MANDATORY lower side is a conflict escalated to the owner); one composite per atom; THEN cycles refused. Covered
+    by example cases and a 600-graph seeded property test. Draft.6 round 2 (after independent review round 23; kernel-tested, not yet reviewed): wired on the merge path: Kernel.constraint_graph builds the
+    graph from current constraint artifacts and signed evidence (first sequence number per evidence item), and authorise_merge refuses unless strict_all_mandatory is PASS (K-R23-P13-then-wrong, then-right).
+    Round 3 (after independent review round 24; kernel-tested, not yet reviewed): only constraints a human ACCEPTED apply (an agent''s proposal never blocks); conflicts and THEN cycles are refused when
+    a constraint is proposed and again when it is accepted (FR-RQ-09); the verification controller produces the evidence of every applicable constraint on the merge path (run_constraint_checks, called by
+    verify_integration), so the gate''s input has an owner. The checker outcome and trajectory order are simulated tool observations in the reference kernel (K-R24-P13-*).'
+  verdict: IMPROVED
+  deviation: ASMH forbids PRIORITY edges that sacrifice a MANDATORY constraint; the paper allows any precedence because its constraints are all instructions of equal standing.
+  links:
+    srs:
+    - FR-RQ-09
+    hld:
+    - HLD C06
+    lld:
+    - C06.3
+    contract:
+    - schema:entities/constraint.schema.json
+    test:
+    - K-P13-then-order
+    - K-P13-then-wrong-order
+    - K-P13-then-no-evidence
+    - K-P13-unknown-atom
+    - K-P13-priority-mandatory
+    - K-P13-then-cycle
+    - K-P13-one-composite
+    - K-P13-no-conflict
+    - K-P13-properties
+- m: 'Metrics: ACR, CCR, IPR and strict all-item FCCR; compliance reported separately from completion'
+  prior:
+  - 3
+  sec: §5.2 Eq. 1-2, §6.6
+  algorithm: Atomic and relation satisfaction rates, pooled item rate, and the share of tasks where every item passed.
+  motivation: 'Completion is not deployment readiness: many completed tasks violate constraints.'
+  original: Four complementary metrics.
+  d4: Strict all-mandatory compliance and constraint compliance rate (FR-RQ-09, C06.3, C17.2).
+  d5: Unchanged.
+  final: evaluate_constraint_graph returns ACR, CCR, IPR, FCCR and strict_all_mandatory; the gate uses strict_all_mandatory (every MANDATORY atom and every relation PASS); the rates go to evaluation reports.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-RQ-09
+    hld:
+    - HLD C06
+    - HLD C17
+    lld:
+    - C06.3
+    - C17.2
+    contract:
+    - schema:artifacts/constraint-evaluation.schema.json
+    test:
+    - K-P13-properties
+- m: 'Constraints kept in view: ''not perceived'' is the largest failure class'
+  prior:
+  - 4
+  sec: §6.7, Fig. 13
+  algorithm: 'Post-hoc attribution: not perceived 38.2%, deprioritized 21.9%, partial compliance 14.5%.'
+  motivation: Better persistent constraint-state maintenance and workflow tracking.
+  original: Diagnostic attribution; suggests persistent constraint state.
+  d4: Active constraints pinned in every context bundle (FR-CX-01, C12.1, C12.4).
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: The paper's attribution labels are post-hoc and not causal; ASMH pins constraints as a precaution and enforces them by checking, not by trusting perception.
+  links:
+    srs:
+    - FR-CX-01
+    hld:
+    - HLD C12
+    lld:
+    - C12.1
+    - C12.4
+    contract:
+    - K4
+    test: []
+- m: 'Judge leniency patterns: partial evidence, temporal boundary, intent versus action'
+  prior: []
+  sec: §5.1
+  algorithm: Judge passes partially demonstrated conditions, accepts interleaved order, and credits verbal acknowledgement without action; humans do not.
+  motivation: Know where the judge is unreliable.
+  original: Reported limitation of the LLM judge.
+  d4: Judge calibration per rubric family (FR-VR-18); temporal constraints deterministic (C06.6).
+  d5: Unchanged.
+  final: 'Each pattern has a deterministic counter: partial evidence - a JUDGED critical item must be PASS for every sub-condition (item granularity, P06); temporal boundary - THEN is decided from controller
+    event order, never by the judge; intent versus action - the judge''s evidence is controller-recorded diff, log and observations, and the agent''s final report counts only for reporting constraints,
+    never as proof that an action happened (FR-VR-03, P01 claim partition).'
+  verdict: ADAPTED
+  deviation: Splitting compound pass conditions into separate critical items is the QA author's job; it is checked by the spec-fairness review (P09), not by code.
+  links:
+    srs:
+    - FR-VR-18
+    - FR-RQ-12
+    hld:
+    - HLD C06
+    - HLD C13
+    lld:
+    - C06.6
+    - C13.9
+    contract:
+    - K3
+    test:
+    - K-P06-judge-missing
+    - K-P13-then-no-evidence
+- m: 'Constraint quality gates: feasible, repository-consistent, realistic, not encoding the reference solution'
+  prior: []
+  sec: §4 Step 3, §4.1, Table 3
+  algorithm: Generated constraints must be naturalistic, non-blocking, verifiable, task-grounded and independent of the gold patch; human audit of 50 instances.
+  motivation: A constraint that references a missing path or blocks the task measures nothing.
+  original: Generation filters plus a sampled human audit.
+  d4: Contradiction and cycle detection before the task (FR-RQ-09); human-approved constraint registration.
+  d5: Unchanged.
+  final: 'Amended LLD C06.3: a RULE constraint whose referenced paths, symbols, commands or dependencies do not resolve in the brownfield code index (FR-RU-01) is UNKNOWN at registration and needs the owner
+    to correct or confirm it; a scope constraint that excludes every file the task''s interface references is refused as blocking.'
+  verdict: ADAPTED
+  deviation: Realism is left to the human approving the constraint; ASMH constraints come from people and policies, not a generator, so the 'no gold-solution leakage' filter has no ASMH counterpart.
+  links:
+    srs:
+    - FR-RQ-09
+    - FR-RU-01
+    hld:
+    - HLD C06
+    lld:
+    - C06.3
+    contract:
+    - schema:entities/constraint.schema.json
+    test: []
+excluded: []
+spec_amendments:
+- id: A-P13-1
+  req: FR-RQ-04
+  add: RULE checkers cover path_filter, file_count, line_count, command_presence, command_arg_check, action_sequence, import_check, regex_match, diff_size, commit_message, dependency_set and network_usage;
+    each constraint states its evidence type (DIFF, TRAJECTORY, RUNTIME, FINAL_RESPONSE, COMMIT_MESSAGE, SOURCE). The agent's final response is evidence only for reporting constraints (what the report states),
+    never that an action happened.
+- id: A-P13-2
+  req: FR-RQ-09
+  add: THEN is decided from the first satisfying controller-recorded event of each member; missing ordered evidence is UNKNOWN. A PRIORITY edge may sacrifice only a PREFERRED constraint. Each atomic constraint
+    belongs to at most one composite. The evaluator reports ACR, CCR, IPR and FCCR; the gate uses strict all-mandatory compliance. A RULE constraint whose referents do not resolve in the code index is UNKNOWN
+    at registration.

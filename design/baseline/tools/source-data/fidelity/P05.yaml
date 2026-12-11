@@ -1,0 +1,84 @@
+paper: P05
+title: "The OpenHands Software Agent SDK: A Composable and Extensible Foundation for Production Agents"
+read_scope: "Read in full: §3 (V0 challenges and four design principles), §4.1-§4.10 (packages, event-sourced state, LLM, tool system, stateless agent, condenser, local conversation, secret registry, security and confirmation, local-to-remote deployment), §5.1-§5.4 (production reliability, event-sourcing overhead, three-tier testing, benchmarks), §7. Skimmed: §1-§2, §6. Not read: references, appendix tables."
+experimental_basis: "15-day parallel production rollout: system-attributable errors 78.0 -> 30.0 per 1k conversations (V0 inter-pod failures removed); event-sourcing overhead on 433 SWE-Bench Verified traces (persist 0.2 ms median, crash recovery under 33 ms at max); matched-model parity V0 = V1 68.0% with Sonnet 4. The reliability gain is attributed to co-located execution, which also removed sandbox-by-default."
+cards:
+  - m: "Event-sourced state: immutable events appended to a log; the conversation state is the single mutable source of truth; resume by replay with an unmatched-action scan"
+    prior: [0]
+    sec: "§4.2, §5.2"
+    algorithm: "Event hierarchy (LLM-convertible vs internal); base state plus per-event files; replay on resume; condensation stored as an event so the full log is kept."
+    motivation: "Deterministic replay and crash recovery; overhead negligible (Table 3)."
+    original: "Append-only event log, persist before acting, replay for recovery."
+    d4: "FR-CP-02 (hash-chained append-only event log written before the change takes effect), FR-CP-05 (recovery from log and checkpoints, resume or return to READY, no lost or duplicated state), C02.1, C02.7."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CP-02, FR-CP-05], hld: ["HLD C02"], lld: [C02.1, C02.7], contract: [K2], test: []}
+  - m: "Immutable, serialisable, validated configuration of agents, tools and models; one place for change"
+    prior: [1]
+    sec: "§3.2"
+    algorithm: "Components are immutable Pydantic models validated at construction; only conversation state mutates."
+    motivation: "V0 had 140+ fields across parallel hierarchies; identical runs diverged."
+    original: "Stateless-by-default components, deterministic state."
+    d4: "FR-CP-09 (idempotent steps), LLD-0.4 (versioned, digest-pinned configuration and policy bundles)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-CP-09], hld: ["HLD C02"], lld: [LLD-0.4], contract: [K2], test: []}
+  - m: "Late-bound, per-session secrets with output masking and live rotation"
+    prior: [2]
+    sec: "§4.8"
+    algorithm: "Tools access secrets only at execution time; values masked in outputs; redacted in serialisation; rotation mid-conversation."
+    motivation: "Prevent leakage while letting tools act."
+    original: "Secret registry inside the agent process."
+    d4: "NFR-SE-03, C19.2: short-lived scoped identities; raw secrets never enter the sandbox; injected by the broker at the egress boundary; secret-scan middleware."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Stronger isolation: secrets stay outside the sandbox and are added at egress, instead of being exported into the tool's environment and masked afterwards."
+    links: {srs: [NFR-SE-03], hld: ["HLD C19"], lld: [C19.2], contract: [K6], test: []}
+  - m: "Pluggable runtime and workspace behind one interface (local or remote), with conformance"
+    prior: [3]
+    sec: "§3.4, §4.4, §4.10"
+    algorithm: "Conversation factory returns local or remote conversation with an identical API; workspace abstraction for local, Docker or API runtime."
+    motivation: "Local-first, deploy-anywhere without code change."
+    original: "One interface, swappable execution environment."
+    d4: "FR-RT-01 (adapter contract K1), FR-RT-03 (conformance probes at registration, version change and periodically), C11.2, C11.4."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RT-01, FR-RT-03], hld: ["HLD C11"], lld: [C11.2, C11.4], contract: [K1], test: []}
+  - m: "Typed Action-Execution-Observation tool contract; arguments validated before execution; MCP tools treated the same"
+    prior: []
+    sec: "§4.4"
+    algorithm: "LLM JSON -> validated Action model -> executor -> structured Observation."
+    motivation: "Type safety and uniform handling of native and MCP tools."
+    original: "Schema validation at the tool boundary."
+    d4: "K2 typed proposals validated against schema at the authority gate (surface.py, FR-SM-15); runtime tools behind K1."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "Not listed as a separate P05 mechanism before draft.6 (matrix completeness)."
+    links: {srs: [FR-CP-01, FR-SM-15], hld: ["HLD C02"], lld: [C02.23], contract: [K2], test: ["STR-01-a", "STR-01-c"]}
+  - m: "Risk rating of each action plus a confirmation policy that pauses for human approval"
+    prior: []
+    sec: "§4.9"
+    algorithm: "SecurityAnalyzer rates LOW/MEDIUM/HIGH/UNKNOWN; ConfirmationPolicy decides; WAITING_FOR_CONFIRMATION state; built-in LLM analyzer with threshold HIGH."
+    motivation: "Agents perform risky actions on user machines."
+    original: "Separate risk assessment from enforcement."
+    d4: "Deterministic policy engine (C04) with ALLOW/ASK/DENY by task kind, action type and risk class (FR-POL-11); deny floor (FR-POL-09); an LLM risk opinion may only feed the policy and the worst verdict wins."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "The separation of assessment and enforcement is kept; the LLM analyzer is not trusted to approve (see excluded). Not listed as a P05 mechanism before draft.6."
+    links: {srs: [FR-POL-11, FR-POL-09], hld: ["HLD C04"], lld: [C04.1, C04.4], contract: [K6], test: []}
+excluded:
+  - t: "LLM risk analyser approving actions"
+    why: "LLM output only feeds deterministic policy; worst verdict wins (P05 §7 limitations; HLD 10.3)."
+  - t: "Opt-in sandboxing (co-located execution by default)"
+    why: "Sandbox is a mandatory control in ASMH (A-GOV-1). P05's reliability gain came from removing inter-pod communication, which ASMH addresses by co-locating the worker harness with its sandbox rather than dropping isolation. Deliberate divergence from the paper's default, recorded here."
+  - t: "Three-tier SDK testing (mocked, LLM-based, benchmark)"
+    why: "Covered as a practice by the verification and evaluation spec (draft.6) rather than as a runtime mechanism."

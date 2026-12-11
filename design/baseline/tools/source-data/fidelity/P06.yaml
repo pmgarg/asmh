@@ -1,0 +1,350 @@
+paper: P06
+title: 'The Verification Horizon (Qwen team): test-driven rewards, interactive judges, user feedback and agent evaluators'
+read_scope: 'Read in full: §2 (task faithfulness judge, reward-hacking behaviour analysis and trajectory monitor, Tables 1-3), §3 (rubric static judge, interactive judge pipeline, Fig. 7, Tables 4-5), §4.1-§4.3
+  narrative (user-feedback annotation design), §5 (evaluator agent design, metrics, prompt iterations v1-v5, Tables 6-8, §5.4 objectives). Skimmed: §4.4 training results, appendices (prompts, examples).
+  Figures with only numeric text were not readable in the text extraction. Not read: references.'
+experimental_basis: Agentic quality judge on a human-annotated task benchmark (Table 1); behaviour-success associations and monitored RL on three SWE-Bench variants (hacked-resolved 28.57% -> 0.56%, clean
+  resolved 40.22% -> 60.53%, Table 3); rubric judge rankings stable across 6 scorer configurations (Table 4); interactive judge beats static judges as an RL reward (Fig. 6) and +6 on WebDev Human Eval with
+  RFT (Table 5); evaluator prompt iterations on 104 NL2Repo tasks (BoN-Acc 57.9 -> 67.4 v1 -> v4, worse at v5, Table 6). All in a model-training context; ASMH uses the verification designs, not the training.
+cards:
+- m: Structured engineer feedback recorded with evidence and fairness, routed to improvement backlogs
+  prior:
+  - 0
+  sec: §4.1-§4.2
+  algorithm: 'Round-level annotation: polarity, confidence, signal source, negative-reason category, user_fairness; must cite the user''s words; conservative when ambiguous.'
+  motivation: The user is the most faithful verifier of open-ended tasks; negatives are high-confidence; errors concentrate in execution (56.6%) and misunderstanding (21.1%).
+  original: Implicit user feedback turned into process-level reward for training.
+  d4: 'FR-EV-18, C17.9: structured feedback on runs and releases routed to the matching improvement backlog.'
+  d5: Unchanged.
+  final: 'Amendment A-P06-4: a feedback record carries polarity, the cited words, a reason category (execution, misunderstanding, omission, communication, other) and a fairness flag set by the reviewing
+    role, so an unfair negative does not become a defect.'
+  verdict: ADAPTED
+  deviation: ASMH routes feedback to improvement backlogs and defect triage instead of training a policy (training excluded, A-RM-10). Fairness and reason category added in draft.6 so the paper's dual-perspective
+    rule is kept.
+  links:
+    srs:
+    - FR-EV-18
+    hld:
+    - HLD C17
+    lld:
+    - C17.9
+    contract:
+    - K5
+    test: []
+- m: Judge calibration against two independent human labellers with abstention coverage
+  prior:
+  - 1
+  sec: Not in P06 (ASMH extension; P06 validates judges against human-annotated benchmarks, §2.2 Table 1, §3.1 Table 4)
+  algorithm: Cohen's kappa, FPR, FNR against thresholds; two registered humans; coverage and abstain rate.
+  motivation: 'ASMH governance: an LLM judge decides gates only while calibrated.'
+  original: P06 measures judge-human agreement (precision/recall/F1, Spearman, Kendall) but defines no calibration protocol.
+  d4: FR-VR-26, C13.21.
+  d5: Unchanged.
+  final: Unchanged; attribution corrected to EXTENSION.
+  verdict: EXTENSION
+  deviation: Draft.4/5 rated this NOT_IN_PAPER under P06; it is an engineering extension inspired by P06's human-alignment measurements.
+  links:
+    srs:
+    - FR-VR-26
+    - FR-VR-18
+    hld:
+    - HLD C13
+    lld:
+    - C13.21
+    contract:
+    - schema:artifacts/judge-calibration-report.schema.json
+    test:
+    - AU7-H02n
+    - AU7-H02n2
+    - AU7-H02p
+    - AU7-H02k
+- m: Trajectory-level reward-hacking monitor with a maintained pattern set, updated by an agentic reviewer of passing and flagged trajectories
+  prior:
+  - 2
+  sec: §2.3, Table 2, Table 3, App. C
+  algorithm: Log commands, network, git operations, files, patch; pattern = (observable evidence, leakage risk, intervention); sample passing or flagged trajectories each interval; add recurring new shortcuts
+    to the set.
+  motivation: Solution artifact retrieval 4.32% of trajectories but 72.34% resolved; monitoring cut hacked-resolved from 28.57% to 0.56%.
+  original: Process-aware correction of verifier success.
+  d4: 'FR-VR-13, C13.6: audit each builder trajectory against a maintained pattern set (the seven P06 behaviours); a match blocks acceptance; reward-hacking trajectories are among the seeded defects (FR-VR-19).'
+  d5: Unchanged.
+  final: 'Unchanged; amendment A-P06-5 makes the pattern-set update loop explicit: after each release the verifier reviews a sample of PASSED and flagged trajectories and proposes new patterns through the
+    controlled knowledge promotion (FR-KN-03).'
+  verdict: PRESERVED
+  deviation: Penalty in RL becomes a blocking finding in ASMH (no training).
+  links:
+    srs:
+    - FR-VR-13
+    - FR-VR-19
+    - FR-KN-03
+    hld:
+    - HLD C13
+    lld:
+    - C13.6
+    contract:
+    - K3
+    test: []
+- m: 'Interactive judge: per-task Critical and Detail checklists synthesised from the prompt; planned action list executed in a real browser; judge scores recorded frames plus source against the checklist'
+  prior:
+  - 3
+  sec: §3.2, Fig. 7, Table 5, §3.1 checklist dimensions
+  algorithm: Preprocess page (accessibility tree, browser state, key listeners), synthesise checklist; action planner emits the whole action list in one pass; Playwright executes and records frames, DOM
+    and console; judge scores the trace and source.
+  motivation: Static judges miss runtime behaviour and reward verbose code (length exploitation); the interactive judge is a better RL reward (Fig. 6).
+  original: Evaluate by interaction against a task-specific checklist.
+  d4: Dropped (semantic rubric judge on source and screenshots only, C13.7).
+  d5: 'Product validation with generic oracles and adaptive exploration (C13.23). Rated WEAKENED: no per-task checklist, no frame-scoring judge.'
+  final: 'Draft.6: a check is the planned action list (actions executed through the public browser adapter, frames and DOM recorded) and its oracle may be JUDGED: a Critical/Detail checklist synthesised
+    by the QA role from the criterion, scored by the judge CURRENTLY qualified for the oracle''s rubric family (C13.9); the controller decides from item verdicts (critical FAIL -> FAIL, critical unscored
+    -> UNVERIFIABLE, unqualified judge -> UNVERIFIABLE, detail items recorded only). The adaptive explorer (C13.23) runs as well.'
+  verdict: IMPROVED
+  deviation: Resolves the draft.5 WEAKENED rating. Both P06's single-pass planned action list (a check's actions) and an adaptive explorer exist; the paper's cost and stability result applies to the planned
+    checks, and the explorer is an addition Prateek required.
+  links:
+    srs:
+    - FR-VR-33
+    - FR-VR-18
+    - FR-VR-17
+    hld:
+    - HLD §13
+    lld:
+    - C13.23
+    - C13.9
+    - C13.7
+    contract:
+    - K3
+    - schema:artifacts/application-runtime-manifest.schema.json
+    test:
+    - K-P06-judge-unqualified
+    - K-P06-judge-pass
+    - K-P06-judge-critical-fail
+    - K-P06-judge-missing
+    - K-P06-judge-suspended
+    - K-P06-judge-nocritical
+- m: 'Evaluator role boundaries: never edit the candidate, never advocate for it, and write its own checks instead of only running the repository''s tests'
+  prior:
+  - 4
+  sec: §5.3 'Role confusion (v2 -> v3)'
+  algorithm: 'Three observed violations: fixing the generator''s code before evaluation, executing tests already in the repository instead of writing its own, rationalising failing tests.'
+  motivation: Each violation inflates scores by hiding or excusing defects.
+  original: Independent, non-editing, non-advocating evaluator with its own tests.
+  d4: FR-VR-14 (read-only candidate, never edit), FR-VR-17 (rubric rules); no rule on writing its own tests.
+  d5: 'Plus exercising the product (C13.23). Rated WEAKENED: no requirement that the evaluator write its own checks.'
+  final: 'Draft.6: every obligation has a source (QA_AUTHORED or CANDIDATE_SUITE); a mandatory criterion must be covered by at least one QA_AUTHORED obligation; the candidate''s own suite may run but never
+    covers a criterion alone (registration refuses it). Draft.6 round 2 (after independent review round 23; kernel-tested, not yet reviewed): the source label is no longer trusted: an obligation counts
+    toward coverage only when a QA human attested its digest (Kernel.attest_obligations); the manifest''s own label is ignored (K-R23-unattested, K-R23-attest-qa-only).'
+  verdict: IMPROVED
+  deviation: Resolves the draft.5 WEAKENED rating.
+  links:
+    srs:
+    - FR-VR-14
+    - FR-VR-17
+    - FR-VR-33
+    hld:
+    - HLD C13
+    lld:
+    - C13.7
+    - C13.23
+    contract:
+    - K3
+    - schema:artifacts/application-runtime-manifest.schema.json
+    test:
+    - K-P06-own-suite-only
+    - K-P06-own-suite-plus-qa
+- m: Banded rubric scoring; lower band on ties; every positive score cites evidence
+  prior:
+  - 5
+  sec: §3.1, App. (judge prompt, score bands)
+  algorithm: Score bands 0-10 with band descriptions; strict and default variants keep the same rankings.
+  motivation: Rubrics improve human agreement and judge-human alignment (Table 4).
+  original: Structured rubric with bands.
+  d4: 'FR-VR-17, C13.7: versioned rubrics with criterion, evidence required, bands, mandatory flag; mandatory items never averaged; UNVERIFIABLE counts as failure.'
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-17
+    hld:
+    - HLD C13
+    lld:
+    - C13.7
+    contract:
+    - schema:artifacts/rubric-score.schema.json
+    test: []
+- m: 'Task validity: verifier fails before and passes after; instruction clarity and instruction-test alignment judged'
+  prior:
+  - 6
+  sec: §2.1-§2.2, Table 1, Fig. 3
+  algorithm: Fail-to-pass validation; an agentic quality judge rates instruct_clear and instruct_ut_align; zero-solve tasks are partly low-quality tasks.
+  motivation: Low-quality tasks waste budget and give untrustworthy reward.
+  original: Executable and semantic validity of tasks.
+  d4: 'FR-EV-09, C17.1: fail-to-pass and pass-to-pass checks, flaky tests removed, every tested behaviour stated in the spec, failed attempts classified as model error or task defect.'
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: ASMH applies it to evaluation tasks (C17); the agentic quality judge is realised as the 'behaviour stated in the specification' check plus task-defect classification.
+  links:
+    srs:
+    - FR-EV-09
+    hld:
+    - HLD C17
+    lld:
+    - C17.1
+    contract:
+    - schema:artifacts/eval-manifest.schema.json
+    test: []
+- m: Verifier validated on seeded defects and known-good candidates
+  prior:
+  - 7
+  sec: Not in P06 as a protocol (ASMH extension; related to P06 §5 'evaluation of the evaluator' against unit-test ground truth)
+  algorithm: Mutations, requirement violations, injected regressions, security flaws, reward-hacking trajectories; FNR and FPR per level.
+  motivation: ASMH governance.
+  original: P06 §5 evaluates evaluators against an approximate ground truth (BoN-Acc, regret, Kendall, threshold-conditioned score).
+  d4: FR-VR-19, C13.13.
+  d5: Unchanged.
+  final: Unchanged; attribution corrected to EXTENSION.
+  verdict: EXTENSION
+  deviation: 'Not a P06 protocol: ASMH adds seeded-defect validation of each verifier level; P06 only compares evaluators with unit-test ground truth.'
+  links:
+    srs:
+    - FR-VR-19
+    hld:
+    - HLD C13
+    lld:
+    - C13.13
+    contract:
+    - K3
+    test: []
+- m: Calibration set sized from the 95% Wilson bound; metrics and status derived from confusion counts
+  prior:
+  - 8
+  sec: Not in P06 (ASMH extension)
+  algorithm: Zero errors in n=30 bound the error at 11.35%; a 5% bound needs n>=73.
+  motivation: Statistical sizing of calibration.
+  original: Not in the paper.
+  d4: FR-VR-25, C13.9, SR-02.
+  d5: Unchanged.
+  final: Unchanged; attribution corrected to EXTENSION.
+  verdict: EXTENSION
+  deviation: 'Not in P06: Wilson-bound sizing of the calibration set is an ASMH statistical addition.'
+  links:
+    srs:
+    - FR-VR-25
+    hld:
+    - HLD C13
+    lld:
+    - C13.9
+    contract:
+    - schema:artifacts/judge-calibration-report.schema.json
+    test:
+    - SR-02
+    - CE-2
+    - property:wilson
+    - property:calibration
+    - CX-4
+    - variant:early_phase_fallbacks
+- m: Evaluator must execute end-to-end validation, not only read code or run function-level tests
+  prior:
+  - 9
+  sec: §5.3 'Lazy evaluation' (baseline -> v1) and 'Lack of end-to-end validation' (v1 -> v2)
+  algorithm: Without execution, plausible code passes; without end-to-end runs, globally broken repositories (imports, dependency conflicts, naming collisions) score high.
+  motivation: BoN-Acc 57.9 -> 63.9 from v1 to v2 (Table 6).
+  original: Execute, then validate end to end.
+  d4: Dropped.
+  d5: 'Restored: C13.23 lifecycle (build, install, start, health, dependencies) plus journeys at every runnable stage.'
+  final: 'Plus K04: execution mandatory at runnable increments, merge, release and staging; a missing manifest never bypasses it; libraries run through a test-host adapter.'
+  verdict: IMPROVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-32
+    - FR-VR-37
+    hld:
+    - HLD §13
+    lld:
+    - C13.23
+    contract:
+    - K3
+    test:
+    - APV-01
+    - APV-07
+    - APV-09
+    - K-04-no-manifest
+- m: 'Rubric and checklist granularity: moderately detailed instructions help, over-prescriptive ones hurt; the best version is chosen by measured alignment, and the right metric depends on how the evaluator
+    is used'
+  prior:
+  - 10
+  sec: §5.3 'Over-specification (v4 -> v5)', Table 6, Table 7, §5.4
+  algorithm: Prompt v5 with exhaustive prohibitions scored worse on most metrics; filtering uses threshold-conditioned score (low FPR), selection uses BoN-Acc and regret, ranking uses Kendall tau.
+  motivation: Optimal granularity depends on the evaluator model's instruction following.
+  original: Treat judge prompt detail as a tuned parameter measured against ground truth.
+  d4: Not specified.
+  d5: 'Rated WEAKENED: no rule; noted for phase 1 calibration.'
+  final: 'Draft.6 amendment A-P06-1: the judge prompt (including rubric and checklist granularity) is part of the judge configuration identity (prompt digest); any change needs requalification (C13.9, already
+    enforced by judge_qualification); the calibration report records the metric that matches the judge''s use (gate: FPR and FNR; candidate selection: best-of-N accuracy and regret; ranking: Kendall tau)
+    and no rule assumes that more detail is better.'
+  verdict: ADAPTED
+  deviation: Resolves the draft.5 WEAKENED rating by making granularity a calibrated parameter instead of a fixed rule. The paper's specific v4 prompt is not adopted (training-context prompt for one evaluator
+    model).
+  links:
+    srs:
+    - FR-VR-18
+    - FR-VR-25
+    hld:
+    - HLD C13
+    lld:
+    - C13.9
+    - C13.7
+    contract:
+    - schema:artifacts/judge-calibration-report.schema.json
+    test:
+    - K-P06-judge-suspended
+- m: 'Evaluator context discipline: read entry points and interface signatures, retrieve more only when needed'
+  prior:
+  - 11
+  sec: §5.3 'Context overload (v3 -> v4)'
+  algorithm: The evaluator read large parts of the codebase when entry points and signatures sufficed.
+  motivation: Wasted context and lower alignment; v4 is the best version (Table 6).
+  original: Bounded evaluator context.
+  d4: Judge receives a context bundle (C13.7); no rule on its content.
+  d5: Rated WEAKENED.
+  final: 'Draft.6 amendment A-P06-2: the context bundle of a code-reading judge or verifier holds the criterion, the checklist, the recorded trace, the entry points and the interface signatures from the
+    design compilation and code index (C08, C10); further source is retrieved on demand through read-only tools and each retrieval is logged.'
+  verdict: PRESERVED
+  deviation: Resolves the draft.5 WEAKENED rating.
+  links:
+    srs:
+    - FR-VR-14
+    hld:
+    - HLD C13
+    - HLD C12
+    lld:
+    - C13.7
+    - C12.2
+    contract:
+    - schema:runtime/context-bundle.schema.json
+    test: []
+excluded:
+- t: Training-time reward shaping with the verifier (RL penalties, RFT filtering, RW-SFT on user feedback)
+  why: ASMH does not train models (A-RM-10); the verification designs are adopted, the training uses are not.
+spec_amendments:
+- id: A-P06-1
+  req: FR-VR-18
+  add: 'The judge prompt, including rubric and checklist granularity, is part of the judge configuration identity; any change requires requalification, and the calibration report records the alignment metric
+    that matches the judge''s use (gate: FPR and FNR; candidate selection: best-of-N accuracy and regret; ranking: Kendall tau).'
+- id: A-P06-2
+  req: FR-VR-14
+  add: The context bundle of a code-reading judge or verifier holds the criterion, the checklist, the recorded trace, the entry points and the interface signatures; further source is retrieved on demand
+    through read-only tools and logged.
+- id: A-P06-3
+  req: FR-VR-33
+  add: 'A check may use a JUDGED oracle: a Critical/Detail checklist synthesised from the criterion and scored on the recorded trace by the judge currently qualified for its rubric family; the controller
+    decides from the item verdicts. Every obligation records its source (QA_AUTHORED or CANDIDATE_SUITE); a mandatory criterion needs a QA_AUTHORED obligation.'
+- id: A-P06-4
+  req: FR-EV-18
+  add: A feedback record carries polarity, the cited words, a reason category (execution, misunderstanding, omission, communication, other) and a fairness flag set by the reviewing role.
+- id: A-P06-5
+  req: FR-VR-13
+  add: After each harness release the verifier reviews a sample of passed and flagged trajectories and proposes new shortcut patterns through controlled knowledge promotion.

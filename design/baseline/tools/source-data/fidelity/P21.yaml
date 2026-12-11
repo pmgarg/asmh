@@ -1,0 +1,115 @@
+paper: P21
+title: "PaperBenchX: replay-grounded reproduction of key experiments across scientific domains"
+read_scope: "Read in full: abstract, §1, §3.1 (task definition: paper, public spec, domain-native environment; reproduce.sh; hidden rubric and reference artefacts), §3.2 (93 tasks, 12 areas, 10 environments, 3,168 criteria), §3.3 (two-stage construction: build, rubric, clean reference replay, calibration checks, two independent expert reviews), §3.4 (clean replay, evidence-based grading, rubric stages Modeling/Execution/Validation, R = sum w_i s_i, full rate R > 0.9), §4.1-§4.2 (setup and main results), §5, §6. Skimmed: §2 related work, appendix B protocol tables. Not read: references."
+experimental_basis: "Ten model-scaffold configurations on 93 tasks. Best partial score 59.08% and best full rate 13.98% (GPT-6-Astra, Codex); Validation is the weakest stage for every configuration. Agent time limits 4-72 h; task construction cost over 1,000 expert hours. Grading uses a GPT-5.6-sol rubric evaluator plus deterministic checks; the paper does not report evaluator agreement with experts beyond the construction-time calibration."
+cards:
+  - m: "Clean replay: outputs removed, fresh container, only the submitted package, network off, resource limits"
+    prior: [0]
+    sec: "§3.4, App. B"
+    algorithm: "Delete generated outputs and mutable state; restore only the package; run reproduce.sh without private resources or outbound network; record exit status, timing, hashes and provenance independently of the agent."
+    motivation: "Scientific correctness cannot be established from the agent's report."
+    original: "Clean replay protocol."
+    d4: "C13.11 scientific replay profile (FR-VR-20, FR-VR-15)."
+    d5: "Unchanged."
+    final: "Unchanged; P09's fresh-sandbox rule (install.script, DENY_EXCEPT_DECLARED) and P10's limits now apply to the same replay through the APV manifest."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-20, FR-VR-15, FR-VR-39], hld: ["HLD C13"], lld: [C13.11, C13.23], contract: [K3], test: [K-P09-dev-state, K-P09-undeclared-net]}
+  - m: "Only regenerated artefacts are admissible evidence; a missing artefact affects only dependent leaves"
+    prior: [1]
+    sec: "§3.4"
+    algorithm: "Freeze replay outputs as a read-only evidence set; every conclusion must trace to it."
+    motivation: "No credit for claimed but unregenerated results."
+    original: "Admissibility rule."
+    d4: "C13.11."
+    d5: "Unchanged."
+    final: "Unchanged; P01's claim partition records unsupported criteria as gaps, never as verified."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-20], hld: ["HLD C13"], lld: [C13.11], contract: [K3], test: [K-P01-partition-missing]}
+  - m: "Numeric tolerances with a stated source; private tolerances"
+    prior: [2]
+    sec: "§3.1, §3.3 Step 6"
+    algorithm: "Each rubric leaf states its tolerance and scoring rule; tolerances are withheld from the agent."
+    motivation: "Test the procedure, not recovery of a hidden number."
+    original: "Leaf-level tolerances."
+    d4: "C13.11, C09.12."
+    d5: "Numeric tolerances from controller data (round 10 rel_tol fix)."
+    final: "NUMERICAL oracles carry abs_tol and rel_tol from the QA-authored obligation, never from the candidate; non-finite references are UNVERIFIABLE."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-20, FR-VR-24], hld: ["HLD C13"], lld: [C13.11, C13.17], contract: [K3], test: [K-02-lib-pass, K-02-lib-nan]}
+  - m: "Hierarchical rubric R = sum w_i s_i over Modeling, Execution, Validation; full rate R > 0.9"
+    prior: [3]
+    sec: "§3.4, §4.2"
+    algorithm: "Weighted leaves, stage scores, full rate strictly above 0.9."
+    motivation: "Partial progress and completion both reported."
+    original: "Hierarchical rubric."
+    d4: "C13.11."
+    d5: "Unchanged."
+    final: "Unchanged; P10's weighted execution score uses the same form for product obligations (diagnostic only)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-20], hld: ["HLD C13"], lld: [C13.11], contract: [K3], test: [K-P10-score-partial]}
+  - m: "Low reproduction rates justify expert review of reproductions"
+    prior: [4]
+    sec: "§4.2, §5"
+    algorithm: "Full rates of 5-14% even for frontier configurations."
+    motivation: "Automatic reproduction claims need human scrutiny."
+    original: "Empirical finding."
+    d4: "Expert review for research-level deliverables (FR-RS-03, C09.10)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-20, FR-RS-03], hld: ["HLD C09", "HLD C13"], lld: [C13.11, C09.10], contract: [K3], test: []}
+  - m: "Numeric comparison modes and computed reproduction verdict"
+    prior: [5]
+    sec: "§3.3-§3.4, App. B"
+    algorithm: "Deterministic checks for schema, units, numeric consistency and tolerances; LLM evaluator for interpretation."
+    motivation: "Separate what code can decide from what needs a judge."
+    original: "Hybrid grading."
+    d4: "C13.17 (G18): comparison modes, computed verdict (FR-VR-24)."
+    d5: "Unchanged."
+    final: "Unchanged; interpretation-dependent leaves use JUDGED oracles with a qualified judge (P06), otherwise UNVERIFIABLE."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-VR-24], hld: ["HLD C13"], lld: [C13.17], contract: [K3], test: [K-P06-judge-unqualified]}
+  - m: "Rubric calibration on successful, partial and invalid workflows before use"
+    prior: []
+    sec: "§3.3 Step 8"
+    algorithm: "Score known-good, partially good and invalid workflows; confirm the rubric rewards supported progress and withholds credit for contradictory evidence."
+    motivation: "Distinguish a complete reproduction from a plausible but invalid one."
+    original: "Rubric calibration."
+    d4: "Judge calibration against human labels per rubric family (FR-VR-18, C13.9)."
+    d5: "Calibration records survive invalid runs (round 21)."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-18], hld: ["HLD C13"], lld: [C13.9], contract: ["schema:artifacts/judge-calibration-report.schema.json"], test: []}
+  - m: "The agent's report may locate evidence but cannot instruct the evaluator"
+    prior: []
+    sec: "§3.4 (evidence-based grading)"
+    algorithm: "Report is a pointer, not evidence or instruction."
+    motivation: "Prompt injection and unsupported claims."
+    original: "Evaluator rule."
+    d4: "Agent output is data; decisions read controller-owned state only (C02.23)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-SM-15, FR-VR-03], hld: ["HLD C02", "HLD C13"], lld: [C02.23], contract: [K1], test: []}
+  - m: "Clean reference replay and independent expert review before a task is admitted"
+    prior: []
+    sec: "§3.3 Steps 5-9"
+    algorithm: "Reference workflow replayed from a clean container under final limits; two independent experts review scope, fairness and scoring."
+    motivation: "Tasks must not depend on stale state; rubrics must be fair."
+    original: "Task admission pipeline."
+    d4: "Eval task validity checks (FR-EV-09)."
+    d5: "Unchanged."
+    final: "Unchanged; for product obligations the spec-fairness review (P09) plays the expert-review role."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-EV-09, FR-VR-05], hld: ["HLD C17"], lld: [C17.1], contract: [K5], test: []}
+excluded: []
+spec_amendments: []

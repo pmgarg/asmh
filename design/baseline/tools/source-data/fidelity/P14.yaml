@@ -1,0 +1,79 @@
+paper: P14
+title: "Agent4RE: A Self-Refining Multi-agent Framework for End-to-End Software Requirements Engineering and Benchmarking (Tang, Li, Runkler)"
+read_scope: "Read in full: abstract, §1, §2.3 baselines, §3.1-§3.4 (sequential workflow with interviewer and stakeholder agents, elicitation loop with exit tool and 10-round cap, generator with IEEE templates, orchestrator validation, self-refinement with a refactor agent, human feedback before refactoring, per-agent temperatures), §4.1-§4.6 (RE-E2E dataset, models, metrics, results, comparison of variants, study of self-refining loops), §5. Skimmed: §2.1-§2.2, Tables 5-6 per-metric numbers, the IEEE 830 template appendix. Not read: references."
+experimental_basis: "RE-E2E: 50 real specifications (30 IEEE 830, 20 IEEE 29148) with human-written project descriptions as input; eight LLMs; text, semantic, LLM-judge and three-engineer human scores (1-4). Self-refinement with structured human feedback scored best in human evaluation (3.29) against the prompting baseline (2.22) and iReDev (2.87); GPT-4.1 as judge gave GPT-5 outputs 4.0 even without human feedback. Large models used about 2.5 elicitation loops with low variance; small models were unstable (up to 7 loops) and drifted semantically after repeated refinement. No ablation isolates the stakeholder agent."
+cards:
+  - m: "Simulated stakeholder agent answering an interviewer agent; stakeholder perspectives as inputs"
+    prior: [0]
+    sec: "§3.1 Eq. 1"
+    algorithm: "Interviewer A_I asks questions from the previous turn and the project summary; stakeholder A_S answers from the summary and its own knowledge."
+    motivation: "Mirror real elicitation without a human stakeholder."
+    original: "Simulated stakeholder answers feed the specification directly."
+    d4: "Stakeholder map (consulted, simulated, not applicable with reason); simulated perspectives produce only assumptions or proposed requirements; independent REQUIREMENT_REVIEW against ISO/IEC/IEEE 29148 before SPEC approval (FR-RQ-13, C06.7)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Stricter than the paper: a simulated stakeholder's answer is never a requirement fact. Every such value becomes an assumption record that the SPEC approver must acknowledge on a MANDATORY requirement (FR-RQ-08). The paper gives no evidence that simulated answers are accurate, and its inputs were clean human-written briefs."
+    links: {srs: [FR-RQ-13, FR-RQ-08], hld: ["HLD C06"], lld: [C06.7, C06.5], contract: ["schema:artifacts/elicitation-report.schema.json"], test: []}
+  - m: "Bounded elicitation rounds with an exit tool and an elicitation report"
+    prior: [1]
+    sec: "§3.1 Eq. 2, §4.6, Fig. 6"
+    algorithm: "Loop until the interviewer judges the outcome mature or a counter reaches 10; summarise the Q&A history into report R."
+    motivation: "Avoid redundant repetition; large models stop after about 2.5 loops."
+    original: "Self-terminating loop with a hard cap; report as the generator's input."
+    d4: "Versioned elicitation report with sources, stakeholders, Q&A per round, assumptions, ambiguities and review verdicts; BLOCKING ambiguity prevents submission (FR-RQ-08, C06.1, C06.5)."
+    d5: "Unchanged."
+    final: "Unchanged; the round cap is the configured refinement limit and the budget ledger (FR-CP-07)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-08, FR-RQ-01], hld: ["HLD C06"], lld: [C06.1, C06.5], contract: ["schema:artifacts/elicitation-report.schema.json"], test: []}
+  - m: "Template-structured specification (IEEE 830 / 29148) validated by an orchestrator, then refined against quality criteria"
+    prior: [2]
+    sec: "§3.1 (generator, orchestrator validation), §3.2, Eq. 3"
+    algorithm: "Generator fills a standard template; orchestrator validates; refactor agent turns unambiguity, completeness and consistency findings into improvement commands; repeat."
+    motivation: "Structural compliance and quality improvement."
+    original: "Template + validation + self-refinement loop."
+    d4: "Automated reviewer pass for unambiguity, completeness and consistency, at most a configured number of refinement rounds (default 3) before the human (FR-RQ-07); SRS structure follows ISO/IEC/IEEE 29148."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: "ASMH caps refinement at 3 rounds before the human, because the paper found that repeated self-refinement causes semantic drift in weaker models (§5) and model stability mattered more than loop count."
+    links: {srs: [FR-RQ-07, FR-RQ-13], hld: ["HLD C06"], lld: [C06.1], contract: [K5], test: []}
+  - m: "Human feedback at the critical point, after the first loop and before refactoring"
+    prior: [3]
+    sec: "§3.3, §4.5, Fig. 5"
+    algorithm: "Engineers give brief structural hints; the refactor agent uses them together with the orchestrator's comments."
+    motivation: "Best human-rated specifications (3.29/4); LLM judges did not show the difference."
+    original: "Human-in-the-loop refinement."
+    d4: "Consultation with citation and suspension (FR-RQ-06); SPEC approval by the owner with every unvalidated assumption acknowledged (FR-RQ-08); C06.4."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-06, FR-RQ-08], hld: ["HLD C06"], lld: [C06.4], contract: ["schema:entities/approval.schema.json"], test: []}
+  - m: "Self-refinement needs model capacity; small models drift and loop more"
+    prior: []
+    sec: "§4.6, §5"
+    algorithm: "Compare loop counts and variance by model."
+    motivation: "Loop count is not a quality signal; stability is."
+    original: "Observation."
+    d4: "Model capability profiles and routing by task need (FR-MR-04); refinement cap (FR-RQ-07)."
+    d5: "Unchanged."
+    final: "Unchanged; requirement roles are routed to a model whose profile meets the role's minimum, set in phase 0 from measured runs."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-MR-04, FR-RQ-07], hld: ["HLD C05", "HLD C06"], lld: [C05.2], contract: [K1], test: []}
+  - m: "LLM judges overrate specifications compared with humans"
+    prior: []
+    sec: "§4.4-§4.5"
+    algorithm: "GPT-4.1 as judge gave perfect 4.0 where humans gave 3.29 at best; small models cannot judge reliably."
+    motivation: "Do not let a judge alone approve a specification."
+    original: "Reported gap between LLM and human evaluation."
+    d4: "Judges calibrated against human labellers per rubric family (FR-VR-18); SPEC approval is human (FR-RQ-08)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-VR-18, FR-RQ-08], hld: ["HLD C06", "HLD C13"], lld: [C13.9], contract: [K3], test: []}
+excluded: []
+spec_amendments: []

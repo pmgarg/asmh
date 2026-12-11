@@ -1,0 +1,103 @@
+paper: P18
+title: "CAID: Branch-and-Merge Multi-Agent Coordination with Software Engineering Primitives for Asynchronous Delegation"
+read_scope: "Read in full: abstract, §1, §2.1-§2.5 (dependency graph and ready set, dependency-aware delegation with SCC grouping and worker cap, git worktree isolation and merge with conflict ownership, JSON protocol and asynchronous event loop with condensed history, self-verification and termination), §3.1-§3.5 (benchmarks, setup, baselines, main results, single agent with more iterations), §4.1-§4.4 (worktree vs soft isolation, degree of parallelism, delegation shapes trajectories, asynchronous scaling), §6. Skimmed: §5 related work, appendix A prompts, appendix D failure examples. Not read: references, appendix C t-tests."
+experimental_basis: "Commit0-Lite and PaperBench with Claude Sonnet 4.5, MiniMax 2.5, GLM 4.7 under OpenHands SDK. CAID (4 engineers Commit0, 2 PaperBench) beats single agent at a fixed per-configuration iteration budget (e.g. Sonnet 53.1 -> 59.1 on Commit0-Lite, MiniMax 10.5 -> 36.1 on PaperBench) at 2-4x cost. Doubling a single agent's iterations gives little or negative change. Worktree isolation beats shared-workspace soft isolation (63.3 vs 55.5 PaperBench). More engineers is not monotonic: Commit0 peaks at 4 and drops at 8. Which modules the manager assigns explains large run-to-run differences (8.7% vs 34.3%)."
+cards:
+  - m: "Isolated worktrees, dependency-ready assignment, SCC grouping, integration against the latest baseline"
+    prior: [3]
+    sec: "§2.1-§2.3, §4.1"
+    algorithm: "Ready(v) iff all dependencies are integrated; files with strong or circular dependencies go to one engineer; each engineer has its own worktree from main; merges into main; the conflicting engineer resolves conflicts after pulling main."
+    motivation: "Soft (instruction-level) isolation lets engineers corrupt each other's work."
+    original: "Branch-and-merge with git primitives."
+    d4: "C03.7 parallel integration protocol (Tarjan SCCs, ready set, conflict-free subset, own worktree, ports and database per unit; rebase against the latest verified baseline; the later branch is the repair target) (FR-TG-04, FR-TG-09); C11.5 workspaces."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-TG-04, FR-TG-09], hld: ["HLD C03", "HLD C11"], lld: [C03.7, C11.5], contract: [K2], test: []}
+  - m: "Worker cap and the cost of parallelism"
+    prior: [4]
+    sec: "§2.2, §4.2, Fig. 3, App. D"
+    algorithm: "At most N engineers; the best N depends on task modularity and manager capacity."
+    motivation: "8 engineers performed worse than 4 on Commit0-Lite."
+    original: "Configurable N, chosen per benchmark."
+    d4: "max_workers default 2 (TBC) in C03.7; parallelism only for isolated, contract-stable units (FR-TG-04)."
+    d5: "Unchanged."
+    final: "Unchanged; phase 5 calibrates max_workers per project category from measured runs."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-TG-09, FR-TG-04], hld: ["HLD C03"], lld: [C03.7], contract: [K2], test: []}
+  - m: "Structured asynchronous coordination protocol"
+    prior: [1]
+    sec: "§2.4"
+    algorithm: "Manager emits JSON task assignments (paths, targets, dependencies) that can be validated; engineers run as coroutines; manager listens for completion and updates dependency state."
+    motivation: "Explicit, programmatically validated task boundaries."
+    original: "JSON protocol and event loop."
+    d4: "Versioned coordination notices; an accepted interface change invalidates work built against the old version (C03.12, FR-TG-14, audit H13)."
+    d5: "Unchanged."
+    final: "Unchanged in design. Gap found while writing this card: the coordination.notice record is specified in LLD C03.12 but has no JSON Schema in the contracts; it is added to the backlog (phase 5, with the parallel-worker stories) and listed in the regression report."
+    verdict: IMPROVED
+    deviation: "ASMH adds invalidation of tasks built against an obsolete interface version; CAID relies on merge-time tests to catch that."
+    links: {srs: [FR-TG-14], hld: ["HLD C03"], lld: [C03.12], contract: [K2], test: []}
+  - m: "Verified integration: merge only by the controller for the verified candidate"
+    prior: [2]
+    sec: "§2.3-§2.5"
+    algorithm: "Engineer self-verifies (tests touching modified files), commits; manager merges."
+    motivation: "Main remains the single source of integrated state."
+    original: "Engineer self-verification, manager merge without detailed review."
+    d4: "MERGE intent only by the integration controller for a SUCCEEDED, independently verified candidate whose commit equals the frozen candidate, rechecked before the call (FR-TG-12, C03.10, audit H08)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: "ASMH does not accept the engineer's self-verification as merge evidence (FR-VR-01)."
+    links: {srs: [FR-TG-12, FR-VR-01], hld: ["HLD C03"], lld: [C03.10], contract: [K2], test: [AU7-H08n, AU7-H08n2, AU7-H08n3]}
+  - m: "Integrated-result verification of the exact merge tree"
+    prior: [0]
+    sec: "§2.3 (integration failures surface at merge time), §3.4"
+    algorithm: "Tests run after merge reveal integration failures tied to specific updates."
+    motivation: "Make integration explicit and test-gated."
+    original: "Post-merge tests."
+    d4: "Verify the merged candidate, never per-branch results (C03.7)."
+    d5: "Exact merge-tree verification before promotion with post-merge reconciliation (C03.13, FR-TG-15, J03); APV INTEGRATION comparison: anything that passed on each branch alone and fails on the merged tree is REGRESSION_AFTER_INTEGRATION."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-TG-15, FR-VR-32], hld: ["HLD C03", "HLD C13"], lld: [C03.13, C13.23], contract: [K2, K3], test: [FA-J03-a, FA-J03-b, FA-J03-c, FA-J03-d, FA-J03-e, FA-J03-f, FA-J03-p, APV-09]}
+  - m: "Executable base state before delegation; restricted shared files"
+    prior: []
+    sec: "§2.3"
+    algorithm: "Manager first makes the repository executable (environment, entry points, stubs) and commits it; shared files such as __init__.py are restricted."
+    motivation: "All branches start from a consistent, runnable base."
+    original: "Runnable baseline, restricted files."
+    d4: "Write scopes per task (derived write_scope); foundation tasks."
+    d5: "Unchanged."
+    final: "K04: increments are classified RUNNABLE or NON_RUNNABLE; a project is NON_RUNNABLE only until its runtime manifest exists, and from then on every increment must run (no manifest never bypasses execution). Shared files are outside every worker's write scope unless one task owns them."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-TG-04, FR-VR-36], hld: ["HLD C03", "HLD C13"], lld: [C03.7, C13.23], contract: [K2], test: [K-04-default-locked, K-04-foundation, K-04-no-manifest]}
+  - m: "Delegation priority: tasks that enable earlier test execution and lie upstream first"
+    prior: []
+    sec: "§2.2, §4.3, Fig. 4"
+    algorithm: "Prioritise tasks that expose evaluation signals early; which modules are assigned drives the outcome (8.7% vs 34.3%)."
+    motivation: "Critical modules unblock dependants."
+    original: "Prompted priority heuristic."
+    d4: "Greedy by critical path (C03.7)."
+    d5: "Unchanged."
+    final: "Unchanged; the planner (agentic) chooses within the controller's ready set and budget."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-TG-09], hld: ["HLD C03"], lld: [C03.7], contract: [K2], test: []}
+  - m: "Coordinated execution from the outset rather than as a fallback; longer single-agent runs do not help"
+    prior: []
+    sec: "§3.4-§3.5, Fig. 2"
+    algorithm: "Single-agent then multi-agent costs nearly the sum for little gain; doubling iterations gives little."
+    motivation: "Strategy for long-horizon shared-artifact tasks."
+    original: "Empirical strategy finding."
+    d4: "Parallel builders are a phase-5 capability behind isolation and contract stability (FR-TG-04); evaluation compares at matched budget (FR-EV-01)."
+    d5: "Unchanged."
+    final: "Unchanged; ASMH keeps single-builder as the phase-1 default for authority and verification reasons and enables parallel workers when the task graph shows independent, contract-stable units."
+    verdict: ADAPTED
+    deviation: "ASMH does not adopt multi-agent-first by default, because CAID's gains come at 2-4x cost and its tasks had explicit file structure; the decision is per project from the task graph, measured in phase 5."
+    links: {srs: [FR-TG-04, FR-EV-01], hld: ["HLD C03", "HLD C17"], lld: [C03.7], contract: [K2], test: []}
+excluded: []
+spec_amendments: []

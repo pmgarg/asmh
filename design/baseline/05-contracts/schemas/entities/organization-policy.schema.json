@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/organization-policy.schema.json",
+  "title": "OrganizationPolicy",
+  "description": "Approved tools, packages, licences, security, model and data rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "approved_tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "approved_registries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "licence_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "model_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "data_class": {
+            "$ref": "../common.schema.json#/$defs/dataClass"
+          },
+          "allowed_providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "private_only": {
+            "type": "boolean"
+          },
+          "residency": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "data_class",
+          "allowed_providers",
+          "private_only",
+          "residency"
+        ]
+      }
+    },
+    "security_rules_bundle": {
+      "$ref": "../common.schema.json#/$defs/policyBundle"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "approved_registries",
+    "model_rules",
+    "security_rules_bundle"
+  ]
+}

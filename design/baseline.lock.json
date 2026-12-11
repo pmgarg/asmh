@@ -1,0 +1,11 @@
+{
+ "version": "1.0.0-draft.6",
+ "frozen_master_date": "2026-12-07",
+ "package_date": "2026-12-10",
+ "zip_name": "ASMH-v1.0-detailed-design-draft6.zip",
+ "zip_sha256": "ff62390861deff05d6035a7bb282e6d542f993fa3314a912534d87555db75f72",
+ "package_tree_sha256": "d55726797321e1021ebbdd6738b6302d270187d784fe7ba5ca7d52ad14496fd1",
+ "manifest_entries": 897,
+ "extracted_from": "/mnt/project-files/sdlc-harness/design/ASMH-v1.0-detailed-design-draft6.zip (project files)",
+ "verified": "tools/verify_baseline.py (manifest) and implementation/check_inventory.py (inventory digest)"
+}

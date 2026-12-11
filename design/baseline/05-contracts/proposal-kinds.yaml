@@ -1,0 +1,34 @@
+# Proposal kinds (K5 proposal body discrimination; LLD C02.9). Version 1.0.0-draft.3. Normative.
+# For each kind: body schema (schemas/proposals/<kind>.schema.json), roles that may submit it, task kinds whose runs may submit it,
+# and what the control plane commits when it is accepted. The control plane rejects a proposal whose (role, task kind) pair is not listed.
+# For VERIFICATION_JOB the (assurance_type) must also be listed. `semantic` names the semantic rules (semantic-rules.yaml) applied before commit.
+# Every task kind named here must exist in state-machines.yaml task.kinds (validator CHK-05).
+version: 1.0.0-draft.3
+kinds:
+  task_graph.update:            {roles: [planner], task_kinds: [PLANNING, DISCOVERY, DESIGN], semantic: [SR-24], commits: "Task entities and dependency edges (DAG checked)"}
+  requirement.draft:            {roles: [planner], task_kinds: [ELICITATION, DISCOVERY], commits: "Requirement entity in DRAFT"}
+  requirement.derive:           {roles: [planner], task_kinds: [DESIGN], semantic: [SR-14], commits: "child Requirement in DRAFT with derived_from = parent version and criterion_trace; Q06 auto-approval only when SR-14 finds no added behaviour, otherwise Q01 and a SPEC approval"}
+  requirement.clarify:          {roles: [planner], task_kinds: [ELICITATION], commits: "New Requirement version or derives child"}
+  elicitation_report.submit:    {roles: [planner], task_kinds: [ELICITATION], commits: "Artifact TYPED_RECORD elicitation-report"}
+  discovery_report.submit:      {roles: [planner], task_kinds: [DISCOVERY], commits: "Artifact TYPED_RECORD discovery-report; DISCOVERY approval request"}
+  constraint.add:               {roles: [planner], task_kinds: [ELICITATION, DESIGN], commits: "Constraint entity"}
+  research_plan.update:         {roles: [research], task_kinds: [RESEARCH], semantic: [SR-09], commits: "Artifact TYPED_RECORD research-plan (new version)"}
+  research_evidence.add:        {roles: [research], task_kinds: [RESEARCH], commits: "ResearchEvidence entity; claims stay PROPOSED until the claim checker runs"}
+  spike_report.submit:          {roles: [research], task_kinds: [RESEARCH], profiles: [research_experiment], semantic: [SR-16], commits: "Artifact TYPED_RECORD spike-report in status CLAIMED; the controller replays it and derives REPLAYED_CONSISTENT or REPLAY_FAILED (C09.9)"}
+  paper_contract.submit:        {roles: [research], task_kinds: [RESEARCH], semantic: [SR-03], commits: "Artifact TYPED_RECORD paper-contract (frozen on acceptance)"}
+  adr.draft:                    {roles: [planner, research], task_kinds: [RESEARCH, DESIGN], semantic: [SR-04], commits: "ArchitectureDecision in PROPOSED"}
+  design_compilation.submit:    {roles: [planner], task_kinds: [DESIGN], semantic: [SR-08, SR-27], commits: "Artifact TYPED_RECORD design-compilation; triggers independent coverage check"}
+  interface_contract.update:    {roles: [planner], task_kinds: [DESIGN], semantic: [SR-08], commits: "Artifact TYPED_RECORD interface-contract; Component interface digest"}
+  artifact.register:            {roles: [builder, research], task_kinds: [IMPLEMENTATION, REPAIR, RESEARCH], commits: "Artifact entity (content-addressed)"}
+  trace_link.propose:           {roles: [builder, planner], task_kinds: [IMPLEMENTATION, REPAIR, DESIGN], semantic: [SR-11], commits: "Trace link in PROPOSED; only the verifier validates"}
+  implementation_provenance.submit: {roles: [builder], task_kinds: [IMPLEMENTATION, REPAIR], commits: "Artifact TYPED_RECORD implementation-provenance"}
+  memory.propose:               {roles: [planner, builder, research, verifier], task_kinds: [DISCOVERY, ELICITATION, RESEARCH, PLANNING, DESIGN, IMPLEMENTATION, REPAIR, OPERATIONS, VERIFICATION_JOB], commits: "Project memory entry after schema, policy and provenance checks"}
+  consultation.request:         {roles: [planner, builder, research], task_kinds: [DISCOVERY, ELICITATION, RESEARCH, PLANNING, DESIGN, IMPLEMENTATION, REPAIR, OPERATIONS], commits: "ASK approval; run SUSPENDED (T07)"}
+  dependency.add:               {roles: [builder], task_kinds: [IMPLEMENTATION, REPAIR, OPERATIONS], commits: "Policy decision dep.add, then lockfile change in the task branch"}
+  merge.request:                {roles: [builder], task_kinds: [IMPLEMENTATION, REPAIR], commits: "merge-request record AWAITING_VERIFICATION bound to task and target revision; the MERGE intent is created only by the integration controller (authorise_merge) for the verified candidate and rechecked at I01 (draft.4, audit H08)"}
+  rubric_score.submit:          {roles: [verifier], task_kinds: [VERIFICATION_JOB], assurance_types: [SEMANTIC_JUDGE, REQUIREMENT_REVIEW], semantic: [SR-07], commits: "Artifact TYPED_RECORD rubric-score (item scores only); the controller recomputes verdict and aggregates"}
+  protected_test.submit:        {roles: [verifier], task_kinds: [VERIFICATION_JOB], assurance_types: [TEST_AUTHORING], semantic: [SR-15], commits: "protected-test record into the Z3 staging area; enters the protected suite only after SR-15 and, for critical requirements, a GRANTED TEST_REVIEW approval"}
+  claim_verdict.submit:         {roles: [verifier], task_kinds: [VERIFICATION_JOB], assurance_types: [CLAIM_CHECK], semantic: [SR-12, SR-13], commits: "per-passage entailment verdicts; the controller derives each claim status (SR-12)"}
+  trace_link.discover:          {roles: [verifier], task_kinds: [VERIFICATION_JOB], assurance_types: [TRACE_DISCOVERY], semantic: [SR-11], commits: "trace-link with origin INDEPENDENT_DISCOVERY in PROPOSED; validated by the controller like any link"}
+  experiment_dependency.add:    {roles: [research], task_kinds: [RESEARCH], profiles: [research_experiment], commits: "C19.5 admission with scope SCRATCH, then a lockfile change in the experiment scratch workspace only (never the product)"}
+  research_report.submit:       {roles: [research], task_kinds: [RESEARCH], commits: "research-report; triggers the final-synthesis audit (CLAIM_CHECK job); the plan outcome is derived (SR-09)"}

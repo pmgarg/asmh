@@ -1,0 +1,87 @@
+paper: P07
+title: "Multi-step SWE: long-horizon development benchmark of dependent steps on the agent's own code"
+read_scope: "Read in full: §2.1-§2.7 (design principles, four task families, relations between steps, instruction-verifier alignment, verification and reward, reward-hacking defences, statistics), §3.1-§3.3 (setup, main results, failure analysis), §4 related work (sequential benchmarks), §5. Skimmed: appendices A-E (format, task list, labelling, thresholds). Not read: references."
+experimental_basis: "69 tasks (574 steps), 9 languages, nine frontier models x 4 rollouts; best solve rate 18.5% though 56.8% of steps pass; a step after a passed step passes 70.2% vs 14.1% after a failed one; in 52% of failed steps the agent reported completion naming no failing check; passing runs checked against an independent oracle or a differential comparison, failing runs against their own tests (§3.3). Adversarial hardening found real verifier attacks (Table 3)."
+cards:
+  - m: "Per-step new-requirement tests plus re-tests of inherited behaviour; scored per step, by cumulative regression and by whole-sequence success"
+    prior: [0]
+    sec: "§2.3, §2.5, §3.2"
+    algorithm: "Step k starts from step k-1's workspace; its verifier checks the new requirements with cases the previous code fails and re-tests earlier behaviour; a task is solved only if every step passes."
+    motivation: "Success decays along the task (on-track fraction 34.9% -> 9.0%); per-step pass rates hide it."
+    original: "Multi-step evaluation of a growing system."
+    d4: "FR-EV-12, C17.1, C17.5: multi-step tasks with per-step fail-to-pass and pass-to-pass tests, per-step, cumulative-regression and whole-project scores."
+    d5: "Unchanged."
+    final: "Unchanged; the vertical-slice evaluation plans (draft.6) use whole-sequence success as the primary metric."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-EV-12], hld: ["HLD C17"], lld: [C17.1, C17.5], contract: ["schema:artifacts/eval-manifest.schema.json"], test: []}
+  - m: "Regression of established behaviour on every change, including the running product of the integrated tree"
+    prior: [1]
+    sec: "§2.3 'What step k keeps', §3.2"
+    algorithm: "Everything earlier steps established must keep working; most verifiers re-test it."
+    motivation: "Breaking earlier work costs the step its reward; failures begin early and compound."
+    original: "Cumulative regression."
+    d4: "FR-VR-07 (affected-set tests per task, full suite per release), C13.2, C08.3."
+    d5: "Plus product validation of the exact merge tree (C13.23, APV-09)."
+    final: "Plus K09 regression replay of every open mandatory defect on a new build, and the P01 claim partition that turns verified criteria into preservation constraints."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-VR-07, FR-VR-37, FR-VR-38], hld: ["HLD C13"], lld: [C13.2, C08.3, C13.23], contract: [K3], test: [APV-09, K-09-fixed, K-P01-partition-pass]}
+  - m: "Verifier hardening against an adversarial candidate: rebuild from source, unprivileged run, generated or perturbed inputs, modified public conformance tests, query the running system instead of its configuration, fewer cases than declared fails"
+    prior: [2]
+    sec: "§2.6, Table 3"
+    algorithm: "Rebuild artifact; unprivileged user cannot write the reward or read expected outputs; kill agent processes before scoring; inputs generated at grading and different for correctness and timing; modified conformance tests; foreign executable scan; read the booted app's version; capture warnings in-process; a group that runs fewer cases than it declares fails."
+    motivation: "Real attacks succeeded on early verifiers (planted JUnitCore, background reward rewrite, output caches)."
+    original: "Treat agent code as adversarial."
+    d4: "FR-VR-13 (shortcut patterns incl. git history and upstream patches), FR-VR-15 (clean rebuild, unprivileged, network disabled, inputs generated at grading), C13.6, C13.2."
+    d5: "Plus product validation that observes the running product, not its configuration (C13.23)."
+    final: "Amendment A-P07-1 adds to FR-VR-15: verifier processes and expected outputs are unreadable and unwritable by the candidate's processes, candidate processes are terminated before the verdict is computed, a test group that executes fewer cases than it declares is a failure, and public conformance suites are graded with modified variants where the test design allows. DIFFERENTIAL oracle: fewer observations than recorded reference observations is UNVERIFIABLE."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-VR-13, FR-VR-15], hld: ["HLD C13"], lld: [C13.6, C13.2], contract: [K3], test: [K-P07-diff-missing]}
+  - m: "Completion is never self-reported; the agent's own tests do not count as acceptance"
+    prior: [3]
+    sec: "§3.3 'Failing agents stop early and report success', 'Agents check their work against their own expectations'"
+    algorithm: "52% of failed steps were reported complete; tests the agent writes encode its own reading of the spec."
+    motivation: "Self-report is a poor completion signal."
+    original: "Independent verification decides completion."
+    d4: "FR-VR-14, C13.2: completion by the independent verifier on controller-observed evidence; candidate-reported evidence is unsigned."
+    d5: "Unchanged."
+    final: "Plus draft.6 obligation source: the candidate's own suite never covers a mandatory criterion alone (P06 card)."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-VR-14, FR-VR-33], hld: ["HLD C13"], lld: [C13.2, C13.23], contract: [K3], test: [K-P06-own-suite-only]}
+  - m: "Check against an independent oracle or a differential comparison with recorded reference behaviour, adjusted only for documented changes"
+    prior: []
+    sec: "§2.2 migration ('replays hidden recordings of the original codebase's behaviour, adjusted for documented changes'), §2.4 single source of truth, §3.3 passing runs"
+    algorithm: "Verifier built from the source of truth (spec, conformance suite, reference implementation, recordings of the original system)."
+    motivation: "Passing runs differ from failing ones mainly by checking against an independent oracle or a differential comparison (§3.3)."
+    original: "Differential testing against a reference."
+    d4: "Not a separate mechanism (expected outputs in tests only)."
+    d5: "Not present (CRUD state model only)."
+    final: "Draft.6 DIFFERENTIAL oracle in C13.23: observations compared with the recorded reference behaviour, field by field after declared normalisation, with explicitly documented changes; used for brownfield migration and version upgrades (vertical slice 2)."
+    verdict: IMPROVED
+    deviation: "New in draft.6 (previously not captured from P07)."
+    links: {srs: [FR-VR-33], hld: ["HLD §13"], lld: [C13.23], contract: ["schema:artifacts/application-runtime-manifest.schema.json"], test: [K-P07-diff-pass, K-P07-diff-fail, K-P07-diff-documented, K-P07-diff-missing]}
+  - m: "Explicit contracts at the external interface: verifiers check behaviour only through the artifact's command line, API, protocol or file format"
+    prior: []
+    sec: "§2.4 'Explicit contracts at the external interface'"
+    algorithm: "Instruction names the graded interface; internal structure not penalised; source checks only for explicitly stated rules."
+    motivation: "Instruction-verifier mismatch (38.3% / 61.1% in SWE-bench annotation) compounds over steps."
+    original: "Interface-level grading."
+    d4: "Interface contracts from the design compilation (C10); obligations bound to criteria."
+    d5: "Unchanged."
+    final: "Draft.6: checks act only through PUBLIC_OPS of their adapter channel (P01 card); white-box inspection only corroborates."
+    verdict: IMPROVED
+    deviation: "Not listed as a P07 mechanism before draft.6."
+    links: {srs: [FR-VR-33, FR-AC-04], hld: ["HLD §13", "HLD C10"], lld: [C13.23, C10.17], contract: [K3], test: [K-P01-nonpublic, K-P01-nonpublic-run]}
+excluded:
+  - t: "Benchmark construction pipeline and expert two-round task review"
+    why: "Applies to building evaluation corpora; ASMH's evaluation tasks follow FR-EV-09 validity checks instead of a fixed review protocol."
+spec_amendments:
+  - id: A-P07-1
+    req: FR-VR-15
+    add: "Verifier processes and expected outputs shall be unreadable and unwritable by the candidate's processes, candidate processes shall be terminated before the verdict is computed, a test group that executes fewer cases than it declares shall fail, and public conformance suites shall be graded with modified variants where the test design allows."
+  - id: A-P07-2
+    req: FR-VR-33
+    add: "A check may use a DIFFERENTIAL oracle that compares observations with behaviour recorded from a reference (original system, reference implementation or previous release), adjusted only at documented changes."

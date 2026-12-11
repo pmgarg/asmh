@@ -1,0 +1,56 @@
+[
+ {
+  "step": "openapi",
+  "command": "python3 tools/gen_openapi.py 05-contracts",
+  "started": "2026-12-10 04:08:47",
+  "seconds": 0,
+  "exit": 0,
+  "summary": "38 paths; 39 operations; 17 request schemas",
+  "log": "logs/gen_openapi.log"
+ },
+ {
+  "step": "formal models",
+  "command": "python3 tools/formal/check.py --json logs/formal.json",
+  "started": "2026-12-10 04:08:47",
+  "seconds": 0,
+  "exit": 0,
+  "summary": "M6 PASS Isolation and evolution (project scope, mandatory floor): invariants hold over 12 states / 24 transitions (depth 3); seeded bugs caught 2/2",
+  "log": "logs/formal.log"
+ },
+ {
+  "step": "schemas",
+  "command": "python3 tools/gen_schemas.py 05-contracts/schemas",
+  "started": "2026-12-10 04:17:36",
+  "seconds": 0,
+  "exit": 0,
+  "summary": "written 110",
+  "log": "logs/gen_schemas.log"
+ },
+ {
+  "step": "validator",
+  "command": "python3 tools/validate_contracts.py --json 12-validation-report.json --md 12-validation-report.md",
+  "started": "2026-12-10 15:00:57",
+  "seconds": 3046,
+  "exit": 0,
+  "summary": "negative tests detected: 157 / 157",
+  "log": "logs/validator.log"
+ },
+ {
+  "step": "conformance",
+  "command": "python3 tools/formal/conformance.py 13-simulation-report.json --json logs/conformance.json",
+  "started": "2026-12-10 18:19:15",
+  "seconds": 0,
+  "exit": 0,
+  "summary": "M6 drop_mandatory       GAP         harness evolution is not modelled in the reference kernel; obligation stays with phase 7/8 stories",
+  "log": "logs/conformance.log"
+ },
+ {
+  "step": "simulation",
+  "command": "python3 tools/run_simulation.py",
+  "started": "2026-12-10 19:30:05",
+  "seconds": 1861,
+  "exit": 0,
+  "summary": "simulation PASS: transitions 106/106, proposals 27/27, variants 20/20, counterexamples 9/9, reviewer cases 82/82, audit H01-H11 cases 48/48, review-7 attacks 49/49, review-8 attacks 48/48, review-9 attacks 27/27, rule tests 33/33, review-10 attacks 43/43, final-audit cases 47/47, product-validation cases 27/27, review-11 attacks 49/49, review-12 attacks 29/29, review-13 attacks 26/26, review-14 attacks 21/21, review-15 attacks 21/21, review-16 attacks 26/26, review-17 attacks 25/25, review-18 attacks 24/24, review-19 attacks 13/13, review-20 attacks 18/18, review-21 attacks 18/18, review-23 attacks 46/46, review-24 attacks 27/27, review-25 attacks 27/27, review-26 attacks 27/27, review-27 attacks 19/19, review-28 attacks 14/14, review-29 attacks 17/17, effect x event table 49/49, lifecycle explorer 4/4, draft.6 K cases 181/181, integration walk 39/39, structural 30/30, formal models 6/6, conformance gaps 3 broken 0, properties 11/11, 1860.3 s",
+  "log": "logs/simulation.log"
+ }
+]

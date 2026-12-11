@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/maintenance-item.schema.json",
+  "title": "Maintenance Item",
+  "description": "Operations work item other than an incident (C16): vulnerability alert, dependency update or EOL, health-check failure, retirement step.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "MaintenanceItem"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "VULNERABILITY_ALERT",
+        "DEPENDENCY_UPDATE",
+        "DEPENDENCY_EOL",
+        "HEALTH_CHECK",
+        "CERTIFICATE_EXPIRY",
+        "RETIREMENT_STEP"
+      ]
+    },
+    "source": {
+      "type": "string"
+    },
+    "affected_releases": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "affected_components": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW"
+      ]
+    },
+    "due_by": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "SCHEDULED",
+        "IN_PROGRESS",
+        "DONE",
+        "ACCEPTED_RISK"
+      ]
+    },
+    "task_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "item_id",
+    "kind",
+    "source",
+    "affected_components",
+    "severity",
+    "state"
+  ]
+}

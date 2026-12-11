@@ -1,0 +1,78 @@
+# Audit correction register (25 findings) and how draft.2 closes each. Negative tests are listed by validate_contracts.py per finding.
+version: 1.0.0-draft.2
+findings:
+  - {id: F01, p: P0, title: "Project bootstrap and pre-specification task authorization", status: CLOSED,
+     fix: "Task kinds and authorization rules AUTH-1..3 in K2; project lifecycle allows DISCOVERY and ELICITATION from INTAKE; task schema accepts PROJECT_REQUEST only for pre-spec kinds; start-request forces read-only workspace; proposal kinds limited per task kind.",
+     where: ["state-machines.yaml task.kinds, authorization_rules, project.allowed_task_kinds", "schemas/entities/task, runtime/start-request", "proposal-kinds.yaml"], reqs: [FR-TG-07, FR-TG-01, FR-CP-12, FR-RQ-10], lld: [C03.1, C03.2, C02.10, C07.2], residual: "None."}
+  - {id: F02, p: P0, title: "Correct staging and production release state machine", status: CLOSED,
+     fix: "Release machine L01..L16 separates staging authorisation (PRE_STAGING gates plus STAGING_DEPLOY approval or autonomy ALLOW) from production approval (all gates with level 5 staging evidence plus RELEASE approval); DEPLOYED only after a CONFIRMED DEPLOY_FULL intent; gates carry stage and evidence states.",
+     where: ["state-machines.yaml release", "gates.yaml stage, evidence_states", "K3 section 5"], reqs: [FR-GT-06, FR-RL-06, FR-RL-03], lld: [C14.3, C15], residual: "None."}
+  - {id: F03, p: P0, title: "Isolate protected tests and trusted signing from untrusted candidate code", status: CLOSED,
+     fix: "Z3 holds only the verification controller, which never executes candidate code; candidate build, black-box and in-process execution and the semantic judge run in Z4 profiles without signing identity; in-process runs get one criterion's tests with no network or persistence; signer accepts three identities only.",
+     where: ["trust-zones.yaml zones, profiles, services", "K3 sections 2, 8, 12", "HLD 5"], reqs: [FR-VR-16, NFR-SE-08], lld: [C13.1, C13.2, C13.5, C19.1, C19.3], residual: "In-process protected tests expose one criterion's assertions to that criterion's candidate run (bounded, logged); black-box is the default."}
+  - {id: F04, p: P0, title: "Eliminate duplicate execution ownership and side-effect dispatch", status: CLOSED,
+     fix: "Effect registry with one owner per effect, in_txn or outbox timing, single_site flags; adapter manager is the only caller of runtime start/resume/cancel; outbox dispatcher the only post-commit dispatcher; side-effect executor the only external caller, through intents.",
+     where: ["state-machines.yaml effect_registry, INV-10", "K1 section 1", "schemas/events/side-effect-intent"], reqs: [FR-CP-11, FR-CP-06], lld: [C02.2, C02.6, C02.8, C03.2, C11.1], residual: "None."}
+  - {id: F05, p: P0, title: "Repair conditional policy and runtime message schemas", status: CLOSED,
+     fix: "Decision payloads conditional per decision with params_digest; agent decision input requires run, task, task kind and fencing token; every K1 operation has request and response schemas with the shim header; cancel-result terminated const true; approval and waiver states conditional on record type; 15 API request schemas; x-asmh-permission on every operation; B2 = K1 = OpenAPI run endpoints.",
+     where: ["schemas/policy, runtime, api, entities/approval", "openapi.yaml", "k1-operations.yaml", "K1, K4, K6"], reqs: [FR-RT-14, FR-POL-10, FR-POL-02], lld: [C02.9, C04.1, C04.3, C04.5, C11.1], residual: "None."}
+  - {id: F06, p: P1, title: "Complete research DAG, evidence and reflection contracts (DuMate)", status: CLOSED,
+     fix: "Research plan schema and C09 algorithm: ready frontier, reflection gate, two-level recursion, persistent and ephemeral rubrics, six replan triggers, claim ledger with independent claim checker, spikes, five stopping outcomes, ADR synthesis.",
+     where: ["schemas/artifacts/research-plan, claim-ledger, spike-report", "LLD C09"], reqs: [FR-RS-05, FR-RS-06], lld: [C09.2, C09.3, C09.4, C09.5, C09.6, C09.7, C09.8, C09.10], residual: "Full loop is phase 5 (roadmap unchanged); phase 2 runs the single-level form."}
+  - {id: F07, p: P1, title: "ARC-based requirement and interface compilation", status: CLOSED,
+     fix: "Design compiler C10: decomposition graph, multimodal extraction with confidence, interface synthesis and reuse, events and data flows, test obligations, dependency order, ADR check compilation, domain profiles, independent coverage check.",
+     where: ["schemas/artifacts/design-compilation, interface-contract, design-coverage-report, profile-definition", "LLD C10"], reqs: [FR-AC-05, FR-AC-06, FR-AC-07, FR-AC-04], lld: [C10.1, C10.3, C10.4, C10.5, C10.6, C10.7, C10.9, C10.10], residual: "Check libraries for non-web profiles are built when a project adopts the profile (deferred list)."}
+  - {id: F08, p: P1, title: "Independent traceability graph construction and validation", status: CLOSED,
+     fix: "Trace links with origin, evidence and validation status; automatic construction from compiler, provenance, trailers, AST and coverage; independent validator in the controller with structural and calibrated semantic checks, orphan and completeness findings.",
+     where: ["schemas/artifacts/trace-link, trace-validation-report", "LLD C18"], reqs: [FR-DT-04, FR-DT-05], lld: [C18.2, C18.3, C18.4], residual: "None."}
+  - {id: F09, p: P1, title: "Paper-to-code and scientific-reproduction contracts", status: CLOSED,
+     fix: "Paper contract G=(U,W,E,A,V), file contracts, implementation provenance, two validation reports with preservation invariant, repair tickets; scientific replay profile with clean replay, regenerated artifacts only, tolerances with source, hierarchical rubric and expert review.",
+     where: ["schemas/artifacts/paper-contract, file-contract, implementation-provenance, repro-validation-report, repair-ticket, scientific-replay-record"], reqs: [FR-RS-07, FR-VR-20], lld: [C09.12, C13.11, C13.12], residual: "Phase 5 delivery per roadmap; every level 3 result needs expert review."}
+  - {id: F10, p: P1, title: "Verifier rubrics, calibration and evidence-grounded decisions", status: CLOSED,
+     fix: "Verification rubrics with evidence types and bands; rubric scores require evidence; mandatory items never averaged; judge calibration with kappa, FPR and FNR; verifier validation on seeded defects; typed gate pass rules.",
+     where: ["schemas/artifacts/verification-rubric, rubric-score, judge-calibration-report, verifier-validation-report", "gates.yaml pass_rule", "K3 section 11"], reqs: [FR-VR-17, FR-VR-18, FR-VR-19], lld: [C13.7, C13.8, C13.9, C13.13, C14.1], residual: "Calibration thresholds are TBC defaults until phase 0 and phase 4 data exist."}
+  - {id: F11, p: P1, title: "Synchronize task, execution and recovery state machines", status: CLOSED,
+     fix: "Coupled transitions with alone semantics, RESUMING and SUPERSEDED run states, R16 cancel before start, restart (new run) vs resume; invariants INV-01..12 checked over the product state space.",
+     where: ["state-machines.yaml task, execution_run, couplings_note, invariants"], reqs: [FR-SM-10, FR-SM-11], lld: [C02.7, C02.11], residual: "None. The first validator run on draft.2 found three more coupling defects (R11 could fire alone and break INV-02 to INV-04; a FAILED_TERMINAL task with a CANCELLING run broke INV-05 as written; invalidation was blocked while a cancel was pending); all three are fixed in the YAML."}
+  - {id: F12, p: P1, title: "Minimum dependency security in phase 1", status: CLOSED,
+     fix: "Phase 1 dependency admission (registry existence, hallucination list, typosquat, minimum age, licence, vulnerabilities, integrity hash) in C19.5 with the PEP; repeated at release.",
+     where: ["LLD C19.5", "K6 dep.add", "backlog S1.13.5"], reqs: [FR-RL-01], lld: [C19.5, C04.1], residual: "Audit statement corrected: FR-RL-01 was already phase 1 in draft.1, but its LLD was under C15 (phase 4); the design now sits in C19.5 and C04."}
+  - {id: F13, p: P1, title: "Project-level lifecycle and convergence tracking", status: CLOSED,
+     fix: "Project lifecycle machine (11 states, hold attribute, controlled returns) and capability register with convergence evaluation and stall escalation.",
+     where: ["state-machines.yaml project", "schemas/artifacts/capability-register"], reqs: [FR-CP-12, FR-TG-08], lld: [C02.10, C03.6], residual: "Convergence window k=3 is TBC."}
+  - {id: F14, p: P1, title: "Requirement elicitation and constraint relation semantics", status: CLOSED,
+     fix: "Elicitation report with sources, rounds, assumptions, ambiguities and conflicts; unsourced values must be assumptions; constraint-graph evaluator with AND, THEN (direction), PRIORITY, conflict detection and strict all-mandatory metric.",
+     where: ["schemas/artifacts/elicitation-report, constraint-evaluation", "proposals/requirement-draft anyOf"], reqs: [FR-RQ-08, FR-RQ-09], lld: [C06.3, C06.5], residual: "None."}
+  - {id: F15, p: P1, title: "Phase exit criteria and baseline prerequisites", status: CLOSED,
+     fix: "Every phase has mandatory, functional and optimisation exit checks; story prerequisites; requirement phase equals earliest story phase; phase 0 uses a minimal compliant benchmark environment; mandatory-control requirements verified by test.",
+     where: ["backlog.yaml functional_acceptance, prereqs", "reqs (8 MC requirements moved to test verification)"], reqs: [FR-EV-07], lld: [C17.1], residual: "None."}
+  - {id: F16, p: P1, title: "Missing C07 product discovery LLD", status: CLOSED,
+     fix: "C07 inputs, eleven-step algorithm, discovery report schema, approval and error handling; minimal phase 1 path.",
+     where: ["schemas/artifacts/discovery-report", "LLD C07"], reqs: [FR-RQ-05, FR-RQ-10], lld: [C07.1, C07.2, C07.3, C07.4], residual: "None."}
+  - {id: F17, p: P1, title: "Conservative repository change-impact analysis", status: CLOSED,
+     fix: "Fixpoint closure without depth limit over references, config keys, interfaces, generated code and coverage; uncertainty kinds with expansion; COMPLETE vs APPROXIMATE; scope SELECTED, EXPANDED or FULL_SUITE enforced by schema.",
+     where: ["schemas/artifacts/impact-analysis-report"], reqs: [FR-RU-02], lld: [C08.3], residual: "None."}
+  - {id: F18, p: P2, title: "Optional dual-memory and contextual recovery strategies", status: CLOSED,
+     fix: "Episodic summary regenerated from full history plus bounded working memory; error-recovery hints keyed by diagnosis label; event-driven reminders at the start of the next turn; optional and optimisable.",
+     where: ["optimisable-capabilities.yaml context keys"], reqs: [FR-CX-04], lld: [C12.4], residual: "Enabled only after a validation win (phase 5)."}
+  - {id: F19, p: P2, title: "Isolated parallel integration protocol", status: CLOSED,
+     fix: "CAID protocol: SCC grouping, overlap refusal, integration against the latest verified baseline, merged-candidate verification, stale change rejection.",
+     where: ["LLD C03.7"], reqs: [FR-TG-09, FR-TG-04], lld: [C03.7, C11.5], residual: "Phase 5."}
+  - {id: F20, p: P2, title: "Matched-budget, cumulative and project-level benchmarks", status: CLOSED,
+     fix: "Eval manifest with settings and per-step, cumulative and project metrics; matched-budget best-of-N and sequential baselines; minimum meaningful improvement with corrected intervals; long-horizon protocol.",
+     where: ["schemas/artifacts/eval-manifest", "backlog S0.3.8, S0.3.9"], reqs: [FR-EV-12, FR-EV-13], lld: [C17.1, C17.3, C17.5], residual: "None."}
+  - {id: F21, p: P2, title: "Optimization manifests, abstention and promotion tests", status: CLOSED,
+     fix: "Harness optimisation candidate manifest; abstention for model capability, missing information and verification limitation; transfer and security regression results; promotion only with sealed win and approval.",
+     where: ["schemas/artifacts/harness-optimization-candidate", "optimisable-capabilities.yaml"], reqs: [FR-EV-14, FR-EV-08], lld: [C17.6], residual: "Phase 8."}
+  - {id: F22, p: P2, title: "Diagnostic taxonomy and recovery mapping", status: CLOSED,
+     fix: "Diagnosis record with engineering and MAST labels, confidence and evidence; deterministic mapping table; UNKNOWN only to DIAGNOSE or ESCALATE; recovery table covers every failure class.",
+     where: ["schemas/artifacts/diagnosis", "common failureClass"], reqs: [FR-VR-21], lld: [C13.10, C03.5], residual: "None."}
+  - {id: F23, p: P2, title: "Model capability profiles and detailed cost attribution", status: CLOSED,
+     fix: "Versioned model profiles with negotiation of model features; usage records with cache and reasoning split and input breakdown by component, role and purpose.",
+     where: ["schemas/artifacts/model-profile, usage-record", "K1 section 12"], reqs: [FR-MR-04, FR-EV-11], lld: [C05.2, C17.4, C11.3], residual: "None."}
+  - {id: F24, p: P2, title: "Maintenance, retirement and operational LLD", status: CLOSED,
+     fix: "Alert deduplication and prioritisation, root-cause evidence, expedited SEV1 path with all gates, maintenance items from SBOM matching, retirement through RETIRING to RETIRED with proofs.",
+     where: ["schemas/artifacts/maintenance-item", "state-machines.yaml project P16..P18"], reqs: [FR-OP-03, FR-OP-04, FR-OP-05], lld: [C16.1, C16.3, C16.4, C16.5], residual: "Phase 6."}
+  - {id: F25, p: P2, title: "Threat model, compliance mapping and deployment specification", status: CLOSED_WITH_DEFERRAL,
+     fix: "Document 08: assets, STRIDE per boundary B1..B6 plus egress, content and optimiser, practice-level SSDF and SLSA mapping, v1 deployment specification.",
+     where: ["08-security-architecture.md"], reqs: [NFR-SE-07], lld: [C19.1, C19.3], residual: "Clause-level compliance mapping deferred to story S0.1.4 (depends on the organisation's chosen frameworks)."}

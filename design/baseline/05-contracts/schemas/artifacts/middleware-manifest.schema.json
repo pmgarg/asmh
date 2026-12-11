@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/middleware-manifest.schema.json",
+  "title": "Middleware Manifest",
+  "description": "Versioned lifecycle hooks and middleware for one run (K1 section 13, C11.7, C12.5; P04 \u00a72.4.1, App; P26 \u00a73, Signal 2; G09). Mandatory middleware is protected and enforced outside the worker.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "MiddlewareManifest"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "hook": {
+            "type": "string",
+            "enum": [
+              "before_context_build",
+              "before_model_call",
+              "after_model_response",
+              "before_tool_call",
+              "after_tool_result",
+              "before_checkpoint",
+              "before_completion",
+              "after_verification"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "BLOCKING",
+              "NON_BLOCKING"
+            ]
+          },
+          "may_mutate": {
+            "type": "boolean"
+          },
+          "protected": {
+            "type": "boolean"
+          },
+          "enforcement_site": {
+            "type": "string",
+            "enum": [
+              "CONTROL_PLANE",
+              "SHIM",
+              "VERIFIER",
+              "RUNTIME_NATIVE"
+            ]
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evaluation_ref": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "ORG",
+              "PROJECT",
+              "RUN"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "hook",
+          "version",
+          "digest",
+          "mode",
+          "may_mutate",
+          "protected",
+          "enforcement_site",
+          "order",
+          "scope"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "contract_version",
+    "entries"
+  ]
+}

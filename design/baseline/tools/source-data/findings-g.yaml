@@ -1,0 +1,702 @@
+# Second-round audit register G01-G22 and how draft.3 closes each (document 14).
+# verdict: our check of the audit claim against draft.2 (VALID, PARTLY_VALID with the part that was already present).
+# status: CLOSED_CONTRACT_TESTED = contract fixed and every listed test executes and passes in the reference kernel or validator.
+#   No item is RUNTIME_VERIFIED: there is no product runtime yet. A finding is never closed by a document change alone:
+#   validate_contracts CHK-09 requires every listed test to exist and CHK-13/17/18 run them.
+version: 1.0.0-draft.3
+findings:
+- id: G01
+  p: P0
+  title: ARC-derived requirement proposal authorization conflict
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 proposal-kinds.yaml allowed requirement.draft only for ELICITATION and DISCOVERY, while C10.1 had the DESIGN task decompose requirements with it.
+  fix: 'New proposal kind requirement.derive for DESIGN tasks. The kernel never approves a derived child on the agent''s word: SR-14 computes adds_behaviour, and a child that seems to add none is still
+    held in DRAFT until an independent REQUIREMENT_REVIEW verification job (SEMANTIC_JUDGE, derivation_scope rubric, calibrated judge or a QA human-review decision) confirms it stays inside the parent scope.
+    Only then does Q06 fire; any other review result routes the child to Q01 and a SPEC approval. Human review decisions need a registered human principal (roles from project membership, never asserted
+    by the caller) and separation of duties from the deriving task and the subject''s author.'
+  where:
+  - proposal-kinds.yaml requirement.derive
+  - state-machines.yaml requirement Q06
+  - semantic-rules.yaml SR-14
+  reqs:
+  - FR-RQ-11
+  lld:
+  - C10.1
+  - C10.13
+  tests:
+  - SR-14
+  - NT-G01
+  - scenario:design
+  - CX-1
+  - RX2-A5
+  residual: 'Runtime: phase 1 story S1.16.9.'
+  review_round: 'Reviewer CX-1 showed a child citing a parent criterion while adding a marketing export was auto-approved. Fixed by the independent review job; CX-1 now rejected. Round 2: A5: the deriving
+    task decided its own review. Fixed (principal registry, SoD).'
+- id: G02
+  p: P0
+  title: Undefined verification job and protected-test authoring contracts
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: rubric_score.submit named task kind VERIFICATION_JOB, which no task machine or kind list defined; protected-test authoring had no task.
+  fix: VERIFICATION_JOB task kind created only by the verification controller (AUTH-4) with five assurance types; TEST_AUTHORING runs under the test_author profile without workspace, scratch or product
+    snapshot mounts (ISO-5); SR-15 admits protected tests.
+  where:
+  - state-machines.yaml task.kinds, AUTH-4
+  - trust-zones.yaml test_author
+  - semantic-rules.yaml SR-15
+  reqs:
+  - FR-VR-22
+  lld:
+  - C13.14
+  tests:
+  - SR-15
+  - NT-G02a
+  - NT-G02b
+  - variant:unauthorized_changes
+  - excursion:trace_and_regression
+  residual: 'Runtime: phase 1 story S1.16.3.'
+  review_round: ''
+- id: G03
+  p: P0
+  title: Missing isolated research-experiment execution contract
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 AUTH-1 refused dependency installs for pre-specification tasks, so a RESEARCH spike could not install what it tests; no experiment profile, budget or replay was defined.
+  fix: research_experiment profile (Z4, writable per-task scratch workspace, read-only product snapshot, registry proxy only, separate budget); experiment_dependency.add and spike_report.submit are bound
+    to that profile in proposal-kinds.yaml and the kernel refuses them from any other profile; spike results are CLAIMED until the controller replays them (SR-16). experiment_dependency.add is accepted
+    only for a package the registry proxy serves, with a matching integrity hash and SCRATCH scope.
+  where:
+  - trust-zones.yaml research_experiment profile, scratch_workspace
+  - proposal-kinds.yaml experiment_dependency.add
+  - semantic-rules.yaml SR-16
+  reqs:
+  - FR-RS-08
+  lld:
+  - C09.14
+  tests:
+  - SR-16
+  - NT-G03
+  - property:replay
+  - CX-10
+  - NT-G03b
+  - RX3-07
+  - RX4-07
+  residual: Sandbox isolation, datasets and environment digests are RUNTIME work (phase 2 story S2.6.1); the simulation checks only the contract.
+  review_round: 'Reviewer CX-10: a RESEARCH task without the profile could add a dependency. Fixed by the profile binding; CX-10 rejected, NT-G03b detects removal. Round 2: Dependency allow-list and integrity
+    check added. Round 3: AT3-07: product dependency.add had no registry check. Fixed: same C19.5 admission as experiment dependencies. Round 4: B07 registry variants rejected.'
+- id: G04
+  p: P0
+  title: Mandatory verification obligation completeness
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: C13.2 recorded T12 when all submitted mandatory results passed, so an omitted obligation could not fail.
+  fix: Expected obligation set computed by the controller from the current design compilation (obligation_criteria); SR-10 derives missing, complete and mandatory_pass; T12 requires complete; the completion-gate
+    middleware hook refuses an empty obligation set; a regression run re-executes every obligation of a repaired task.
+  where:
+  - semantic-rules.yaml SR-10
+  - state-machines.yaml T12 pre
+  reqs:
+  - FR-VR-23
+  lld:
+  - C13.2
+  - C13.15
+  tests:
+  - SR-10
+  - NT-G04
+  - variant:missing_evidence
+  - property:obligations
+  - excursion:trace_and_regression
+  residual: 'Runtime: phase 1 story S1.16.4.'
+  review_round: ''
+- id: G05
+  p: P0
+  title: Semantic validation of derived statuses and frozen records
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'We reproduced all nine audit counterexamples: each was accepted by the draft.2 schemas.'
+  fix: x-asmh-derived on every authoritative field; SR-00 rejects agent-set derived fields; SR-01..SR-25 recompute statuses; INV-15. The kernel records which rule each commit handler applied, and CHK-17
+    fails if proposal-kinds.yaml names a rule the handler never applied or the handler applies one the contract does not name. All nine audit counterexamples and the reviewer's adr.draft case are rejected;
+    positive controls accepted. ADR acceptance is a kernel operation (accept_adr, SR-04 against the current ledger, evidence refs must be stored artifacts) that P05 and P07 require. The vacuous SR-12/SR-13
+    rule records were replaced by the real checks.
+  where:
+  - semantic-rules.yaml
+  - schemas x-asmh-derived
+  - tools/asmh_ref/semantic.py
+  reqs:
+  - FR-CP-13
+  lld:
+  - C02.12
+  tests:
+  - SR-00
+  - CE-1
+  - CE-2
+  - CE-3
+  - CE-4
+  - CE-5
+  - CE-6
+  - CE-7
+  - CE-8
+  - CE-9
+  - NT-G05a
+  - NT-G05b
+  - NT-G05c
+  - property:authority
+  - CX-2
+  - NT-G05d
+  - RX2-A13
+  - RX2-A3
+  - RX2-A10
+  residual: 'Runtime: phase 0 story S0.4.1 puts the same rules into CI.'
+  review_round: 'Reviewer CX-2: proposal-kinds named SR-04 for adr.draft but no handler applied it. Fixed (SR-04 applied, two-way rule binding check in CHK-17). Round 2: A13: ADR acceptance lived in test
+    code; A3/A10: statuses reachable through agent inputs. Fixed.'
+- id: G06
+  p: P0
+  title: Recheck authorization and evidence immediately before effects
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 guards were prose; T03 granted a lease and L05 deployed without rechecking approvals in the effect transaction.
+  fix: 87+ named guard predicates in five classes; TOCTOU rule INV-16 (guards evaluated in the effect transaction); requirement supersession fans out (approvals of the requirement and of every undeployed
+    release go stale, evidence for its criteria becomes non-current, the release records stale_requirements); L05, L10 and L11 check release_requirements_current and the executor re-checks intent_authorization_current;
+    ordered coupled transitions with INV-17. L03 freezes the authorised manifest digest (effect release.freeze_digest); L05, L10 and L11 require it unchanged, and L05 re-runs deploy_verify, so a manifest
+    swapped after policy-authorised staging is refused.
+  where:
+  - guard-predicates.yaml
+  - state-machines.yaml pre lists, INV-16, INV-17
+  reqs:
+  - FR-SM-12
+  lld:
+  - C02.13
+  - C14.4
+  tests:
+  - NT-G06a
+  - NT-G06b
+  - NT-G06c
+  - variant:stale_approval
+  - variant:expired_lease
+  - property:authority
+  - CX-3
+  - CX-3b
+  - RX2-A6
+  - RX2-A2
+  - NT-G06f
+  - RX3-01
+  - RX3-03
+  - RX3-08
+  - RX3-09
+  - NT-G06g
+  - NT-G06h
+  - NT-G06i
+  - RX4-01
+  - RX5-01
+  - RX5-02
+  - RX5-03
+  - RX5-04
+  - RX5-05
+  - NT-G06j
+  - RX6-03a
+  - RX6-03b
+  - RX6-03c
+  - RX6-03d
+  - NT-G06k
+  residual: 'Runtime: phase 1 story S1.16.1 with the kernel as oracle (S1.16.5).'
+  review_round: 'Reviewer CX-3: a canary deploy of a release built for a superseded requirement was allowed. Fixed by the fan-out and release_requirements_current; CX-3 and the new CX-3b rejected. Round
+    2: A6: release_digests_unchanged was vacuous. Fixed. Round 3: AT3-01/03/08/09: approvals and human-only transitions accepted a caller-typed approver; release risk defaulted to low; a STALE gate re-PASSed
+    on old evidence; Q05/Q04 unguarded. Fixed: authenticated sessions, risk from the project, gate.invalidate_evidence, owner_action and new_version_approved. Round 4: B01: anyone could act as a human who
+    had logged in once (session looked up by name). Fixed: bearer session tokens from login with the human''s credential; the kernel keeps only digests. Round 5: X03: any registered human could deny an
+    approval. Fixed: A02 and W04 need an authorised role. Round 6: B03a/B03b: W02 deny and L16 abandon had no authority check. Fixed: authorised session on the human branch, recorded rule fact on the rule
+    branch.'
+- id: G07
+  p: P1
+  title: Risk-sensitive capability growth and convergence
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 C03.6 used a fixed three-step priority order with no severity, cost, budget or uncertainty signals.
+  fix: Eight planning signals; SR-24 derives at most three priorities REPAIR, PRESERVATION, INVESTIGATION (evidence uncertainty at or above 0.6), GROWTH; budget-fit 0 never selected; growth slot after three
+    repair-only cycles; convergence derived over a window of three cycles; task_graph.update is checked against the selected plan, so an agent cannot add unselected growth work. A selected objective is
+    bound to its capability's criteria (plus the criteria of requirements that supersede them); a task carrying other criteria is refused. Convergence is derived on every planning cycle and NOT_CONVERGING
+    escalates to the owner.
+  where:
+  - semantic-rules.yaml SR-24
+  reqs:
+  - FR-TG-10
+  lld:
+  - C03.6
+  tests:
+  - SR-24
+  - NT-G07
+  - scenario:change
+  - NT-G08b
+  - excursion:trace_and_regression
+  - RX2-A8
+  - RX3-05
+  residual: Signal weights are initial values to tune in phase 8.
+  review_round: 'Round 2: A8: objective string reused for unselected work. Fixed. Round 3: AT3-05: IMPLEMENTATION tasks could be added before any planning cycle. Fixed: SR-24 is mandatory; the first increment
+    runs plan_cycle.'
+- id: G08
+  p: P1
+  title: N-version engineering and independent candidate selection
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: P03 §5.6 N-version mindset was not used; draft.2 had isolated parallel workers only for separate tasks.
+  fix: 'N-version for components the risk class marks critical; SR-19: criteria frozen before candidates, equal budgets within 5%, separate workspaces; eligibility and metrics read from the evidence store,
+    never from the selection record; computed winner; ties to a human. N-version is a kernel operation (nversion_open freezes criteria before candidates, nversion_add enforces equal budgets and separate
+    workspaces, nversion_select builds the selection from kernel state and the evidence store).'
+  where:
+  - semantic-rules.yaml SR-19
+  reqs:
+  - FR-TG-11
+  lld:
+  - C03.8
+  tests:
+  - SR-19
+  - NT-G08
+  - excursion:nversion
+  - property:selection
+  - CX-8
+  residual: Phase 5 (isolated parallel workers).
+  review_round: 'Reviewer CX-8: a winner citing non-existent evidence with a self-reported pass was accepted. Fixed; CX-8 rejected. Round 2: Selection existed only in the excursion. Fixed.'
+- id: G09
+  p: P1
+  title: Unified lifecycle hooks and protected middleware
+  verdict: PARTLY_VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Partly: draft.2 already had policy checks on every tool call, output offloading and compaction rules, but no single hook set and nothing stopped an optimisation from removing a safety step.'
+  fix: 'Eight lifecycle hooks; six mandatory middleware entries protected, BLOCKING, versioned and pinned by digest; the kernel executes each mandatory hook''s semantics (policy, budget, secret redaction,
+    completion gate, audit, verification) on the run path; SR-22 rejects a manifest whose digests differ from the baseline; SR-23 rejects optimisation candidates that touch a mandatory implementation path.
+    Every proposal is a tool call through the shim: submit() runs before_tool_call (policy), before_model_call (budget) and after_tool_result (secret scan) before anything is committed.'
+  where:
+  - middleware-baseline.yaml
+  - semantic-rules.yaml SR-22
+  reqs:
+  - FR-RT-16
+  lld:
+  - C11.7
+  tests:
+  - SR-22
+  - SR-23
+  - NT-G09
+  - NT-G09b
+  - excursion:middleware_hooks
+  - RX2-A7
+  - NT-G09c
+  - RX5-14
+  residual: 'Runtime: phase 1 story S1.16.7.'
+  review_round: 'Reviewer: hooks were declared but never executed. Fixed: hooks run in the kernel, digests pinned, excursion middleware_hooks exercises a blocking hook. Round 2: A7: hooks not run on the
+    proposal path. Fixed. Round 3: before_checkpoint and before_context_build ran only in tests; checkpoint_current read a caller flag. Fixed: K.checkpoint runs mw.checkpoint and T07 needs it; run_task
+    runs before_context_build. Round 4: mw.checkpoint compared the lease token with itself. Fixed: the runtime presents its token; checkpoints only for RUNNING or VERIFYING tasks. Round 5: checkpoint token
+    variants rejected.'
+- id: G10
+  p: P1
+  title: Harness-scaling evaluation baseline
+  verdict: PARTLY_VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Partly: draft.2 had matched-budget parallel-sampling and sequential-refinement baselines; harness scaling (P08 §3.5) was missing.'
+  fix: 'Harness-scaling baseline; SR-23 promotion requires all three baselines at a matched budget (within 5%). Promotion is a kernel operation (evaluate_harness_candidate): baselines come from the evaluation
+    service at a matched budget; PROMOTE requests a HARNESS_PROMOTION approval.'
+  where:
+  - semantic-rules.yaml SR-23
+  reqs:
+  - FR-EV-15
+  lld:
+  - C17.7
+  tests:
+  - SR-23
+  - NT-G10
+  - excursion:harness_promotion
+  residual: The real baseline runs are phase 0 work (S0.4.3); the excursion uses simulated evaluation results.
+  review_round: 'Round 2: SR-23 was unit-tested only. Fixed.'
+- id: G11
+  p: P1
+  title: ARC design and implementation state separation
+  verdict: PARTLY_VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Partly: draft.2 had the DFS states, but DONE meant designed, not implemented, verified and integrated. The architecture comparison (audit 4.4) was absent.'
+  fix: 'design_state and kernel-derived implementation_state (SR-08: NOT_STARTED, IMPLEMENTED, INTEGRATED from current evidence); schema compatibility check on interface-contract updates; normalised-signature
+    duplicate guard; attempt budget (Alg. 3); architecture comparison over eight dimensions derived by SR-25. The architecture comparison (SR-25) is a kernel operation: satisfaction recomputed from each
+    alternative compilation, every other dimension must cite controller-held evidence, MEASURED dimensions need a replayed spike, estimated dimensions need an architect''s REVIEW approval; P07 requires
+    the selection to be the current compilation (risk class MEDIUM or above).'
+  where:
+  - schemas/artifacts/design-compilation
+  - schemas/artifacts/architecture-comparison
+  - semantic-rules.yaml SR-25
+  reqs:
+  - FR-AC-08
+  lld:
+  - C10.12
+  - C10.13
+  tests:
+  - SR-25
+  - SR-00
+  - NT-G11
+  - excursion:paper_to_code
+  - NT-G11b
+  residual: Ancestor adaptation (P15 Alg. 2) is DEFERRED to phase 5 and not executed by the simulation.
+  review_round: 'Round 2: SR-25 ran only in the scenario. Fixed.'
+- id: G12
+  p: P1
+  title: Executable test obligations and semantic interface contracts
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 test obligations held assertion summaries only and signatures could be empty (counterexample CE-9).
+  fix: Obligations carry an executable test contract (preconditions, trigger, expected, assertions, cleanup); SR-08 requires signature keys per kind and postconditions. An interface change of undecidable
+    compatibility is held PENDING_REVIEW with a REVIEW approval and P07 waits for it; data-flow compatibility is computed (per-interface event schemas, else UNKNOWN), never read from the agent; a breaking
+    change without a new version is refused.
+  where:
+  - schemas/artifacts/design-compilation
+  - semantic-rules.yaml SR-08, SR-15
+  reqs:
+  - FR-AC-09
+  lld:
+  - C10.14
+  tests:
+  - SR-08
+  - CE-9
+  - NT-G12
+  - scenario:design
+  - RX2-A16
+  - NT-G12b
+  residual: None at contract level.
+  review_round: 'Round 2: A16: the review flag was never consumed. Fixed.'
+- id: G13
+  p: P1
+  title: Complete typed trace graph and behavioural traceability
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 trace links had free node and edge types and optional versions.
+  fix: 'trace-edge-rules.yaml (19 edges). Assurance is computed by the kernel per link: structural, semantic, behavioural, release-bound, with endpoint version currency; only a TRACE_DISCOVERY job may submit
+    independent discoveries and the kernel sets origin and job; discovered links not yet proposed are reported; before phase 2 the report falls back to STRUCTURAL_ONLY and refuses work that needs more.
+    Code endpoints are checked against the controller''s code store (files snapshotted from the frozen candidate at completion, or the brownfield index); release_bound needs both endpoints in the release
+    manifest''s computed contents (exact membership).'
+  where:
+  - trace-edge-rules.yaml
+  - semantic-rules.yaml SR-11
+  reqs:
+  - FR-DT-06
+  lld:
+  - C18.5
+  tests:
+  - SR-11
+  - NT-G13a
+  - NT-G13b
+  - scenario:traceability
+  - excursion:trace_and_regression
+  - RX2-A1
+  - RX2-A14
+  - RX3-11
+  - RX4-11
+  residual: None at contract level.
+  review_round: 'Reviewer: assurance levels were self-declared. Fixed (kernel-computed). Round 2: A1/A14: fabricated files and substring matching. Fixed. Round 3: AT3-11: a link id collision overwrote a
+    validated link; endpoint versions unchecked for evidence, task, approval and artifact. Fixed: append-only links; every endpoint type checked at its version. Round 4: B11 rejected.'
+- id: G14
+  p: P1
+  title: Research reflection and dependency-success semantics
+  verdict: PARTLY_VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Partly: draft.2 had the reflection gate and ready frontier, but a node could run after a failed dependency and the outcome could be set by the agent (CE-3).'
+  fix: 'SR-09: a dependency counts as satisfied only with accepted ledger evidence or a consistent replayed spike, never on the agent''s SUCCEEDED; only ACCEPTED reflections (latest outcome) execute; FAILED
+    blocks dependants; outcome derived. Only claims the independent claim check derived SUPPORTED count as accepted evidence.'
+  where:
+  - semantic-rules.yaml SR-09
+  reqs:
+  - FR-RS-09
+  lld:
+  - C09.14
+  tests:
+  - SR-09
+  - CE-3
+  - NT-G14
+  - property:frontier
+  - CX-7
+  - RX2-A15
+  residual: Phase 5 runtime.
+  review_round: 'Reviewer CX-7: a dependency marked SUCCEEDED with no evidence unblocked its dependant. Fixed; CX-7 rejected. Round 2: A15: an unchecked PROPOSED claim counted. Fixed.'
+- id: G15
+  p: P1
+  title: Source quality, applicability and final research synthesis audit
+  verdict: PARTLY_VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Partly: draft.2 had claim grounding and cross-source checks, but no source quality class, freshness or audit of the final report.'
+  fix: Sources carry identity, quality class, version, origin and freshness; SR-12 claim status from an independent CLAIM_CHECK job; SR-13 final synthesis audit. Claim verdicts change claim status only
+    from a judge calibrated for the claim_check family; otherwise they wait for a QA decision; verdicts are bound to the ledger digest. Source quality class and freshness are derived by the controller (derive_source)
+    from the tool gateway's fetch log and the curated source catalog (or a replayed spike), never taken from the agent.
+  where:
+  - semantic-rules.yaml SR-12, SR-13
+  reqs:
+  - FR-RS-10
+  lld:
+  - C09.14
+  tests:
+  - SR-12
+  - SR-13
+  - NT-G15
+  - RX2-A3
+  - RX4-15
+  - RX5-13
+  - RX6-13a
+  - RX6-13b
+  residual: Source quality comes from a curated source catalog maintained by humans; sources outside the catalog are UNVERIFIED. Automated classification of new publishers is phase 5 work.
+  review_round: 'Round 2: A3: uncalibrated claim judge trusted. Fixed. Round 3: source quality and freshness were declared by the research agent. Fixed: derive_source computes both from the curated source
+    catalog and the code store; the declared values are kept only for audit. Round 4: B15: a catalogued org name typed by the agent, or an unreplayed spike, gave primary quality. Fixed: quality needs a
+    URL the tool gateway fetched in this run on a catalogued domain, or a REPLAYED_CONSISTENT spike; RX4-15 executes derive_source. Round 5: X13: URL host confusion and stale fetch records. Fixed: urlsplit,
+    https only, fetched in the current run. Round 6: freshness and applicability came from the agent. Fixed: freshness from the fetched locator''s version path; applicability set only by the claim check;
+    hosts must be plain DNS names.'
+- id: G16
+  p: P1
+  title: Research stopping and project transition consistency
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 let the project leave research while a required research task had failed.
+  fix: P05 requires research_resolved (resolved, approved expert review, or approved risk acceptance); a failed research task blocks its dependants. The C09.1 depth selector is a controller derivation (derive_depth)
+    from the discovery report and approved requirements; humans may raise it, lowering needs a REVIEW approval.
+  where:
+  - state-machines.yaml P05
+  - guard-predicates.yaml research_resolved
+  reqs:
+  - FR-RS-11
+  lld:
+  - C09.14
+  tests:
+  - NT-G16
+  - variant:failed_research
+  - RX3-06
+  - RX4-06
+  - RX5-09
+  - RX6-09a
+  - RX6-09b
+  residual: None at contract level.
+  review_round: 'Round 3: AT3-06: no depth selector; decision_level came from an agent field or a direct write. Fixed: derive_depth implements C09.1 rules 3, 2 and 0; humans raise with a session, lowering
+    needs a REVIEW approval. Round 4: B06: an agent-claimed brownfield baseline lowered the depth. Fixed: the depth reads the owner-approved discovery report and verifies the repository index. Round 5:
+    X09: the discovery report could be replaced after approval. Fixed: frozen after P02; depth reads the report the DISCOVERY approval binds. Round 6: revoked-approval fallback and second discovery task
+    held.'
+- id: G17
+  p: P1
+  title: Paper-contract freeze validation and behavioural preservation
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Reproduced CE-4: a frozen paper contract with review disabled and inconsistent ownership was accepted.'
+  fix: SR-03 validate_before_freeze (metric targets need name and paper value); only the controller freezes a paper contract; SR-20 re-verifies the impact closure (reverify_units mandatory) and allows edits
+    to a passed protected unit only with a GRANTED approval reference and a justification. Repair tickets are stored first and get their own REVIEW approval bound to the ticket; the dependency graph comes
+    from imports observed in the code store and the passed units from controller evidence.
+  where:
+  - semantic-rules.yaml SR-03, SR-20
+  reqs:
+  - FR-RS-12
+  lld:
+  - C13.18
+  tests:
+  - SR-03
+  - CE-4
+  - SR-20
+  - NT-G17
+  - CX-6
+  - excursion:paper_to_code
+  - RX2-A9
+  - RX2-A9b
+  residual: Phase 5 runtime.
+  review_round: 'Reviewer CX-6: a repair authorised itself and skipped re-verification. Fixed; CX-6 rejected. Round 2: A9/A9b: unrelated approval and caller-supplied graph. Fixed.'
+- id: G18
+  p: P1
+  title: Scientific numerical verification and computed reproduction verdict
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Reproduced CE-7: REPRODUCED was accepted with a zero score and a rejected expert review.'
+  fix: Numeric comparison modes, stochastic protocol and numerical health; SR-06 computes the verdict against the frozen paper contract (metric, paper value, tolerance, seeds_min, aggregation, CI test);
+    never REPRODUCED without a frozen contract or with a missing target. The expert's acceptance is a GRANTED REVIEW approval by a registered expert bound to the stored scientific-replay-record (record_replay),
+    never a field of the record.
+  where:
+  - semantic-rules.yaml SR-06
+  reqs:
+  - FR-VR-24
+  lld:
+  - C13.17
+  tests:
+  - SR-06
+  - CE-7
+  - NT-G18
+  - property:numeric
+  - CX-5a
+  - CX-5b
+  - CX-5c
+  - excursion:paper_to_code
+  - RX2-A10
+  residual: Phase 5 runtime.
+  review_round: 'Reviewer CX-5: the replay record carried its own seeds and tolerance. Fixed; CX-5a/b/c rejected. Round 2: A10. Fixed.'
+- id: G19
+  p: P1
+  title: Judge calibration statistics, scheduling and score integrity
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: 'Reproduced CE-2 and CE-8. Wilson check: zero errors in n=30 gives a 95% upper bound of 11.35%; a 5% bound needs n>=73 (verified numerically).'
+  fix: SR-02 computes metrics and status from confusion counts with Wilson bounds and required sizes; judge calibration is looked up by the controller from its own reports (family, expiry, digest match);
+    an uncalibrated judge yields HUMAN_REVIEW and only a QA or owner decision settles it; SR-07 recomputes rubric scores and never passes an empty or no-mandatory rubric. Judge evidence references must
+    resolve to controller-held evidence (current signed evidence, a job input with matching digest, or a validated trace link).
+  where:
+  - semantic-rules.yaml SR-02, SR-07
+  reqs:
+  - FR-VR-25
+  lld:
+  - C13.9
+  tests:
+  - SR-02
+  - CE-2
+  - SR-07
+  - CE-8
+  - NT-G19
+  - property:wilson
+  - property:calibration
+  - property:rubric
+  - CX-4
+  - CX-9
+  - RX2-A4
+  - RX3-04
+  - RX4-04
+  - RX5-08
+  - RX6-08a
+  - RX6-08b
+  residual: Phase 4 runtime; labelled calibration sets must be built.
+  review_round: 'Reviewer CX-4 and CX-9: PASS from an uncalibrated judge and from an empty rubric. Fixed; both rejected. Round 2: A4: fabricated evidence refs. Fixed. Round 3: AT3-04: the judge''s own subject
+    input counted as TEST_RESULT evidence. Fixed: evidence kinds are bound to the record type they cite. Round 4: B04: TEST_RESULT could cite evidence about a different subject. Fixed: observed evidence
+    must belong to the job, its subject or its criteria. Round 5: X08: a PASS score could cite failing evidence. Fixed. Round 6: B08a/B08b: failing evidence filed under another kind, or an older PASS kept
+    current. Fixed: outcome checked for any cited record, candidate-level failing evidence blocks mandatory PASS, new observations retire old ones.'
+- id: G20
+  p: P1
+  title: External-operation reconciliation under uncertainty
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 had intents but no idempotency class, settle window or rule for operations whose outcome cannot be queried.
+  fix: external-operations.yaml with NATIVE, KEY_LOOKUP, NONE classes and settle windows; INV-13 one live intent per fingerprint; NONE goes to I09 MISMATCH, never auto-retried. I07 needs a recorded resolution
+    (observed PRESENT or ABSENT, observation reference, registered human) and an ESCALATION approval bound to the intent; a RECONCILED intent counts as deployed only if the resolution observed PRESENT.
+    CHK-15 refuses any human-triggered advancing transition without a named predicate.
+  where:
+  - external-operations.yaml
+  - state-machines.yaml side_effect_intent, INV-13
+  reqs:
+  - FR-CP-14
+  lld:
+  - C02.15
+  tests:
+  - NT-G20a
+  - NT-G20b
+  - variant:duplicate_effects
+  - variant:interrupted_deployment
+  - RX2-A2
+  - RX2-A2b
+  - NT-G20c
+  - RX3-02
+  - RX3-02b
+  - NT-G20d
+  - NT-G20e
+  - RX4-02
+  - RX5-06
+  - RX5-07
+  - RX6-06a
+  - RX6-06b
+  residual: 'Runtime: phase 1 story S1.16.2.'
+  review_round: 'Round 2: A2: unguarded I07. Fixed. Round 3: AT3-02: I02 and I04 confirmed an intent with no external effect. Fixed: executor and reconciler receipts (executor_response_recorded, observed_present);
+    CHK-15 requires guards on every transition that asserts an external fact. Round 4: B02: a mismatch could be resolved PRESENT when the target was unreachable. Fixed: for operations with lookup, PRESENT
+    needs a reconciler observation; the resolver cannot approve the ESCALATION. Round 5: X06: a resolution could be flipped after the ESCALATION grant. Fixed: resolver role required, resolution frozen under
+    ESCALATION, approval binds the resolution. Round 6: re-resolution and cross-role grants held.'
+- id: G21
+  p: P1
+  title: Cross-phase capability availability and manual fallback contracts
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 phase-1 guards needed the design compiler (phase 2), level 2 research (phase 5) and calibrated judges (phase 4).
+  fix: capability-availability.yaml with per-phase availability and fallbacks (manual design record with REVIEW approval, expert-review route, HUMAN_REVIEW judges, STRUCTURAL_ONLY trace); SR-17; capability_available
+    guard on T01 and T03 refuses work whose capability is not yet available.
+  where:
+  - capability-availability.yaml
+  reqs:
+  - FR-SM-14
+  lld:
+  - C03.9
+  tests:
+  - SR-17
+  - NT-G21
+  - variant:early_phase_fallbacks
+  residual: None at contract level.
+  review_round: ''
+- id: G22
+  p: P1
+  title: Full lifecycle reachability and executable integration scenarios
+  verdict: VALID
+  status: CLOSED_CONTRACT_TESTED
+  check: draft.2 had no executable model; reachability and cross-machine consistency were asserted, not tested.
+  fix: Reference kernel tools/asmh_ref; main lifecycle scenario now includes a second increment (redesign, failing test, T13/T14 repair, regression run, second release); 8 negative variants, 10 excursions,
+    the six review rounds' 82 attack cases; reachability of every transition, proposal kind and guard predicate; two-way rule-application check; property tests and random walks over cross-machine invariants.
+    Staging (run_staging_checks) and system evidence are recorded by controller operations from observations, and releases are created by create_release with computed contents; the second independent reviewer's
+    16 attack cases are kept in reviewer2_counterexamples.py.
+  where:
+  - tools/asmh_ref
+  - tools/run_simulation.py
+  - 13-simulation-report
+  reqs:
+  - FR-SM-13
+  lld:
+  - C02.14
+  tests:
+  - NT-G22
+  - NT-G22c
+  - NT-G22d
+  - variant:failed_research
+  - excursion:task_and_run
+  - excursion:paper_to_code
+  - excursion:middleware_hooks
+  - excursion:trace_and_regression
+  - scenario:second_increment
+  - NT-G22e
+  - NT-G05d
+  - excursion:harness_promotion
+  - RX3-10
+  - RX3-12
+  - RX4-10
+  - RX4-12
+  - RX4-12b
+  - RX4-12c
+  - RX5-10
+  - RX5-12
+  - RX6-10
+  residual: All results are CONTRACT_TESTED on the reference kernel; none is RUNTIME_VERIFIED. Most gate items are SIMULATED_INPUT (scanner and NFR outputs); K4 operations and human roles are checked statically
+    (CHK-03) and exercised only through the kernel's principal registry, not over HTTP.
+  review_round: 'Round 3: AT3-10/12 and scenario shortcuts: role override in submit; retirement OPERATIONS tasks could never run; direct db writes for depth, retirement proofs, requirement changes; no-op
+    clarify and consultation handlers. Fixed: role from the task; MAINTENANCE basis; kernel operations (propose_requirement_version, record_retirement, answer_consultation, real handlers). Round 4: B10,
+    B12, B12b: role taken from the task_graph body; retirement proofs recorded for a task that never ran; clarification from an unrelated consultation outside the SPEC digest; P15, architecture checks,
+    capability history and write scopes set by the scenario. Fixed: role follows kind; retirement steps run inside the running OPERATIONS task through executor intents; clarifications bound to their consultation
+    and part of the SPEC digest; accept_change_request, compiler-registered architecture checks, controller-kept capability history and derived write scopes. Round 5: X10: the planner could create OPERATIONS
+    and DISCOVERY tasks. Fixed: those are created by the control plane only. X11 (retirement proof content unchecked) accepted as a residual risk. Round 6: planner kind variants held.'
+review_rounds:
+- round: 1
+  reviewer: independent subagent, no access to our reasoning
+  verdict: REJECT
+  summary: 6 of 22 fully covered, 16 partial; 11 of its 12 attack cases accepted by the kernel.
+  action: All 12 kept as regression tests (tools/asmh_ref/reviewer_counterexamples.py) and run by CHK-17 and the simulation; all now rejected.
+- round: 2
+  reviewer: second independent subagent on the final package, no access to our reasoning
+  verdict: REJECT
+  summary: 4 of 22 covered, 18 partial; 15 of its 16 new attack cases accepted. Documents consistent; nothing claimed as runtime.
+  action: All 16 kept as regression tests (tools/asmh_ref/reviewer2_counterexamples.py, run by CHK-17 and the simulation); all now rejected; 4 new negative tests.
+- round: 3
+  reviewer: third independent subagent on the round-2 package, no access to our reasoning
+  verdict: REJECT
+  summary: 13 of 22 covered, 9 partial; 12 new attack cases accepted (identity spoofing, unguarded intent confirmation, evidence-kind laundering, planning and research bypasses, link overwrite, unreachable
+    retirement work).
+  action: All 12 kept as regression tests (tools/asmh_ref/reviewer3_counterexamples.py, run by CHK-17 and the simulation) plus RX3-02b; all now rejected; 6 new negative tests.
+- round: 4
+  reviewer: fourth independent subagent, focused re-check of the round-3 fixes through public kernel calls
+  verdict: REJECT
+  summary: 'All 12 round-3 attacks rejected, but 8 bypasses found: impersonation of any logged-in human, deploy via an unreachable-target mismatch, unrelated judge evidence, agent-claimed brownfield, caller-asserted
+    retirement, unbound clarifications, typed source identity, and a checkpoint fencing check that could not fail.'
+  action: All kept as regression tests (tools/asmh_ref/reviewer4_counterexamples.py, RX4-01..RX4-15 plus RX4-12c), all now rejected.
+- round: 5
+  reviewer: fifth independent subagent, final focused re-check through public kernel calls
+  verdict: REJECT
+  summary: Identity and session model held against every attack (expired sessions, wrong roles, smuggled sessions, self-approval). Found 3 narrower bypasses (failing evidence cited for a PASS, discovery
+    report replaced after approval, URL host confusion), 2 authority gaps (deny without role, resolution flip after grant), and stale copies of the contracts in 05-contracts.
+  action: All fixed and kept as regression tests (tools/asmh_ref/reviewer5_counterexamples.py, 14 cases), all now rejected; contracts regenerated.
+- round: 6
+  reviewer: sixth independent subagent, final verdict review of all 22 items
+  verdict: REJECT
+  summary: 19 of 22 COVERED, 3 PARTIAL (G06, G15, G19); two in-boundary bypasses (deny or abandon without authority; failing evidence cited under another kind or an older PASS kept current); contracts and
+    counts consistent.
+  action: All fixed and kept as regression tests (tools/asmh_ref/reviewer6_counterexamples.py, 13 cases), all now rejected. No seventh round was run.

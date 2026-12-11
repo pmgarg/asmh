@@ -1,0 +1,211 @@
+paper: P22
+title: 'Agentic Harness Engineering (AHE): observability-driven self-evolution of coding-agent harnesses'
+read_scope: 'Read in full: abstract, §1, §3 (§3.1 NexAU file-level harness substrate and component classes, §3.2 Agent Debugger layered distillation, §3.3 Evolve Agent controllability and change manifest,
+  Alg. 1), §4 (§4.1 setup incl. k rollouts and aborted trials, §4.2 main results, §4.3 transfer across benchmarks and models, §4.4 component ablation and self-attribution), §5, App. C (case study incl.
+  C.2.3-C.2.4 execution-risk middleware and FRAMEWORK reminders), App. D (per-round attribution), App. E. Skimmed: §2 related work, App. A metric definitions, App. B prompts. Not read: references.'
+experimental_basis: 'Terminal-Bench 2 pass@1 69.7% -> 77.0% over ten iterations; transfer to SWE-bench-verified 75.6% vs seed 75.2% with about 12% fewer tokens. Component ablation (single component from
+  the evolved harness on the seed): memory 75.3%, tool 73.0%, middleware 71.9%, prompt 67.4%; components interact non-additively. Self-attribution: fix precision 33.7%, recall 51.4%; regression precision
+  11.8% (App. D: 5 of 43), recall 11.1%. One base model family for evolution; results are benchmark pass rates, not product outcomes.'
+cards:
+- m: 'Layered multi-trajectory diagnosis (Agent Debugger): per-task reports from several rollouts, distilled to a benchmark overview'
+  prior:
+  - 0
+  sec: §3.2
+  algorithm: Clean traces to canonical form; per task compare successful and failed rollouts and write a report citing trace spans; cluster recurring failure patterns across tasks into an overview the evolve
+    agent reads with progressive disclosure.
+  motivation: Raw traces exceed context; single-trajectory diagnosis confuses stochastic failure with harness defects.
+  original: Agent Debugger layered evidence corpus.
+  d4: 'C17.8 (audit H15): multi-trajectory per-task report, cross-task clustering, single-run causes labelled UNKNOWN or STOCHASTIC.'
+  d5: Unchanged.
+  final: 'Unchanged; the evidence corpus now also carries the previous round''s attribution verdict (Alg. 1 order: attribute before distil).'
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-16
+    hld:
+    - HLD C17
+    lld:
+    - C17.8
+    contract:
+    - K5
+    test: []
+- m: 'Change manifest per edit: failure evidence, root cause, targeted fix, predicted fixes and predicted regressions'
+  prior:
+  - 1
+  sec: §3.3, App. B.2
+  algorithm: Each edit ships a manifest entry; it is a falsifiable claim checked by the next evaluation round.
+  motivation: Replaces rationale-driven self-justification with a measurable contract between rounds.
+  original: Versioned change manifest.
+  d4: C17.6 harness-optimization-candidate manifest (FR-EV-14).
+  d5: Unchanged.
+  final: Unchanged manifest; the per-edit verdict is now computed by semantic.attribute_manifest (next card).
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test:
+    - K-P22-keep
+- m: 'ATTRIBUTE then ROLLBACK: intersect predicted fix and regression sets with observed task deltas; revert falsified edits'
+  prior:
+  - 1
+  sec: §3.3, Alg. 1 lines 5-7, §4.1
+  algorithm: 'Next round: per edit, true-positive fixes = predicted fixes that improved; edits whose predictions fail are reverted before new edits are made. k >= 2 rollouts per task; aborted trials count
+    as failures.'
+  motivation: Keeps only edits whose effect is confirmed; makes each gain attributable.
+  original: Per-edit verdict and rollback.
+  d4: 'C17.6 pseudocode line ''if predicted fixes do not appear: ROLLBACK''; no defined attribution rule.'
+  d5: Unchanged (pseudocode only).
+  final: 'Deterministic rule semantic.attribute_manifest: KEEP / ROLLBACK / UNKNOWN per edit, ABORTED = FAIL, tasks with fewer than 2 rollouts not attributable, every observed regression (predicted or not)
+    blocks promotion. 800-round property test. Draft.6 round 2 (after independent review round 23; kernel-tested, not yet reviewed): rollouts missing from a round are padded as ABORTED (FAIL) up to k; a
+    fix is credited only on k_min observed rollouts in both rounds; regressions count over all tasks. Wired: Kernel.evaluate_harness_candidate calls semantic.promotion_attribution, which needs per-task
+    rollouts before and after and one manifest entry per changed file, and refuses on any non-KEEP entry or any observed regression (K-R23-P22-*).'
+  verdict: ADAPTED
+  deviation: 'Promotion is stricter than the paper: AHE keeps the best pass@1 harness; ASMH also requires no observed regression, matched-budget baselines and HARNESS_PROMOTION approval. Round 6 (review round 27 found IMPROVED generous): the deterministic KEEP / ROLLBACK / UNKNOWN rule is ASMH''s own formalisation of the attribution the paper''s agent applies, tested on simulated rollouts only, so no gain over the paper''s procedure is claimed.'
+  links:
+    srs:
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test:
+    - K-P22-falsified
+    - K-P22-unpredicted-regression
+    - K-P22-single-rollout
+    - K-P22-properties
+- m: Regression prediction is near random, so the full regression suite is run
+  prior:
+  - 2
+  sec: §4.4.2, App. D
+  algorithm: Measure fix and regression precision and recall of the agent's own predictions.
+  motivation: 'Regression precision 11.8% and recall 11.1%: the agent cannot foresee what it breaks.'
+  original: Empirical finding, not a mechanism in AHE.
+  d4: 'C17.6: validate with the full regression suite.'
+  d5: Unchanged.
+  final: 'Unchanged, and enforced: attribute_manifest lists unpredicted regressions and sets promotable = false on any observed regression. Draft.6 round 2 (after independent review round 23; kernel-tested,
+    not yet reviewed): enforced on the promotion path (promotion_attribution), not only in the pure function.'
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test:
+    - K-P22-unpredicted-regression
+- m: Reminders injected at the start of the next model turn (FRAMEWORK reminder), not appended to tool output
+  prior:
+  - 3
+  sec: App. C.2.3-C.2.4
+  algorithm: Middleware watches live command history for risk patterns (shallow validation, proxy validator, missing comparator, repeated timeouts, repeated same error); notes are deduplicated, capped per
+    rollout and promoted to the top of the next turn.
+  motivation: Warnings trailing tool output were ignored; at turn start they enter the reasoning context. Evolved, not ablated separately.
+  original: ExecutionRiskHintsMiddleware plus BeforeModelHook.
+  d4: C12.4 event-driven reminders, optional optimisable strategy (FR-CX-04).
+  d5: Unchanged.
+  final: Unchanged placement; the C12.4 trigger list gains P22's risk patterns (shallow validation, self-written proxy validator, missing golden comparator, repeated same-error retry) with per-run dedup
+    and cap (A-P22-2).
+  verdict: ADAPTED
+  deviation: Optional and off until validated on ASMH's validation set (the paper offers one case study, not an ablation of reminders).
+  links:
+    srs:
+    - FR-CX-04
+    - FR-CX-03
+    hld:
+    - HLD C12
+    lld:
+    - C12.4
+    contract:
+    - K5
+    test: []
+- m: 'Controllability: the evolve agent writes only the harness workspace; verifier, tracer, runs and model config are read-only; seed prompt non-deletable'
+  prior: []
+  sec: §3.3
+  algorithm: Write scope restriction on the self-modifier.
+  motivation: Blocks shortcuts such as disabling the verifier, swapping the model or raising reasoning budget; keeps gains attributable.
+  original: Workspace-only edits.
+  d4: Optimisable-capability registry with disjoint mandatory_config_keys and a diff checker (FR-EV-08, FR-EV-10); offline only.
+  d5: Unchanged.
+  final: Unchanged; the model choice is optimisable in ASMH only as a separate routing candidate, never inside a harness candidate whose gain is attributed to the harness.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-08
+    - FR-EV-10
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test:
+    - excursion:harness_promotion
+- m: File-level component decomposition (prompt, tools, middleware, memory, skills) with a minimal seed harness
+  prior: []
+  sec: §3.1, §4.4.1
+  algorithm: Each failure pattern maps to one component class; the seed is a bash-only harness so gains come from evolution.
+  motivation: Ablation shows memory and tools carry most gain; prompt-only edits hurt (67.4%).
+  original: NexAU substrate.
+  d4: Optimisable registry keys cover prompts, tools, middleware (context), memory and skills (FR-EV-10).
+  d5: Unchanged.
+  final: Unchanged; each candidate changes one optimisable key (C17.6), which matches the one-component-class mapping.
+  verdict: ADAPTED
+  deviation: ASMH starts from its specified default harness, not a bash-only seed, because mandatory controls cannot be absent.
+  links:
+    srs:
+    - FR-EV-10
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test: []
+- m: Transfer check across benchmarks and base models
+  prior: []
+  sec: §4.3
+  algorithm: Evaluate the evolved harness on a second benchmark and other model families without further evolution.
+  motivation: Shows whether gains are overfit to the target.
+  original: Transfer study.
+  d4: 'C17.6 cross-model transfer: an improvement on one model only is model_specific and scoped to it.'
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-14
+    hld:
+    - HLD C17
+    lld:
+    - C17.6
+    contract:
+    - K5
+    test: []
+excluded:
+- m: Online self-modification during product runs
+  reason: Offline only (A-GOV-4, frozen architecture). The paper itself evolves offline between benchmark rounds, so nothing is weakened.
+spec_amendments:
+- id: A-P22-1
+  req: FR-EV-14
+  add: 'Each round''s per-edit verdict is computed by the attribution rule (LLD C17.6): ABORTED counts as FAIL, at least 2 rollouts per attributed task, ROLLBACK when no predicted fix is observed or realised
+    regressions outweigh fixes, and any observed regression blocks promotion.'
+- id: A-P22-2
+  req: FR-CX-04
+  add: Reminder triggers include shallow validation, self-written proxy validators, benchmark checks without a golden comparator and repeated retries on the same error signature; reminders are deduplicated
+    and capped per run.

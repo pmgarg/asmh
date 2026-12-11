@@ -1,0 +1,92 @@
+# Gate catalogue (C14, FR-GT-01, FR-GT-02). Version 1.0.0-draft.2. Normative.
+# stage: PRE_STAGING gates must pass before staging (release L03); PRODUCTION gates need staging (level 5) evidence and are required at L08.
+# evidence_states: release states in which the evidence for the gate is produced (checked for circularity by validate_contracts.py).
+# pass_rule: every item with mandatory: true must be PASS (never averaged, UNVERIFIABLE counts as FAIL);
+#            the weighted mean of non-mandatory item scores must be >= threshold.
+version: 1.0.0-draft.2
+gates:
+  - id: REQUIREMENTS
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: REQ-1, text: "Every MANDATORY requirement in release scope is APPROVED and not STALE", mandatory: true, waivable: false}
+      - {id: REQ-2, text: "Trace validation report: no orphan MANDATORY requirement, no unrealised MANDATORY criterion", mandatory: true, waivable: false}
+      - {id: REQ-3, text: "PREFERRED requirements realised", mandatory: false, waivable: true, weight: 1}
+    threshold: 0.8
+  - id: ARCHITECTURE
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: ARC-1, text: "Compiled ADR checks (layering, contract tests, migrations) pass", mandatory: true, waivable: true}
+      - {id: ARC-2, text: "Interface contracts in the design compilation are implemented with compatible signatures", mandatory: true, waivable: false}
+      - {id: ARC-3, text: "Fitness functions within target", mandatory: false, waivable: true, weight: 1}
+    threshold: 1.0
+  - id: FUNCTIONALITY
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: FUN-1, text: "Protected acceptance tests of MANDATORY requirements PASS", mandatory: true, waivable: false}
+      - {id: FUN-2, text: "Semantic (level 4) rubric: every mandatory rubric item PASS", mandatory: true, waivable: false}
+      - {id: FUN-3, text: "Protected acceptance tests of PREFERRED requirements", mandatory: false, waivable: true, weight: 1}
+      - {id: APV-1, text: "CURRENT PASS product validation session (RELEASE_CANDIDATE) of the exact packaged release artifacts: build, install, start, readiness, health, dependencies, every mandatory user journey, exploratory session without mandatory findings, packaged build equivalent to development build", mandatory: true, waivable: false}
+      - {id: APV-2, text: "No OPEN mandatory defect ticket from any product validation session of this release subject (the release's artifacts); a passing test suite does not close a ticket", mandatory: true, waivable: false}
+    threshold: 0.9
+  - id: REGRESSION
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: RGR-1, text: "Impact-selected or full regression suite passes; APPROXIMATE impact analysis ran the full suite", mandatory: true, waivable: true}
+    threshold: 1.0
+  - id: QUALITY
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: QLT-1, text: "NFR targets (ISO/IEC 25010) measured and met", mandatory: true, waivable: true}
+      - {id: QLT-2, text: "Static analysis and mutation score thresholds", mandatory: false, waivable: true, weight: 1}
+    threshold: 0.8
+  - id: SECURITY
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: SEC-1, text: "No release-blocking security finding (SAST, DAST, secrets, critical CVE)", mandatory: true, waivable: false}
+      - {id: SEC-2, text: "Adversarial (level 3) tests for HIGH and CRITICAL risk changes", mandatory: true, waivable: false}
+    threshold: 1.0
+  - id: SUPPLY_CHAIN
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "always"
+    items:
+      - {id: SUP-1, text: "Signature, provenance, builder, repository, commit, workflow and digest checks (K3 section 5)", mandatory: true, waivable: false}
+      - {id: SUP-2, text: "SBOM present; every dependency admitted by policy; licence and vulnerability policy met", mandatory: true, waivable: false}
+    threshold: 1.0
+  - id: COMPLIANCE
+    stage: PRE_STAGING
+    evidence_states: [CANDIDATE, PRE_STAGING_CHECKS]
+    applicability: "profile or organisation declares a compliance regime"
+    items:
+      - {id: CMP-1, text: "Required approvals present; audit evidence intact (event chain, decision and access logs)", mandatory: true, waivable: false}
+      - {id: CMP-2, text: "Profile-specific compliance checks", mandatory: true, waivable: true}
+    threshold: 1.0
+  - id: DATA
+    stage: PRODUCTION
+    evidence_states: [STAGING_VERIFYING]
+    applicability: "the release changes a schema, data or a data-retention rule"
+    items:
+      - {id: DAT-1, text: "Migration rehearsal on a production-like copy in staging; backups verified; record reconciliation counts match", mandatory: true, waivable: true}
+    threshold: 1.0
+  - id: OPERATIONS
+    stage: PRODUCTION
+    evidence_states: [STAGING_VERIFYING]
+    applicability: "the release is deployed to a running environment"
+    items:
+      - {id: OPS-1, text: "Staging smoke tests PASS", mandatory: true, waivable: false}
+      - {id: OPS-2, text: "Recovery procedure and rollback rehearsal PASS in staging", mandatory: true, waivable: true}
+      - {id: OPS-3, text: "Monitoring, alerts and runbook present for new components", mandatory: false, waivable: true, weight: 1}
+      - {id: APV-3, text: "CURRENT PASS product validation session (STAGING) of the deployed release artifacts in staging (FR-VR-37)", mandatory: true, waivable: false}
+    threshold: 1.0

@@ -1,0 +1,191 @@
+paper: P10
+title: 'ProjDevBench: Benchmarking AI Coding Agents on End-to-End Project Development'
+read_scope: 'Read in full: abstract, §1, §3 (task collection, task settings, §3.3 evaluation protocol: Online Judge execution and code review, final scoring), §4 (setup, main results, Tables 2-3), §5.1-§5.4
+  (failure modes, code-review insights, interaction length, human validation of LLM code review), §6, limitations. Skimmed: §2 related work, Table 1, Fig. 4. Not read: references.'
+experimental_basis: '20 project-level tasks from a university Online Judge (C++, multi-file, CMake); six agent CLIs with several models, one pass per problem with a capped number of submissions. Final score
+  = 80% weighted Online Judge execution score + 20% LLM code review. Only 27.38% of 1,768 submissions were accepted; failures: Wrong Answer 41.86%, Time Limit 13.91%, Runtime Error 7.01%, Compile Error
+  4.52%, Memory Leak 3.51%, Memory Limit 1.36%. LLM rule verification agreed with a human majority at 85.2% accuracy (Cohen''s kappa 0.710) on a small sample. Turns and tokens correlate negatively with
+  score (rho -0.668, -0.734).'
+cards:
+- m: 'Project-level metrics: build success, integration, complete product'
+  prior:
+  - 0
+  sec: §3.1, §5.3
+  algorithm: 'Score the whole repository: it must build with its declared build configuration and pass the judge.'
+  motivation: File-level metrics miss build and integration failures.
+  original: Project-level evaluation in project-creation and project-completion settings.
+  d4: FR-EV-12 (project-level setting), C17.2.
+  d5: Unchanged.
+  final: Unchanged; the APV session now also records BUILD_ERROR as a failure class when the build phase fails.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-EV-12
+    hld:
+    - HLD C17
+    lld:
+    - C17.2
+    contract:
+    - schema:artifacts/eval-manifest.schema.json
+    test: []
+- m: Executable acceptance over the running product with weighted test points
+  prior:
+  - 1
+  sec: §3.3 (execution-based evaluation), §4.1
+  algorithm: Hidden suites with edge cases run on the submission; the execution score is the weighted sum of passed test points.
+  motivation: Fine-grained, importance-weighted signal instead of binary pass/fail.
+  original: Online Judge execution score with per-test weights.
+  d4: Protected acceptance tests (FR-VR-05, C13.4); binary.
+  d5: Journeys with a small step language; no weights (WEAKENED, review round 12).
+  final: 'Obligations are requirement-derived checks with oracles of any declared type (K01), each with an optional weight in (0, 100]. The session records an execution_score (weighted pass fraction) next
+    to the verdict. QA-authored obligations are the hidden suite: they are not handed to the builder, and the candidate''s own suite never covers a criterion alone (P06 source rule).'
+  verdict: ADAPTED
+  deviation: The weighted score is diagnostic and feeds evaluation metrics (C17); the product gate still needs every mandatory obligation to pass, following P09's stricter all-or-nothing rule. A weighted
+    score can therefore never let a failed mandatory obligation through.
+  links:
+    srs:
+    - FR-VR-05
+    - FR-VR-33
+    - FR-EV-09
+    hld:
+    - HLD C13
+    lld:
+    - C13.4
+    - C13.23
+    contract:
+    - schema:artifacts/application-runtime-manifest.schema.json
+    - schema:artifacts/product-validation-session.schema.json
+    test:
+    - K-P10-reg
+    - K-P10-score-pass
+    - K-P10-score-partial
+    - K-P10-bad-weight
+- m: Verdict-level failure classes, with time and memory limits as product failures
+  prior:
+  - 2
+  sec: §3.3, §5.1, Table 3
+  algorithm: Every submission gets Compile Error, Runtime Error, Time Limit Exceeded, Memory Limit Exceeded, Memory Leak or Wrong Answer.
+  motivation: Diagnosis and iterative debugging; 13.9% of failures were time limits on functionally correct code.
+  original: Problem-specific time and memory limits enforced by the judge.
+  d4: Failure classes for tasks (failureClass), no product resource limits.
+  d5: Resource budgets declared in the manifest but not evaluated (WEAKENED).
+  final: A check or environment.limits may declare time_ms and memory_mb; the adapter measures every action; exceeding a limit turns the check into FAIL with class TIME_LIMIT or MEMORY_LIMIT; a declared
+    limit that was not measured on every action is UNVERIFIABLE, never PASS. Other failures are classed RUNTIME_ERROR (crash, 5xx) or WRONG_ANSWER, and a failed build phase is BUILD_ERROR. The session lists
+    failure_classes and each check's class goes on the defect ticket.
+  verdict: PRESERVED
+  deviation: 'Memory Leak is not a separate class: the reference adapters measure peak memory only. A leak shows as MEMORY_LIMIT when it crosses the limit; leak detection (sanitiser or allocator counters)
+    is a phase-1 adapter capability for the C++ vertical slice, listed in the backlog.'
+  links:
+    srs:
+    - FR-VR-32
+    - FR-VR-36
+    hld:
+    - HLD C13
+    lld:
+    - C13.23
+    contract:
+    - schema:artifacts/application-runtime-manifest.schema.json
+    - schema:artifacts/product-validation-session.schema.json
+    test:
+    - K-P10-time-limit
+    - K-P10-memory-limit
+    - K-P10-runtime-error
+    - K-P10-limit-unmeasured
+    - K-P10-bad-limit
+    - K-P10-bad-env-limit
+- m: LLM code review for specification rules that tests cannot capture
+  prior:
+  - 3
+  sec: §3.3 (code review), §5.2, §5.4, Fig. 5
+  algorithm: An LLM reviewer checks explicit problem rules (forbidden headers or libraries, protected templates, required files, hack solutions that exploit the suite); binary rule decisions validated against
+    human majority votes.
+  motivation: Code review exposes violations invisible to execution.
+  original: Rule verification by an LLM judge, calibrated against humans.
+  d4: General semantic rubric (FR-VR-17, C13.7).
+  d5: Unchanged; persistence checked at runtime, other rule violations left to the general rubric (WEAKENED).
+  final: Requirements carry explicit prohibitions (REQ.PRn). Registration refuses a manifest unless every prohibition of a mandatory requirement is a critical checklist item of a mandatory, QA-authored
+    JUDGED code review that inspects the frozen source. The judge (agentic) reads the source inspection; its decision counts only while it holds a current qualification for the code_review family (calibration
+    against human labels, C13.9), otherwise UNVERIFIABLE. A critical item judged FAIL fails the product gate.
+  verdict: ADAPTED
+  deviation: 'Reviewer round 23: P10''s LLM code review is a free review; ASMH turns spec prohibitions into critical checklist items of a QA-authored JUDGED review, which narrows what the reviewer checks
+    to the listed prohibitions.'
+  links:
+    srs:
+    - FR-VR-17
+    - FR-VR-33
+    hld:
+    - HLD C13
+    lld:
+    - C13.7
+    - C13.9
+    - C13.23
+    contract:
+    - schema:entities/requirement.schema.json
+    - schema:artifacts/application-runtime-manifest.schema.json
+    test:
+    - K-P10-prohibition-uncovered
+    - K-P10-review-needs-source
+    - K-P10-prohibition-covered
+    - K-P10-review-clean
+    - K-P10-review-forbidden
+- m: Submission only through version control
+  prior: []
+  sec: §5.2 (misunderstanding of version control workflow)
+  algorithm: Only what was committed and pushed is graded; local commits do not count.
+  motivation: Agents often committed but did not push.
+  original: Grade the remote repository state.
+  d4: Verification and promotion bind to a frozen revision (C13.2, gate evidence bound to commit digest).
+  d5: APV builds the exact subject revision in the product sandbox.
+  final: Unchanged; P09's committed install script rule adds the same property for setup.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-15
+    - FR-VR-32
+    hld:
+    - HLD C13
+    lld:
+    - C13.2
+    - C13.23
+    contract:
+    - K3
+    test:
+    - APV-08
+- m: Interaction length as a difficulty and stall signal
+  prior: []
+  sec: §5.3, Table 4
+  algorithm: Turns and tokens per problem correlate negatively with score.
+  motivation: Long interaction does not convert into progress.
+  original: Observational analysis, not a mechanism.
+  d4: Usage attribution (FR-EV-11) and per-task budgets with stall escalation (C06).
+  d5: Unchanged.
+  final: Unchanged.
+  verdict: PRESERVED
+  deviation: The paper reports a correlation only; ASMH uses budgets and escalation rather than a learned stall predictor.
+  links:
+    srs:
+    - FR-EV-11
+    hld:
+    - HLD C06
+    - HLD C17
+    lld:
+    - C17.3
+    contract:
+    - K5
+    test: []
+excluded: []
+spec_amendments:
+- id: A-P10-1
+  req: FR-VR-33
+  add: Each verification obligation may carry a weight in (0, 100]; the validation session records execution_score, the weighted pass fraction of the checks. The score is diagnostic; the product gate still
+    needs every mandatory obligation to pass.
+- id: A-P10-2
+  req: FR-VR-36
+  add: The runtime manifest may declare time_ms and memory_mb limits per check or in environment.limits. Adapters measure every action. Exceeding a limit fails the check with class TIME_LIMIT or MEMORY_LIMIT;
+    an unmeasured declared limit is UNVERIFIABLE. Every failed check carries a failure class (WRONG_ANSWER, RUNTIME_ERROR, TIME_LIMIT, MEMORY_LIMIT; BUILD_ERROR for a failed build phase).
+- id: A-P10-3
+  req: FR-VR-17
+  add: Requirements may state explicit prohibitions. Every prohibition of a mandatory requirement must be a critical checklist item of a mandatory, QA-authored JUDGED code review that inspects the frozen
+    source; the judge counts only with a current qualification for the code_review family; a critical item judged FAIL fails the product gate.

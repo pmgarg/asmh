@@ -1,0 +1,67 @@
+paper: P11
+title: "SWE-Bench Pro: Can AI Agents Solve Long-Horizon Software Engineering Tasks? (Deng, Da et al.)"
+read_scope: "Read in full: abstract, §1, §3.1-§3.3 (characteristics, task specification: problem statement, requirements, interface, environments, fail2pass and pass2pass tests; public, commercial and held-out sets), §4.1-§4.3 (sourcing, task descriptions, environment construction and verification, test verification), §5 (results), §6 (analysis, failure-mode table 4), §7, appendix A (failure-mode categories). Skimmed: §2 related work, Fig. 1-3. Not read: references."
+experimental_basis: "1,865 human-verified brownfield problems from 41 actively maintained repositories (public 731, commercial 276, held-out 858); reference patches average 107.4 lines over 4.1 files. Under SWE-Agent with 50 turns, best public pass@1 43.6% and best commercial below 20%. Failure modes were classified by an LLM judge over trajectories (wrong solution, syntax error, tool use, long context, stuck in loop). No ablation of the requirements or interface augmentation is reported."
+cards:
+  - m: "Brownfield change setting: multi-file changes to a maintained codebase, with pass-to-pass tests guarding existing behaviour"
+    prior: [0]
+    sec: "§3.1, §3.2 (tests), §3.3"
+    algorithm: "Base commit plus task description; fail2pass tests verify the change, pass2pass tests verify existing functionality stays intact."
+    motivation: "Trivial one-line tasks overstate capability; real work changes several files without breaking others."
+    original: "Long-horizon brownfield tasks with fail2pass and pass2pass verification."
+    d4: "Brownfield code index before planning (FR-RU-01); eval corpus with per-step fail-to-pass and pass-to-pass and public-interface compatibility metric (FR-EV-12); checkpoint restore on regression (FR-VR-09)."
+    d5: "Product validation adds cross-version regression: every earlier defect's regression replay and the planner's preservation constraints (P01 claim partition) must still pass."
+    final: "Unchanged from draft.5 plus K09 (defect key, affected versions, verified_fixed_in) so a regression of an old defect in a later version is the same defect, reopened, not a new one. The brownfield C++ vertical slice (plan) exercises this on a real maintained codebase."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-RU-01, FR-EV-12, FR-VR-09, FR-VR-38], hld: ["HLD C10", "HLD C13", "HLD C17"], lld: [C17.5, C13.23], contract: [K3, "schema:artifacts/defect-ticket.schema.json"], test: [K-09-same-defect, K-09-fixed]}
+  - m: "Requirements and interface specification given with each task, stating behaviour without prescribing implementation"
+    prior: [1]
+    sec: "§3.2 (requirements, interface), §4.2"
+    algorithm: "Humans augment the issue with a requirement list grounded in the tests and, where a test expects specific class or function names, the interface."
+    motivation: "Remove ambiguity, and avoid false negatives when a valid solution uses a different interface than the test expects."
+    original: "Problem statement + requirements + interface per task."
+    d4: "Requirements with priority, criteria and approver (FR-RQ-02); task interface_refs; interface discovery, reuse and creation (C10.15); sound interface compatibility (C10.17, from draft.5 J01)."
+    d5: "Unchanged."
+    final: "Unchanged; K06 adds domain compatibility analyzers that return UNKNOWN when compatibility cannot be established, so an interface the tests rely on is never assumed compatible (see the K06 section of the LLD)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-02, FR-AC-12], hld: ["HLD C06", "HLD C10"], lld: [C06.2, C10.15, C10.17], contract: ["schema:entities/requirement.schema.json"], test: []}
+  - m: "Environment and test verification before use: gold tests run several times (flaky dropped), human check that each fail2pass test is relevant and not too broad"
+    prior: []
+    sec: "§4.3"
+    algorithm: "Run gold tests repeatedly, drop flaky or failing environments; humans drop irrelevant or over-broad tests, and the whole problem if none remain."
+    motivation: "Unreliable verifiers make resolve rates meaningless."
+    original: "Validity checks on environment and tests."
+    d4: "FR-EV-09 eval task validity record (fail-to-pass, pass-to-pass, flaky removed, every tested behaviour stated)."
+    d5: "Unchanged for eval tasks; for product obligations nothing comparable."
+    final: "Eval side unchanged. Product side: an obligation that fails without an implementation change is triaged FLAKY or RIGID_CHECK by a QA human (P09 triage) and routed to obligation repair, so an unreliable check is repaired, not silently dropped; a mandatory obligation can only be replaced through the versioned replacement path (K08)."
+    verdict: ADAPTED
+    deviation: "Repeated pre-runs of product obligations are not required at registration (cost); flakiness is found through triage of real failures, as in P09's rollout-guided review."
+    links: {srs: [FR-EV-09, FR-VR-05, FR-VR-36], hld: ["HLD C13", "HLD C17"], lld: [C17.1, C13.14], contract: ["schema:artifacts/defect-ticket.schema.json"], test: [K-P09-triage-qa, K-08-no-human]}
+  - m: "Contamination-resistant sets: copyleft public set, private commercial set, held-out set kept for overfitting checks"
+    prior: []
+    sec: "§1, §3.1, §3.3"
+    algorithm: "Partition the corpus by access policy; keep a held-out set unseen to detect overfitting."
+    motivation: "Public repositories leak into training data."
+    original: "Public / commercial / held-out partition."
+    d4: "Training, validation and sealed held-out partitions, fresh sealed set per final comparison (FR-EV-05); held-out sets in a separate store with separate credentials (FR-VR-02)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-EV-05, FR-VR-02], hld: ["HLD C17"], lld: [C17.1], contract: [K5], test: []}
+  - m: "Failure-mode classification of trajectories"
+    prior: [2]
+    sec: "§6.2, Table 4, App. A"
+    algorithm: "An LLM judge sorts failed trajectories into wrong solution, syntax error, incorrect file, instruction following, edge case, tool use, long context, stuck in loop."
+    motivation: "Diagnose where agents fail."
+    original: "LLM-judged failure taxonomy."
+    d4: "Failed attempts classified as model error or task defect (FR-EV-09); task failure classes (failureClass) with stall and loop detection."
+    d5: "Unchanged."
+    final: "Unchanged; product failures additionally carry P10 failure classes and P09 triage classes."
+    verdict: PRESERVED
+    deviation: "ASMH uses the judge's class only for diagnosis and metrics, never as a gate input, because the paper does not report the judge's agreement with humans."
+    links: {srs: [FR-EV-09], hld: ["HLD C17"], lld: [C17.1], contract: [K5], test: []}
+excluded: []
+spec_amendments: []

@@ -1,0 +1,749 @@
+# Guard predicates (G06, SR-21). Version 1.0.0-draft.3. Normative.
+# Every `pre` entry in state-machines.yaml names one of these predicates. Classes:
+#   AUTHORISATION        approvals, policy, fencing, digests, budgets: re-evaluated inside the committing transaction (INV-16)
+#   DERIVED              computed by a semantic rule from current records (semantic-rules.yaml), never read from an agent field
+#   STATE                current state of entities in the control-plane store
+#   TRIGGER_FACT         a fact that arrives with the trigger (a failure class, a run result, a fencing token)
+#   EXTERNAL_OBSERVATION observed from a runtime, a deployment target or the reconciler
+# toctou_rule lists the transitions that grant a lease, create an intent or claim an intent and the predicates each must contain.
+# The reference kernel (tools/asmh_ref/predicates.py) implements every predicate; validator CHK-15 checks both directions.
+version: 1.0.0-draft.3
+toctou_rule:
+  grants_lease:
+    effect: lease.grant
+    must_include:
+    - task_authorized
+    - project_allows_kind
+    - project_not_on_hold
+    - budget_reserved
+    - write_lease_free
+  creates_intent:
+    effect: intent.create
+    must_include_one_of:
+    - staging_authorization_current
+    - approval_current(RELEASE)
+    exempt:
+    - L12
+    - L17
+    exempt_reason: rollback is a safety action and is always authorised (L17, round 5, is the rollback of a DEPLOYED release that the K10 policy requires; its guard is the open incident)
+  claims_intent:
+    transition: I01
+    must_include:
+    - policy_allow_current
+    - fencing_current
+    - no_conflicting_intent
+    - intent_authorization_current
+predicates:
+- name: adrs_accepted
+  class: DERIVED
+  used_by:
+  - P05
+  - P07
+  false_when: 'ADRs not ACCEPTED: {bad}'
+  implementation: asmh_ref.predicates.adrs_accepted
+  semantic_rule: SR-04
+- name: all_runtimes_rejected
+  class: STATE
+  used_by:
+  - T21
+  false_when: a runtime remains
+  implementation: asmh_ref.predicates.all_runtimes_rejected
+- name: approval_current
+  class: AUTHORISATION
+  used_by:
+  - L09
+  - L10
+  - L11
+  - P02
+  - P16
+  - Q02
+  - T17
+  - I07
+  false_when: no current ESCALATION approval
+  implementation: asmh_ref.predicates.approval_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: approver_authorised
+  class: AUTHORISATION
+  used_by:
+  - A01
+  - A05
+  - W01
+  - A02
+  - W04
+  false_when: approver roles {sorted(roles)} cannot decide {kind}
+  implementation: asmh_ref.predicates.approver_authorised
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: arch_checks_registered
+  class: STATE
+  used_by:
+  - P07
+  false_when: no architecture checks registered
+  implementation: asmh_ref.predicates.arch_checks_registered
+- name: attempts_exhausted
+  class: STATE
+  used_by:
+  - T15
+  false_when: attempts remain and the current diagnosis recovery action is not ESCALATE or SUSPEND (round 4, P25)
+  implementation: asmh_ref.predicates.attempts_exhausted
+- name: attempts_remaining
+  class: STATE
+  used_by:
+  - T14
+  false_when: attempts exhausted
+  implementation: asmh_ref.predicates.attempts_remaining
+- name: recovery_allows_retry
+  class: STATE
+  used_by:
+  - T14
+  false_when: no diagnosis of the current failure (task, attempt, candidate, observed failure classes), or its recovery action is not RETRY, REPAIR, DIAGNOSE or SWITCH_MODEL_OR_STRATEGY (draft.6 rounds 3-4, P25)
+  implementation: asmh_ref.predicates.recovery_allows_retry
+- name: binds_digest_current
+  class: AUTHORISATION
+  used_by:
+  - A01
+  - W01
+  false_when: approval binds a superseded digest
+  implementation: asmh_ref.predicates.binds_digest_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: budget_reserved
+  class: AUTHORISATION
+  used_by:
+  - T03
+  false_when: budget exhausted
+  implementation: asmh_ref.predicates.budget_reserved
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: build_provenance_present
+  class: STATE
+  used_by:
+  - L01
+  false_when: no build provenance
+  implementation: asmh_ref.predicates.build_provenance_present
+- name: candidate_current
+  class: STATE
+  used_by:
+  - T22
+  false_when: candidate superseded
+  implementation: asmh_ref.predicates.candidate_current
+- name: capabilities_verified
+  class: DERIVED
+  used_by:
+  - P10
+  false_when: 'capabilities not VERIFIED: {bad}'
+  implementation: asmh_ref.predicates.capabilities_verified
+  semantic_rule: SR-17
+- name: capability_available
+  class: AUTHORISATION
+  used_by:
+  - P07
+  - T01
+  - T03
+  false_when: design compiler not deployed and no reviewed manual design record
+  implementation: asmh_ref.predicates.capability_available
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: change_needed
+  class: STATE
+  used_by:
+  - P06
+  false_when: WITHDRAWN
+  implementation: asmh_ref.predicates.change_needed
+- name: change_request_accepted
+  class: TRIGGER_FACT
+  used_by:
+  - P15
+  false_when: no accepted change request
+  implementation: asmh_ref.predicates.change_request_accepted
+- name: checkpoint_current
+  class: TRIGGER_FACT
+  used_by:
+  - T07
+  false_when: no current checkpoint
+  implementation: asmh_ref.predicates.checkpoint_current
+- name: confirmed_absent
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - I05
+  false_when: KEY_LOOKUP
+  implementation: asmh_ref.predicates.confirmed_absent
+- name: criteria_linted
+  class: STATE
+  used_by:
+  - Q01
+  false_when: criteria missing or lint errors
+  implementation: asmh_ref.predicates.criteria_linted
+- name: defect_cap_not_reached
+  class: STATE
+  used_by:
+  - T13
+  false_when: defect cap reached
+  implementation: asmh_ref.predicates.defect_cap_not_reached
+- name: dependency_new_version
+  class: TRIGGER_FACT
+  used_by:
+  - A04
+  - G07
+  - T20
+  - W05
+  false_when: no dependency changed
+  implementation: asmh_ref.predicates.dependency_new_version
+- name: deploy_verify
+  class: AUTHORISATION
+  used_by:
+  - L03
+  - L05
+  - L10
+  false_when: artifact signature or provenance verification failed for {env}
+  implementation: asmh_ref.predicates.deploy_verify
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: deps_succeeded
+  class: STATE
+  used_by:
+  - T01
+  - T03
+  false_when: 'dependencies not SUCCEEDED: {bad}'
+  implementation: asmh_ref.predicates.deps_succeeded
+- name: derivation_within_parent_scope
+  class: DERIVED
+  used_by:
+  - Q06
+  false_when: 'derived requirement adds behaviour: needs Q01 and SPEC approval'
+  implementation: asmh_ref.predicates.derivation_within_parent_scope
+  semantic_rule: SR-14
+- name: design_coverage_complete
+  class: DERIVED
+  used_by:
+  - P07
+  false_when: no accepted design compilation
+  implementation: asmh_ref.predicates.design_coverage_complete
+  semantic_rule: SR-01
+- name: evidence_current_signed
+  class: STATE
+  used_by:
+  - T12
+  false_when: no evidence
+  implementation: asmh_ref.predicates.evidence_current_signed
+- name: fencing_current
+  class: AUTHORISATION
+  used_by:
+  - I01
+  false_when: release is {rel['state']} or its manifest changed
+  implementation: asmh_ref.predicates.fencing_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: gate_evidence_incomplete
+  class: STATE
+  used_by:
+  - G03
+  false_when: evidence complete
+  implementation: asmh_ref.predicates.gate_evidence_incomplete
+- name: gate_input_blocked
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - G02
+  false_when: inputs available
+  implementation: asmh_ref.predicates.gate_input_blocked
+- name: gate_items_fail
+  class: DERIVED
+  used_by:
+  - G05
+  false_when: no failing mandatory item
+  implementation: asmh_ref.predicates.gate_items_fail
+  semantic_rule: SR-05
+- name: gate_items_pass
+  class: DERIVED
+  used_by:
+  - G04
+  false_when: 'mandatory items not PASS: {[i[''id''] for i in mand if ev.get(i[''id'']) != ''PASS'']}'
+  implementation: asmh_ref.predicates.gate_items_pass
+  semantic_rule: SR-05
+- name: gate_not_applicable
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - G01
+  false_when: gate applicable
+  implementation: asmh_ref.predicates.gate_not_applicable
+- name: gates_pass
+  class: DERIVED
+  used_by:
+  - L03
+  - L08
+  - L10
+  false_when: 'gates not passing: {bad}'
+  implementation: asmh_ref.predicates.gates_pass
+  semantic_rule: SR-05
+- name: runtime_manifest_current
+  class: STATE
+  used_by:
+  - P12
+  false_when: no current application runtime manifest covering every mandatory criterion
+  implementation: asmh_ref.predicates.runtime_manifest_current
+- name: product_validation_pass
+  class: DERIVED
+  used_by:
+  - L07
+  false_when: 'product validation {stage} not PASS for the release artifacts, or an OPEN mandatory defect ticket'
+  implementation: asmh_ref.predicates.product_validation_pass
+- name: product_evidence_current
+  class: DERIVED
+  used_by:
+  - L08
+  - L09
+  - L10
+  - L11
+  - L14
+  false_when: 'RELEASE_CANDIDATE or STAGING product validation not CURRENT PASS for the release artifacts, the latest session of any stage on them is not PASS, or an OPEN mandatory defect ticket (review round 14)'
+  implementation: asmh_ref.predicates.product_evidence_current
+- name: health_ok
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - L11
+  - L14
+  false_when: health breach
+  implementation: asmh_ref.predicates.health_ok
+- name: increment_tasks_succeeded
+  class: STATE
+  used_by:
+  - P10
+  false_when: 'implementation tasks not SUCCEEDED: {bad}'
+  implementation: asmh_ref.predicates.increment_tasks_succeeded
+- name: intent_authorization_current
+  class: AUTHORISATION
+  used_by:
+  - I01
+  false_when: RELEASE approval no longer current
+  implementation: asmh_ref.predicates.intent_authorization_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: intent_confirmed
+  class: STATE
+  used_by:
+  - L06
+  - L11
+  - L13
+  - L14
+  false_when: no CONFIRMED intent, and no RECONCILED intent whose recorded resolution is PRESENT
+  implementation: asmh_ref.predicates.intent_confirmed
+- name: items_waivable
+  class: DERIVED
+  used_by:
+  - W01
+  false_when: non-waivable items {bad}
+  implementation: asmh_ref.predicates.items_waivable
+  semantic_rule: SR-05
+- name: lease_expiry_within_limit
+  class: STATE
+  used_by:
+  - T05
+  - T08
+  false_when: lease-expiry restarts exhausted (own counter, incremented by T05 and T08; round 5, RV26-P25-b)
+  implementation: asmh_ref.predicates.lease_expiry_within_limit
+- name: lease_token_current
+  class: AUTHORISATION
+  used_by:
+  - R04
+  - R06
+  - R07
+  - T04
+  - T06
+  false_when: fencing token {tok} != {t.get('lease_token')} or lease expired
+  implementation: asmh_ref.predicates.lease_token_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: mandatory_obligations_pass
+  class: DERIVED
+  used_by:
+  - T12
+  false_when: a mandatory obligation did not PASS
+  implementation: asmh_ref.predicates.mandatory_obligations_pass
+  semantic_rule: SR-10
+- name: no_blocking_ambiguity
+  class: STATE
+  used_by:
+  - Q01
+  false_when: blocking ambiguity open
+  implementation: asmh_ref.predicates.no_blocking_ambiguity
+- name: no_conflicting_intent
+  class: STATE
+  used_by:
+  - I01
+  false_when: intent {other[0]['id'] if other else ''} executing on the same target
+  implementation: asmh_ref.predicates.no_conflicting_intent
+- name: no_live_lease
+  class: STATE
+  used_by:
+  - T18
+  false_when: RUNNING
+  implementation: asmh_ref.predicates.no_live_lease
+- name: no_research_required
+  class: DERIVED
+  used_by:
+  - P04
+  false_when: level 2 or 3 research required
+  implementation: asmh_ref.predicates.no_research_required
+  semantic_rule: C09.2 depth selector
+- name: no_unreconciled_dependent_intent
+  class: STATE
+  used_by:
+  - T01
+  - T03
+  false_when: 'INV-11: dependency {d} has unreconciled intent {it[''id'']}'
+  implementation: asmh_ref.predicates.no_unreconciled_dependent_intent
+- name: no_unresolved_gap
+  class: STATE
+  used_by:
+  - T12
+  false_when: unresolved gaps {e.get('open_gaps')}
+  implementation: asmh_ref.predicates.no_unresolved_gap
+- name: not_ready
+  class: STATE
+  used_by:
+  - T02
+  false_when: task is ready
+  implementation: asmh_ref.predicates.not_ready
+- name: obligations_complete
+  class: DERIVED
+  used_by:
+  - T12
+  false_when: 'INV-14: empty expected obligation set'
+  implementation: asmh_ref.predicates.obligations_complete
+  semantic_rule: SR-10
+- name: observed_different
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - I06
+  false_when: observation not DIFFERENT
+  implementation: asmh_ref.predicates.observed_different
+- name: owner_action
+  class: AUTHORISATION
+  used_by:
+  - P17
+  - Q05
+  false_when: no authenticated session, or the session's registered principal does not hold the owner role
+  implementation: asmh_ref.predicates.owner_action
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: parent_approved_current
+  class: AUTHORISATION
+  used_by:
+  - Q06
+  false_when: parent not APPROVED at the derived version
+  implementation: asmh_ref.predicates.parent_approved_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: policy_allow_current
+  class: AUTHORISATION
+  used_by:
+  - I01
+  false_when: policy denies {e['kind']} on {e['target']}
+  implementation: asmh_ref.predicates.policy_allow_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: project_allows_kind
+  class: AUTHORISATION
+  used_by:
+  - T01
+  - T03
+  false_when: project {pj['state']} does not allow {e['kind']}
+  implementation: asmh_ref.predicates.project_allows_kind
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: project_not_on_hold
+  class: AUTHORISATION
+  used_by:
+  - T01
+  - T03
+  false_when: project on hold
+  implementation: asmh_ref.predicates.project_not_on_hold
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: proposals_settled
+  class: STATE
+  used_by:
+  - T06
+  false_when: proposals pending
+  implementation: asmh_ref.predicates.proposals_settled
+- name: protected_suite_ready
+  class: DERIVED
+  used_by:
+  - P07
+  false_when: no compilation
+  implementation: asmh_ref.predicates.protected_suite_ready
+  semantic_rule: SR-15
+- name: reconcile_indeterminate
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - I09
+  false_when: observation determinate
+  implementation: asmh_ref.predicates.reconcile_indeterminate
+- name: redesign_needed
+  class: TRIGGER_FACT
+  used_by:
+  - P09
+  false_when: no architectural limit reported
+  implementation: asmh_ref.predicates.redesign_needed
+- name: release_authorization_stale
+  class: AUTHORISATION
+  used_by:
+  - L04
+  false_when: gates still pass
+  implementation: asmh_ref.predicates.release_authorization_stale
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: release_deployed
+  class: STATE
+  used_by:
+  - P13
+  false_when: no DEPLOYED release
+  implementation: asmh_ref.predicates.release_deployed
+- name: release_digests_unchanged
+  class: AUTHORISATION
+  used_by:
+  - L05
+  - L10
+  false_when: release artifacts changed after authorisation
+  implementation: asmh_ref.predicates.release_digests_unchanged
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: release_requirements_current
+  class: AUTHORISATION
+  used_by:
+  - L05
+  - L10
+  - L11
+  false_when: a requirement in the release scope was superseded or withdrawn after authorisation (invalidation.fan_out, draft.3 reviewer CX-3)
+  implementation: asmh_ref.predicates.release_requirements_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: release_not_deployed
+  class: STATE
+  used_by:
+  - P14
+  false_when: FAILED
+  implementation: asmh_ref.predicates.release_not_deployed
+- name: repairable_class
+  class: TRIGGER_FACT
+  used_by:
+  - T13
+  false_when: failure class not repairable
+  implementation: asmh_ref.predicates.repairable_class
+- name: replan_class
+  class: TRIGGER_FACT
+  used_by:
+  - T16
+  false_when: the current diagnosis chose another recovery than REPLAN, RESEARCH or REDESIGN, or (no diagnosis) the failure class does not need replanning (rounds 4-5)
+  implementation: asmh_ref.predicates.replan_class
+- name: request_accepted
+  class: TRIGGER_FACT
+  used_by:
+  - P01
+  false_when: request not accepted or owner/risk class unset
+  implementation: asmh_ref.predicates.request_accepted
+- name: requirement_approved
+  class: STATE
+  used_by:
+  - P03
+  - P04
+  false_when: no APPROVED requirement
+  implementation: asmh_ref.predicates.requirement_approved
+- name: research_required
+  class: DERIVED
+  used_by:
+  - P03
+  - P08
+  false_when: depth selector below level 2
+  implementation: asmh_ref.predicates.research_required
+  semantic_rule: C09.2 depth selector
+- name: research_resolved
+  class: DERIVED
+  used_by:
+  - P05
+  false_when: no research plan
+  implementation: asmh_ref.predicates.research_resolved
+  semantic_rule: SR-09, SR-13
+- name: resume_not_supported
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - R08
+  false_when: runtime can resume
+  implementation: asmh_ref.predicates.resume_not_supported
+- name: resume_supported
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - R06
+  false_when: runtime cannot resume
+  implementation: asmh_ref.predicates.resume_supported
+- name: retirement_complete
+  class: STATE
+  used_by:
+  - P18
+  false_when: retirement records incomplete
+  implementation: asmh_ref.predicates.retirement_complete
+- name: retryable_class
+  class: TRIGGER_FACT
+  used_by:
+  - T09
+  false_when: failure class not retryable
+  implementation: asmh_ref.predicates.retryable_class
+- name: run_cancelled
+  class: STATE
+  used_by:
+  - T19
+  false_when: CANCELLED
+  implementation: asmh_ref.predicates.run_cancelled
+- name: run_result_valid
+  class: TRIGGER_FACT
+  used_by:
+  - R12
+  - T06
+  false_when: run result invalid or from a stale run
+  implementation: asmh_ref.predicates.run_result_valid
+- name: runtime_negotiable
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - T03
+  false_when: no runtime supports profile {prof}
+  implementation: asmh_ref.predicates.runtime_negotiable
+- name: separation_of_duties
+  class: AUTHORISATION
+  used_by:
+  - A01
+  - W01
+  false_when: 'agent:'
+  implementation: asmh_ref.predicates.separation_of_duties
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: staging_authorization_current
+  class: AUTHORISATION
+  used_by:
+  - L03
+  - L05
+  false_when: low
+  implementation: asmh_ref.predicates.staging_authorization_current
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: staging_evidence_current
+  class: STATE
+  used_by:
+  - L07
+  false_when: no current level 5 staging evidence
+  implementation: asmh_ref.predicates.staging_evidence_current
+- name: suspended_from
+  class: STATE
+  used_by:
+  - T11
+  - T22
+  false_when: suspended from {e.get('suspended_from')}
+  implementation: asmh_ref.predicates.suspended_from
+- name: suspension_resolved
+  class: STATE
+  used_by:
+  - T11
+  - T22
+  false_when: budget not raised
+  implementation: asmh_ref.predicates.suspension_resolved
+- name: system_evidence_current
+  class: STATE
+  used_by:
+  - P12
+  false_when: no CURRENT PASS system evidence
+  implementation: asmh_ref.predicates.system_evidence_current
+- name: system_verification_failed
+  class: TRIGGER_FACT
+  used_by:
+  - P11
+  false_when: no repairable system failure
+  implementation: asmh_ref.predicates.system_verification_failed
+- name: task_authorized
+  class: AUTHORISATION
+  used_by:
+  - T01
+  - T03
+  - T12
+  false_when: 'AUTH-4: job not ordered by the verification controller'
+  implementation: asmh_ref.predicates.task_authorized
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: terminal_condition
+  class: TRIGGER_FACT
+  used_by:
+  - T10
+  false_when: no terminal condition
+  implementation: asmh_ref.predicates.terminal_condition
+- name: trace_report_complete
+  class: DERIVED
+  used_by:
+  - P10
+  false_when: trace INCOMPLETE {r}
+  implementation: asmh_ref.predicates.trace_report_complete
+  semantic_rule: SR-11
+- name: waivers_cover_failures
+  class: DERIVED
+  used_by:
+  - G06
+  false_when: 'failures not waived: {fails - cov}'
+  implementation: asmh_ref.predicates.waivers_cover_failures
+  semantic_rule: SR-05
+- name: write_lease_free
+  class: STATE
+  used_by:
+  - T03
+  false_when: write scope held by {t['id']}
+  implementation: asmh_ref.predicates.write_lease_free
+- name: mismatch_resolution_recorded
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - I07
+  false_when: no resolution with an observed external state (PRESENT or ABSENT) and an observation reference
+  implementation: asmh_ref.predicates.mismatch_resolution_recorded
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: interface_reviews_resolved
+  class: AUTHORISATION
+  used_by:
+  - P07
+  false_when: an interface change of undecidable compatibility has no GRANTED REVIEW approval
+  implementation: asmh_ref.predicates.interface_reviews_resolved
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: architecture_selected
+  class: DERIVED
+  used_by:
+  - P07
+  false_when: no architecture comparison derived by the controller (SR-25) for the current compilation, or estimated dimensions without a GRANTED REVIEW approval
+  implementation: asmh_ref.predicates.architecture_selected
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: executor_response_recorded
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - I02
+  false_when: no executor receipt for this intent's external call
+  implementation: asmh_ref.predicates.executor_response_recorded
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: observed_present
+  class: EXTERNAL_OBSERVATION
+  used_by:
+  - I04
+  false_when: the reconciler's receipt does not record the effect PRESENT
+  implementation: asmh_ref.predicates.observed_present
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: new_version_approved
+  class: STATE
+  used_by:
+  - Q04
+  false_when: no APPROVED requirement supersedes this version
+  implementation: asmh_ref.predicates.new_version_approved
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: deny_authorised_or_rule
+  class: AUTHORISATION
+  used_by:
+  - W02
+  false_when: human branch without an authorised session, or rule branch while every item is waivable
+  implementation: asmh_ref.predicates.deny_authorised_or_rule
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: abandon_authorised_or_refused
+  class: AUTHORISATION
+  used_by:
+  - L16
+  false_when: human branch without an owner or release-manager session, or rule branch without a recorded verification refusal
+  implementation: asmh_ref.predicates.abandon_authorised_or_refused
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: release_admissible
+  class: DERIVED
+  used_by:
+  - L03
+  - L05
+  - L10
+  - L11
+  - L14
+  false_when: a release-branch merge is unsettled, a merge it contains has an unresolved MISMATCH, an imported dependency is not admitted now, or (PRODUCTION) an open incident suspends releases (round 5, the release decision of composition re-run at each deploy step)
+  implementation: asmh_ref.predicates.release_admissible
+  recheck: evaluated in the committing transaction; never cached across transactions (INV-16)
+- name: incident_requires_rollback
+  class: STATE
+  used_by:
+  - L17
+  false_when: no open production-health incident of this release requires ROLLBACK
+  implementation: asmh_ref.predicates.incident_requires_rollback

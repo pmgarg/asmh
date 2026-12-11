@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/defect-report.schema.json",
+  "title": "DefectReport",
+  "description": "Sanitized tier 2 failure report for the builder (K3 section 9). No test code, inputs, fixtures or expected outputs.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "report_no": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "requirement_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "criterion_ref": {
+      "$ref": "../common.schema.json#/$defs/criterionId"
+    },
+    "failure_class": {
+      "$ref": "../common.schema.json#/$defs/failureClass"
+    },
+    "error_class": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "observed_behaviour": {
+      "type": "string",
+      "maxLength": 600
+    },
+    "interface": {
+      "type": "string",
+      "maxLength": 200
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "task_id",
+    "attempt",
+    "report_no",
+    "requirement_ref",
+    "criterion_ref",
+    "failure_class"
+  ]
+}

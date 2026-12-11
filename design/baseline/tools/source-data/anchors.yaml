@@ -1,0 +1,136 @@
+# ASMH v1.0 baseline anchors. Each anchor is one traceable statement of the frozen
+# master document (section named in `sec`). C1-C4 are the final freeze clarifications.
+# LLD-n items are the implementation details recorded by the v1.0 approval review.
+- {id: A-DEC-01, sec: Decisions, text: "Overall shape: deterministic control plane over reused coding agents, not a team of role-playing agents."}
+- {id: A-DEC-02, sec: Decisions, text: "Worker harness is lean (Pi, Codex, Claude Code or OpenHands) through adapters."}
+- {id: A-DEC-03, sec: Decisions, text: "One writer by default; isolated parallel workers only for independent modules."}
+- {id: A-DEC-04, sec: Decisions, text: "An independent verifier with protected tests, itself checked, decides done."}
+- {id: A-DEC-05, sec: Decisions, text: "Every feature re-runs affected tests; failures block dependent work; last-good checkpoint."}
+- {id: A-DEC-06, sec: Decisions, text: "Humans approve spec and priorities, risky decisions and releases."}
+- {id: A-DEC-07, sec: Decisions, text: "Existing code is first-class: repository understanding, impact analysis, PR workflow."}
+- {id: A-DEC-08, sec: Decisions, text: "Explicit priorities and machine-checked constraints."}
+- {id: A-DEC-09, sec: Decisions, text: "Research always available at depth 0 to 3 chosen by risk; output is an ADR."}
+- {id: A-DEC-10, sec: Decisions, text: "Generic core; optional plug-in profiles per product type."}
+- {id: A-DEC-11, sec: Decisions, text: "Security: policy-as-code before actions, microVM sandbox, brokered secrets, validated memory."}
+- {id: A-DEC-12, sec: Decisions, text: "Supply chain: approved registry, pinned hashes, SBOM, signed provenance, deploy by digest."}
+- {id: A-DEC-13, sec: Decisions, text: "Self-improvement offline only, promoted on held-out wins against best-of-N."}
+- {id: A-DEC-14, sec: Decisions, text: "Success metric: cost per verified project plus DORA metrics and human review time."}
+- {id: A-PRN-1, sec: Design principles, text: "Code owns the state; models make proposals. The control plane validates and commits them."}
+- {id: A-PRN-2, sec: Design principles, text: "Lean workers, rich project layer: project capabilities are skills, services or deterministic functions, not always-on agents."}
+- {id: A-PRN-3, sec: Design principles, text: "One writer by default; parallel writers only with isolated workspaces, stable interfaces and own tests."}
+- {id: A-PRN-4, sec: Design principles, text: "Nobody grades their own work."}
+- {id: A-PRN-5, sec: Design principles, text: "Policy before action, evidence after; every result leaves versioned evidence."}
+- {id: A-PRN-6, sec: Design principles, text: "Research depth, verification depth and human gates scale with novelty, risk and project type."}
+- {id: A-PRN-7, sec: Design principles, text: "Humans where mistakes are expensive: spec, priorities, risky architecture, release, anything irreversible."}
+- {id: A-PRN-8, sec: Design principles, text: "Every optimisable component earns its place against a plain agent and best-of-N at equal budget, re-checked when models change."}
+- {id: A-GOV-1, sec: Mandatory governance controls, text: "Eight mandatory controls are always on and never disabled, weakened, skipped or traded for benchmark score: isolation, scoped identities and brokered secrets, policy checks, required approvals, audit log and digital thread, mandatory gates and protected tests, privacy and provider policies, supply-chain and provenance checks."}
+- {id: A-GOV-2, sec: Mandatory governance controls, text: "Optimisable capabilities (model, runtime, routing, context strategy, research depth, parallelism, prompts/tools/skills, extra profile checks, retries, scheduling) may be tuned, switched, swapped or removed by evidence."}
+- {id: A-GOV-3, sec: Mandatory governance controls, text: "Budget exhaustion checkpoints, suspends and escalates; never completes by skipping a control or gate."}
+- {id: A-GOV-4, sec: Mandatory governance controls, text: "Harness optimisation may change only optimisable capabilities; a candidate touching a mandatory control is rejected automatically."}
+- {id: A-GOV-5, sec: "Build roadmap (clarification C1)", text: "Mandatory controls are never optional: they must pass their security and correctness tests. Only optimisable capabilities may be removed for failing to improve economic or functional performance, and comparisons apply equivalent mandatory controls to every configuration."}
+- {id: A-CMP-00, sec: Components, text: "Planes are responsibilities, not agents or microservices; v1 runs with one model, three roles (planner, builder, verifier) and deterministic tools."}
+- {id: A-CMP-01, sec: Components, text: "Integrations: issue tracker, Git and pull requests, branch protection, code owners, existing CI."}
+- {id: A-CMP-02, sec: Components, text: "Durable workflow engine: checkpoints, restarts, idempotent steps, budgets, cancellation; append-only event log separate from harness and sandbox."}
+- {id: A-CMP-03, sec: Components, text: "Task graph and scheduler: dependencies, blocked work, replanning when a decision is invalidated."}
+- {id: A-CMP-04, sec: Components, text: "Policy engine: policy-as-code on tool calls, network, dependencies, merges, deploys, spend; allow, deny or ask a human."}
+- {id: A-CMP-05, sec: Components, text: "Model router: picks model by task, escalates on repeated failure, pins model versions."}
+- {id: A-CMP-06, sec: Components, text: "Requirements: clarifying questions, user stories, testable acceptance criteria, priorities and constraints, human sign-off."}
+- {id: A-CMP-07, sec: Components, text: "Product discovery: drafts users, journeys, MVP scope and success metrics for a human product owner to decide."}
+- {id: A-CMP-08, sec: Components, text: "Repository understanding: code search, symbol graph, build and test discovery, change-impact analysis."}
+- {id: A-CMP-09, sec: Components, text: "Risk-based research: depth 0-3 by novelty and risk; output ADR backed by evidence and spikes."}
+- {id: A-CMP-10, sec: Components, text: "Architecture and contracts: HLD, LLD, API contracts, ADRs turned into executable checks."}
+- {id: A-CMP-11, sec: Components, text: "Coding workers through adapters; one writer by default; isolated parallel workers when justified."}
+- {id: A-CMP-12, sec: Components, text: "Context manager: continue, compact or reset by model and task; large outputs offloaded to files."}
+- {id: A-CMP-13, sec: Components, text: "Independent verifier: five verification levels, protected tests, regression gate, failure classification."}
+- {id: A-CMP-14, sec: Components, text: "Release gate: ten-gate Definition of Done computed from evidence, never asserted by an agent."}
+- {id: A-CMP-15, sec: Components, text: "Release pipeline: signed artifacts, SBOM, provenance, deploy by digest, canary, rollback, safe data migrations."}
+- {id: A-CMP-16, sec: Components, text: "Operations loop: monitoring and incidents become bounded repair tasks under policy."}
+- {id: A-CMP-17, sec: Components, text: "Evals and telemetry: traces, cost per verified project, baselines, offline tuning on held-out projects."}
+- {id: A-CMP-18, sec: Components, text: "Digital thread: versioned links from business need to deployment, for impact analysis and audit."}
+- {id: A-CMP-19, sec: Components, text: "Security foundation: sandbox, scoped short-lived identity, secret broker, approved tool registry, model gateway, tenant isolation."}
+- {id: A-CMP-20, sec: Components, text: "Organisational knowledge: approved stack, templates, standards, past ADRs, validated lessons, ideally from an existing catalog."}
+- {id: A-ARC-1, sec: Agent runtime contract, text: "Capability negotiation: adapter declares tools, sandbox type, network controls, policy hooks, resume support, telemetry format, model options; checked against task policies."}
+- {id: A-ARC-2, sec: Agent runtime contract, text: "Runtime rejection: a runtime that cannot enforce every required policy is rejected for that task; never run with weaker controls."}
+- {id: A-ARC-3, sec: Agent runtime contract, text: "Start takes task ID, idempotency key, execution lease, context bundle, scoped credentials handle, tool allowlist, policy version and budget."}
+- {id: A-ARC-4, sec: Agent runtime contract, text: "Resume continues from last checkpoint and event-log position, or reports resume impossible."}
+- {id: A-ARC-5, sec: Agent runtime contract, text: "Cancel stops the run, releases the lease, terminates sandbox processes and reports partial results within a timeout."}
+- {id: A-ARC-6, sec: Agent runtime contract, text: "Result collection returns status, changed files or commit, artifacts with digests, local tests run, structured proposals and final message."}
+- {id: A-ARC-7, sec: Agent runtime contract, text: "Telemetry streams OpenTelemetry events: model calls, tool calls, policy decisions, tokens, cost, timing, errors."}
+- {id: A-ARC-8, sec: Agent runtime contract, text: "All outputs validated against JSON schemas; malformed output is rejected, never silently repaired."}
+- {id: A-ARC-9, sec: Agent runtime contract, text: "The adapter never holds authoritative state and never commits directly; it returns proposals."}
+- {id: A-DM-01, sec: Core data model, text: "Versioned entities are the authoritative project state; agents propose, the control plane commits."}
+- {id: A-DM-02, sec: Core data model, text: "Entities: OrganizationPolicy, Project, Requirement, Constraint, ResearchEvidence, ArchitectureDecision, Component, Task, ExecutionRun, Artifact, VerificationEvidence, Approval (with waivers), Release and Deployment, Incident."}
+- {id: A-DM-03, sec: Core data model, text: "A gate result is invalidated automatically when its requirement, code, policy or test suite changes."}
+- {id: A-DM-04, sec: Core data model, text: "Start with SQLite, Git and an append-only event log; move to PostgreSQL and Temporal for many projects."}
+- {id: A-SM-01, sec: State machine, text: "Every Task and ExecutionRun follows a formal state machine held by the control plane; agents cannot change states."}
+- {id: A-SM-02, sec: State machine, text: "Twelve task states: PENDING, BLOCKED, READY, LEASED, RUNNING, SUSPENDED, VERIFYING, SUCCEEDED, FAILED_RETRYABLE, FAILED_TERMINAL, CANCELLED, INVALIDATED."}
+- {id: A-SM-03, sec: State machine, text: "Only defined transitions are allowed; each is written to the append-only event log before it takes effect."}
+- {id: A-SM-04, sec: State machine, text: "Retries only from FAILED_RETRYABLE with backoff and per-task limit; failure class decides retry, repair, replan or escalate."}
+- {id: A-SM-05, sec: State machine, text: "Cancellation moves a task to CANCELLED through runtime cancel; dependants become BLOCKED."}
+- {id: A-SM-06, sec: State machine, text: "FAILED_TERMINAL after retry limits, policy denial or unrecoverable error; escalates to a human and blocks dependants."}
+- {id: A-SM-07, sec: State machine, text: "Invalidation: change to a requirement, decision, code, policy or test suite invalidates dependent tasks and evidence, which are replanned."}
+- {id: A-SM-08, sec: State machine, text: "Execution leases are time-limited; an expired lease returns the task to READY and its results are rejected."}
+- {id: A-SM-09, sec: State machine, text: "Every start carries an idempotency key; duplicate starts or results are detected and ignored; every step is safe to repeat."}
+- {id: A-SM-10, sec: State machine, text: "Crash recovery rebuilds state from event log and checkpoints; running tasks resume or restart cleanly."}
+- {id: A-SM-11, sec: State machine, text: "External side effects are recorded as intents before and confirmed after; mismatches are reconciled against real external state before work continues."}
+- {id: A-ADP-1, sec: Adaptive workflow, text: "Same core loop for every project; extra checks chosen by deterministic rules from profile, risk class and budget, with an LLM only for judgment calls."}
+- {id: A-ADP-2, sec: Adaptive workflow, text: "Research levels 0-3 with defined triggers and outputs; level 1 in phase 2, levels 2-3 in phase 5; level 3 needs expert review."}
+- {id: A-ADP-3, sec: Adaptive workflow, text: "Project profiles are optional plug-in bundles of extra checks added on top of the core gates; the core contains nothing domain-specific."}
+- {id: A-ADP-4, sec: Adaptive workflow, text: "Recovery by failure type: syntax to local repair, misunderstood requirement to spec, incompatible library to technology decision, architectural limit to design, regression to last good checkpoint, repeated failure to model/strategy switch or human."}
+- {id: A-VER-01, sec: Assurance, text: "Builder sees development tests; protected acceptance suite, unreadable and unchangeable by the builder, decides completion; affected tests re-run per feature and failures block dependants."}
+- {id: A-VER-02, sec: "Assurance (clarification C3)", text: "Three separately stored tiers: development, protected acceptance, sealed held-out. Sanitized defect reports from tier 2 may reach the builder for repair without test contents or expected answers; tier 3 gives no task-level feedback."}
+- {id: A-VER-03, sec: "Assurance (clarification C3)", text: "No evaluation leakage: best-of-N selection uses only harness-visible feedback; optimisation uses training and validation sets for iteration and fresh sealed sets for final held-out evaluation."}
+- {id: A-VER-04, sec: Assurance, text: "Access to tiers 2 and 3 is logged and audited."}
+- {id: A-VER-05, sec: Assurance, text: "Five verification levels: deterministic, contract, adversarial (incl. mutation testing), semantic (incl. human review of acceptance tests for critical requirements), release."}
+- {id: A-VER-06, sec: Assurance, text: "Non-functional targets set before coding per ISO/IEC 25010, each with a check."}
+- {id: A-VER-07, sec: Assurance, text: "Ten Definition of Done gates: requirements, architecture, functionality, regression, quality, security, supply chain, data, compliance, operations."}
+- {id: A-VER-08, sec: Assurance, text: "Verification evidence contract fields: requirement ID/version, source commit, artifact digest, test suite digest, environment digest, policy version, verifier identity, result, signature."}
+- {id: A-VER-09, sec: "Assurance (clarification C2)", text: "Before deployment, verify artifact signature, SLSA provenance and signed evidence, and explicitly that the authorized builder identity, expected source repository and commit, approved build workflow and exact artifact digest match; anything unverified is refused."}
+- {id: A-VER-10, sec: Assurance, text: "Signing keys live in a separate signing service unreachable from untrusted code, builders and sandboxes."}
+- {id: A-VER-11, sec: Assurance, text: "Seven gate states: PASS, FAIL, PENDING, BLOCKED, STALE, NOT_APPLICABLE, WAIVED."}
+- {id: A-VER-12, sec: Assurance, text: "Gate applicability is decided by declared rules from profile, risk class and change type, never by an agent."}
+- {id: A-VER-13, sec: Assurance, text: "Non-waivable: security release blockers, supply-chain and provenance checks, protected acceptance tests for mandatory requirements, required approvals, audit evidence."}
+- {id: A-VER-14, sec: Assurance, text: "Waivers record approver, authority, reason, accepted risk, compensating controls, expiry; expired waiver turns the gate to FAIL."}
+- {id: A-VER-15, sec: Assurance, text: "Approvals are bound to exact requirement, artifact and evidence versions and go STALE on change; release only when every applicable gate is PASS or validly WAIVED."}
+- {id: A-SEC-01, sec: Security, text: "Role permission matrix (research, builder, verifier, human owner) enforced by control plane and sandbox, not prompts."}
+- {id: A-SEC-02, sec: Security, text: "Prompt injection: fetched content treated as data; policy checks on every tool call."}
+- {id: A-SEC-03, sec: Security, text: "Escape: microVM or VM for untrusted work, egress allowlist, no writes outside workspace."}
+- {id: A-SEC-04, sec: Security, text: "Credential theft: short-lived scoped identities; secrets via broker kept out of the sandbox."}
+- {id: A-SEC-05, sec: Security, text: "Memory or skill poisoning: agents propose memory, skill and lesson updates; control plane validates and commits."}
+- {id: A-SEC-06, sec: Security, text: "Malicious tools: approved, versioned tool and MCP registry."}
+- {id: A-SEC-07, sec: Security, text: "Verifier tampering: graders and logs read-only, outside the sandbox."}
+- {id: A-SEC-08, sec: Security, text: "Confidential code: data classification and a model gateway; private or on-premises models where required."}
+- {id: A-SEC-09, sec: Security, text: "Runaway spend: hard budgets per run and per project."}
+- {id: A-SEC-10, sec: Security, text: "Bad harness updates: signed releases promoted only after held-out evals."}
+- {id: A-SEC-11, sec: Security, text: "Control plane is the policy enforcement point and a policy engine the decision point (OPA, Rego, decision logs); OWASP Agent Control Standard allow/deny/modify/ask/defer with audit on both sides."}
+- {id: A-SEC-12, sec: Security, text: "Every new dependency: approved registry or proxy, licence and vulnerability check, pinned version with hash, isolated CI build, SBOM, signed provenance; deploy exact artifact by digest."}
+- {id: A-SEC-13, sec: Security, text: "Segregation of duties, named approver per change, requirement-to-digest thread; production and personal data kept out of prompts; data residency checked."}
+- {id: A-SEC-14, sec: Security, text: "Model versions pinned and recorded per run; upgrades are controlled changes re-tested on evals; pinning is not determinism, so evals use repeated runs."}
+- {id: A-SEC-15, sec: Security, text: "Information lifecycle per data class: classification, retention, deletion with proof, encryption, telemetry redaction, memory access, backup and recovery, model-provider data handling."}
+- {id: A-SEC-16, sec: Security, text: "Standards matrix is reference-level; clause-level compliance mapping is done in detailed design for the specific product, organisation and environment."}
+- {id: A-EVL-1, sec: Evaluation, text: "Comparison ladder of ten configurations at same model and total budget, best-of-N using only harness-visible feedback."}
+- {id: A-EVL-2, sec: Evaluation, text: "Repeat runs to measure variance."}
+- {id: A-EVL-3, sec: Evaluation, text: "Four metric levels: agent, product, delivery (five DORA metrics, review time, interventions), business (cost per verified project, escaped defects, maintenance)."}
+- {id: A-EVL-4, sec: Evaluation, text: "Eval projects mix public benchmarks with own lifecycle scenarios including greenfield SaaS, large brownfield change, legacy migration, multi-release changing requirements, incident, malicious document or repository."}
+- {id: A-RM-0, sec: Build roadmap, text: "Phase 0: schemas, trust boundaries, profiles, 10-20 eval projects (half brownfield), sealed held-out set, baselines 1-3; exit: baselines measured with variance."}
+- {id: A-RM-1, sec: Build roadmap, text: "Phase 1: durable loop, state machine, runtime contract, spec sign-off, single writer, independent verifier, three tiers, regression gate, checkpoints, sandbox, suspending budgets, role permissions, policy checks, basic isolation, scoped identities, memory isolation, privacy, provider policies, private model execution where required, lifecycle basics; exit: beats best-of-N at equal cost on held-out projects with every mandatory control active."}
+- {id: A-RM-2, sec: Build roadmap, text: "Phase 2: repository understanding, change impact, level 1 research, architecture rules, contract tests, priorities, traceability; exit: fewer architecture and constraint violations on brownfield tasks."}
+- {id: A-RM-3, sec: Build roadmap, text: "Phase 3: pull requests, issue tracker, code owners, CI, organisational knowledge and templates; exit: human review time per accepted change goes down."}
+- {id: A-RM-4, sec: Build roadmap, text: "Phase 4: supply-chain policy, SBOM, signed provenance and evidence, all release gates and states, staging, canary, rollback, data-migration checks; exit: every release traceable, provenance verified before deploy, rollback tested."}
+- {id: A-RM-5, sec: Build roadmap, text: "Phase 5: research levels 2-3 with ADRs, failure-classified recovery, model routing, isolated parallel workers; exit: higher success or lower cost per verified project than phase 4."}
+- {id: A-RM-6, sec: Build roadmap, text: "Phase 6: monitoring, incident-to-repair under policy, maintenance, dependency end-of-life, decommissioning; exit: incidents fixed within policy without unsafe production changes."}
+- {id: A-RM-7, sec: Build roadmap, text: "Phase 7 (only if offered to many teams): multi-project scheduling, advanced multi-tenancy, quotas, HA, large-scale private model hosting; exit: scale, failover and isolation tests pass."}
+- {id: A-RM-8, sec: Build roadmap, text: "Phase 8: offline tuning of optimisable capabilities on training projects, promotion only on sealed held-out wins; exit: beats matched-budget sampling on held-out projects."}
+- {id: A-RM-9, sec: Build roadmap, text: "Keep v1 narrow: one runtime, one model provider, one repository host, one deployment target, one or two profiles."}
+- {id: A-RM-10, sec: Build roadmap, text: "Out of scope: always-on deep research, paper-to-code by default, parallel writers on a shared tree, self-modifying harness in production, autonomous production changes without policy and approval, training own model."}
+- {id: A-RM-11, sec: "Roadmap summary (clarification C4)", text: "Basic isolation and private execution where policy requires are phase 1 requirements, not enterprise-scale features; only advanced multi-tenancy and large-scale hosting wait for phase 7."}
+- {id: A-LLD-01, sec: v1.0 approval review, text: "Execution leases use fencing tokens so expired workers cannot perform external actions."}
+- {id: A-LLD-02, sec: v1.0 approval review, text: "Cancellation confirms termination or revokes execution authority before work is reallocated."}
+- {id: A-LLD-03, sec: v1.0 approval review, text: "Event log: atomic state transitions, event persistence and side-effect reconciliation."}
+- {id: A-LLD-04, sec: v1.0 approval review, text: "Policy engine fails closed when authorization cannot be established."}
+- {id: A-LLD-05, sec: v1.0 approval review, text: "Runtime capabilities are independently tested, not trusted from declarations alone."}
+- {id: A-LLD-06, sec: v1.0 approval review, text: "Agent isolation prevents bypassing policy enforcement through shell commands or subprocesses."}
+- {id: A-LLD-07, sec: v1.0 approval review, text: "Verification evidence defines canonical serialization, signatures and revocation."}
+- {id: A-LLD-08, sec: v1.0 approval review, text: "Affected tests run during development; the full applicable suite runs before release."}
+- {id: A-LLD-09, sec: v1.0 approval review, text: "Deletion requirements are reconciled with audit retention and legal holds."}
+- {id: A-LLD-10, sec: v1.0 approval review, text: "Separation of duties between authors, reviewers and release approvers is enforced."}

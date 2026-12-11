@@ -1,0 +1,595 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/research-plan.schema.json",
+  "title": "Research Plan",
+  "description": "C09 research DAG, rubrics, frontier, reflection and replanning log (P19 \u00a72.2, Algorithms 2 and 3).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ResearchPlan"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "question": {
+      "type": "string"
+    },
+    "decision_context": {
+      "type": "string"
+    },
+    "level": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 3
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "source_classes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "ACADEMIC",
+              "ENGINEERING_DOCS",
+              "SOURCE_CODE",
+              "INDUSTRY",
+              "STANDARDS",
+              "INTERNAL"
+            ]
+          }
+        },
+        "time_window": {
+          "type": "string"
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_classes",
+        "time_window",
+        "exclusions"
+      ]
+    },
+    "persistent_rubric": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "guidance": {
+            "type": "string",
+            "description": "actionable reasoning instruction, not a score (P19 \u00a72.2.3)"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "PERSISTENT",
+              "EPHEMERAL"
+            ]
+          },
+          "mandatory": {
+            "type": "boolean"
+          },
+          "gap_type": {
+            "type": "string",
+            "enum": [
+              "COVERAGE_GAP",
+              "DEPTH_IMBALANCE",
+              "CONFLICT_TO_RESOLVE",
+              "NONE"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "guidance",
+          "kind",
+          "mandatory"
+        ]
+      },
+      "minItems": 3,
+      "maxItems": 6
+    },
+    "ephemeral_rubric": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "guidance": {
+            "type": "string",
+            "description": "actionable reasoning instruction, not a score (P19 \u00a72.2.3)"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "PERSISTENT",
+              "EPHEMERAL"
+            ]
+          },
+          "mandatory": {
+            "type": "boolean"
+          },
+          "gap_type": {
+            "type": "string",
+            "enum": [
+              "COVERAGE_GAP",
+              "DEPTH_IMBALANCE",
+              "CONFLICT_TO_RESOLVE",
+              "NONE"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "guidance",
+          "kind",
+          "mandatory"
+        ]
+      },
+      "maxItems": 4
+    },
+    "subtasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^ST-[0-9]+$"
+          },
+          "question": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "SEARCH",
+              "READ",
+              "INTEGRATE",
+              "VERIFY_CLAIM",
+              "SPIKE",
+              "REPRODUCTION",
+              "SYNTHESIS"
+            ]
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "executed": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED",
+              "PRUNED",
+              "WAIVED"
+            ]
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "search_level": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "evidence_accepted": {
+            "type": "boolean",
+            "x-asmh-derived": {
+              "rule": "SR-09"
+            }
+          },
+          "waiver": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "$ref": "../common.schema.json#/$defs/principal"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "approval": {
+                "type": "string",
+                "description": "draft.4 (review rounds 8-9): id of the GRANTED RISK_ACCEPTANCE or REVIEW approval whose subject is this research plan; the controller checks it"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "by",
+              "reason",
+              "approval"
+            ]
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "unknown or rubric item IDs"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "question",
+          "depth",
+          "type",
+          "depends_on",
+          "executed",
+          "status",
+          "addresses"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "WAIVED"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "waiver"
+              ]
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    },
+    "iteration": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "t_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "inner_rounds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reflection_rounds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "budget": {
+          "$ref": "../common.schema.json#/$defs/budget"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "t_max",
+        "inner_rounds",
+        "reflection_rounds",
+        "budget"
+      ]
+    },
+    "reflections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "iteration": {
+            "type": "integer"
+          },
+          "action_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "ACCEPT",
+              "REVISE",
+              "REJECT"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "outcomes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action_id": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string",
+                  "enum": [
+                    "ACCEPTED",
+                    "REVISED_ACCEPTED",
+                    "DROPPED",
+                    "REJECTED"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "action_id",
+                "result"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "iteration",
+          "action_ids",
+          "verdict",
+          "reason"
+        ]
+      }
+    },
+    "replans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "iteration": {
+            "type": "integer"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "TASK_FAILED_OR_OFF_TOPIC",
+              "SECTION_UNCOVERED",
+              "INSUFFICIENT_DEPTH",
+              "CONFLICTING_EVIDENCE",
+              "NEW_HIGH_VALUE_GAP",
+              "REQUIREMENT_CHANGED"
+            ]
+          },
+          "ops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "ADD",
+                    "PRUNE",
+                    "REWIRE",
+                    "MODIFY"
+                  ]
+                },
+                "subtask": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "op",
+                "subtask"
+              ]
+            }
+          },
+          "rationale": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "iteration",
+          "trigger",
+          "ops",
+          "rationale"
+        ]
+      }
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "IN_PROGRESS",
+        "SUFFICIENT",
+        "INCONCLUSIVE",
+        "BUDGET_EXHAUSTED",
+        "SOURCE_UNAVAILABLE",
+        "EXPERT_REVIEW_REQUIRED"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-09",
+        "agent_may_set": [
+          "IN_PROGRESS"
+        ]
+      }
+    },
+    "stopping_reason": {
+      "type": "string"
+    },
+    "executions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "iteration": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "action_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "iteration",
+          "action_ids"
+        ]
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "SUFFICIENT",
+            "EXPERT_REVIEW",
+            "RISK_ACCEPTED"
+          ]
+        },
+        "approval_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "synthesis_audit": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-09"
+      }
+    },
+    "report": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "question",
+    "level",
+    "unknowns",
+    "persistent_rubric",
+    "ephemeral_rubric",
+    "subtasks",
+    "iteration",
+    "limits",
+    "reflections",
+    "replans",
+    "outcome",
+    "executions"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "SUFFICIENT",
+              "INCONCLUSIVE",
+              "BUDGET_EXHAUSTED",
+              "SOURCE_UNAVAILABLE",
+              "EXPERT_REVIEW_REQUIRED"
+            ]
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "then": {
+        "required": [
+          "stopping_reason"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+paper: P15
+title: "ARC: Compiling Large Multi-modal Requirement Documents into Runnable Software Systems, from an Agentic Test-Driven Perspective (Kong et al., ISSTA 2026)"
+read_scope: "Read in full: abstract, §1, §2.1-§2.2 (requirement DSL meta-model: requirement nodes, scenarios, Given/When/Then steps), §3 (problem statement: system tuple, traceability mapping, objectives), §4.1 Alg. 1 (DFS driver with UNPROCESSED/WORKING/DONE), §4.2 Alg. 2 (ancestor interface adaptation, interface generation with events, test-suite generation by test type), §4.3 Alg. 3 (bottom-up TDD loop with attempt budget), §5.1-§5.7 (benchmarks, metrics, RQ1 effectiveness and failure causes, RQ2 overhead, RQ3 ablations), §5.9 discussion. Skimmed: §5.8 user study, §6 related work. Not read: references, project website."
+experimental_basis: "Six web systems (BookStack to Ctrip) with GUI test suites and the AppForge Android benchmark; Gemini 3 Pro, three trials. Web test pass rate 75.4-91.9% vs best baseline 14.4-39.2 points lower; AppForge compile 100%, final pass 68.3%. ARC costs about 3 hours and 6-21M tokens more per system. Ablations remove DFS order, tests or traceability: each lowers pass rate; no traceability costs more time. Failures came from implicit requirements missing from the document and uninformative test feedback."
+cards:
+  - m: "Requirement graph traversal by DFS with UNPROCESSED / WORKING / DONE"
+    prior: [3]
+    sec: "§4.1, Alg. 1"
+    algorithm: "Mark WORKING, synthesise interfaces and tests (top-down), recurse into children, link call graph, implement bottom-up, record provenance, mark DONE."
+    motivation: "Lock design before code; process one feature at a time to avoid interference (ablation: arbitrary order lowers pass rate)."
+    original: "DFS compilation driver."
+    d4: "C10.1, C10.3 compilation driver over requirement nodes (FR-AC-05)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-05], hld: ["HLD C10"], lld: [C10.1, C10.3], contract: [K2], test: []}
+  - m: "Multimodal requirement extraction (text and images)"
+    prior: [4]
+    sec: "§2.1, §4.2.1"
+    algorithm: "Requirement nodes hold text and pictures; images are captioned by a vision-language model to infer layout."
+    motivation: "UI requirements are often screenshots."
+    original: "VLM captioning of requirement images."
+    d4: "C10.2 multimodal extraction with a confidence value per extracted element (FR-AC-05)."
+    d5: "Unchanged."
+    final: "Unchanged; low-confidence extractions become assumptions (FR-RQ-08), never facts."
+    verdict: ADAPTED
+    deviation: "The confidence value and its routing to assumption records are ASMH additions; the paper uses captions directly."
+    links: {srs: [FR-AC-05, FR-RQ-08], hld: ["HLD C10"], lld: [C10.2], contract: [K2], test: []}
+  - m: "Interface synthesis with ancestor reuse and adaptation"
+    prior: [5]
+    sec: "§4.2, Alg. 2 lines 1-11"
+    algorithm: "Collect ancestors' interfaces; try AdaptInterfaceSignature on each; generate new interfaces only for what remains."
+    motivation: "Reuse keeps the architecture coherent."
+    original: "LLM-decided adapt/reuse/create."
+    d4: "C10.4 interface synthesis and reuse; SR-27 discover, reuse, adapt, create (C10.15)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-05, FR-AC-11], hld: ["HLD C10"], lld: [C10.4, C10.15], contract: [K2], test: [AU7-H10n, AU7-H10p, AU7-H10k, AU7-H10kp]}
+  - m: "Events e = (name, payload) and data flows between interfaces"
+    prior: [6]
+    sec: "§4.2.1"
+    algorithm: "UI = (E_out, E_in); API = (e_in, operation, e_out); DB = entities; a shared event defines a data flow."
+    motivation: "Explicit flows guide bottom-up wiring."
+    original: "Event-based interface model."
+    d4: "C10.5 events and data flows (FR-AC-05)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-05], hld: ["HLD C10"], lld: [C10.5], contract: [K2], test: []}
+  - m: "Test generation by type (E2E UI-API, integration API-API and API-DB, unit) from Given/When/Then steps"
+    prior: [7]
+    sec: "§4.2.2"
+    algorithm: "Given = fixtures (may reuse ancestor tests), When = action, Then = assertions; tests generated before code."
+    motivation: "Tests are the grounding gate (ablation: no tests lowers pass rate)."
+    original: "Interface-level test suites before implementation."
+    d4: "C10.6 test generation (FR-AC-04, FR-AC-05)."
+    d5: "Product obligations per criterion (APV) add tests through the running product."
+    final: "Unchanged; QA-authored obligations remain separate from builder tests (P06 source rule)."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-04, FR-AC-05], hld: ["HLD C10"], lld: [C10.6], contract: [K2], test: []}
+  - m: "Bottom-up dependency-ordered implementation in a TDD loop"
+    prior: [8]
+    sec: "§4.3, Alg. 3"
+    algorithm: "Implement leaves first; non-leaves see realised child interfaces; execute the node's tests, feed failures back, at most b attempts."
+    motivation: "Structural alignment between requirement hierarchy and call structure."
+    original: "Constrained code generation."
+    d4: "C10.7 bottom-up ordering (FR-AC-04)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-04], hld: ["HLD C10"], lld: [C10.7], contract: [K2], test: []}
+  - m: "Attempt budget; which version is kept when the budget runs out"
+    prior: [16]
+    sec: "§4.3, Alg. 3"
+    algorithm: "Stop after b attempts; the paper keeps the LAST version to keep the workflow moving."
+    motivation: "Prevent infinite loops."
+    original: "Retain last version."
+    d4: "Attempt budget retains the BEST version by evidence (draft.3, G11; C10.13)."
+    d5: "Unchanged."
+    final: "Unchanged; the node is not DONE (its implementation state is derived from evidence) and the gap goes to the planner."
+    verdict: ADAPTED
+    deviation: "Best-by-evidence instead of last: the last attempt can be worse than an earlier one. The node is never marked DONE on budget exhaustion; ARC continues the workflow with a failing node."
+    links: {srs: [FR-AC-08], hld: ["HLD C10"], lld: [C10.13], contract: [K2], test: []}
+  - m: "Independent coverage of requirement criteria by interfaces and tests (alignment objective)"
+    prior: [9]
+    sec: "§3 (maximise alignment), §4.2.2"
+    algorithm: "Every requirement translated into tests runnable on the designed interfaces."
+    motivation: "Alignment between requirement space and test space."
+    original: "Alignment objective."
+    d4: "C10.10 independent coverage check (FR-AC-06)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-06], hld: ["HLD C10"], lld: [C10.10], contract: [K2], test: []}
+  - m: "Relational criterion -> interface -> test coverage (traceability tuple)"
+    prior: [14]
+    sec: "§3 (traceability mapping M), §5.7 ablation"
+    algorithm: "M is a set of tuples (requirement, interface, test, code); ablation: without it ARC spends more time searching the repository."
+    motivation: "Provenance from requirement to code."
+    original: "Traceability record."
+    d4: "Relational coverage: each criterion covered by an interface AND a test of that interface (C10.16, audit H04)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: IMPROVED
+    deviation: null
+    links: {srs: [FR-AC-10], hld: ["HLD C10"], lld: [C10.16], contract: [K2], test: [AU7-H04n, AU7-H04n2, AU7-H04p, AU7-H04r]}
+  - m: "Interface kinds beyond web UI/API/DB"
+    prior: [10]
+    sec: "§4.2.1"
+    algorithm: "Paper defines UI, API and DB only (React, Node, SQLite; Android in AppForge)."
+    motivation: "Web and app scope."
+    original: "UI/API/DB interface kinds."
+    d4: "C10.9 domain-generalised kinds (CLI, library, event, file, device) (FR-AC-07)."
+    d5: "Unchanged."
+    final: "Unchanged; matches the APV adapter channels (BROWSER, API, CLI, TEST_HOST, SIMULATOR, HARDWARE)."
+    verdict: ADAPTED
+    deviation: "Generalisation beyond the paper's evaluated domains is not evidenced by ARC; the vertical slices (web, brownfield C++, scientific algorithm) are where it gets tested."
+    links: {srs: [FR-AC-07], hld: ["HLD C10"], lld: [C10.9], contract: [K2], test: []}
+  - m: "Design state separate from implementation state; DONE only after verification"
+    prior: [11]
+    sec: "Alg. 1 lines 16-19"
+    algorithm: "A node becomes DONE after its code passed its tests and was integrated."
+    motivation: "Parents only build on verified children."
+    original: "DONE after verification."
+    d4: "Design state and evidence-derived implementation state kept apart (C10.13, draft.3 G11)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-08], hld: ["HLD C10"], lld: [C10.13], contract: [K2], test: []}
+  - m: "Discovery, reuse, adaptation and creation against earlier compilations and the brownfield interface catalogue"
+    prior: [12]
+    sec: "Alg. 2"
+    algorithm: "Ancestor interfaces within the same requirement graph."
+    motivation: "Reuse."
+    original: "Ancestors within one document."
+    d4: "SR-27 against earlier compilations and the brownfield catalogue (C10.15, audit H10, phase 2)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "Extends the search scope from ancestors in one document to earlier compilations and the existing codebase, which brownfield work needs; the paper evaluates greenfield only."
+    links: {srs: [FR-AC-11], hld: ["HLD C10"], lld: [C10.15], contract: [K2], test: [AU7-H10n, AU7-H10p]}
+  - m: "Organisation-wide interface library across projects"
+    prior: [13]
+    sec: "none (attributed to Alg. 2 in drafts 1-5)"
+    algorithm: "Not in the paper."
+    motivation: "Cross-project reuse."
+    original: "Not in the paper."
+    d4: "C10.13 organisation-wide ancestor search."
+    d5: "Unchanged."
+    final: "Unchanged; re-labelled as an ASMH extension."
+    verdict: EXTENSION
+    deviation: "Earlier drafts attributed this to ARC Alg. 2, which only searches ancestors of the current node."
+    links: {srs: [FR-AC-08], hld: ["HLD C10"], lld: [C10.13], contract: [K2], test: []}
+  - m: "Breaking-change policy for interface-contract updates; normalised-signature duplicate guard"
+    prior: [15]
+    sec: "Alg. 2 line 5 (adaptation modifies interfaces and their tests)"
+    algorithm: "Adapting an ancestor interface may modify it and update its tests."
+    motivation: "Adaptation without breaking dependents."
+    original: "Adaptation updates tests; no compatibility rule stated."
+    d4: "Schema compatibility on contract updates and duplicate guard (C10.4, C10.5, draft.3 G11)."
+    d5: "Sound compatibility (C10.17)."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "ASMH adds a compatibility rule because adapting an interface that other components already call can break them; ARC's in-graph adaptation re-tests only the adapted node."
+    links: {srs: [FR-AC-08, FR-AC-12], hld: ["HLD C10"], lld: [C10.4, C10.5, C10.17], contract: [K2], test: []}
+  - m: "Sound interface compatibility by direction, witness-checked BREAKING, REUSE by two-way containment"
+    prior: [2]
+    sec: "§4.2.1, Alg. 2 (AdaptInterfaceSignature)"
+    algorithm: "Paper: the LLM decides whether an ancestor interface can be adapted or reused."
+    motivation: "Reuse must not silently change behaviour."
+    original: "LLM judgement."
+    d4: "schema_compat helper."
+    d5: "Sound containment check by direction with witnesses (C10.17, J01); round 21 extended to all interface parts."
+    final: "Unchanged; K06 domain analyzers return UNKNOWN when compatibility cannot be established (see the LLD K06 section)."
+    verdict: ADAPTED
+    deviation: "Deterministic containment replaces LLM judgement for the compatibility decision; the agent still proposes the adaptation."
+    links: {srs: [FR-AC-12], hld: ["HLD C10"], lld: [C10.17], contract: [K2], test: [FA-J01-a, FA-J01-ak, FA-J01-b, FA-J01-c, FA-J01-p1]}
+  - m: "Executable test obligations and interface signature semantics"
+    prior: [17]
+    sec: "§2.1 (each step pairs action and expectation)"
+    algorithm: "Every step has a When and a verifiable Then."
+    motivation: "Tests as gates."
+    original: "Action-expectation pairs."
+    d4: "C10.14 executable test obligations and interface semantics (G12)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-AC-09], hld: ["HLD C10"], lld: [C10.14], contract: [K2], test: []}
+  - m: "Requirement decomposition into children"
+    prior: [18]
+    sec: "§2.1 (children), Alg. 1"
+    algorithm: "Children are authored in the requirement DSL by humans."
+    motivation: "Hierarchical features."
+    original: "Human-authored hierarchy."
+    d4: "requirement.derive; behaviour-adding children go to SPEC approval; an independent REQUIREMENT_REVIEW confirms 'adds no behaviour' (C10.1, G01)."
+    d5: "Unchanged."
+    final: "Unchanged."
+    verdict: ADAPTED
+    deviation: "ASMH lets agents derive children, so it adds an approval and an independent review that ARC does not need."
+    links: {srs: [FR-RQ-11], hld: ["HLD C06", "HLD C10"], lld: [C10.1], contract: ["schema:proposals/requirement-derive.schema.json"], test: []}
+  - m: "Architecture eligibility before weighted comparison of alternatives"
+    prior: [0]
+    sec: "none (attributed to §4.2-§4.3 in draft.5)"
+    algorithm: "Not in the paper: ARC builds one architecture."
+    motivation: "ASMH compares alternatives (frozen basis, full coverage, mandatory feasibility first)."
+    original: "Not in the paper."
+    d4: "Not present."
+    d5: "C10.18 (final audit J02)."
+    final: "Unchanged; re-labelled as an ASMH extension."
+    verdict: EXTENSION
+    deviation: "Draft.5 linked this to ARC; the paper has no alternative comparison."
+    links: {srs: [FR-AC-13], hld: ["HLD C10"], lld: [C10.18], contract: [K2], test: [FA-J02-a, FA-J02-b, FA-J02-c, FA-J02-d]}
+  - m: "Joint and alternative interface responsibilities in relational coverage"
+    prior: [1]
+    sec: "none (attributed to §4.2.2 in draft.5)"
+    algorithm: "Not in the paper."
+    motivation: "A criterion may need several interfaces jointly, or one of several alternatives."
+    original: "Not in the paper."
+    d4: "Not present."
+    d5: "C10.19 (final audit J06)."
+    final: "Unchanged; re-labelled as an ASMH extension."
+    verdict: EXTENSION
+    deviation: "ARC's tuple (r, I_r, T_r, c_r) records sets but defines no joint/alternative semantics."
+    links: {srs: [FR-AC-14], hld: ["HLD C10"], lld: [C10.19], contract: [K2], test: [FA-J06-a, FA-J06-b, FA-J06-c, FA-J06-d]}
+  - m: "Implicit requirements missing from the document cause failures"
+    prior: []
+    sec: "§5.5 (failure causes)"
+    algorithm: "e.g. duplicate user IDs not forbidden in the 12306 document."
+    motivation: "The requirement graph is the only source of truth."
+    original: "Reported limitation."
+    d4: "Elicitation with ambiguity and assumption records (FR-RQ-08); specification review (FR-RQ-07)."
+    d5: "Explorer probes error handling and invalid inputs on the running product."
+    final: "Unchanged; the spec-fairness review (P09) and domain-convention checks in REQUIREMENT_REVIEW target exactly this gap."
+    verdict: PRESERVED
+    deviation: null
+    links: {srs: [FR-RQ-07, FR-RQ-08, FR-RQ-13], hld: ["HLD C06"], lld: [C06.1, C06.7], contract: [K5], test: []}
+excluded: []
+spec_amendments: []

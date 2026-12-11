@@ -1,0 +1,291 @@
+[
+ {
+  "model": "M1",
+  "fault": "no_expiry",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "AU7-H09n",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "AU7-H09n2",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "AU7-H09n3",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "AU7-H09n4",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M1",
+  "fault": "stale_token",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "RV7-H09-e",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV10-H09-b",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV8-H09-c",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M1",
+  "fault": "renew_after_expiry",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "RV7-H09-a",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV7-H09-b",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV10-H09-a",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M2",
+  "fault": "stale_approval",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "STR-09-d",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RX4-12c",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "CX-3",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV10-H11-a",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M2",
+  "fault": "any_pass",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "RV7-H01-b",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RX3-09",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RX4-09",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M2",
+  "fault": "missing_obligation",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "RV7-H08-b",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV8-H01-d",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV9-H08-a2",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M3",
+  "fault": "branch_only",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "FA-J03-a",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "FA-J03-b",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "FA-J03-e",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M3",
+  "fault": "no_recheck",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "FA-J03-c",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "FA-J03-d",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV7-H08-c",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RV7-H08-d",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M4",
+  "fault": "blind_retry",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "RX3-02",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RX2-A2",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RX4-02",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M4",
+  "fault": "no_persist",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "AU7-H08n3",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "RX3-02",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M5",
+  "fault": "irrelevant_counts",
+  "status": "MAPPED",
+  "tests": [
+   {
+    "id": "FA-J05-a",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "FA-J05-b",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "FA-J05-c",
+    "present": true,
+    "pass": true
+   },
+   {
+    "id": "FA-J05-d",
+    "present": true,
+    "pass": true
+   }
+  ],
+  "note": ""
+ },
+ {
+  "model": "M5",
+  "fault": "waive_non_waivable",
+  "status": "GAP",
+  "tests": [],
+  "note": "related kernel tests cover unauthorised waivers only: RV8-H07-a, RV9-H07-a, STR-09-a"
+ },
+ {
+  "model": "M6",
+  "fault": "cross_project",
+  "status": "GAP",
+  "tests": [],
+  "note": "reference kernel is single-project; obligation stays with S0.5.3 and phase 1 isolation tests"
+ },
+ {
+  "model": "M6",
+  "fault": "drop_mandatory",
+  "status": "GAP",
+  "tests": [],
+  "note": "harness evolution is not modelled in the reference kernel; obligation stays with phase 7/8 stories"
+ }
+]

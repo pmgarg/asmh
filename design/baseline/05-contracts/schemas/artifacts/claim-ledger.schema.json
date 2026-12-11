@@ -1,0 +1,456 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/claim-ledger.schema.json",
+  "title": "Claim Ledger",
+  "description": "Claim-to-source evidence with contradictions; status assigned by the independent claim checker (C09.5).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ClaimLedger"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^CLM-[0-9]+$"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "subtask_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "materiality": {
+            "type": "string",
+            "enum": [
+              "DECISIVE",
+              "SUPPORTING",
+              "CONTEXT"
+            ]
+          },
+          "supporting": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_id": {
+                  "type": "string"
+                },
+                "locator": {
+                  "$ref": "../common.schema.json#/$defs/sourceLocator"
+                },
+                "quote": {
+                  "type": "string",
+                  "maxLength": 1200
+                },
+                "quote_digest": {
+                  "$ref": "../common.schema.json#/$defs/digest"
+                },
+                "retrieved_at": {
+                  "$ref": "../common.schema.json#/$defs/timestamp"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "locator",
+                "quote_digest",
+                "retrieved_at"
+              ]
+            }
+          },
+          "contradicting": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_id": {
+                  "type": "string"
+                },
+                "locator": {
+                  "$ref": "../common.schema.json#/$defs/sourceLocator"
+                },
+                "quote": {
+                  "type": "string",
+                  "maxLength": 1200
+                },
+                "quote_digest": {
+                  "$ref": "../common.schema.json#/$defs/digest"
+                },
+                "retrieved_at": {
+                  "$ref": "../common.schema.json#/$defs/timestamp"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "locator",
+                "quote_digest",
+                "retrieved_at"
+              ]
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PROPOSED",
+              "SUPPORTED",
+              "CONTESTED",
+              "CONTRADICTED",
+              "UNSUPPORTED",
+              "SOURCE_UNAVAILABLE"
+            ],
+            "x-asmh-derived": {
+              "rule": "SR-12",
+              "agent_may_set": [
+                "PROPOSED"
+              ]
+            }
+          },
+          "checked_by": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "EXACT_QUOTE_MATCH",
+                  "ENTAILMENT_JUDGE",
+                  "NUMERIC_RECOMPUTE",
+                  "SPIKE_RESULT",
+                  "HUMAN"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "identity",
+              "method"
+            ]
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "applicability": {
+            "type": "object",
+            "properties": {
+              "workload": {
+                "type": "string"
+              },
+              "dataset": {
+                "type": "string"
+              },
+              "hardware": {
+                "type": "string"
+              },
+              "assumptions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "match": {
+                "type": "string",
+                "enum": [
+                  "MATCH",
+                  "PARTIAL",
+                  "MISMATCH",
+                  "UNKNOWN"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "match"
+            ]
+          },
+          "experimental_strength": {
+            "type": "object",
+            "properties": {
+              "sample_size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "baselines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "reproducible": {
+                "type": "boolean"
+              },
+              "grade": {
+                "type": "string",
+                "enum": [
+                  "STRONG",
+                  "MODERATE",
+                  "WEAK",
+                  "NONE"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "grade"
+            ]
+          },
+          "independent_origins": {
+            "type": "integer",
+            "minimum": 0,
+            "x-asmh-derived": {
+              "rule": "SR-12"
+            }
+          },
+          "passage_verdicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_id": {
+                  "type": "string"
+                },
+                "side": {
+                  "type": "string",
+                  "enum": [
+                    "SUPPORTING",
+                    "CONTRADICTING"
+                  ]
+                },
+                "valid_quote": {
+                  "type": "boolean"
+                },
+                "entailment": {
+                  "type": "string",
+                  "enum": [
+                    "SUPPORTS",
+                    "CONTRADICTS",
+                    "NEUTRAL",
+                    "ABSTAIN"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "side",
+                "valid_quote",
+                "entailment"
+              ]
+            }
+          },
+          "answers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "subtask_id": {
+                  "type": "string"
+                },
+                "subtask_digest": {
+                  "$ref": "../common.schema.json#/$defs/digest"
+                },
+                "unknowns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "subtask_id",
+                "subtask_digest",
+                "unknowns"
+              ]
+            },
+            "description": "draft.5 (J05): subtasks this claim answers, set by the controller from the independent claim check's relevance verdicts, bound to each subtask definition",
+            "x-asmh-derived": {
+              "rule": "SR-12"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "statement",
+          "materiality",
+          "supporting",
+          "contradicting",
+          "status",
+          "applicability"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "SUPPORTED"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "checked_by"
+              ],
+              "properties": {
+                "supporting": {
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "CONTESTED",
+                    "CONTRADICTED"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "checked_by"
+              ],
+              "properties": {
+                "contradicting": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "object",
+            "properties": {
+              "authors_or_org": {
+                "type": "string"
+              },
+              "publisher": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "description": "locator the research tool fetched; the controller matches it against the tool gateway's fetch log and the curated source catalog"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "authors_or_org"
+            ]
+          },
+          "quality": {
+            "type": "string",
+            "enum": [
+              "PRIMARY_PEER_REVIEWED",
+              "PRIMARY_OFFICIAL",
+              "PRIMARY_SOURCE_CODE",
+              "PRIMARY_PREPRINT",
+              "SECONDARY",
+              "UNVERIFIED"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "origin_experiment": {
+            "type": "string",
+            "description": "ID of the underlying experiment or dataset; two sources with the same origin are not independent"
+          },
+          "published": {
+            "type": "string"
+          },
+          "checked_at": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          },
+          "fresh": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "identity",
+          "quality",
+          "version",
+          "origin_experiment",
+          "checked_at",
+          "fresh"
+        ]
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "claims",
+    "sources"
+  ]
+}

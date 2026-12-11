@@ -1,0 +1,40 @@
+- {id: C01, code: INT, name: Integrations, plane: Enterprise interface, anchor: A-CMP-01, phase: 3,
+   subs: ["Repository host adapter (Git, PRs, branch protection, code owners)", "Issue-tracker adapter", "CI adapter", "Control-plane API and CLI (human and integration entry point)"]}
+- {id: C02, code: WFE, name: Durable workflow engine, plane: Control and governance, anchor: A-CMP-02, phase: 1,
+   subs: ["Append-only event log (hash-chained)", "State store (projections of the event log)", "Checkpoint store", "Budget ledger", "Side-effect intent registry and reconciler", "Recovery manager"]}
+- {id: C03, code: TGS, name: Task graph and scheduler, plane: Control and governance, anchor: A-CMP-03, phase: 1,
+   subs: ["Task graph store and dependency resolver", "Scheduler and dispatcher", "Lease manager with fencing tokens", "Replanner (invalidation fan-out)", "Planner-role orchestration"]}
+- {id: C04, code: POL, name: Policy engine, plane: Control and governance, anchor: A-CMP-04, phase: 1,
+   subs: ["Policy enforcement point (in-process, control plane)", "Policy decision point (OPA, Rego bundles)", "Decision log", "Approval and waiver service (ask-a-human outcomes, separation of duties)", "Policy bundle registry (signed, versioned)"]}
+- {id: C05, code: MRT, name: Model router, plane: Control and governance, anchor: A-CMP-05, phase: 1,
+   subs: ["Routing table (task type to pinned model)", "Escalation rules", "Model version registry"]}
+- {id: C06, code: REQ, name: Requirements, plane: Engineering intelligence, anchor: A-CMP-06, phase: 1,
+   subs: ["Clarification dialogue", "Requirement and acceptance-criteria authoring", "Constraint register and checkers", "Spec sign-off workflow"]}
+- {id: C07, code: PDS, name: Product discovery, plane: Engineering intelligence, anchor: A-CMP-07, phase: 3,
+   subs: ["Discovery draft generator (users, journeys, MVP scope, success metrics)", "Product-owner decision record"]}
+- {id: C08, code: RUN, name: Repository understanding, plane: Engineering intelligence, anchor: A-CMP-08, phase: 2,
+   subs: ["Code index (search, Tree-sitter or LSP symbol graph)", "Build and test discovery", "Change-impact analyser"]}
+- {id: C09, code: RES, name: Risk-based research, plane: Engineering intelligence, anchor: A-CMP-09, phase: 2,
+   subs: ["Depth selector (rules)", "Research-role orchestration through the web broker", "Spike runner", "ResearchEvidence and ADR writer"]}
+- {id: C10, code: ARC, name: Architecture and contracts, plane: Engineering intelligence, anchor: A-CMP-10, phase: 2,
+   subs: ["Design document drafting (HLD, LLD, ADR)", "Architecture-rule compiler (fitness functions)", "Contract-test generator", "Component registry"]}
+- {id: C11, code: WRK, name: Coding workers and runtime adapters, plane: Execution, anchor: A-CMP-11, phase: 1,
+   subs: ["Runtime adapter SDK (agent runtime contract)", "First runtime adapter", "Capability conformance suite", "Workspace manager (one writer; isolated worktrees for parallel workers in phase 5)"]}
+- {id: C12, code: CTX, name: Context manager, plane: Execution, anchor: A-CMP-12, phase: 1,
+   subs: ["Context bundle builder (digest-addressed)", "Continue, compact or reset strategy", "Large-output offloader"]}
+- {id: C13, code: VER, name: Independent verifier, plane: Assurance, anchor: A-CMP-13, phase: 1,
+   subs: ["Verification orchestrator (levels 1 to 5)", "Protected test store (tier 2)", "Regression selector (affected and full)", "Failure classifier", "Defect-report sanitizer", "Evidence producer"]}
+- {id: C14, code: GAT, name: Release gate, plane: Assurance, anchor: A-CMP-14, phase: 1,
+   subs: ["Gate catalogue with applicability rules", "Gate evaluator (state per gate)", "Staleness tracker"]}
+- {id: C15, code: RPL, name: Release pipeline, plane: Delivery and operations, anchor: A-CMP-15, phase: 4,
+   subs: ["Isolated build service (SLSA provenance)", "SBOM and vulnerability scanning", "Deployment verifier (trust policy)", "Deployer (by digest, canary, rollback)", "Data-migration rehearsal"]}
+- {id: C16, code: OPS, name: Operations loop, plane: Delivery and operations, anchor: A-CMP-16, phase: 6,
+   subs: ["Monitoring ingest", "Incident to bounded repair-task converter", "Maintenance and dependency end-of-life scheduler", "Decommissioning workflow"]}
+- {id: C17, code: EVT, name: Evals and telemetry, plane: Platform intelligence, anchor: A-CMP-17, phase: 0,
+   subs: ["OpenTelemetry collector and trace store", "Cost accounting", "Evaluation runner (sealed, outside project sandboxes)", "Baseline configurations", "Metrics and reports", "Offline harness optimiser (phase 8)"]}
+- {id: C18, code: DTH, name: Digital thread, plane: Shared foundation, anchor: A-CMP-18, phase: 1,
+   subs: ["Entity store (versioned core data model)", "Trace-link graph", "Artifact store (content-addressed)", "Evidence store (append-only, signed)", "Impact and audit queries"]}
+- {id: C19, code: SEC, name: Security foundation, plane: Shared foundation, anchor: A-CMP-19, phase: 1,
+   subs: ["Sandbox manager (microVM)", "Egress proxy with allowlist", "Workload identity issuer (short-lived, scoped)", "Secret broker", "Tool and MCP registry", "Model gateway", "Signing service (keys outside every sandbox)", "Data lifecycle manager (classification, retention, deletion, legal hold)"]}
+- {id: C20, code: KNO, name: Organisational knowledge, plane: Shared foundation, anchor: A-CMP-20, phase: 3,
+   subs: ["Approved stack and templates", "Standards and past ADRs", "Project memory (per project, proposal-only writes)", "Validated lessons"]}

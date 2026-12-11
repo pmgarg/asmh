@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/gate-catalogue.schema.json",
+  "title": "Gate catalogue",
+  "description": "Schema of gates.yaml (C14).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "REQUIREMENTS",
+              "ARCHITECTURE",
+              "FUNCTIONALITY",
+              "REGRESSION",
+              "QUALITY",
+              "SECURITY",
+              "SUPPLY_CHAIN",
+              "DATA",
+              "COMPLIANCE",
+              "OPERATIONS"
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "PRE_STAGING",
+              "PRODUCTION"
+            ]
+          },
+          "evidence_states": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "DRAFT",
+                "CANDIDATE",
+                "PRE_STAGING_CHECKS",
+                "STAGING_AUTHORIZED",
+                "DEPLOYING_STAGING",
+                "STAGING_VERIFYING",
+                "STAGING_VERIFIED",
+                "READY_FOR_PRODUCTION_APPROVAL",
+                "PRODUCTION_APPROVED",
+                "CANARY",
+                "PROMOTING",
+                "DEPLOYED",
+                "ROLLING_BACK",
+                "ROLLED_BACK",
+                "FAILED"
+              ]
+            },
+            "minItems": 1
+          },
+          "applicability": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "mandatory": {
+                  "type": "boolean"
+                },
+                "waivable": {
+                  "type": "boolean"
+                },
+                "weight": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "text",
+                "mandatory",
+                "waivable"
+              ]
+            },
+            "minItems": 1
+          },
+          "threshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "stage",
+          "evidence_states",
+          "applicability",
+          "items",
+          "threshold"
+        ]
+      },
+      "minItems": 10,
+      "maxItems": 10
+    }
+  },
+  "required": [
+    "version",
+    "gates"
+  ]
+}

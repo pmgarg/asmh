@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/architecture-comparison.schema.json",
+  "title": "Architecture Comparison",
+  "description": "Evidence-based comparison of complete architecture alternatives before implementation (C10.12; audit 4.4). Each dimension cites evidence; requirement satisfaction is recomputed per alternative by SR-01 and the selection is derived by SR-25 (ties go to a human).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ArchitectureComparison"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "decision_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "alternatives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "compilation": {
+            "$ref": "../common.schema.json#/$defs/artifactRef"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "COMPLETE",
+              "INCOMPLETE"
+            ],
+            "x-asmh-derived": {
+              "rule": "SR-25"
+            }
+          },
+          "eligible": {
+            "type": "boolean",
+            "x-asmh-derived": {
+              "rule": "SR-25"
+            }
+          },
+          "ineligible_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "feasibility": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "constraint_id": {
+                  "type": "string"
+                },
+                "mandatory": {
+                  "type": "boolean"
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "verdict": {
+                  "type": "string",
+                  "enum": [
+                    "PASS",
+                    "FAIL",
+                    "UNKNOWN",
+                    "MISSING"
+                  ],
+                  "x-asmh-derived": {
+                    "rule": "SR-25"
+                  }
+                },
+                "declared_verdict": {}
+              },
+              "additionalProperties": false,
+              "required": [
+                "constraint_id",
+                "verdict"
+              ]
+            }
+          },
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "dimension": {
+                  "type": "string",
+                  "enum": [
+                    "REQUIREMENT_SATISFACTION",
+                    "PERFORMANCE",
+                    "SECURITY",
+                    "MAINTAINABILITY",
+                    "DEPLOYMENT_COMPLEXITY",
+                    "RESOURCE_EFFICIENCY",
+                    "COST",
+                    "MIGRATION_COMPATIBILITY"
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "method": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "dimension",
+                "value",
+                "evidence",
+                "method"
+              ]
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "compilation",
+          "dimensions"
+        ]
+      },
+      "minItems": 2
+    },
+    "weights": {
+      "type": "object"
+    },
+    "selected": {
+      "type": "string",
+      "x-asmh-derived": {
+        "rule": "SR-25"
+      }
+    },
+    "basis": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "digest"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "SELECTED",
+        "HUMAN_TIEBREAK",
+        "NO_ELIGIBLE_ALTERNATIVE"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-25"
+      }
+    },
+    "satisfaction": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "decision_ref",
+    "alternatives",
+    "weights",
+    "basis"
+  ]
+}

@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/repair-ticket.schema.json",
+  "title": "Repair Ticket",
+  "description": "Localized repair obligation issued by the verifier (P20 \u00a73.4); passed units are protected.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "RepairTicket"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "failed_units": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "target_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "evidence_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "required_edits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "protected_units": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "protected_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "FILE_LOCAL",
+        "INTERFACE_LEVEL"
+      ]
+    },
+    "budget_remaining": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "feedback_tier": {
+      "type": "string",
+      "enum": [
+        "TIER1_FULL",
+        "TIER2_SANITIZED"
+      ]
+    },
+    "defect_report_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    },
+    "protected_region_edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "unit_id": {
+            "type": "string"
+          },
+          "justification": {
+            "type": "string",
+            "minLength": 1
+          },
+          "authorised_by": {
+            "$ref": "../common.schema.json#/$defs/principal"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "unit_id",
+          "justification",
+          "authorised_by"
+        ]
+      }
+    },
+    "invalidated_evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-asmh-derived": {
+        "rule": "SR-20"
+      }
+    },
+    "reverify_units": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-asmh-derived": {
+        "rule": "SR-20"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "task_id",
+    "failed_units",
+    "target_files",
+    "required_edits",
+    "protected_units",
+    "scope",
+    "budget_remaining",
+    "feedback_tier"
+  ]
+}

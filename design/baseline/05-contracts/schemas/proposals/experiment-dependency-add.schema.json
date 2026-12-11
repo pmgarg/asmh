@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/experiment-dependency-add.schema.json",
+  "title": "Proposal body: experiment_dependency.add",
+  "description": "C19.5 admission with scope SCRATCH, then a lockfile change in the experiment scratch workspace only (never the product)",
+  "type": "object",
+  "properties": {
+    "ecosystem": {
+      "type": "string",
+      "enum": [
+        "npm",
+        "pypi",
+        "maven",
+        "go",
+        "cargo",
+        "nuget",
+        "rubygems",
+        "conan",
+        "other"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "integrity_hash": {
+      "type": "string",
+      "pattern": "^(sha256|sha384|sha512)[-:].+"
+    },
+    "registry": {
+      "type": "string"
+    },
+    "scope": {
+      "const": "SCRATCH"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "ecosystem",
+    "name",
+    "version",
+    "integrity_hash",
+    "registry",
+    "scope",
+    "reason"
+  ]
+}

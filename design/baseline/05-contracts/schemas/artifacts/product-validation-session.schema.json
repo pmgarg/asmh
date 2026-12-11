@@ -1,0 +1,490 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/product-validation-session.schema.json",
+  "title": "Product Validation Session",
+  "description": "Draft.5 (Autonomous Product Validation, FR-VR-32 to FR-VR-35, FR-VR-37, LLD C13.23): one controller-run validation of the exact subject in the separate product runtime, bound to artifact, environment, configuration, manifest, requirements and session.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ProductValidationSession"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "INCREMENT",
+        "MERGE_CANDIDATE",
+        "RELEASE_CANDIDATE",
+        "STAGING",
+        "PRODUCTION_HEALTH"
+      ]
+    },
+    "runtime": {
+      "const": "PRODUCT_SANDBOX"
+    },
+    "coding_agent_access": {
+      "const": false
+    },
+    "sandbox": {
+      "type": "object",
+      "properties": {
+        "fresh": {
+          "const": true
+        },
+        "network": {
+          "const": "DENY_EXCEPT_DECLARED"
+        },
+        "install_script": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fresh",
+        "network",
+        "install_script"
+      ],
+      "description": "Draft.6 (P09 \u00a72.1): fresh sandbox, egress only to declared dependencies, install from the committed script"
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "environment": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "configuration": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "manifest": {
+          "type": "object",
+          "properties": {
+            "artifact_id": {
+              "type": "string"
+            },
+            "digest": {
+              "$ref": "../common.schema.json#/$defs/digest"
+            },
+            "version": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "artifact_id",
+            "digest",
+            "version"
+          ]
+        },
+        "requirements_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifact",
+        "environment",
+        "configuration",
+        "manifest",
+        "requirements_digest",
+        "session"
+      ]
+    },
+    "phases": {
+      "type": "object",
+      "properties": {
+        "BUILD": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "NOT_RUN",
+            "UNKNOWN"
+          ]
+        },
+        "INSTALL": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "NOT_RUN",
+            "UNKNOWN"
+          ]
+        },
+        "START": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "NOT_RUN",
+            "UNKNOWN"
+          ]
+        },
+        "READY": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "NOT_RUN",
+            "UNKNOWN"
+          ]
+        },
+        "HEALTH": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "NOT_RUN",
+            "UNKNOWN"
+          ]
+        },
+        "DEPENDENCIES": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL",
+            "NOT_RUN",
+            "UNKNOWN"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "BUILD",
+        "INSTALL",
+        "START",
+        "READY",
+        "HEALTH",
+        "DEPENDENCIES"
+      ]
+    },
+    "journeys": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNVERIFIABLE"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict"
+        ]
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "oracle": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNVERIFIABLE"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "white_box": {
+            "type": "object",
+            "properties": {
+              "inspections": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "verdict": {
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNVERIFIABLE",
+                  null
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "inspections",
+              "verdict"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "QA_AUTHORED",
+              "CANDIDATE_SUITE"
+            ]
+          },
+          "weight": {
+            "type": "number"
+          },
+          "failure_class": {
+            "enum": [
+              "WRONG_ANSWER",
+              "RUNTIME_ERROR",
+              "TIME_LIMIT",
+              "MEMORY_LIMIT",
+              "BUILD_ERROR",
+              "NOT_RUN",
+              null
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict"
+        ]
+      }
+    },
+    "state_model": {
+      "type": "boolean"
+    },
+    "execution_score": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Draft.6 (P10 \u00a73.3): weighted pass fraction of the checks; diagnostic, the gate still needs every mandatory obligation"
+    },
+    "failure_classes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "WRONG_ANSWER",
+          "RUNTIME_ERROR",
+          "TIME_LIMIT",
+          "MEMORY_LIMIT",
+          "BUILD_ERROR",
+          "NOT_RUN"
+        ]
+      },
+      "description": "Draft.6 (P10 Table 3): verdict-level failure classes seen in the session"
+    },
+    "claims": {
+      "type": "object",
+      "properties": {
+        "verified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "criterion": {
+                "type": "string"
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "criterion",
+              "reasons"
+            ]
+          }
+        },
+        "planner_handoff": {
+          "type": "object",
+          "properties": {
+            "preservation_constraints": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "update_targets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "preservation_constraints",
+            "update_targets"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "verified",
+        "gaps",
+        "planner_handoff"
+      ],
+      "description": "Draft.6 (P01 \u00a73.4.3, App. A.4 Eq. 5-6): disjoint partition of the covered mandatory criteria into VERIFIED and GAP; the hand-off feeds the next planning cycle."
+    },
+    "exploration": {
+      "type": "object",
+      "properties": {
+        "completed": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean",
+          "description": "Review round 13 (RV13-J07-a): true when the action budget ran out; the verdict is then UNVERIFIABLE unless a mandatory finding already makes it FAIL."
+        },
+        "budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trajectory_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "completed",
+        "incomplete"
+      ]
+    },
+    "evidence_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "UNVERIFIABLE"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-10"
+      }
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "defect_tickets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "comparisons": {
+      "type": "object"
+    },
+    "regressions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "RECURRED",
+          "NOT_RECURRED",
+          "NOT_CHECKED"
+        ]
+      },
+      "description": "review round 12: regression check of every earlier defect ticket in this session"
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "session",
+    "stage",
+    "runtime",
+    "coding_agent_access",
+    "binding",
+    "phases",
+    "journeys",
+    "exploration",
+    "evidence_digest",
+    "verdict",
+    "reasons",
+    "defect_tickets"
+  ]
+}

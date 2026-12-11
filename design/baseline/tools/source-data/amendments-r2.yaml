@@ -1,0 +1,138 @@
+# Draft.6 round 2 (after independent review round 23): specification amendments that do not come from a paper card.
+# Loaded by tools/amendments.py next to the fidelity-card amendments; the source shown is "review round 23".
+- id: A-R2-1
+  req: FR-VR-33
+  add: "An obligation counts toward criterion coverage only when a QA human attested the digest of that obligation (its actions, oracle and tolerances); the source label in the manifest is not trusted. Whether the product keeps durable state is decided by the approved design: if an approved interface writes a persistent entity, the manifest needs a STATE_MODEL oracle with a write-restart-observe journey; a design with only pure operations does not."
+- id: A-R2-2
+  req: FR-RL-02
+  add: "The release contents are the target branch's tree: only code merged through CONFIRMED MERGE intents, one version per path, a later merge replacing the files it changed. A verified candidate that was not merged never ships."
+- id: A-R2-3
+  req: FR-IN-01
+  add: "The merge authoriser applies the same rule as the executor's pre-call check: every current evidence item it binds, including regression re-verification after a change, must be PASS. A merge request whose target branch moved is re-integrated against the new head and verified again before it can be authorised."
+- id: A-R2-4
+  req: FR-RL-01
+  add: "Admission runs on every dependency-add path, experiments included, with registry facts the controller fetched itself through the approved proxy; an ASK needs a granted review bound to the digest of the exact dependency view."
+- id: A-R2-5
+  req: FR-RT-12
+  add: "The edit tool refuses any edit batch that introduces a lint finding the file did not already have (for Python: syntax, undefined names, duplicate arguments and indentation errors); the file stays byte-identical on refusal."
+- id: A-R2-6
+  req: FR-VR-08
+  add: "The label source of a diagnosis is set by the control plane from who submitted it (agent, QA or architect human, or controller-observed run failure), never by the submitter; a confidence that is not a finite number in [0, 1] makes the whole diagnosis UNKNOWN; a repair ticket needs a current diagnosis whose recovery action is REPAIR."
+- id: A-R2-7
+  req: FR-AC-12
+  add: "An interface kind is decided by the built-in containment check only for JSON-Schema kinds encoded as JSON; any other kind needs a registered analyzer whose declared scope covers the interface's language and encoding, otherwise the result is UNKNOWN; a missing or partial binding is UNKNOWN; analyzer reports accumulate and BREAKING beats UNKNOWN beats COMPATIBLE."
+- id: A-R2-8
+  req: NFR-SE-01
+  add: "The fetch gateway refuses cloud instance-metadata addresses by parsing the address (link-local and provider metadata ranges, IPv4 embedded in IPv6, documented aliases), not by a list of spellings; the production gateway also re-checks every resolved address and refuses redirects to a refused address."
+# Round 3 (after independent review round 24)
+- id: A-R3-1
+  req: FR-VR-33
+  add: "The approved design is STATELESS only when every interface is a read operation, a UI view or configuration schema, or is explicitly declared pure with no state effects; any other interface, including a write operation with an empty state-effects list, counts as stateful."
+- id: A-R3-2
+  req: FR-VR-37
+  add: "Only files known to be inert documentation make an increment foundation work; code, configuration, schemas, build, packaging and CI files make it runnable, and the project-wide default classification is checked against content the same way. The merge authoriser and the executor's pre-call check use one predicate to decide whether a merge needs product validation."
+- id: A-R3-3
+  req: FR-RQ-09
+  add: "A proposed constraint applies to no task until the owner or an architect accepts it; a proposal or acceptance that would create a conflict or a THEN cycle is refused. The verification controller checks every applicable accepted constraint on the merge path and records signed evidence, which is the only input of the constraint gate."
+- id: A-R3-4
+  req: FR-RL-01
+  add: "A dependency review is bound to its scope (scratch experiment or product). The merge controller derives the candidate's imported packages from its files and refuses any that is not the standard library, a repository path or an admitted product dependency."
+- id: A-R3-5
+  req: FR-RL-02
+  add: "Only merges into the project's release branch are release contents; code merged into any other branch never ships."
+- id: A-R3-6
+  req: FR-VR-08
+  add: "A diagnosis is bound to the failure it diagnoses (task, attempt, candidate and observed failure classes); a later failure needs a new diagnosis. A task is retried only when the diagnosis of its current failure has the recovery action RETRY, REPAIR or DIAGNOSE."
+- id: A-R3-7
+  req: FR-EV-08
+  add: "The changed-file list of a harness candidate is the diff the evaluation service observed when it built the candidate; the optimiser's declared list must equal it, and without that observation nothing is promoted."
+- id: A-R3-8
+  req: NFR-SE-01
+  add: "IPv4 addresses embedded in IPv6 at any RFC 6052 position or in SIIT form are decoded and checked against the metadata ranges."
+- id: A-R3-9
+  req: FR-RT-12
+  add: "Python files are recognised by the .py, .pyi and .pyw extensions or by any Python interpreter shebang, after an optional byte-order mark."
+# Round 4 (after independent review round 25)
+- id: A-R4-1
+  req: FR-RL-02
+  add: "Every effect has one decision function that the effect re-evaluates in full at the moment it takes place, bound to the exact tree or digest it acts on. A merge is decided by one function (integration, product validation, constraints, dependencies) that both the merge authoriser and the executor's pre-call check run; constraint evidence is bound to the merge tree; a release cannot be composed from a merge whose host tree was reconciled as MISMATCH."
+- id: A-R4-2
+  req: FR-RL-01
+  add: "Imports are classified per language of the importing file (Python standard library only for Python files, Node built-ins only for JavaScript files, scoped and sub-path packages by package name); admitted dependencies are keyed by the modules they provide (the module map); vendored third-party directories need admission; admission is re-decided against current registry facts at merge, so a package flagged after admission is refused."
+- id: A-R4-3
+  req: FR-RQ-09
+  add: "Only RULE, DIFF, TRAJECTORY and RUNTIME constraints are checked automatically; MANUAL and LLM_JUDGE constraints need a recorded check by a QA human for the merge tree, and until then the constraint gate refuses the merge. A constraint may be accepted with an explicit scope (applies_to)."
+- id: A-R4-4
+  req: FR-VR-08
+  add: "Every recovery action of the diagnosis table has exactly one transition out of FAILED_RETRYABLE: RETRY, REPAIR, DIAGNOSE and SWITCH_MODEL_OR_STRATEGY retry the task; REPLAN, RESEARCH and REDESIGN invalidate it and create a planning task; ESCALATE and SUSPEND end it with an escalation that the owner can reopen. A second consecutive UNKNOWN diagnosis escalates. Classifier labels count only while the diagnosis classifier holds a current calibration."
+- id: A-R4-5
+  req: FR-EV-08
+  add: "The harness promotion approval binds the digest of the candidate the evaluation service built, and the installer refuses any build whose digest differs."
+- id: A-R4-6
+  req: FR-VR-33
+  add: "A UI view or configuration schema counts as stateless only when the design declares it pure; otherwise it is decided like any other interface."
+- id: A-R4-7
+  req: FR-VR-37
+  add: "A file is inert documentation only under a documentation root (docs, doc, design, adr) with a documentation extension, or as a top-level project document named by its whole name (README, LICENSE, NOTICE and similar); everything else, including documentation-like files inside the application tree, is runnable."
+- id: A-R4-8
+  req: FR-RT-12
+  add: "The language of an edited file is decided once from the text before the edit: by extension, by known Python build-file names, by an interpreter shebang (including uv run and graalpy) or an exec trampoline, by notebook code cells, and finally by content that parses as Python and defines or imports something."
+# Round 5 (after independent review round 26)
+- id: A-R5-1
+  req: FR-RL-02
+  add: "One release decision is re-run at release composition and at every staging and production deploy step: no release-branch merge may be unsettled, no contained merge may have an unresolved MISMATCH reconciliation, every imported dependency must be admitted at that moment, and production steps wait while a production incident that suspends releases is open. A MISMATCH is resolved only by the release manager or owner when the host branch is observed to hold the tree of a later verified merge."
+- id: A-R5-2
+  req: FR-OP-01
+  add: "A production-health failure opens an incident that owns a repair maintenance item and task. Under the risk policy a deployed release is rolled back (high and critical risk) or production deploys are suspended until the owner or release manager resolves the incident after a newer release has passed staging."
+- id: A-R5-3
+  req: FR-RL-01
+  add: "Imports are resolved the way the language resolves them (source roots, relative paths with the language's extension rules, exact core module names); admission is keyed by ecosystem and module; an import that resolves to nothing refuses the merge."
+- id: A-R5-4
+  req: FR-RQ-09
+  add: "A constraint proposal binds nothing until accepted; a constraint whose scope names a superseded requirement or criterion applies to every task until it is re-scoped; an automated constraint result cannot be replaced by a manual one."
+- id: A-R5-5
+  req: FR-VR-08
+  add: "When a failed task has a diagnosis of its current failure, the diagnosis alone selects the transition out of the failed state; restarts after expired or never-started runs are counted separately against an infrastructure limit."
+- id: A-R5-6
+  req: FR-EV-08
+  add: "A promoted harness candidate is installed only onto the harness it was evaluated against; after any other installation it must be evaluated again."
+- id: A-R5-7
+  req: FR-VR-37
+  add: "A documentation file that the product imports or loads makes the increment runnable, wherever it is stored."
+# Round 6 (after independent review round 27 and the lifecycle explorer)
+- id: A-R6-1
+  req: FR-RL-02
+  add: "A merge refused when its intent is claimed is aborted and its request returns for re-integration; the release decision at staging and production is scoped to the merges the release contains; the build reports the tree it was made from, which must be the verified tree of the latest settled merge, and an artifact identity is never reused for another tree."
+- id: A-R6-2
+  req: FR-OP-01
+  add: "An incident is resolved only when a release created after it, containing a change merged after it, has passed staging; a rollback target must pass the release decision at the time of rollback, otherwise the incident escalates."
+- id: A-R6-3
+  req: FR-RQ-09
+  add: "Accepting a constraint does not change what a requirement approval binds; a constraint scoped only to tasks that are invalidated, cancelled or terminally failed applies to every task until re-scoped."
+- id: A-R6-4
+  req: FR-RL-01
+  add: "Imports of languages the resolver does not model, and C or C++ headers outside the repository and toolchain, are recorded as unmodelled and decided from the build manifest; they neither pass nor refuse admission on name alone."
+# Round 7 (after independent review round 28)
+- id: A-R7-1
+  req: FR-RL-02
+  add: "The executor re-runs the release decision when it claims a deploy intent; a deploy refused there is aborted and its release rolled back. A release still running in production is re-decided after every rollback, and an incident owns it when the decision refuses it (round 8, A-R8-2: the serving release is re-decided on every controller tick and every serving change)."
+- id: A-R7-2
+  req: FR-OP-01
+  add: "An escalated production incident suspends production releases; an incident is resolved only by a newer release that passed the full staging verification, product validation included."
+- id: A-R7-3
+  req: FR-RQ-09
+  add: "Accepted mandatory constraints are checked on the release tree at composition and every deploy step, so a constraint accepted after a merge applies to that merge's release."
+
+# Round 8 (after independent review round 29): the operations model
+- id: A-R8-1
+  req: FR-RL-02
+  add: "The control plane records which release serves production and the releases that served before it; a rollback restores the previous serving release; a release created before the serving release is never deployed to production; each release records the admitted version of every package it imports and is decided against that lock."
+- id: A-R8-2
+  req: FR-OP-01
+  add: "The release decision is re-run for the serving release on every controller tick, whenever the serving release changes, and when a constraint is accepted; a refusal opens an incident that suspends production releases and owns a repair item."
+- id: A-R8-3
+  req: FR-OP-01
+  add: "During a suspending incident only a repair goes to production: for a health failure, a release whose tree contains a change from a repair task that the incident's own repair task created for it; for a refused release, any other release that passes the release decision. An incident is resolved only by what is serving production."
+- id: A-R8-4
+  req: FR-RQ-09
+  add: "QA records the result of a manual or judged constraint check for a merged tree, so accepted manual constraints can be satisfied at release."

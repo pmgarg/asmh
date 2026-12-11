@@ -1,0 +1,182 @@
+paper: P25
+title: Why Do Multi-Agent LLM Systems Fail? (MAST taxonomy and MAST-Data)
+read_scope: 'Read in full: abstract, §1, §3 (grounded-theory collection of 150 traces, three IAA rounds with kappa 0.88, LLM annotator validation accuracy 0.94 / kappa 0.77, out-of-domain IAA 0.79, 1642
+  traces from 7 frameworks), §4 (14 failure modes in 3 categories with frequencies and insights 1-3), §5 (5.1 per-system profiles, 5.2 MAST as a development tool, 5.3 primacy of system design), §6, App.
+  G (tactical and structural strategies, Table 4), App. H (intervention case studies and their MAST breakdowns). Skimmed: §2, App. A definitions (used through the LLD table), App. B, E, F, J, K. Not read:
+  prompt appendices L-N, references.'
+experimental_basis: 'Taxonomy from 150 traces by six experts; human agreement kappa 0.88 (in-domain), 0.79 (out-of-domain); LLM annotator (o1, few-shot) accuracy 0.94, recall 0.77, precision 0.83, kappa
+  0.77 on a held-out set. Interventions with the same model: role specification +9.4% (ChatDev), high-level objective verification +15.6% (ChatDev, ProgramDev); success rates remain low after interventions.
+  Frequencies are from the LLM-annotated MAST-Data, so they inherit the annotator''s error.'
+cards:
+- m: Failure labels (engineering and the 14 MAST modes) with confidence and evidence, recorded separately from the recovery class
+  prior:
+  - 0
+  sec: §3.3, §4, Fig. 1, App. A
+  algorithm: Label each trace with failure modes and a justification; labels describe, they do not decide recovery.
+  motivation: Similar surface behaviour has different root causes (FM-2.4 vs FM-2.5 vs FM-1.4).
+  original: MAST labels.
+  d4: 'diagnosis schema: labels {taxonomy, label, confidence, evidence, source}, then recovery_class, recovery_action, mapping_rule (FR-VR-21, C13.10).'
+  d5: Unchanged.
+  final: Unchanged; semantic.map_diagnosis keeps every label in recorded.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-21
+    hld:
+    - HLD C13
+    lld:
+    - C13.10
+    contract:
+    - schema:artifacts/diagnosis.schema.json
+    test:
+    - K-P25-label-only
+- m: Deterministic diagnosis-to-recovery mapping; UNKNOWN never treated as a local defect
+  prior:
+  - 1
+  sec: §4, §5.3, App. G Table 4
+  algorithm: MAST gives the vocabulary and Table 4 pairs categories with strategies; ASMH turns this into a first-match table with rule labels first and a confidence floor.
+  motivation: Recovery aimed at a guessed cause repeats failures; App. G suggests acting only above a confidence threshold.
+  original: Failure category to strategy table (advisory).
+  d4: LLD C13.10 table; schema forces UNKNOWN to DIAGNOSE or ESCALATE.
+  d5: Unchanged (table in prose only).
+  final: 'semantic.map_diagnosis implements the table: rule and human labels first in table order; classifier labels need evidence, confidence >= 0.7 and no close rival with a different class; five MAST
+    modes without a row are recorded but never drive recovery; 1500-case property test. Draft.6 round 2 (after independent review round 23; kernel-tested, not yet reviewed): invalid confidence (not a finite
+    number in [0,1], or a boolean) makes the whole diagnosis UNKNOWN (mapping_rule INVALID_INPUT); the label source is set by the kernel (LLM_CLASSIFIER for agents, HUMAN only with a QA or architect session,
+    RULE only from controller-observed run failures), never by the caller; deterministic labels need evidence and the confidence threshold; a repair ticket is admitted only with a current diagnosis whose
+    recovery action is REPAIR (Kernel.record_diagnosis, admit_repair_ticket). Round 3 (after independent review round 24; kernel-tested, not yet reviewed): a diagnosis counts only for the failure it was
+    recorded for (task, attempt, candidate and observed failure classes), and the T14 retry guard requires a current diagnosis whose recovery is RETRY, REPAIR or DIAGNOSE, so the diagnosis binds both repair
+    tickets and retries (K-R24-P25-*). Round 5 (review round 26: T16 could fire on the transition''s own failure class against the diagnosis): when the task has a diagnosis of its current failure, that diagnosis alone chooses the transition out of FAILED_RETRYABLE; expired-run restarts (T05, T08) have their own counter.'
+  verdict: IMPROVED
+  deviation: ASMH makes the paper's advisory pairing a binding rule; the paper itself does not define a recovery policy.
+  links:
+    srs:
+    - FR-VR-21
+    hld:
+    - HLD C13
+    lld:
+    - C13.10
+    - C03.5
+    contract:
+    - schema:artifacts/diagnosis.schema.json
+    test:
+    - K-P25-rule-first
+    - K-P25-low-confidence
+    - K-P25-conflict
+    - K-P25-no-evidence
+    - K-P25-redesign
+    - K-P25-properties
+- m: Step repetition (FM-1.3) and failure to ask for clarification (FM-2.2) drive detectors
+  prior:
+  - 2
+  sec: §4 (FM-1.3 15.7%, FM-2.2 6.8%)
+  algorithm: Most frequent design failures; detect repetition, ask instead of assuming.
+  motivation: FM-1.3 is the most frequent single mode.
+  original: Failure frequencies.
+  d4: Loop detector C12.3 (FR-CX-03); structured consultation C06.4 (FR-RQ-06).
+  d5: Unchanged.
+  final: 'The mapping routes FM-1.3 to SWITCH_MODEL_OR_STRATEGY and FM-2.2 to SUSPEND for consultation. Round 4 (review round 25: these two actions had no transition,
+    so the task stayed FAILED_RETRYABLE): SWITCH_MODEL_OR_STRATEGY retries by T14; SUSPEND ends the attempt by T15 with an escalation that asks for the missing
+    information, and the owner reopens it by T17. The repetition detector itself is the loop.detected suspension (T07).'
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-CX-03
+    - FR-RQ-06
+    hld:
+    - HLD C12
+    - HLD C06
+    lld:
+    - C12.3
+    - C06.4
+    contract:
+    - K1
+    test:
+    - K-P25-properties
+- m: LLM annotator validated against expert labels before scaled use
+  prior: []
+  sec: §3.2-§3.4, Table 2
+  algorithm: Few-shot LLM annotator compared with human IAA labels on a held-out set (kappa 0.77) and on out-of-domain systems.
+  motivation: Scaled labelling is only trustworthy after agreement is measured.
+  original: Annotator validation.
+  d4: 'C13.10 step 2: classifier calibrated as in C13.9; C17.8 diagnosis accuracy measured against independent human labels.'
+  d5: Judge calibration implemented in the kernel (calibrate_judge, recorded runs).
+  final: 'Round 4 (review round 25: the calibration was not on the path): record_diagnosis counts classifier labels only while the diagnosis classifier holds a
+    current calibration (judge family failure_diagnosis, the same qualification record as any judge); otherwise the labels are recorded as LLM_UNCALIBRATED and never
+    drive recovery.'
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-21
+    - FR-VR-18
+    - FR-EV-16
+    hld:
+    - HLD C13
+    - HLD C17
+    lld:
+    - C13.9
+    - C13.10
+    - C17.8
+    contract:
+    - K3
+    test: []
+- m: 'Multi-level verification: low-level checks plus verification against the high-level objective'
+  prior: []
+  sec: §4 Insight 3, App. H (+15.6%)
+  algorithm: Verifiers must check the actual objective (e.g. game rules), not only compilation or TODOs.
+  motivation: A chess program passed compilation and review but violated game rules (FM-3.2).
+  original: Multi-level verification.
+  d4: C13 verification levels; APV not yet present.
+  d5: APV product validation (C13.23) with requirement-derived journeys.
+  final: Requirement-derived oracles per acceptance criterion (draft.6 APV redesign), JUDGED and DIFFERENTIAL checks (P06, P07), and the P01 claim partition; FM-3.x labels add a verifier backlog item when
+    the verifier missed the defect.
+  verdict: PRESERVED
+  deviation: null
+  links:
+    srs:
+    - FR-VR-32
+    - FR-VR-33
+    - FR-VR-21
+    hld:
+    - HLD C13
+    lld:
+    - C13.23
+    - C13.10
+    contract:
+    - K3
+    test:
+    - K-P25-verifier-backlog
+    - K-P06-judge-critical-fail
+- m: 'Failure-mode profile as a development tool: compare MAST breakdowns before and after an intervention'
+  prior: []
+  sec: §5.1, §5.2, App. H.3
+  algorithm: Per-system failure distributions show which modes an intervention reduced and which trade-offs it caused.
+  motivation: Aggregate success hides what changed.
+  original: MAST breakdown analysis.
+  d4: C17.8 clustering and repeated-failure reduction tracking; FR-EV-16.
+  d5: Unchanged.
+  final: Unchanged; draft.6 adds the per-edit attribution of P22, which reports task-level deltas alongside the label profile.
+  verdict: ADAPTED
+  deviation: Profiles are used offline by the optimiser and evaluation reports, not as a runtime control.
+  links:
+    srs:
+    - FR-EV-16
+    hld:
+    - HLD C17
+    lld:
+    - C17.8
+    contract:
+    - K5
+    test: []
+excluded:
+- m: LLM annotator as the sole diagnosis source
+  reason: Rule labels first, calibrated classifier second (C13.10); the paper itself validates its annotator against humans.
+- m: Reinforcement-learning fine-tuning of agents (App. G.2)
+  reason: Model training is out of scope for the frozen architecture; models are fixed and routed.
+spec_amendments:
+- id: A-P25-1
+  req: FR-VR-21
+  add: 'The mapping is computed by one deterministic function (LLD C13.10): rule and human labels first in table order; a classifier label needs evidence spans, confidence of at least 0.7 and no rival within
+    0.1 mapping to a different recovery class; MAST modes without a table row never drive recovery.'
