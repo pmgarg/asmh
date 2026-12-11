@@ -1,0 +1,8 @@
+{
+ "note": "Research inputs referenced by AGENTS.md. Large PDFs are kept outside Git in the project's shared files; their digests are pinned here so a session can confirm it reads the same bytes.",
+ "items": [
+  {"name": "ASMH v1.0 master document (frozen 2026-12-07)", "location": "project files: sdlc-harness/ASMH-v1.0-master-document.pdf", "sha256": "28a9658b5f99e8b510cda4689326df843452728c89688efba2d3debd49ce9ca1", "status": "AVAILABLE"},
+  {"name": "26 research papers (papers/01_..26_*.pdf)", "location": "project files: papers.zip", "sha256": "0cef5ca3c7e0ef82b842c830f063b38f3a68d3e4719b3d462cf9efc76de0bf1e", "entries": 26, "status": "AVAILABLE"},
+  {"name": "Developer Design Guide", "location": null, "sha256": null, "status": "UNAVAILABLE - not in the implementation kit or the project files; requested from the owner. It is explanatory only (AGENTS.md: normative contracts win), so its absence does not block normative work."}
+ ]
+}
