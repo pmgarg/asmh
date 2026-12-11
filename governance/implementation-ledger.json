@@ -1721,7 +1721,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase0/batch-03",
-    "handoff": "governance/handoffs/batch-03.md"
+    "handoff": "governance/handoffs/batch-03.md",
+    "ci_run": "48722798433",
+    "ci_sha": "8fb0736"
    }
   },
   "S0.3.5": {
@@ -1737,7 +1739,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase0/batch-03",
-    "handoff": "governance/handoffs/batch-03.md"
+    "handoff": "governance/handoffs/batch-03.md",
+    "ci_run": "48722798433",
+    "ci_sha": "8fb0736"
    }
   },
   "S0.3.7": {
@@ -1758,7 +1762,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase0/batch-03",
-    "handoff": "governance/handoffs/batch-03.md"
+    "handoff": "governance/handoffs/batch-03.md",
+    "ci_run": "48722798433",
+    "ci_sha": "8fb0736"
    }
   },
   "S0.4.1": {

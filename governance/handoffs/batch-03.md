@@ -1,7 +1,8 @@
 # Candidate handoff - Phase 0 batch 3 (S0.3.4, S0.3.6, S0.3.9 CANDIDATE_READY; nothing accepted)
 
 * Baseline 1.0.0-draft.6 (unchanged). Approved CRs: CR-0002, CR-0003. Proposed: CR-0001.
-* Branch `phase0/batch-03` (contains batches 1, 2a, 2b). CI evidence: `candidates/batch-03/`.
+* Branch `phase0/batch-03` (contains batches 1, 2a, 2b). CI evidence: run 48722798433 on `8fb0736`, 12/12 jobs
+  green (3,845 dev tests, 0 skipped; validator 20/20 checks, 157/157 negative tests). Logs in `candidates/batch-03/`.
 * Stories: S0.3.4 (FR-EV-01 **mandatory control**, FR-EV-03), S0.3.6 (FR-EV-04, FR-EV-07 **mandatory control**),
   S0.3.9 (FR-EV-13). Research basis: P02 §3 (paired tests, Holm), P08 §4.4 and App A.1 (matched-budget baselines,
   infrastructure failures count as zero). Risks: R07 (pre-registered evaluations) is served by the spec digest,
