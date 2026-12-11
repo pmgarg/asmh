@@ -1,0 +1,6 @@
+conditional rules 103, uncovered 0
+schemas 128/128, valid examples 256, invalid examples 547
+no full example: 0 []
+models generated: 136
+tables: 9 transitions: 106
+exit=0
