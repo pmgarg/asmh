@@ -3,18 +3,17 @@
  "branch": "main",
  "status": "NOT_ENFORCED_OR_UNVERIFIABLE",
  "controls": {
-  "pr_required": "UNVERIFIABLE",
-  "code_owner_review": "UNVERIFIABLE",
-  "min_one_approval": "UNVERIFIABLE",
-  "dismiss_stale": "UNVERIFIABLE",
-  "required_checks": "UNVERIFIABLE",
-  "enforce_admins": "UNVERIFIABLE",
-  "no_force_push": "UNVERIFIABLE",
-  "no_deletion": "UNVERIFIABLE"
+  "pr_required": "NOT_ENFORCED",
+  "code_owner_review": "NOT_ENFORCED",
+  "min_one_approval": "NOT_ENFORCED",
+  "dismiss_stale": "NOT_ENFORCED",
+  "required_checks": "NOT_ENFORCED",
+  "enforce_admins": "NOT_ENFORCED",
+  "no_force_push": "NOT_ENFORCED",
+  "no_deletion": "NOT_ENFORCED"
  },
  "notes": [
-  "branch protection: host refused (Upgrade to GitHub Pro or make this repository public to enable this feature.)",
-  "rulesets: host refused (Upgrade to GitHub Pro or make this repository public to enable this feature.)"
+  "branch protection: host reports the branch is not protected"
  ],
  "reviewer_separation": "UNVERIFIABLE: needs at least one reviewer account other than the builder's, with code-owner review required (host reports collaborators only to admins)"
 }

@@ -59,6 +59,9 @@ def main():
     notes = []
     if ok:
         controls.update(evaluate(prot))
+    elif prot.get("message") == "Branch not protected":
+        controls.update({k: "NOT_ENFORCED" for k in controls})   # host answered: nothing configured
+        notes.append("branch protection: host reports the branch is not protected")
     else:
         notes.append(f"branch protection: host refused ({prot.get('message', '')[:160]})")
     if not rs_ok:
