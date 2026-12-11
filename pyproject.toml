@@ -16,7 +16,7 @@ dependencies = [
 [dependency-groups]
 dev = [
   "pytest==9.1.1",
-  "hypothesis==6.151.9",
+  "hypothesis==6.170.33",
   "import-linter==2.7",
   "datamodel-code-generator==0.56.1",
   "pyflakes==3.4.0",

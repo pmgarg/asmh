@@ -37,6 +37,19 @@ def main():
         print(r.stdout + r.stderr)
         print("baseline integrity check failed; validator not run")
         return 2
+    # The validator's property and stateful tests are derandomized Hypothesis runs: which examples are generated depends on
+    # the library versions. The baseline's 157/157 result was produced with the versions in its release manifest, so the
+    # validator only runs with exactly those versions (a different Hypothesis missed NT-S09 in CI on 2026-12-11).
+    import importlib.metadata as md
+    import platform
+    tools = json.load(open(os.path.join(BASELINE, "release-manifest.json")))["tools"]
+    dist = {"yaml": "PyYAML", "jsonschema": "jsonschema", "hypothesis": "hypothesis"}
+    wrong = {m: (md.version(d), tools[m]) for m, d in dist.items() if md.version(d) != tools[m]}
+    if wrong:
+        print("validator tool versions differ from the baseline release manifest (installed, required):", wrong)
+        return 2
+    if platform.python_version() != tools["python"]:
+        print(f"note: Python {platform.python_version()} (baseline run used {tools['python']}); module versions match")
     scratch = tempfile.mkdtemp(prefix="asmh-validate-")
     pkg = os.path.join(scratch, "baseline")
     shutil.copytree(BASELINE, pkg, ignore=shutil.ignore_patterns("*.pdf", "__pycache__"))
