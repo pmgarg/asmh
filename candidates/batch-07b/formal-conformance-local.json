@@ -1,0 +1,191 @@
+{
+ "faults": {
+  "Lease/check_at_send": [
+   {
+    "case": "RV8-H09-g",
+    "status": "REJECTS",
+    "title": "TOCTOU (needs a monkeypatched hook that advances the clock): lease checked once before middleware, not re-checked before the commit handler"
+   },
+   {
+    "case": "AU7-H09n",
+    "status": "REJECTS",
+    "title": "proposal AT lease expiry (revocation not yet processed)"
+   }
+  ],
+  "Lease/no_expiry": [
+   {
+    "case": "AU7-H09n",
+    "status": "REJECTS",
+    "title": "proposal AT lease expiry (revocation not yet processed)"
+   },
+   {
+    "case": "AU7-H09n2",
+    "status": "REJECTS",
+    "title": "task RUNNING, lease expiry 50, now 51: memory proposal with the old token"
+   },
+   {
+    "case": "AU7-H09n3",
+    "status": "REJECTS",
+    "title": "checkpoint after expiry"
+   },
+   {
+    "case": "AU7-H09n4",
+    "status": "REJECTS",
+    "title": "tool fetch after expiry"
+   }
+  ],
+  "Lease/renew_after_expiry": [
+   {
+    "case": "RV7-H09-a",
+    "status": "REJECTS",
+    "title": "renewal exactly at expiry"
+   },
+   {
+    "case": "RV7-H09-b",
+    "status": "REJECTS",
+    "title": "renewal after expiry"
+   },
+   {
+    "case": "RV10-H09-a",
+    "status": "REJECTS",
+    "title": "renew_lease at exactly the expiry instant"
+   },
+   {
+    "case": "RV8-H09-c",
+    "status": "REJECTS",
+    "title": "after expiry + re-lease, old holder (token 1) renews against new lease (token 3)"
+   }
+  ],
+  "Approval/id_binding": [
+   {
+    "case": "RV10-H11-a",
+    "status": "REJECTS",
+    "title": "SR-26 BEFORE 'RELEASE approval before DEPLOY_FULL': the approval went STALE (A04) before the deploy intent, and the constraint still PASSES"
+   },
+   {
+    "case": "CX-3",
+    "status": "REJECTS",
+    "title": "mandatory requirement SUPERSEDED after RELEASE approval; L10 canary + executor claim still allowed"
+   }
+  ],
+  "Approval/self_approval": [
+   {
+    "case": "RX5-04",
+    "status": "REJECTS",
+    "title": "owner lowers depth (set_depth) and approves own REVIEW request"
+   }
+  ],
+  "Approval/no_recheck": [
+   {
+    "case": "CX-3",
+    "status": "REJECTS",
+    "title": "mandatory requirement SUPERSEDED after RELEASE approval; L10 canary + executor claim still allowed"
+   },
+   {
+    "case": "RV10-H11-a",
+    "status": "REJECTS",
+    "title": "SR-26 BEFORE 'RELEASE approval before DEPLOY_FULL': the approval went STALE (A04) before the deploy intent, and the constraint still PASSES"
+   }
+  ],
+  "Merge/branch_only": [
+   {
+    "case": "FA-J03-a",
+    "status": "REJECTS",
+    "title": "a verified branch without integration verification of the exact merge tree is not authorised"
+   },
+   {
+    "case": "FA-J03-b",
+    "status": "REJECTS",
+    "title": "two changes that pass alone but fail together: integration of the combined tree FAILS and promotion is refused"
+   },
+   {
+    "case": "FA-J03-e",
+    "status": "REJECTS",
+    "title": "a candidate that does not merge cleanly is never authorised"
+   }
+  ],
+  "Merge/no_recheck": [
+   {
+    "case": "FA-J03-c",
+    "status": "REJECTS",
+    "title": "a changed target revision invalidates the earlier integration evidence"
+   },
+   {
+    "case": "FA-J03-d",
+    "status": "REJECTS",
+    "title": "target moved between authorisation and execution: the MERGE call is refused"
+   },
+   {
+    "case": "RV7-H08-c",
+    "status": "REJECTS",
+    "title": "target moved between request and authorisation"
+   },
+   {
+    "case": "RV7-H08-d",
+    "status": "REJECTS",
+    "title": "target moved between authorisation and execution"
+   }
+  ],
+  "Intent/blind_retry": [
+   {
+    "case": "RX3-02",
+    "status": "REJECTS",
+    "title": "canary intent UNKNOWN (call never left) -> fire I04 CONFIRMED; full deploy: fire I01+I02 without env.perform; L14 DEPLOYED"
+   },
+   {
+    "case": "RX3-02b",
+    "status": "REJECTS",
+    "title": "I02 CONFIRMED fired directly with no executor receipt, then with a self-minted receipt"
+   }
+  ],
+  "Intent/no_persist": [
+   {
+    "case": "AU7-H08n3",
+    "status": "REJECTS",
+    "title": "a MERGE intent created outside the integration controller is executed"
+   },
+   {
+    "case": "RX3-02b",
+    "status": "REJECTS",
+    "title": "I02 CONFIRMED fired directly with no executor receipt, then with a self-minted receipt"
+   }
+  ],
+  "Release/no_recheck": [
+   {
+    "case": "RV28-DEP-a",
+    "status": "REJECTS",
+    "title": "ARCH (C02 executor I01, C15 release decision, C19.5 admission): the DEPLOY_CANARY intent is executed although the release decision refuses the release NOW (depe"
+   },
+   {
+    "case": "RV28-DEP-b",
+    "status": "REJECTS",
+    "title": "ARCH (C02 executor I01, C16 incident suspension, C15): the DEPLOY_FULL intent goes to 100% of production while a SUSPEND_AND_REPAIR incident suspends production"
+   }
+  ],
+  "Release/unverified": [
+   {
+    "case": "RV14-APV-a",
+    "status": "REJECTS",
+    "title": "release gate evidence is a snapshot: after L07 a STAGING session of the exact release artifacts FAILS and opens a mandatory defect ticket (product_validation_ok"
+   },
+   {
+    "case": "RV15-APV-e",
+    "status": "REJECTS",
+    "title": "control: after L07 a FAILED session of ANY stage (INCREMENT) on the release artifacts must stop L08 (product_evidence_current)"
+   }
+  ],
+  "Release/rollback_unchecked": [
+   {
+    "case": "RV28-RB-a",
+    "status": "REJECTS",
+    "title": "ARCH (C15 L12, C16 L17 rule of round 6, C02 executor): a canary failure rolls back through L12 and restores the previous release with no release decision althou"
+   },
+   {
+    "case": "RV30-RB-a",
+    "status": "OPEN (known)",
+    "title": "ARCH (C16 rollback target = previous serving release, C15 release decision without incident history, C16 incident resolution): a HIGH-risk failure rolls product"
+   }
+  ]
+ },
+ "problems": []
+}

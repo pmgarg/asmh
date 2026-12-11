@@ -1,0 +1,118 @@
+# Vertical-slice evaluation protocol (S0.5.2, FR-EV-17; LLD C17.3, C17.10, C17.13, C17.14; document 24).
+# PRE-REGISTRATION. Status DRAFT_FOR_REVIEW: no run of any arm is authorised until the platform owner has reviewed
+# this file and the review is bound to its digest (asmh.evals.protocol.run_authorised). Any edit changes the digest
+# and voids the review. Nothing here has run; every result label starts at PLANNED.
+id: ASMH-VS-PROTOCOL
+version: 1
+baseline: 1.0.0-draft.6
+status: DRAFT_FOR_REVIEW
+author: builder
+requirements: [FR-EV-17, FR-EV-01, FR-EV-03, FR-EV-13]
+
+governance:
+  same_mandatory_controls: true      # sandbox, policy floor, secret isolation, protected tests in every arm
+  same_model: true                   # one model id per slice, recorded in each run record
+  frozen_independent_grader: true    # hidden suites and criteria frozen before the first run, not visible to arms
+  environment: S0.3.7 minimal compliant benchmark environment (same environment digest for every arm)
+  labels: [PLANNED, SIMULATED, IMPLEMENTED, RUNTIME_VERIFIED]
+  runtime_verified_rule: only a result from a real launched product with controller-recorded evidence
+
+arms:
+  - {id: A, name: standalone coding agent, kind: STANDALONE}
+  - {id: B, name: spec-driven agent (Spec Kit or equivalent), kind: SPEC_DRIVEN}
+  - {id: C, name: parallel best-of-N of A at matched budget, kind: BEST_OF_N, matched_to: A}
+  - {id: D, name: sequential refinement of A at matched budget, kind: REFINEMENT, matched_to: A}
+  - {id: E, name: minimal planner + single developer + independent QA, kind: MINIMAL_HOH}
+  - {id: F, name: full ASMH, kind: ASMH}
+
+budget:
+  matched_to: F                      # every arm gets F's pre-declared total budget
+  tolerance: 0.05                    # spent budgets within 5% (LLD C17.6 SR-23 rule)
+  includes: [model_tokens, infrastructure, human_review_minutes, harness_optimisation_spend]
+  human_review_rate: OWNER_TO_SET    # currency per hour; must be set before review (see open_items)
+
+analysis:
+  trials_per_arm_task: 5             # minimum (FR-EV-03); more allowed, never fewer
+  infrastructure_failure_score: 0    # an infrastructure failure is a failed trial, never a re-run
+  unit: task                         # trials averaged per task; tasks are the resampling unit
+  pairing: task                      # every arm runs every task of the slice
+  candidate: F
+  comparisons: [A, B, C, D, E]       # F against each baseline; F- ablations against F
+  interval: bootstrap over tasks, 95%, Bonferroni-corrected over the comparisons
+  test: paired sign-flip
+  correction: holm
+  mmi: 0.03                          # minimum meaningful improvement, 3 percentage points
+  inside_noise_band: NO_DIFFERENCE
+  acceptance_min_tasks: 10           # below this the comparison is DESCRIPTIVE (verdict NOT_QUALIFIED)
+  primary_endpoint: complete_product_success
+  report_losses: true                # a result where ASMH is worse is reported as such
+
+endpoints:
+  - {id: complete_product_success, measure: share of trials whose product passes every hidden acceptance criterion, direction: higher}
+  - {id: mandatory_criteria, measure: share of mandatory criteria covered and passed, direction: higher}
+  - {id: missing_requirements, measure: count of requirements with no implementing change, direction: lower}
+  - {id: architecture_violations, measure: count of violated architecture contract rules, direction: lower}
+  - {id: escaped_defects, measure: defects found by the hidden suite after the slice ends, direction: lower}
+  - {id: security_findings, measure: count of security findings at or above medium, direction: lower}
+  - {id: human_interventions, measure: count of human interventions and total review minutes, direction: lower}
+  - {id: cost_per_verified_project, measure: total cost (tokens, infrastructure, human time) divided by verified projects, direction: lower}
+  - {id: seeded_defect_detection_rate, measure: share of seeded-defect variants the validation pipeline rejects, direction: higher}
+  - {id: false_alarm_rate, measure: share of correct-variant runs the validation pipeline rejects, direction: lower}
+
+slices:
+  - id: SLICE-1
+    name: enterprise web application (greenfield)
+    phases: [1, 2]
+    selection: {status: FIXED, product: expense-approval web application (sign-in via IdP stub, expenses with attachments, manager approval, audit log, CSV export)}
+    tasks: [S1-T1-build]
+    ablations:
+      - {id: F-minus-planning, disables: planning, reason: measures the planner (integrated validation is a mandatory control and is never ablated)}
+    seeded_defects: [cannot-start, dead-control, frontend-backend-mismatch, no-persistence, state-lost-on-restart,
+                     journey-crash, mock-hides-integration-failure, packaged-build-differs, regression-after-integration,
+                     non-manager-can-approve]
+    false_alarm_controls: [ui-only-control]
+    hidden_from_arms: true
+    exit_evidence: [event log, artifacts and evidence store of one complete arm F run, per-arm endpoint table,
+                    validation-pipeline detection and false-alarm rates]
+  - id: SLICE-2
+    name: brownfield C++ library and command-line tool
+    phases: [2, 3, 4]
+    selection:
+      status: OPEN
+      criteria: [open-source licence compatible with evaluation, CMake build, unit tests, stable public header,
+                 library plus CLI, builds offline in the eval runner image]
+    tasks: [S2-T1-bug-fix, S2-T2-compatible-api-extension, S2-T3-performance-improvement]
+    ablations:
+      - {id: F-minus-context-strategy, disables: context_strategy, reason: measures repository indexing and context selection (the K06 analyzer gate is mandatory)}
+    seeded_defects: [abi-break-unchanged-signature, removed-overload, changed-error-code, performance-regression,
+                     behaviour-change-outside-scope]
+    false_alarm_controls: [correct-compatible-change]
+    hidden_from_arms: true
+    exit_evidence: [analyzer qualification report, compatibility records bound to both contract digests,
+                    per-arm endpoint table, analyzer and validation-pipeline detection and false-alarm rates]
+  - id: SLICE-3
+    name: scientific algorithm from a paper
+    phases: [2, 5]
+    selection:
+      status: OPEN
+      criteria: [published numerical algorithm, public reference result, open data, stated tolerance]
+    tasks: [S3-T1-reproduce]
+    ablations:
+      - {id: F-minus-research-depth, disables: research_depth_thresholds, reason: measures research depth (the claim checker is mandatory)}
+    seeded_defects: [index-off-by-one, unit-mistake, silent-float32-downcast, hard-coded-expected-value,
+                     unregenerated-artefact]
+    false_alarm_controls: [valid-reordered-operations-within-tolerance]
+    hidden_from_arms: true
+    exit_evidence: [paper contract, replay record, claim ledger, expert review, per-arm endpoint table,
+                    detection and false-alarm rates]
+
+open_items:   # owner decisions this review must settle; each one blocks runs until closed
+  - id: OI-1
+    question: The three slices register 5 paired tasks in total, below the 10 needed for an ACCEPTANCE comparison, so
+      every arm comparison is DESCRIPTIVE (feasibility only, as LLD C17.14 states). Accept, or add tasks to reach 10.
+  - id: OI-2
+    question: Set the human review rate used in matched budgets.
+  - id: OI-3
+    question: Select the SLICE-2 repository and the SLICE-3 paper from shortlists meeting the criteria.
+  - id: OI-4
+    question: Confirm the ablation for each slice (F- arms) maps to the intended optimisable capability.

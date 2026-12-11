@@ -15,7 +15,10 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | 2b | S0.2.1, S0.2.2 | CANDIDATE_READY (CR-0002, CR-0003 approved; CI run 48719126296 green) | governance/handoffs/batch-02b.md |
 | 3 | S0.3.4, S0.3.6, S0.3.9 | CANDIDATE_READY (CI run 48722798433 green) | governance/handoffs/batch-03.md |
 | review-01 | corrections IR01-IR08 to batches 1-3 | merged to `main` (PR 2, `eaa211e`); stories stay CANDIDATE_READY | governance/handoffs/review-01-fixes.md |
-| 4 | S0.3.1, S0.3.2, S0.3.3, S0.3.8 | CANDIDATE_READY (PR from phase0/batch-04) | governance/handoffs/batch-04.md |
+| 4 | S0.3.1, S0.3.2, S0.3.3, S0.3.8 | CANDIDATE_READY (merged, PR 4; CI run 48765516781) | governance/handoffs/batch-04.md |
+| 7a | S0.5.1, S0.5.4 | CANDIDATE_READY (PR from phase0/batch-07) | governance/handoffs/batch-07a.md |
+| 7b | S0.5.3 | CANDIDATE_READY (same PR); TLC 13/13 faults found, R31 reproduced | governance/handoffs/batch-07b.md |
+| 7c | S0.1.4, S0.5.2 | CANDIDATE_READY (same PR); both need owner review before acceptance / before any run | governance/handoffs/batch-07c.md |
 | 5-7 | see plan | NOT_STARTED; 5 and 6 BLOCKED (KVM host; model key and budget) | - |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's
