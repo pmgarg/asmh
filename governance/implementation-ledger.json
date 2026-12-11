@@ -1770,7 +1770,8 @@
   "S0.3.5": {
    "status": "NOT_STARTED",
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2"
   },
   "S0.3.6": {
    "status": "CANDIDATE_READY",
@@ -1857,7 +1858,8 @@
   "S0.4.3": {
    "status": "NOT_STARTED",
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2"
   },
   "S0.5.1": {
    "status": "CANDIDATE_READY",
