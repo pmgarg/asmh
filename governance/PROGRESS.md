@@ -54,3 +54,5 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-11 15:54 UTC, policy v3 ACTIVE.** Owner approved trust v3 (sha256:aab8c6b6...) and dependency admission v3 (sha256:b6b74c38...) for Phase 0 development and configuration validation after ChatGPT review; registered ACTIVE, v1 SUPERSEDED (kept for audit), v2 never registered. Two implementation acceptance conditions recorded on the v3 entry; they need policy text changes, drafted as dependency admission v4 (sha256:762fe1aa..., awaiting approval). PR 9 merged as 7d64311.
 
 **2026-12-11, reviewer credential integration** (branch phase0/reviewer-integration, stacked on PR 10): CONFIRMED relevance only from an owner-confirmed signed record verified with the reviewer register and keys; unsigned review files can no longer make a task eligible (UNSIGNED); public build shows SIGNED_UNVERIFIED; Z6 admissions verify signed records and take author keys from the register. CANDIDATE_READY, not accepted.
+
+**2026-12-11 16:15 UTC:** owner approved dependency admission v4 (sha256:762fe1aa...); registered ACTIVE, v3 SUPERSEDED (branch phase0/policy-v4, stacked on PR 11).

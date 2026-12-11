@@ -12,7 +12,7 @@ from asmh.core.interfaces import record_digest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 K3 = (ROOT / "design/baseline/05-contracts/K3-evidence-provenance-feedback-contract.md").read_text()
 TRUST = json.loads((ROOT / "governance/policies/asmh-trust-policy-v3.json").read_text())
-DEPS = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v3.json").read_text())
+DEPS = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v4.json").read_text())
 NAMES = {"Build service": "asmh-build-service", "Verification controller": "asmh-verification-controller",
          "Lifecycle manager": "asmh-lifecycle-manager", "lifecycle manager": "asmh-lifecycle-manager"}
 
@@ -70,7 +70,7 @@ def test_dependency_v2_required_rules():
     assert DEPS["decision_order"] == "DENY > ASK > ALLOW"
 
 
-def test_v3_registered_exactly_and_v2_drafts_never():
+def test_active_versions_registered_exactly_and_v2_drafts_never():
     reg = json.loads((ROOT / "asmh/core/contracts/approved-policies.json").read_text())["policies"]
     active = {p["policy_id"]: p["digest"] for p in reg if p["status"] == "ACTIVE"}
     assert active == {TRUST["policy_id"]: record_digest(TRUST), DEPS["policy_id"]: record_digest(DEPS)}
