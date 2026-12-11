@@ -9,16 +9,7 @@ from asmh.core.api import (PolicyDenied, ValidationError, apply_overrides, confi
 from asmh.core.config import APPROVED_OVERLAYS, _read, apply_registry_overlays, build_model
 from asmh.evals.api import FR_EV_10, CapabilityRegistry
 
-BASE = {
-    "sandbox.network_default_deny": True, "broker.secret_isolation": True, "policy.fail_closed": True,
-    "tiers.separation": True, "sanitizer.enabled": True, "approvals.separation_of_duties": True,
-    "budget.suspend_on_exhaustion": True, "audit.event_chain": True, "privacy.redaction": True,
-    "memory.project_isolation": True, "identity.token_ttl": 900, "defect_reports.cap": 20,
-    "egress.allowlist_policy": ["api.provider.example", "pypi.org"], "signer.allowed_identities": ["ci", "release"],
-    "gateway.provider_per_data_class": {"internal": ["p1", "p2"], "public": ["p1"]},
-    "policy.deny_floor": ["force-push"], "approvals.required_kinds": ["SPEC"], "gates.non_waivable_items": ["SEC-1"],
-    "provenance.trust_policy": {"min_slsa": 3}, "dependencies.admission_policy": {"allow_unpinned": False},
-}
+from tests.dev.config_fixture import BASE, ROUTES  # noqa: E402  (shared with other builder tests)
 
 
 def test_overlay_is_approved_copy_and_additive_only():
@@ -74,8 +65,8 @@ def test_validate_config_digest_and_unknown_key():
 @pytest.mark.parametrize("key,new", [
     ("sandbox.network_default_deny", False), ("identity.token_ttl", 3600), ("egress.allowlist_policy",
      ["api.provider.example", "pypi.org", "evil.example"]), ("policy.deny_floor", []),
-    ("gateway.provider_per_data_class", {"internal": ["p1", "p3"], "public": ["p1"]}),
-    ("gateway.provider_per_data_class", {"internal": ["p1"]}),
+    ("gateway.provider_per_data_class", {**ROUTES, "SOURCE_CODE": ["p1", "p2", "p3"]}),
+    ("gateway.provider_per_data_class", {k: v for k, v in ROUTES.items() if k != "SPEC"}),
     ("provenance.trust_policy", {"min_slsa": 4}), ("gates.non_waivable_items", ["SEC-2"]),
     ("defect_reports.cap", True)])
 def test_mandatory_loosening_refused(key, new):
@@ -86,9 +77,10 @@ def test_mandatory_loosening_refused(key, new):
 
 @pytest.mark.parametrize("key,new", [
     ("identity.token_ttl", 300), ("egress.allowlist_policy", ["pypi.org"]),
-    ("policy.deny_floor", ["force-push", "delete-branch"]), ("sanitizer.enabled", True),
-    ("gateway.provider_per_data_class", {"internal": ["p1"], "public": []}),
-    ("gates.non_waivable_items", ["SEC-1", "SEC-2"])])
+    ("policy.deny_floor", BASE["policy.deny_floor"] + ["delete-branch"]), ("sanitizer.enabled", True),
+    ("gateway.provider_per_data_class", {**ROUTES, "SOURCE_CODE": ["p1"]}),
+    ("signer.allowed_identities", ["asmh-build-service"]),
+    ("gates.non_waivable_items", BASE["gates.non_waivable_items"] + ["QLT-1"])])
 def test_mandatory_tightening_accepted(key, new):
     out = apply_overrides(BASE, {key: new})
     assert out[key] == new and BASE[key] != new or key == "sanitizer.enabled"
@@ -174,13 +166,13 @@ def test_snapshot_is_deep_immutable_and_detached():
     src = copy.deepcopy(BASE)
     snap = snapshot(src)
     src["egress.allowlist_policy"].append("evil.example")              # mutate through the original input
-    src["gateway.provider_per_data_class"]["internal"].append("p9")
+    src["gateway.provider_per_data_class"]["SOURCE_CODE"].append("p9")
     assert "evil.example" not in snap.config["egress.allowlist_policy"]
     assert validate_config(snap.config) == snap.digest
     with pytest.raises((TypeError, AttributeError)):
         snap.config["egress.allowlist_policy"].append("x")             # tuple
     with pytest.raises(TypeError):
-        snap.config["gateway.provider_per_data_class"]["internal"] = []  # FrozenDict
+        snap.config["gateway.provider_per_data_class"]["SOURCE_CODE"] = []  # FrozenDict
     with pytest.raises(TypeError):
         snap.config["identity.token_ttl"] = 1
 

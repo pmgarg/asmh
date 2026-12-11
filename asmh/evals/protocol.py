@@ -86,6 +86,10 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     rate = b.get("human_review_rate")
     if rate != RATE_PLACEHOLDER and not _positive_number(rate):
         out.append("budget.human_review_rate must be a positive number (or the review placeholder while open)")
+    sens = b.get("sensitivity_rates")
+    if sens is not None and (not isinstance(sens, (list, tuple)) or not all(_positive_number(x) for x in sens)
+                             or rate in sens):
+        out.append("budget.sensitivity_rates must be a list of positive numbers other than the primary rate")
 
     a = p.get("analysis") or {}
     n = a.get("trials_per_arm_task")
@@ -305,7 +309,21 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
-            "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations}
+            "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
+            "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl])}
+
+
+def rate_sensitivity(p: Mapping[str, Any], records: Mapping[str, ArmRecord], arms: Sequence[str]) -> dict:
+    """Actual spend per arm at the primary review rate and at each sensitivity rate (owner decision: USD 75/hour
+    primary, 50 and 100 sensitivity). Reported only: the budget check uses the primary rate."""
+    b = p["budget"]
+    rates = [b["human_review_rate"], *(b.get("sensitivity_rates") or [])]
+    out = {}
+    for rate in rates:
+        out[str(rate)] = {x: {"spent": records[x].spent(rate),
+                              "within_budget": records[x].spent(rate) <= records[x].budget_usd * (1 + b["tolerance"])}
+                          for x in arms}
+    return {"currency": b.get("currency", "USD"), "primary_rate": b["human_review_rate"], "by_rate": out}
 
 
 def endpoint_table(p: Mapping[str, Any], values: Mapping[str, Mapping[str, Mapping[str, Sequence[float | None]]]],

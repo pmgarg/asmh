@@ -92,10 +92,11 @@ def test_author_cannot_review_and_rejection_blocks():
 
 def test_open_items_and_unselected_slices_block_runs():
     p = proto()
+    p["budget"]["human_review_rate"] = "OWNER_TO_SET"
     with pytest.raises(PolicyDenied, match="human_review_rate"):
         run_authorised(p, approved(p), "SLICE-1")
-    p["budget"]["human_review_rate"] = 60.0
-    r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ("OI-1",))
+    p["budget"]["human_review_rate"] = 75
+    r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ("OI-3",))
     with pytest.raises(PolicyDenied, match="open items"):
         run_authorised(p, r, "SLICE-1")
     r = approved(p)
@@ -116,7 +117,7 @@ ENV = "sha256:" + "e" * 64
 
 def _ready(p):
     """The protocol as the owner would approve it: review rate set, open items closed by the review."""
-    p["budget"]["human_review_rate"] = 60.0
+    assert p["budget"]["human_review_rate"] == 75          # owner decision (review 03)
     return p
 
 
@@ -202,6 +203,7 @@ def test_budget_and_environment_equivalence_enforced(over, why):
 
 def test_unset_review_rate_blocks_accounting_and_runs():
     p = proto()
+    p["budget"]["human_review_rate"] = "OWNER_TO_SET"
     with pytest.raises(PolicyDenied) as e:
         analyse(p, _scores(p), _records(p))
     assert "human_review_rate" in e.value.extensions["issues"][0]
@@ -266,3 +268,29 @@ def test_pipeline_rates_over_registered_variants_only():
     res.pop(s1["false_alarm_controls"][0])
     with pytest.raises(ValidationError, match="exactly the registered variants"):
         pipeline_rates(p, "SLICE-1", "F", res)
+
+
+def test_owner_rate_decision_recorded_and_sensitivity_reported():
+    p = load_protocol()
+    b = p["budget"]
+    assert b["human_review_rate"] == 75 and b["currency"] == "USD" and list(b["sensitivity_rates"]) == [50, 100]
+    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2"}
+    assert {o["id"] for o in p["open_items"]} == {"OI-3", "OI-4"}             # not approved by assertion
+    q = proto()
+    out = analyse(q, _scores(q), _records(q))
+    s = out["review_rate_sensitivity"]
+    assert s["primary_rate"] == 75 and set(s["by_rate"]) == {"75", "50", "100"}
+    assert s["by_rate"]["50"]["F"]["spent"] == pytest.approx(50.0 + 30 / 60 * 50)
+    assert s["by_rate"]["100"]["F"]["spent"] == pytest.approx(50.0 + 30 / 60 * 100)
+
+
+def test_sensitivity_rates_validated_and_part_of_the_digest():
+    p = proto()
+    d = protocol_digest(p)
+    p["budget"]["sensitivity_rates"] = [50, 75]
+    assert any("sensitivity_rates" in x for x in check_protocol(p))
+    p["budget"]["sensitivity_rates"] = [50, -1]
+    assert any("sensitivity_rates" in x for x in check_protocol(p))
+    q = proto()
+    q["budget"]["human_review_rate"] = 76
+    assert protocol_digest(q) != d                                              # changing the rate changes the digest

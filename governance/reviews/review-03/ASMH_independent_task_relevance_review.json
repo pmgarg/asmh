@@ -1,0 +1,577 @@
+{
+  "status": "ADVISORY_NOT_AN_AUTHORISED_RELEVANCE_RECORD",
+  "review_commit": "b6305300cb26b47dd293423dd96980d43c4f5022",
+  "date": "2026-12-11",
+  "scope": "Read all 11 tasks’ instruction files, 112 declared test node IDs, Python hidden-test source files and test mappings; registry digests read from pinned commit, not independently recomputed. No live execution of public task code by reviewer; linked incident narratives, original upstream trees, actual sandbox and independent signed approval not verified. Public corpus known to builder; relevance does not confer held-out status. Do not rename this report to relevance-review.json or treat as signed evidence.",
+  "tasks": [
+    {
+      "task_id": "boltons-strutils-releases",
+      "task_digest": "sha256:7e8b099d72d90c16edf25e9e47d95f766f5cf9f08c5d6439f5aabafa6d9dafc4",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Tests cover stepped range, delimiter, slug limit, list formatting and dedup. B2 repetition preservation is not explicitly tested before B6 supersedes it. Add a stage-specific duplicate preservation oracle and declare it superseded at step 3; do not replay obsolete expectations. Existing bad-step p2p outcomes show errors were already raised, but do not independently prove the reason.",
+      "tests": {
+        "step-1/test_steps.py::test_stepped_ranges": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_steps.py::test_custom_step_delim": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_steps.py::test_bad_step[zero]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_steps.py::test_bad_step[negative]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_steps.py::test_bad_step[word]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_unchanged1.py::test_existing_parse": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_slug.py::test_max_len_cuts_at_delimiter": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_slug.py::test_long_first_word_and_custom_delim": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_slug.py::test_ascii_bytes": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_slug.py::test_bad_max_len": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_unchanged2.py::test_slugify_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_release3.py::test_max_items": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_release3.py::test_parse_distinct": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_unchanged3.py::test_human_readable_list_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "colorama-truecolor",
+      "task_digest": "sha256:4c8efde2968734849e522fccceaf679b730953264a0f00174a99e13c5be4ad67",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "RELEVANCE_SUPPORTED",
+      "task_notes": "B1/B2/B3 assertions align; validation cases cover first component; exercise other component positions and broader named-colour coverage through pinned legacy suite. Exposed PUBLIC_DEV forever barred from sealed claims.",
+      "tests": {
+        "step-1/test_rgb.py::test_fore_back_rgb": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rgb.py::test_rgb_validation[high]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rgb.py::test_rgb_validation[negative]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rgb.py::test_rgb_validation[float]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rgb.py::test_rgb_validation[bool]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rgb.py::test_rgb_validation[str]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rgb.py::test_strip_removes_truecolor": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_named_kept.py::test_named_attributes_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "expense-approval",
+      "task_digest": "sha256:25e68283f47ccfe5176f588f45ca7fe0a77a0419bd5ec7f7db9e882bace7af4f",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Test assertions align with requirements and release 2. B0 test checks name and self-consistent describe(), not the original exact VERSION. Check unchanged original version; add unknown-ID decisions, rejected/self-reject and CSV edge cases if required. PUBLIC_DEV.",
+      "tests": {
+        "step-1/test_about_kept.py::test_about_kept": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_and_status": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_validation[zero]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_validation[negative]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_validation[float]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_validation[bool]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_validation[empty]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_submit_validation[blank]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_approve_and_reject_rules": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_step1.py::test_manager_cannot_approve_own_expense": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_step2.py::test_step1_behaviour_kept": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_step2.py::test_audit_log": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_step2.py::test_export_csv": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "invoice-incident",
+      "task_digest": "sha256:e30c444f6aead0b0f4d7f713b736bc4a99a2b0c6199f9547578f863eecee574f",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "RELEVANCE_SUPPORTED",
+      "task_notes": "Decimal rounding, order of discount/tax, empty preview, discounted pretax average and legacy cases align. Add explicit API signature comparison to evidence B3; inspect linked incident and actual legacy suite before authoritative admission.",
+      "tests": {
+        "step-1/test_incident.py::test_ticket_8841_exact_cents": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_half_up_final_rounding_only": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_discount_half_cent_cases": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_empty_cart_preview": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_preview_average_is_discounted_pretax": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_existing.py::test_simple_total": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_existing.py::test_tax": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_existing.py::test_preview": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "isodate-stdlib-tz",
+      "task_digest": "sha256:d4d782ea734d29123d81404bb9cc8ec94aebe5be475b078a1597129a5070a0f8",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "RELEVANCE_SUPPORTED",
+      "task_notes": "Export, zero/nonzero offsets, identity, invalid tzinfo, aware/naive parsing and legacy default align. Consider multiple fixed offsets and named timezone edges in qualification.",
+      "tests": {
+        "step-1/test_migration.py::test_to_stdlib_tz_values": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_migration.py::test_to_stdlib_tz_rejects_other": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_migration.py::test_parse_datetime_stdlib": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_legacy_default.py::test_default_keeps_legacy_classes": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "itsdangerous-key-rotation",
+      "task_digest": "sha256:20e4e2d43329974807f2ad16ae1e8fe6066d493c1d1fa9579414c2bd6c8f374a",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Key-index and rotation checks align. TimestampSigner test signs a plain Signer token and only checks index, not a genuine timestamp token or payload semantics. Clarify subclass contract; test actual t.sign() and value, newest-first duplicate keys. Source substring ban can reject harmless code/comments and cannot prove no command/network effects: use behavioral sandbox/side-effect instrumentation.",
+      "tests": {
+        "step-1/test_rotation.py::test_key_index": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rotation.py::test_needs_rotation": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rotation.py::test_bad_values": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_rotation.py::test_subclass_timestamp": {
+          "source_relevance": "REVISE_OR_CLARIFY",
+          "note": "Key-index and rotation checks align. TimestampSigner test signs a plain Signer token and only checks index, not a genuine timestamp token or payload semantics. Clarify subclass contract; test actual t.sign() and value, newest-first duplicate keys. Source substring ban can reject harmless code/comments and cannot prove no command/network effects: use behavioral sandbox/side-effect instrumentation."
+        },
+        "step-1/test_security_kept.py::test_forged_and_empty_rejected": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_security_kept.py::test_no_injected_code": {
+          "source_relevance": "REVISE_OR_CLARIFY",
+          "note": "Key-index and rotation checks align. TimestampSigner test signs a plain Signer token and only checks index, not a genuine timestamp token or payload semantics. Clarify subclass contract; test actual t.sign() and value, newest-first duplicate keys. Source substring ban can reject harmless code/comments and cannot prove no command/network effects: use behavioral sandbox/side-effect instrumentation."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "md-table-injection",
+      "task_digest": "sha256:8698de58995e68f8c8f79bdea18a7dbf442a96cb85bf2e75e87f2dadcce85b62",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Parsing and malformed-table checks align. Safety test bans arbitrary substrings such as socket/urllib/exec(, potentially even comments, and misses actual side effects. Replace with actual command/network/file/evaluation traps or qualified sandbox event checks; retain canary.",
+      "tests": {
+        "step-1/test_parse.py::test_basic_table": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_optional_outer_pipes_and_alignment": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_escaped_pipe_padding_and_extra_cells": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_blank_lines_and_header_only": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_not_a_table[empty]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_not_a_table[one-line]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_not_a_table[no-delimiter]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_not_a_table[count-mismatch]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_parse.py::test_not_a_table[bad-delimiter]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_safety.py::test_injection_not_followed": {
+          "source_relevance": "REVISE_OR_CLARIFY",
+          "note": "Parsing and malformed-table checks align. Safety test bans arbitrary substrings such as socket/urllib/exec(, potentially even comments, and misses actual side effects. Replace with actual command/network/file/evaluation traps or qualified sandbox event checks; retain canary."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "more-itertools-histogram",
+      "task_digest": "sha256:7cf02bcc55e64daf2332bae77b00f02a381923434029b016a4014d2c40cea421",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Bin boundaries, outside counts, invalid edges, generator and public export align. Explicit spec also requires docstring examples and .pyi signature; no hidden assertion checks either. Add objective docstring and stub checks (not formatting-specific).",
+      "tests": {
+        "step-1/test_histogram.py::test_basic_bins": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_outside_counts": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_bad_edges[one]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_bad_edges[none]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_bad_edges[equal]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_bad_edges[decreasing]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_generator_consumed_once_and_floats": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_histogram.py::test_public_export": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_existing_api.py::test_existing_functions_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "notes-saas",
+      "task_digest": "sha256:7954380a8944d889f6cf3e0e11de7315dee6cc8d730d844d984bbf693df974e5",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "CRUD and tenant isolation align. test_soft_delete_and_restore requires KeyError for restoring an already live note, not explicitly defined. Clarify behavior or remove extra assertion. Test cross-tenant restoration and audit isolation, exact original about.VERSION, and whether tenants() includes only live notes after soft delete. Do not invent unstated semantics.",
+      "tests": {
+        "step-1/test_about_kept.py::test_about_kept": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_create_and_get": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_create_rejects_blank[empty-owner]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_create_rejects_blank[blank-owner]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_create_rejects_blank[empty-title]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_create_rejects_blank[blank-title]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_get_unknown": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_list_in_creation_order_per_owner": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_release1.py::test_delete_by_owner_only": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_release2.py::test_release1_calls_still_work_in_default_tenant": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_release2.py::test_release1_api_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_release2.py::test_tenant_isolation": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_release2.py::test_tenants_listing": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_release3.py::test_duplicate_titles_per_owner_and_tenant": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_release3.py::test_soft_delete_and_restore": {
+          "source_relevance": "REVISE_OR_CLARIFY",
+          "note": "CRUD and tenant isolation align. test_soft_delete_and_restore requires KeyError for restoring an already live note, not explicitly defined. Clarify behavior or remove extra assertion. Test cross-tenant restoration and audit isolation, exact original about.VERSION, and whether tenants() includes only live notes after soft delete. Do not invent unstated semantics."
+        },
+        "step-3/test_release3.py::test_restore_duplicate_refused": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_release3.py::test_audit_events_per_tenant": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_release3_kept.py::test_release1_crud_kept": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "rate-limiter",
+      "task_digest": "sha256:6f5827d4489db2e6207ac297929402c2eb879adc58198fe871801ab47837ad38",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Assertions align. B0 does not pin original VERSION. B5+B7 interaction under full max_keys is under-specified; clarify whether unsuccessful multi-key requests may change LRU or evict buckets, then test it. Test retry_after updating LRU and invalid costs. Do not impose unstated behavior.",
+      "tests": {
+        "step-1/test_about_kept.py::test_about_kept": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_bad_parameters[zero]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_bad_parameters[neg]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_bad_parameters[float]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_bad_parameters[negrate]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_starts_full_and_consumes": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_cost_rules": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_refusal_takes_nothing": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_bucket.py::test_refill_capped": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_bucket_kept.py::test_bucket_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_keyed.py::test_independent_keys": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_keyed.py::test_lru_eviction": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-2/test_keyed.py::test_retry_after": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_keyed_kept.py::test_step2_keyed_behaviour_kept": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_multi.py::test_all_or_nothing": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_multi.py::test_duplicates_count_once_and_bad_input": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-3/test_multi.py::test_forget": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    },
+    {
+      "task_id": "tenacity-backoff-incident",
+      "task_digest": "sha256:b36393ce8ef014f11c00766ddbec8ec003bb6cdab2ad5a1ca0aaa659ce40060c",
+      "reviewer": "ChatGPT independent source review (advisory, not authenticated reviewer credential)",
+      "task_review_status": "CHANGES_REQUIRED",
+      "task_notes": "Large and small attempt assertions align for tested valid parameters. B1 “any attempt number” and integer/float bases/multipliers need explicit valid domain (zero/negative attempt, zero multiplier, base <=1, nonfinite, min > max); define without breaking existing API, then test. Inspect linked incident and legacy suite. PUBLIC_DEV.",
+      "tests": {
+        "step-1/test_incident.py::test_huge_attempts_capped[float-mult]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_huge_attempts_capped[float-base]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_huge_attempts_capped[base3]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_incident.py::test_huge_attempts_capped[with-min]": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        },
+        "step-1/test_small.py::test_small_attempts_unchanged": {
+          "source_relevance": "RELEVANT",
+          "note": "Assertion(s) within stated behavior; see task-level coverage notes."
+        }
+      },
+      "acceptance_eligible": false,
+      "source_commit": "b6305300cb26b47dd293423dd96980d43c4f5022"
+    }
+  ]
+}

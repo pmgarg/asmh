@@ -1,0 +1,4 @@
+{
+    "description": "Owner-approved policy documents for provenance.trust_policy and dependencies.admission_policy (CR-0004). Entries: {key, policy_id, digest, approved_by, decision_ref}. Empty until the owner approves a policy: until then no complete configuration validates (fail closed).",
+    "policies": []
+}
