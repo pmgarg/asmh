@@ -66,13 +66,17 @@ jobs:
   contract-validator-full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
-      - name: All checks CHK-00..CHK-19 and every negative test
-        run: uv run --frozen python tools/run_contract_validator.py --json validator-full.json --md validator-full.md
+      - name: All checks CHK-00..CHK-19 (shard 0) and every negative test (8 shards) - S0.1.5, S0.4.1, S0.4.2
+        run: uv run --frozen python tools/run_contract_validator.py --shard ${{ matrix.shard }}/8 --json validator-full-${{ matrix.shard }}.json --md validator-full-${{ matrix.shard }}.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: contract-validator-full, path: "validator-full.*" }
+        with: { name: "contract-validator-full-${{ matrix.shard }}", path: "validator-full-*" }

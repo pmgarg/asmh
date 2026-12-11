@@ -79,10 +79,15 @@
    "independent_review": null
   },
   "FR-CP-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/authority.py",
+    "asmh/core/contracts/semantic-rules.yaml",
+    "tools/run_contract_validator.py (CHK-13, CHK-14)"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "SR-00 production step implemented; SR-01..SR-25 computations are executable in the reference kernel only (CHK-13); their production implementations belong to the owning components in later phases"
   },
   "FR-CP-14": {
    "status": "NOT_STARTED",
@@ -169,10 +174,14 @@
    "independent_review": null
   },
   "FR-SM-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "tools/run_contract_validator.py",
+    ".github/workflows/ci.yml contract-validator-full"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "CR-0001 pending (105 vs 106 transitions)"
   },
   "FR-SM-14": {
    "status": "NOT_STARTED",
@@ -1684,14 +1693,16 @@
    "independent_review": null
   },
   "S0.4.1": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "batch 2a on branch phase0/batch-02"
   },
   "S0.4.2": {
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "batch 2a on branch phase0/batch-02"
   },
   "S0.4.3": {
    "status": "NOT_STARTED",

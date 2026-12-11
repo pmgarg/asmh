@@ -6,6 +6,8 @@ the baseline, because the validator and its Hypothesis tests write caches and th
 Before running, it checks the baseline's release manifest so the validator runs on the exact frozen package.
 
   --checks CHK-00,...,CHK-12   run only these checks and the negative tests that target them (default: all)
+  --shard I/N                  run negative tests with index % N == I (checks run only in shard 0); the union of all
+                               N shards is the complete run (CI runs them as a matrix to stay inside job time limits)
   --json/--md                  write the validator's own report
 Exit 0 only if every selected check passes and every selected negative test is detected.
 """
@@ -26,6 +28,7 @@ BASELINE = os.path.join(ROOT, "design", "baseline")
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--checks", default="")
+    ap.add_argument("--shard", default="0/1")
     ap.add_argument("--json")
     ap.add_argument("--md")
     a = ap.parse_args()
@@ -51,9 +54,18 @@ def main():
         V.CHECKS[:] = [c for c in V.CHECKS if c[0] in sel]
         full_neg = V.NEG
         V.NEG = lambda: [n for n in full_neg() if n[2] in sel]
+    si, sn = (int(x) for x in a.shard.split("/"))
+    if not (sn >= 1 and 0 <= si < sn):
+        print("bad --shard"); return 2
+    if sn > 1:
+        if si != 0:
+            V.CHECKS[:] = []
+        neg_src = V.NEG
+        V.NEG = lambda: [n for k, n in enumerate(neg_src()) if k % sn == si]
     t0 = time.time()
     res = V.run(pkg)
     res["selected_checks"] = sel or "ALL"
+    res["shard"] = a.shard
     res["seconds"] = int(time.time() - t0)
     if a.json:
         json.dump(res, open(a.json, "w"), indent=1)
