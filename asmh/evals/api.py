@@ -1,6 +1,4 @@
-"""Public interface of C17 (LLD-C17).
+"""Public interface of asmh.evals (LLD-0.1)."""
+from asmh.evals.capabilities import FR_EV_10, Capability, CapabilityRegistry
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
-"""
-__all__: list[str] = []
+__all__ = ["FR_EV_10", "Capability", "CapabilityRegistry"]

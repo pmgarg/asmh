@@ -3,7 +3,6 @@
 Differential against the reference definition (design/baseline/tools/asmh_ref/semantic.py, executable spec) plus
 generated per-field negative and positive cases for every derived field in every K5 schema."""
 import copy
-import hashlib
 import json
 import pathlib
 import sys
