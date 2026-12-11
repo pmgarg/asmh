@@ -40,12 +40,24 @@
             "approved_by": "Prateek (owner)",
             "decision_ref": "Prateek (owner), thread message 2026-12-11T15:54:32Z 'Owner approval - ASMH Policy v3' (cmsg_01RAYRSGvrV4ukAaEnMc8nv56PuKJVBdv1gzRKqkCYgw9S), after independent review by ChatGPT (trust 9.7/10, dependency 9.6/10); approved for Phase 0 development and configuration validation; production enforcement needs an authenticated (C14) owner approval over the active digest",
             "document_path": "governance/policies/asmh-dependency-admission-v3.json",
-            "status": "ACTIVE",
+            "status": "SUPERSEDED",
             "scope": "PHASE0_DEVELOPMENT",
             "implementation_acceptance_conditions": [
                 "Evaluate SPDX WITH exceptions and custom licence conditions according to their actual terms; unknown exceptions must not yield automatic ALLOW; Commons Clause restrictions must not be bypassed through base-licence recognition.",
                 "Vulnerability facts may be established from approved registry and external advisory sources; missing advisory data in one registry must not prevent checking other approved sources; unresolved facts remain UNKNOWN and block installation."
-            ]
+            ],
+            "superseded_by": "asmh-dependency-admission-v4",
+            "superseded_at": "2026-12-11T16:15:04Z"
+        },
+        {
+            "key": "dependencies.admission_policy",
+            "policy_id": "asmh-dependency-admission-v4",
+            "digest": "sha256:762fe1aacb56b906f2d5b0999d08e45038f57d74efbae27a498ef784128ad74c",
+            "approved_by": "Prateek (owner)",
+            "decision_ref": "Prateek (owner), decision card 2026-12-11T16:15:04Z 'Approve v4' (cmsg_01RAYRSGvrV4ukAaEnMc8nv55QDDG2qWuRBecvmrtikEFQ); writes the two v3 implementation acceptance conditions into the policy text; Phase 0 development and configuration validation; production enforcement needs an authenticated (C14) owner approval over the active digest",
+            "document_path": "governance/policies/asmh-dependency-admission-v4.json",
+            "status": "ACTIVE",
+            "scope": "PHASE0_DEVELOPMENT"
         }
     ]
 }

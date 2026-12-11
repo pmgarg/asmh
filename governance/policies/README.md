@@ -10,8 +10,8 @@
 | asmh-trust-policy-v2.json | sha256:5c35482f7d44974bbf65db680fba5d367e84a0987bb8808b3e5c0c9d6033917e | REVIEWED DRAFT, approved in principle 2026-12-11 15:28 UTC with amendments; superseded by v3, never registered |
 | asmh-dependency-admission-v2.json | sha256:67ad15424dd795dfaa36fe2f646e906c6fc6066588e92686e94c665fdfd8b0c6 | REVIEWED DRAFT, approved in principle 2026-12-11 15:28 UTC with amendments; superseded by v3, never registered |
 | asmh-trust-policy-v3.json | sha256:aab8c6b61d18039357c8264d160ad1ae26d9b92d435c0a23a6b4c73b2e6d2675 | ACTIVE (approved 2026-12-11 15:54 UTC for Phase 0 development and configuration validation) |
-| asmh-dependency-admission-v3.json | sha256:b6b74c388ffb32e33fd679e943a750cf05d58ab9c801e52fd2466dac38c22ca5 | ACTIVE (approved 2026-12-11 15:54 UTC for Phase 0 development and configuration validation), with 2 implementation acceptance conditions |
-| asmh-dependency-admission-v4.json | sha256:762fe1aacb56b906f2d5b0999d08e45038f57d74efbae27a498ef784128ad74c | DRAFT: writes the 2 acceptance conditions into the text (v3 text evaluates WITH by the base licence and treats a registry without advisories as UNKNOWN); needs approval of this digest before activation |
+| asmh-dependency-admission-v3.json | sha256:b6b74c388ffb32e33fd679e943a750cf05d58ab9c801e52fd2466dac38c22ca5 | SUPERSEDED by v4 2026-12-11 16:15 UTC (was ACTIVE from 15:54 UTC with 2 implementation acceptance conditions; kept for audit) |
+| asmh-dependency-admission-v4.json | sha256:762fe1aacb56b906f2d5b0999d08e45038f57d74efbae27a498ef784128ad74c | ACTIVE (approved 2026-12-11 16:15 UTC, decision card; writes the 2 v3 acceptance conditions into the text) |
 
 Both are restatements of the frozen draft.6 requirements named in each document's `sources`; they add no new control.
 A register entry is added only after the owner approves, recording `approved_by` and `decision_ref`.

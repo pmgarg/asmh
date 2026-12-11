@@ -224,14 +224,16 @@ class ValidityRecord:
 
 
 RELEVANCE_FILE = "relevance-review.json"
+RELEVANCE_RECORD_FILE = "relevance-record.json"     # signed, owner-confirmed record (review 04)
 BUILDER_IDENTITIES = ("builder", "asmh-builder", "claude-builder")
 
 
 def task_digest(task: TaskPackage) -> str:
-    """Digest of the task package (the independent relevance review file is excluded: it is bound TO this)."""
+    """Digest of the task package (the top-level relevance review files are excluded: they are bound TO this)."""
     files = {}
     for f in sorted(task.root.rglob("*")):
-        if f.is_file() and "__pycache__" not in f.parts and f.name != RELEVANCE_FILE:
+        rel = f.relative_to(task.root).as_posix()
+        if f.is_file() and "__pycache__" not in f.parts and rel not in (RELEVANCE_FILE, RELEVANCE_RECORD_FILE):
             files[str(f.relative_to(task.root))] = f.read_bytes().hex()
     return record_digest(files)
 
@@ -307,11 +309,39 @@ def admitted_tests(task: TaskPackage, validity: ValidityRecord) -> tuple[str, ..
     return tuple(t.id for t in task.tests if t.id not in excluded)
 
 
-def relevance_review(task: TaskPackage) -> dict:
-    """IR11: independent specification-to-test relevance review. A record (written by a reviewer, never by the
-    builder) is bound to the task digest and judges every hidden test RELEVANT or NOT_RELEVANT to the behaviours the
-    instruction states. Returns {"status": ABSENT | INVALID | CONFIRMED | REJECTED, "problems": [...]}; only
-    CONFIRMED makes a VALID task eligible for acceptance-grade use (otherwise descriptive only)."""
+def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
+    """IR11 + review 04: independent specification-to-test relevance review.
+
+    * `relevance-record.json`: an owner-confirmed, signed review record (asmh/evals/reviewers.py). With a
+      `ReviewerTrust` (register + keys, on the owner's evaluation account) it is verified against the task's current
+      digest and admitted tests: CONFIRMED for RELEVANT_ALL, REJECTED for any other verdict, INVALID if it does not
+      verify. Without a trust it is SIGNED_UNVERIFIED (HMAC needs the key; public CI cannot verify it).
+    * `relevance-review.json`: a per-test review in plain JSON. A reviewer NAME in a file proves nothing (review 03),
+      so a well-formed all-RELEVANT review is UNSIGNED (descriptive only); a NOT_RELEVANT verdict still REJECTS,
+      because a negative signal can only lower admission.
+    Returns {"status": ABSENT | INVALID | UNSIGNED | SIGNED_UNVERIFIED | CONFIRMED | REJECTED, "problems": [...]};
+    only CONFIRMED makes a VALID task eligible for acceptance-grade use."""
+    from asmh.core.api import PolicyDenied, ValidationError
+    signed = task.root / RELEVANCE_RECORD_FILE
+    tests = sorted(admitted if admitted is not None else (t.id for t in task.tests))
+    if signed.exists():
+        try:
+            rec = json.loads(signed.read_text(encoding="utf-8"))
+        except ValueError:
+            return {"status": "INVALID", "problems": ["signed relevance record is not JSON"]}
+        if rec.get("task_id") != task.id:
+            return {"status": "INVALID", "problems": ["signed record names another task"]}
+        if trust is None:
+            return {"status": "SIGNED_UNVERIFIED", "problems": [], "reviewer": (rec.get("signer") or {}).get("identity")}
+        from asmh.evals.reviewers import verify_record
+        reg = {"tasks": [{"task_id": task.id, "task_digest": task_digest(task), "admitted_tests": tests}]}
+        try:
+            att = verify_record(rec, reg, trust)
+        except (PolicyDenied, ValidationError) as e:
+            return {"status": "INVALID", "problems": [str(e)]}
+        status = "CONFIRMED" if att.verdict == "RELEVANT_ALL" else "REJECTED"
+        return {"status": status, "problems": [] if status == "CONFIRMED" else [f"verdict {att.verdict}"],
+                "reviewer": att.reviewer, "review_author": att.review_author, "attestation": att}
     path = task.root / RELEVANCE_FILE
     if not path.exists():
         return {"status": "ABSENT", "problems": []}
@@ -338,8 +368,10 @@ def relevance_review(task: TaskPackage) -> dict:
     if p:
         return {"status": "INVALID", "problems": p}
     rejected = sorted(k for k, v in verdicts.items() if v["verdict"] == "NOT_RELEVANT")
-    return {"status": "REJECTED" if rejected else "CONFIRMED", "problems": [f"not relevant: {rejected}"] if rejected
-            else [], "reviewer": reviewer}
+    if rejected:
+        return {"status": "REJECTED", "problems": [f"not relevant: {rejected}"], "reviewer": reviewer}
+    return {"status": "UNSIGNED", "problems": ["unsigned review: a reviewer name in a file is not authentication"],
+            "reviewer": reviewer}
 
 
 def admission(validity: ValidityRecord, review: dict) -> str:
