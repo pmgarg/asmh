@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/file-contract.schema.json",
+  "title": "File Contract",
+  "description": "Per-file projection of the global contract (P20 \u00a73.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "FileContract"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "path": {
+      "type": "string"
+    },
+    "owner_package": {
+      "type": "string"
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "imports": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "exports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "symbol",
+          "signature"
+        ]
+      }
+    },
+    "evidence_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "review_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "depends_on_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "path",
+    "owner_package",
+    "units",
+    "imports",
+    "exports",
+    "evidence_ids",
+    "artifacts",
+    "review_checks"
+  ]
+}

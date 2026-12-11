@@ -1,0 +1,15 @@
+{
+ "acceptance_criteria": [
+  {
+   "given": "x",
+   "parent_criteria": [],
+   "then": "x",
+   "when": "x"
+  }
+ ],
+ "kind": "BUSINESS",
+ "priority": "MANDATORY",
+ "rationale": "x",
+ "statement": "xxxxxxxxxx",
+ "title": "xxx"
+}

@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/model-profile.schema.json",
+  "title": "Model Profile",
+  "description": "Versioned model capability and compatibility profile (C05.2, K1 section 12; P26 \u00a716.2 Rec. 2).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ModelProfile"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "provider": {
+      "type": "string"
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "model_version": {
+      "type": "string"
+    },
+    "context_window": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_output_tokens": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "streaming": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "TEXT",
+        "TEXT_AND_TOOL_DELTAS"
+      ]
+    },
+    "tool_call_format": {
+      "type": "string",
+      "enum": [
+        "OPENAI_JSON",
+        "ANTHROPIC_BLOCKS",
+        "GEMINI_FUNCTIONS",
+        "XML_TEXT",
+        "PLAIN_TEXT"
+      ]
+    },
+    "parallel_tool_calls": {
+      "type": "boolean"
+    },
+    "reasoning": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "control": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "EFFORT_LEVEL",
+            "TOKEN_BUDGET"
+          ]
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "supported",
+        "control",
+        "levels"
+      ]
+    },
+    "prompt_caching": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "AUTOMATIC",
+            "EXPLICIT_BREAKPOINTS",
+            "CACHE_KEY"
+          ]
+        },
+        "min_tokens": {
+          "type": "integer"
+        },
+        "ttl_seconds": {
+          "type": "integer"
+        },
+        "read_price_ratio": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "supported",
+        "mode",
+        "min_tokens",
+        "ttl_seconds",
+        "read_price_ratio"
+      ]
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "TEXT",
+          "IMAGE",
+          "PDF",
+          "AUDIO"
+        ]
+      },
+      "minItems": 1
+    },
+    "structured_output": {
+      "type": "boolean"
+    },
+    "cancellation": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "STREAM_ABORT",
+        "SERVER_SIDE"
+      ]
+    },
+    "token_counting": {
+      "type": "string",
+      "enum": [
+        "PROVIDER_REPORTED",
+        "LOCAL_TOKENIZER",
+        "ESTIMATE"
+      ]
+    },
+    "data_class_permissions": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/dataClass"
+      }
+    },
+    "pricing": {
+      "type": "object",
+      "properties": {
+        "input_per_mtok": {
+          "type": "number"
+        },
+        "cached_input_per_mtok": {
+          "type": "number"
+        },
+        "cache_write_per_mtok": {
+          "type": "number"
+        },
+        "output_per_mtok": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input_per_mtok",
+        "cached_input_per_mtok",
+        "cache_write_per_mtok",
+        "output_per_mtok"
+      ]
+    },
+    "conformance_probe_ref": {
+      "type": "string"
+    },
+    "known_quirks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "provider",
+    "model_id",
+    "model_version",
+    "context_window",
+    "max_output_tokens",
+    "streaming",
+    "tool_call_format",
+    "parallel_tool_calls",
+    "reasoning",
+    "prompt_caching",
+    "inputs",
+    "structured_output",
+    "cancellation",
+    "token_counting",
+    "data_class_permissions",
+    "pricing",
+    "conformance_probe_ref"
+  ]
+}

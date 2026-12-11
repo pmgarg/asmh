@@ -1,0 +1,59 @@
+{
+ "artifact_type": "ScientificReplayRecord",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "dataset_availability": "AVAILABLE",
+ "environment": {
+  "hardware": "x",
+  "image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "limits": "x",
+  "lockfile_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "network": "disabled"
+ },
+ "numeric_comparisons": [],
+ "platform": {
+  "reference_hardware": "x",
+  "replay_hardware": "x",
+  "variation_policy": "IDENTICAL_REQUIRED"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "replay": {
+  "cleaned_outputs": false,
+  "exit_status": 1,
+  "input_digests": [],
+  "regenerated_artifacts": [],
+  "seeds": []
+ },
+ "rubric": [
+  {
+   "evidence_needed": [
+    "x"
+   ],
+   "id": "x",
+   "mandatory": false,
+   "requirement": "x",
+   "scoring_rule": "DETERMINISTIC",
+   "stage": "MODELING",
+   "weight": 1
+  }
+ ],
+ "schema_version": "1.0.0-draft.3",
+ "stage_scores": {
+  "EXECUTION": 0,
+  "MODELING": 0,
+  "VALIDATION": 0
+ },
+ "submission": {
+  "package_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "replay_entry": "x",
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "total_score": 0,
+ "verdict": "NOT_REPRODUCED",
+ "version": 1
+}

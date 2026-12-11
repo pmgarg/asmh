@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/nversion-selection.schema.json",
+  "title": "N-Version Selection",
+  "description": "Optional N-version engineering (P03 \u00a75.6; G08): N independent candidates for one specification, equal budgets, selection criteria frozen before any candidate exists, independent comparison by the verification controller.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "NVersionSelection"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "group_id": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string",
+      "enum": [
+        "IMPLEMENTATION",
+        "ARCHITECTURE",
+        "DEBUG_HYPOTHESIS",
+        "PERFORMANCE"
+      ]
+    },
+    "spec_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 5
+    },
+    "activation": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "RISK_HIGH",
+            "PERFORMANCE_CRITICAL",
+            "ARCHITECTURE_DECISION",
+            "REPEATED_FAILURE",
+            "OWNER_REQUEST"
+          ]
+        },
+        "approved_by_policy": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "approved_by_policy"
+      ]
+    },
+    "criteria": {
+      "type": "object",
+      "properties": {
+        "digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "frozen_at": {
+          "$ref": "../common.schema.json#/$defs/timestamp"
+        },
+        "mandatory_obligations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "MAX",
+                  "MIN"
+                ]
+              },
+              "weight": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "direction",
+              "weight"
+            ]
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "frozen_at",
+        "mandatory_obligations",
+        "metrics"
+      ]
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "candidate_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "task_id": {
+            "$ref": "../common.schema.json#/$defs/id"
+          },
+          "created_at": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          },
+          "budget_usd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "spent_usd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "mandatory_pass": {
+            "type": "boolean"
+          },
+          "metrics": {
+            "type": "object"
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/id"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "candidate_no",
+          "task_id",
+          "created_at",
+          "budget_usd",
+          "spent_usd",
+          "workspace",
+          "mandatory_pass",
+          "metrics",
+          "evidence_ids"
+        ]
+      },
+      "minItems": 2
+    },
+    "selected": {
+      "type": "integer",
+      "minimum": 1,
+      "x-asmh-derived": {
+        "rule": "SR-19"
+      }
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "SELECTED",
+        "NONE_ACCEPTABLE",
+        "HUMAN_TIEBREAK"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-19"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "group_id",
+    "subject",
+    "spec_refs",
+    "n",
+    "activation",
+    "criteria",
+    "candidates"
+  ]
+}

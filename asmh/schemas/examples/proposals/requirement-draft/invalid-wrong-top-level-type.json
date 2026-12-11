@@ -1,0 +1,23 @@
+[
+ {
+  "acceptance_criteria": [
+   {
+    "given": "x",
+    "then": "x",
+    "when": "x"
+   }
+  ],
+  "assumption_ids": [],
+  "kind": "BUSINESS",
+  "priority": "MANDATORY",
+  "source_refs": [
+   {
+    "kind": "SECTION",
+    "source_id": "s1",
+    "value": "1"
+   }
+  ],
+  "statement": "xxxxxxxxxx",
+  "title": "xxx"
+ }
+]

@@ -1,0 +1,15 @@
+{
+ "check_kind": "RULE",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "evidence_type": "DIFF",
+ "id": "tsk_01J00000000000000000000000",
+ "priority": "MANDATORY",
+ "project_id": "tsk_01J00000000000000000000000",
+ "statement": "x",
+ "version": 1
+}

@@ -1,0 +1,27 @@
+{
+ "body": {
+  "ledger": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "verdicts": [
+   {
+    "claim_id": "CLM-1",
+    "entailment": "SUPPORTS",
+    "side": "SUPPORTING",
+    "source_id": "x",
+    "valid_quote": false
+   }
+  ]
+ },
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "claim_verdict.submit",
+ "lease_id": "x",
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

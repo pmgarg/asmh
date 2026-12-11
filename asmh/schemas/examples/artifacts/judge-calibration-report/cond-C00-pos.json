@@ -1,0 +1,65 @@
+{
+ "artifact_type": "JudgeCalibrationReport",
+ "calibration_set": {
+  "item_sets": [
+   "x"
+  ],
+  "labelled_by": [
+   "x",
+   "x"
+  ],
+  "negatives": 1,
+  "positives": 1
+ },
+ "confusion": {
+  "abstain": 0,
+  "fn": 0,
+  "fp": 0,
+  "tn": 0,
+  "tp": 0
+ },
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "invalid_reasons": [
+  "calibration set below the required size"
+ ],
+ "item_digests": [
+  "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ ],
+ "judge": {
+  "model": {
+   "model_id": "x",
+   "model_version": "x",
+   "provider": "x"
+  },
+  "prompt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "metrics": {
+  "abstain_rate": 0,
+  "cohen_kappa": 0,
+  "coverage": 0,
+  "false_negative_rate": 0,
+  "false_positive_rate": 0,
+  "fpr_ci95_upper": 0,
+  "independent_labellers": false,
+  "risk_class_coverage_ok": false
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "rubric_family": "x",
+ "schema_version": "1.0.0-draft.3",
+ "status": "CALIBRATED",
+ "submitted": {},
+ "thresholds": {
+  "max_abstain_rate": 0,
+  "max_fnr": 0,
+  "max_fpr": 0,
+  "min_kappa": 0
+ },
+ "valid_until": "2026-12-08T00:00:00.000Z",
+ "version": 1
+}

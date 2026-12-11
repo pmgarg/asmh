@@ -1,0 +1,597 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/paper-contract.schema.json",
+  "title": "Paper Contract",
+  "description": "ReproAgent global contract G = (U, W, E, A, V), frozen after Plan (P20 \u00a73.1-\u00a73.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "PaperContract"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "paper": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "arxiv_or_doi": {
+          "type": "string"
+        },
+        "content_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "arxiv_or_doi",
+        "content_digest"
+      ]
+    },
+    "frozen": {
+      "type": "boolean",
+      "x-asmh-derived": {
+        "rule": "SR-03"
+      }
+    },
+    "frozen_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "unit_id": {
+            "type": "string",
+            "pattern": "^unit_[0-9]{3,}$"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "METHOD",
+              "EQUATION",
+              "ALGORITHM_STEP",
+              "HYPERPARAMETER",
+              "DATA_PIPELINE",
+              "TRAINING",
+              "EVALUATION",
+              "METRIC",
+              "ARTIFACT",
+              "ENVIRONMENT"
+            ]
+          },
+          "statement": {
+            "type": "string"
+          },
+          "paper_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "source": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/sourceLocator"
+            },
+            "minItems": 1
+          },
+          "verification_targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ARTIFACT",
+                    "SURFACE",
+                    "METRIC"
+                  ]
+                },
+                "description": {
+                  "type": "string"
+                },
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "STATIC_REVIEW",
+                    "UNIT_TEST",
+                    "NUMERICAL_COMPARISON",
+                    "REPLAY_METRIC",
+                    "EXPERT_REVIEW"
+                  ]
+                },
+                "tolerance": {
+                  "type": "object",
+                  "properties": {
+                    "abs": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "rel": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "ABS",
+                        "REL",
+                        "ABS_OR_REL",
+                        "ABS_AND_REL"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "PAPER",
+                        "AUTHOR_CODE",
+                        "STATISTICAL",
+                        "EXPERT_APPROVED"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "source"
+                  ]
+                },
+                "metric": {
+                  "type": "string",
+                  "description": "draft.3 (G18): metric name the replay record must compare; required for METRIC targets by SR-03"
+                },
+                "paper_value": {
+                  "type": "number",
+                  "description": "value reported in the paper; the replay is compared with this, never with a value in the replay record"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "description",
+                "method"
+              ]
+            },
+            "minItems": 1
+          },
+          "implementation_surfaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "code_obligations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "owner_packages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "file_contracts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "descope_approval": {
+            "type": "string",
+            "description": "draft.4 (review rounds 8-9): GRANTED REVIEW or RISK_ACCEPTANCE approval whose subject is this paper contract; required for DESCOPED"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "PASS",
+              "MISSING",
+              "WRONG_SURFACE",
+              "INCONSISTENT_WITH_SOURCE",
+              "DESCOPED"
+            ]
+          },
+          "stochastic": {
+            "type": "object",
+            "properties": {
+              "seeds_min": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "aggregation": {
+                "type": "string",
+                "enum": [
+                  "MEAN",
+                  "MEDIAN"
+                ]
+              },
+              "ci_level": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 0.999
+              },
+              "test": {
+                "type": "string",
+                "enum": [
+                  "CI_OVERLAP",
+                  "WELCH_T",
+                  "BOOTSTRAP",
+                  "NONE"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "seeds_min",
+              "aggregation",
+              "ci_level",
+              "test"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "unit_id",
+          "type",
+          "statement",
+          "paper_evidence",
+          "source",
+          "verification_targets",
+          "implementation_surfaces",
+          "code_obligations",
+          "status"
+        ]
+      },
+      "minItems": 1
+    },
+    "work_packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^wp_[a-z0-9_]+$"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "public_interface": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "goal",
+          "units",
+          "depends_on",
+          "public_interface",
+          "artifacts",
+          "evidence_ids"
+        ]
+      },
+      "minItems": 1
+    },
+    "reference_evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "evidence_id": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "commit": {
+            "$ref": "../common.schema.json#/$defs/commit"
+          },
+          "path": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "LOCAL_REUSE",
+              "INTERFACE_ADAPTATION",
+              "STRUCTURE"
+            ]
+          },
+          "basis": {
+            "type": "object",
+            "properties": {
+              "signal": {
+                "type": "string",
+                "enum": [
+                  "SYMBOL_MATCH",
+                  "PATH_OR_CONFIG_CUE",
+                  "STRUCTURED_JUDGMENT"
+                ]
+              },
+              "matched_surface": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "signal"
+            ]
+          },
+          "licence": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "licence_allowed": {
+            "type": "boolean",
+            "x-asmh-derived": {
+              "rule": "SR-03"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "repo",
+          "commit",
+          "path",
+          "region",
+          "units",
+          "role",
+          "basis",
+          "licence",
+          "package"
+        ]
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "properties": {
+        "file_tree": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "entry_points": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "stable_interfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dependency_graph": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file_tree",
+        "entry_points",
+        "stable_interfaces",
+        "dependency_graph",
+        "dependencies"
+      ]
+    },
+    "validation_plan": {
+      "type": "object",
+      "properties": {
+        "requirement_review": {
+          "type": "boolean"
+        },
+        "runtime_checks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "INSTALL",
+              "IMPORT",
+              "ENTRY_POINTS",
+              "SMOKE",
+              "BENCHMARK"
+            ]
+          }
+        },
+        "replay_command": {
+          "type": "string"
+        },
+        "scientific_rubric": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        },
+        "expert_reviewer_role": {
+          "type": "string"
+        },
+        "unit_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "unit_id": {
+                "type": "string"
+              },
+              "check": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "unit_id",
+              "check"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirement_review",
+        "runtime_checks",
+        "replay_command",
+        "unit_checks"
+      ]
+    },
+    "repair_budget": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "freeze_validation": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        "violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "unit_id": {
+                "type": "string"
+              },
+              "rule": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "unit_id",
+              "rule"
+            ]
+          }
+        },
+        "by": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "violations",
+        "by"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-03"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "paper",
+    "units",
+    "work_packages",
+    "reference_evidence",
+    "architecture",
+    "validation_plan",
+    "repair_budget"
+  ]
+}

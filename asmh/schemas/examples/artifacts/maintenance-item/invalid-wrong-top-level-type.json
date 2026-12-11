@@ -1,0 +1,21 @@
+[
+ {
+  "affected_components": [],
+  "artifact_type": "MaintenanceItem",
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "item_id": "x",
+  "kind": "VULNERABILITY_ALERT",
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   }
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "schema_version": "1.0.0-draft.3",
+  "severity": "CRITICAL",
+  "source": "x",
+  "state": "OPEN",
+  "version": 1
+ }
+]

@@ -1,0 +1,20 @@
+{
+ "body": {
+  "clarification": "x",
+  "consultation_id": "tsk_01J00000000000000000000000",
+  "requirement_ref": {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ },
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "requirement.clarify",
+ "lease_id": "x",
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

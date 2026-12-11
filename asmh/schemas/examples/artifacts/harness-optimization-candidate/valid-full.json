@@ -1,0 +1,162 @@
+{
+ "abstain_route": "MODEL_ROUTER",
+ "approval_id": "tsk_01J00000000000000000000000",
+ "artifact_type": "HarnessOptimizationCandidate",
+ "candidate_id": "x",
+ "capability": "x",
+ "change": {
+  "diff_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "files": [
+   "x"
+  ],
+  "touches_mc": false
+ },
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "decision": "PROCEED",
+ "failure_evidence": [
+  {
+   "diagnosis": {
+    "artifact_id": "tsk_01J00000000000000000000000",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "task_id": "x",
+   "trace_ref": "x"
+  }
+ ],
+ "min_meaningful_improvement": 0,
+ "model_specific": false,
+ "predicted_fixes": [
+  "x"
+ ],
+ "predicted_regressions": [
+  "x"
+ ],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "promotion": "PROMOTE",
+ "results": {
+  "baselines": {
+   "candidate": {
+    "budget_usd": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "per_task": {
+     "key0": 0,
+     "key1": 0,
+     "key2": 0,
+     "key3": 0,
+     "key4": 0,
+     "key5": 0,
+     "key6": 0,
+     "key7": 0,
+     "key8": 0,
+     "key9": 0
+    },
+    "score": 0
+   },
+   "harness_scaling": {
+    "budget_usd": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "per_task": {
+     "key0": 0,
+     "key1": 0,
+     "key2": 0,
+     "key3": 0,
+     "key4": 0,
+     "key5": 0,
+     "key6": 0,
+     "key7": 0,
+     "key8": 0,
+     "key9": 0
+    },
+    "score": 0
+   },
+   "parallel_sampling": {
+    "budget_usd": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "per_task": {
+     "key0": 0,
+     "key1": 0,
+     "key2": 0,
+     "key3": 0,
+     "key4": 0,
+     "key5": 0,
+     "key6": 0,
+     "key7": 0,
+     "key8": 0,
+     "key9": 0
+    },
+    "score": 0
+   },
+   "sequential_refinement": {
+    "budget_usd": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "per_task": {
+     "key0": 0,
+     "key1": 0,
+     "key2": 0,
+     "key3": 0,
+     "key4": 0,
+     "key5": 0,
+     "key6": 0,
+     "key7": 0,
+     "key8": 0,
+     "key9": 0
+    },
+    "score": 0
+   }
+  },
+  "matched_budget_baseline": "x",
+  "sealed": {
+   "ci95": [
+    0,
+    0
+   ],
+   "delta": 0,
+   "p_holm": 0,
+   "set_id": "x"
+  },
+  "security_regression_suite": "PASS",
+  "transfer": [
+   {
+    "delta": 0,
+    "model": "x"
+   }
+  ],
+  "validation": {
+   "ci95": [
+    0,
+    0
+   ],
+   "delta": 0,
+   "fixes_observed": [
+    "x"
+   ],
+   "n_tasks": 1,
+   "regressions": [
+    "x"
+   ]
+  }
+ },
+ "root_cause": "HARNESS_DEFECT",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

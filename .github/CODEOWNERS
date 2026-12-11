@@ -1,0 +1,11 @@
+# Role separation (AGENTS.md; bootstrap step 3). The implementation role (builder) may change source and developer
+# tests; these paths need the owning role. Enforced by branch protection "require review from Code Owners".
+*                               @pmgarg
+/design/baseline/               @pmgarg
+/design/baseline.lock.json      @pmgarg
+/design/overlays/               @pmgarg
+/implementation/                @pmgarg
+/acceptance/                    @pmgarg
+/evidence/                      @pmgarg
+/governance/                    @pmgarg
+/.github/                       @pmgarg

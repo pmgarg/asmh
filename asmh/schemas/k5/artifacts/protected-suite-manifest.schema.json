@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/protected-suite-manifest.schema.json",
+  "title": "Protected Suite Manifest",
+  "description": "Tier 2 suite manifest held in Z3 (C13.3). Builders never see it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ProtectedSuiteManifest"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "suite_id": {
+      "type": "string"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "requirement_versions": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "pattern": "^t_[0-9a-f]{12}$"
+          },
+          "criterion": {
+            "$ref": "../common.schema.json#/$defs/criterionId"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "BLACK_BOX",
+              "IN_PROCESS"
+            ]
+          },
+          "interface": {
+            "type": "string"
+          },
+          "file_digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "expected_ref": {
+            "type": "string"
+          },
+          "critical_reviewed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle",
+          "criterion",
+          "mode",
+          "interface",
+          "file_digest"
+        ]
+      },
+      "minItems": 1
+    },
+    "review": {
+      "type": "object",
+      "properties": {
+        "approval_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "reviewer": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "approval_id",
+        "reviewer"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "suite_id",
+    "digest",
+    "requirement_versions",
+    "tests"
+  ]
+}

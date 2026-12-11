@@ -1,0 +1,62 @@
+{
+ "artifact_type": "VerificationRubric",
+ "created_at": "11 Dec 2026",
+ "family": "x",
+ "items": [
+  {
+   "bands": [
+    {
+     "max": 0,
+     "meaning": "x",
+     "min": 0
+    },
+    {
+     "max": 0,
+     "meaning": "x",
+     "min": 0
+    },
+    {
+     "max": 0,
+     "meaning": "x",
+     "min": 0
+    }
+   ],
+   "evidence_required": [
+    "TEST_RESULT"
+   ],
+   "id": "RB-1",
+   "mandatory": false,
+   "text": "x",
+   "weight": 0
+  }
+ ],
+ "judge": {
+  "calibration_report": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "model": {
+   "model_id": "x",
+   "model_version": "x",
+   "provider": "x"
+  },
+  "prompt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "pass_threshold": 0,
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "requirement_versions": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "rubric_id": "x",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

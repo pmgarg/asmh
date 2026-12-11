@@ -1,0 +1,60 @@
+[
+ {
+  "alternatives": [
+   {
+    "compilation": {
+     "artifact_id": "tsk_01J00000000000000000000000",
+     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "dimensions": [
+     {
+      "dimension": "REQUIREMENT_SATISFACTION",
+      "evidence": [
+       "x"
+      ],
+      "method": "x",
+      "value": 0
+     }
+    ],
+    "name": "x"
+   },
+   {
+    "compilation": {
+     "artifact_id": "tsk_01J00000000000000000000000",
+     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "dimensions": [
+     {
+      "dimension": "REQUIREMENT_SATISFACTION",
+      "evidence": [
+       "x"
+      ],
+      "method": "x",
+      "value": 0
+     }
+    ],
+    "name": "x"
+   }
+  ],
+  "artifact_type": "ArchitectureComparison",
+  "basis": {
+   "artifact_id": "x",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "decision_ref": {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  },
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   }
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "schema_version": "1.0.0-draft.3",
+  "version": 1,
+  "weights": {}
+ }
+]

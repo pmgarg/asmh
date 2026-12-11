@@ -1,0 +1,14 @@
+{
+ "checkpoint": {
+  "adapter_resume_token": "x",
+  "context_bundle_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "seq": 1,
+  "workspace_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "idempotency_key": "xxxxxxxx",
+ "new_lease": {
+  "expires_at": "2026-12-08T00:00:00.000Z",
+  "fencing_token": 1,
+  "lease_id": "x"
+ }
+}

@@ -1,0 +1,1322 @@
+{
+ "machine": "project",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "INTAKE",
+  "DISCOVERY",
+  "REQUIREMENTS",
+  "RESEARCH",
+  "DESIGN",
+  "IMPLEMENTATION",
+  "VERIFICATION",
+  "RELEASE",
+  "OPERATIONS",
+  "RETIRING",
+  "RETIRED"
+ ],
+ "initial": "INTAKE",
+ "terminal": [
+  "RETIRED"
+ ],
+ "transitions": [
+  {
+   "id": "P01",
+   "from": [
+    "INTAKE"
+   ],
+   "from_any": false,
+   "to": "DISCOVERY",
+   "trigger": "request.accepted",
+   "pre": [
+    "request_accepted"
+   ],
+   "effects": [
+    "planning_task.create(DISCOVERY)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P02",
+   "from": [
+    "DISCOVERY"
+   ],
+   "from_any": false,
+   "to": "REQUIREMENTS",
+   "trigger": "discovery.approved",
+   "pre": [
+    "approval_current(DISCOVERY)"
+   ],
+   "effects": [
+    "planning_task.create(ELICITATION)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P03",
+   "from": [
+    "REQUIREMENTS"
+   ],
+   "from_any": false,
+   "to": "RESEARCH",
+   "trigger": "spec.approved",
+   "pre": [
+    "requirement_approved",
+    "research_required"
+   ],
+   "effects": [
+    "planning_task.create(RESEARCH)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P04",
+   "from": [
+    "REQUIREMENTS"
+   ],
+   "from_any": false,
+   "to": "DESIGN",
+   "trigger": "spec.approved",
+   "pre": [
+    "requirement_approved",
+    "no_research_required"
+   ],
+   "effects": [
+    "planning_task.create(DESIGN)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P05",
+   "from": [
+    "RESEARCH"
+   ],
+   "from_any": false,
+   "to": "DESIGN",
+   "trigger": "research.concluded",
+   "pre": [
+    "research_resolved",
+    "adrs_accepted"
+   ],
+   "effects": [
+    "planning_task.create(DESIGN)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P06",
+   "from": [
+    "DESIGN",
+    "IMPLEMENTATION",
+    "RESEARCH",
+    "VERIFICATION"
+   ],
+   "from_any": false,
+   "to": "REQUIREMENTS",
+   "trigger": "requirement.change_needed",
+   "pre": [
+    "change_needed"
+   ],
+   "effects": [
+    "invalidation.fan_out",
+    "planning_task.create(ELICITATION)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P07",
+   "from": [
+    "DESIGN"
+   ],
+   "from_any": false,
+   "to": "IMPLEMENTATION",
+   "trigger": "design.compiled",
+   "pre": [
+    "design_coverage_complete",
+    "adrs_accepted",
+    "arch_checks_registered",
+    "protected_suite_ready",
+    "capability_available(design_compiler)",
+    "interface_reviews_resolved",
+    "architecture_selected"
+   ],
+   "effects": [
+    "planning_task.create(PLANNING)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P08",
+   "from": [
+    "DESIGN",
+    "IMPLEMENTATION"
+   ],
+   "from_any": false,
+   "to": "RESEARCH",
+   "trigger": "research.needed",
+   "pre": [
+    "research_required"
+   ],
+   "effects": [
+    "planning_task.create(RESEARCH)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P09",
+   "from": [
+    "IMPLEMENTATION",
+    "VERIFICATION"
+   ],
+   "from_any": false,
+   "to": "DESIGN",
+   "trigger": "redesign.needed",
+   "pre": [
+    "redesign_needed"
+   ],
+   "effects": [
+    "planning_task.create(DESIGN)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P10",
+   "from": [
+    "IMPLEMENTATION"
+   ],
+   "from_any": false,
+   "to": "VERIFICATION",
+   "trigger": "increment.complete",
+   "pre": [
+    "increment_tasks_succeeded",
+    "capabilities_verified",
+    "trace_report_complete"
+   ],
+   "effects": [
+    "verification.enqueue(system)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P11",
+   "from": [
+    "VERIFICATION"
+   ],
+   "from_any": false,
+   "to": "IMPLEMENTATION",
+   "trigger": "verification.failed",
+   "pre": [
+    "system_verification_failed"
+   ],
+   "effects": [
+    "planning_task.create(PLANNING)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P12",
+   "from": [
+    "VERIFICATION"
+   ],
+   "from_any": false,
+   "to": "RELEASE",
+   "trigger": "release.candidate_created",
+   "pre": [
+    "system_evidence_current",
+    "runtime_manifest_current"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "P13",
+   "from": [
+    "RELEASE"
+   ],
+   "from_any": false,
+   "to": "OPERATIONS",
+   "trigger": "release.deployed",
+   "pre": [
+    "release_deployed"
+   ],
+   "effects": [],
+   "couples": [
+    "L14"
+   ]
+  },
+  {
+   "id": "P14",
+   "from": [
+    "RELEASE"
+   ],
+   "from_any": false,
+   "to": "VERIFICATION",
+   "trigger": "release.not_deployed",
+   "pre": [
+    "release_not_deployed"
+   ],
+   "effects": [
+    "planning_task.create(PLANNING)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P15",
+   "from": [
+    "OPERATIONS"
+   ],
+   "from_any": false,
+   "to": "REQUIREMENTS",
+   "trigger": "change_request.accepted",
+   "pre": [
+    "change_request_accepted"
+   ],
+   "effects": [
+    "planning_task.create(ELICITATION)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P16",
+   "from": [
+    "OPERATIONS"
+   ],
+   "from_any": false,
+   "to": "RETIRING",
+   "trigger": "decommission.approved",
+   "pre": [
+    "approval_current(ESCALATION)"
+   ],
+   "effects": [
+    "planning_task.create(OPERATIONS)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P17",
+   "from": [
+    "DESIGN",
+    "DISCOVERY",
+    "INTAKE",
+    "REQUIREMENTS",
+    "RESEARCH"
+   ],
+   "from_any": false,
+   "to": "RETIRING",
+   "trigger": "human.abandon",
+   "pre": [
+    "owner_action"
+   ],
+   "effects": [
+    "tasks.cancel_all",
+    "planning_task.create(OPERATIONS)"
+   ],
+   "couples": []
+  },
+  {
+   "id": "P18",
+   "from": [
+    "RETIRING"
+   ],
+   "from_any": false,
+   "to": "RETIRED",
+   "trigger": "retirement.complete",
+   "pre": [
+    "retirement_complete"
+   ],
+   "effects": [],
+   "couples": []
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "INTAKE",
+   "P01",
+   true
+  ],
+  [
+   "DISCOVERY",
+   "P01",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P01",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P01",
+   false
+  ],
+  [
+   "DESIGN",
+   "P01",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P01",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P01",
+   false
+  ],
+  [
+   "RELEASE",
+   "P01",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P01",
+   false
+  ],
+  [
+   "RETIRING",
+   "P01",
+   false
+  ],
+  [
+   "RETIRED",
+   "P01",
+   false
+  ],
+  [
+   "INTAKE",
+   "P02",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P02",
+   true
+  ],
+  [
+   "REQUIREMENTS",
+   "P02",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P02",
+   false
+  ],
+  [
+   "DESIGN",
+   "P02",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P02",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P02",
+   false
+  ],
+  [
+   "RELEASE",
+   "P02",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P02",
+   false
+  ],
+  [
+   "RETIRING",
+   "P02",
+   false
+  ],
+  [
+   "RETIRED",
+   "P02",
+   false
+  ],
+  [
+   "INTAKE",
+   "P03",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P03",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P03",
+   true
+  ],
+  [
+   "RESEARCH",
+   "P03",
+   false
+  ],
+  [
+   "DESIGN",
+   "P03",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P03",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P03",
+   false
+  ],
+  [
+   "RELEASE",
+   "P03",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P03",
+   false
+  ],
+  [
+   "RETIRING",
+   "P03",
+   false
+  ],
+  [
+   "RETIRED",
+   "P03",
+   false
+  ],
+  [
+   "INTAKE",
+   "P04",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P04",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P04",
+   true
+  ],
+  [
+   "RESEARCH",
+   "P04",
+   false
+  ],
+  [
+   "DESIGN",
+   "P04",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P04",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P04",
+   false
+  ],
+  [
+   "RELEASE",
+   "P04",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P04",
+   false
+  ],
+  [
+   "RETIRING",
+   "P04",
+   false
+  ],
+  [
+   "RETIRED",
+   "P04",
+   false
+  ],
+  [
+   "INTAKE",
+   "P05",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P05",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P05",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P05",
+   true
+  ],
+  [
+   "DESIGN",
+   "P05",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P05",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P05",
+   false
+  ],
+  [
+   "RELEASE",
+   "P05",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P05",
+   false
+  ],
+  [
+   "RETIRING",
+   "P05",
+   false
+  ],
+  [
+   "RETIRED",
+   "P05",
+   false
+  ],
+  [
+   "INTAKE",
+   "P06",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P06",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P06",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P06",
+   true
+  ],
+  [
+   "DESIGN",
+   "P06",
+   true
+  ],
+  [
+   "IMPLEMENTATION",
+   "P06",
+   true
+  ],
+  [
+   "VERIFICATION",
+   "P06",
+   true
+  ],
+  [
+   "RELEASE",
+   "P06",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P06",
+   false
+  ],
+  [
+   "RETIRING",
+   "P06",
+   false
+  ],
+  [
+   "RETIRED",
+   "P06",
+   false
+  ],
+  [
+   "INTAKE",
+   "P07",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P07",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P07",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P07",
+   false
+  ],
+  [
+   "DESIGN",
+   "P07",
+   true
+  ],
+  [
+   "IMPLEMENTATION",
+   "P07",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P07",
+   false
+  ],
+  [
+   "RELEASE",
+   "P07",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P07",
+   false
+  ],
+  [
+   "RETIRING",
+   "P07",
+   false
+  ],
+  [
+   "RETIRED",
+   "P07",
+   false
+  ],
+  [
+   "INTAKE",
+   "P08",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P08",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P08",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P08",
+   false
+  ],
+  [
+   "DESIGN",
+   "P08",
+   true
+  ],
+  [
+   "IMPLEMENTATION",
+   "P08",
+   true
+  ],
+  [
+   "VERIFICATION",
+   "P08",
+   false
+  ],
+  [
+   "RELEASE",
+   "P08",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P08",
+   false
+  ],
+  [
+   "RETIRING",
+   "P08",
+   false
+  ],
+  [
+   "RETIRED",
+   "P08",
+   false
+  ],
+  [
+   "INTAKE",
+   "P09",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P09",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P09",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P09",
+   false
+  ],
+  [
+   "DESIGN",
+   "P09",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P09",
+   true
+  ],
+  [
+   "VERIFICATION",
+   "P09",
+   true
+  ],
+  [
+   "RELEASE",
+   "P09",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P09",
+   false
+  ],
+  [
+   "RETIRING",
+   "P09",
+   false
+  ],
+  [
+   "RETIRED",
+   "P09",
+   false
+  ],
+  [
+   "INTAKE",
+   "P10",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P10",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P10",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P10",
+   false
+  ],
+  [
+   "DESIGN",
+   "P10",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P10",
+   true
+  ],
+  [
+   "VERIFICATION",
+   "P10",
+   false
+  ],
+  [
+   "RELEASE",
+   "P10",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P10",
+   false
+  ],
+  [
+   "RETIRING",
+   "P10",
+   false
+  ],
+  [
+   "RETIRED",
+   "P10",
+   false
+  ],
+  [
+   "INTAKE",
+   "P11",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P11",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P11",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P11",
+   false
+  ],
+  [
+   "DESIGN",
+   "P11",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P11",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P11",
+   true
+  ],
+  [
+   "RELEASE",
+   "P11",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P11",
+   false
+  ],
+  [
+   "RETIRING",
+   "P11",
+   false
+  ],
+  [
+   "RETIRED",
+   "P11",
+   false
+  ],
+  [
+   "INTAKE",
+   "P12",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P12",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P12",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P12",
+   false
+  ],
+  [
+   "DESIGN",
+   "P12",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P12",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P12",
+   true
+  ],
+  [
+   "RELEASE",
+   "P12",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P12",
+   false
+  ],
+  [
+   "RETIRING",
+   "P12",
+   false
+  ],
+  [
+   "RETIRED",
+   "P12",
+   false
+  ],
+  [
+   "INTAKE",
+   "P13",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P13",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P13",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P13",
+   false
+  ],
+  [
+   "DESIGN",
+   "P13",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P13",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P13",
+   false
+  ],
+  [
+   "RELEASE",
+   "P13",
+   true
+  ],
+  [
+   "OPERATIONS",
+   "P13",
+   false
+  ],
+  [
+   "RETIRING",
+   "P13",
+   false
+  ],
+  [
+   "RETIRED",
+   "P13",
+   false
+  ],
+  [
+   "INTAKE",
+   "P14",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P14",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P14",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P14",
+   false
+  ],
+  [
+   "DESIGN",
+   "P14",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P14",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P14",
+   false
+  ],
+  [
+   "RELEASE",
+   "P14",
+   true
+  ],
+  [
+   "OPERATIONS",
+   "P14",
+   false
+  ],
+  [
+   "RETIRING",
+   "P14",
+   false
+  ],
+  [
+   "RETIRED",
+   "P14",
+   false
+  ],
+  [
+   "INTAKE",
+   "P15",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P15",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P15",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P15",
+   false
+  ],
+  [
+   "DESIGN",
+   "P15",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P15",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P15",
+   false
+  ],
+  [
+   "RELEASE",
+   "P15",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P15",
+   true
+  ],
+  [
+   "RETIRING",
+   "P15",
+   false
+  ],
+  [
+   "RETIRED",
+   "P15",
+   false
+  ],
+  [
+   "INTAKE",
+   "P16",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P16",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P16",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P16",
+   false
+  ],
+  [
+   "DESIGN",
+   "P16",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P16",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P16",
+   false
+  ],
+  [
+   "RELEASE",
+   "P16",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P16",
+   true
+  ],
+  [
+   "RETIRING",
+   "P16",
+   false
+  ],
+  [
+   "RETIRED",
+   "P16",
+   false
+  ],
+  [
+   "INTAKE",
+   "P17",
+   true
+  ],
+  [
+   "DISCOVERY",
+   "P17",
+   true
+  ],
+  [
+   "REQUIREMENTS",
+   "P17",
+   true
+  ],
+  [
+   "RESEARCH",
+   "P17",
+   true
+  ],
+  [
+   "DESIGN",
+   "P17",
+   true
+  ],
+  [
+   "IMPLEMENTATION",
+   "P17",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P17",
+   false
+  ],
+  [
+   "RELEASE",
+   "P17",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P17",
+   false
+  ],
+  [
+   "RETIRING",
+   "P17",
+   false
+  ],
+  [
+   "RETIRED",
+   "P17",
+   false
+  ],
+  [
+   "INTAKE",
+   "P18",
+   false
+  ],
+  [
+   "DISCOVERY",
+   "P18",
+   false
+  ],
+  [
+   "REQUIREMENTS",
+   "P18",
+   false
+  ],
+  [
+   "RESEARCH",
+   "P18",
+   false
+  ],
+  [
+   "DESIGN",
+   "P18",
+   false
+  ],
+  [
+   "IMPLEMENTATION",
+   "P18",
+   false
+  ],
+  [
+   "VERIFICATION",
+   "P18",
+   false
+  ],
+  [
+   "RELEASE",
+   "P18",
+   false
+  ],
+  [
+   "OPERATIONS",
+   "P18",
+   false
+  ],
+  [
+   "RETIRING",
+   "P18",
+   true
+  ],
+  [
+   "RETIRED",
+   "P18",
+   false
+  ]
+ ]
+}

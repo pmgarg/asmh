@@ -1,0 +1,119 @@
+{
+ "claim_ledger": {
+  "artifact_type": "ClaimLedger",
+  "claims": [
+   {
+    "answers": [
+     {
+      "subtask_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "subtask_id": "x",
+      "unknowns": [
+       "x"
+      ]
+     }
+    ],
+    "applicability": {
+     "assumptions": [
+      "x"
+     ],
+     "dataset": "x",
+     "hardware": "x",
+     "match": "MATCH",
+     "workload": "x"
+    },
+    "checked_by": {
+     "identity": "x",
+     "method": "EXACT_QUOTE_MATCH"
+    },
+    "contradicting": [
+     {
+      "locator": {
+       "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+       "kind": "SECTION",
+       "source_id": "x",
+       "value": "x"
+      },
+      "quote": "x",
+      "quote_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "retrieved_at": "2026-12-08T00:00:00.000Z",
+      "source_id": "x"
+     }
+    ],
+    "experimental_strength": {
+     "baselines": [
+      "x"
+     ],
+     "grade": "STRONG",
+     "reproducible": false,
+     "sample_size": 0
+    },
+    "id": "CLM-1",
+    "independent_origins": 0,
+    "materiality": "DECISIVE",
+    "passage_verdicts": [
+     {
+      "entailment": "SUPPORTS",
+      "side": "SUPPORTING",
+      "source_id": "x",
+      "valid_quote": false
+     }
+    ],
+    "resolution": "x",
+    "statement": "x",
+    "status": "PROPOSED",
+    "subtask_ids": [
+     "x"
+    ],
+    "supporting": [
+     {
+      "locator": {
+       "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+       "kind": "SECTION",
+       "source_id": "x",
+       "value": "x"
+      },
+      "quote": "x",
+      "quote_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "retrieved_at": "2026-12-08T00:00:00.000Z",
+      "source_id": "x"
+     }
+    ]
+   }
+  ],
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   },
+   "run_id": "tsk_01J00000000000000000000000",
+   "task_id": "tsk_01J00000000000000000000000"
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "schema_version": "1.0.0-draft.3",
+  "sources": [
+   {
+    "checked_at": "2026-12-08T00:00:00.000Z",
+    "fresh": false,
+    "identity": {
+     "authors_or_org": "x",
+     "publisher": "x",
+     "repository": "x",
+     "url": "https://example.invalid/x"
+    },
+    "origin_experiment": "x",
+    "published": "x",
+    "quality": "PRIMARY_PEER_REVIEWED",
+    "source_id": "x",
+    "version": "x"
+   }
+  ],
+  "version": 1
+ },
+ "level": 0,
+ "question": "x",
+ "sources": [
+  {}
+ ],
+ "stopping_reason": "x"
+}

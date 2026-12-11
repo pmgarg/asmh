@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/incident.schema.json",
+  "title": "Incident",
+  "description": "Production failure, deduplication, diagnosis, repair, linked requirement.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "title": {
+      "type": "string"
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "SEV1",
+        "SEV2",
+        "SEV3",
+        "SEV4"
+      ]
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "fingerprint": {
+      "type": "string"
+    },
+    "duplicate_of": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "occurrences": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "deployment_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "requirement_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+    },
+    "diagnosis": {
+      "type": "string"
+    },
+    "root_cause_evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/artifactRef"
+      }
+    },
+    "repair_task_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "MITIGATED",
+        "RESOLVED",
+        "CLOSED"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "title",
+    "severity",
+    "fingerprint",
+    "state"
+  ]
+}

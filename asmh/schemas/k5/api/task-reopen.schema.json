@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/task-reopen.schema.json",
+  "title": "API request: task-reopen",
+  "type": "object",
+  "properties": {
+    "max_attempts": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "budget": {
+      "$ref": "../common.schema.json#/$defs/budget"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "max_attempts",
+    "budget",
+    "reason"
+  ]
+}

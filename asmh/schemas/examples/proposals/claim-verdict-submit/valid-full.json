@@ -1,0 +1,37 @@
+{
+ "ledger": {
+  "artifact_id": "tsk_01J00000000000000000000000",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "relevance": [
+  {
+   "claim_id": "CLM-1",
+   "subtask_id": "x",
+   "unknown_ids": [
+    "x"
+   ],
+   "verdict": "ANSWERS"
+  }
+ ],
+ "report_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "report_statements": [
+  {
+   "kind": "FACT",
+   "labelled": false,
+   "matched_claim": "x",
+   "material": false,
+   "text": "x",
+   "verdict": "SUPPORTED"
+  }
+ ],
+ "verdicts": [
+  {
+   "applicability": "MATCH",
+   "claim_id": "CLM-1",
+   "entailment": "SUPPORTS",
+   "side": "SUPPORTING",
+   "source_id": "x",
+   "valid_quote": false
+  }
+ ]
+}

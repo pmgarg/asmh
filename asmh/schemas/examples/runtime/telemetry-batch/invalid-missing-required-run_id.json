@@ -1,0 +1,14 @@
+{
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "lease_id": "x",
+ "spans": [
+  {
+   "attributes": {},
+   "end": "2026-12-08T00:00:00.000Z",
+   "name": "asmh.run",
+   "span_id": "x",
+   "start": "2026-12-08T00:00:00.000Z"
+  }
+ ]
+}

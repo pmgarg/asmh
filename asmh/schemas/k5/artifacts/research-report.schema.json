@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/research-report.schema.json",
+  "title": "Research Report",
+  "description": "Final research synthesis and its claim audit (C09.11, P19 writer; G15). Every material statement is extracted and matched to the claim ledger by a CLAIM_CHECK job; the audit status is derived (SR-13).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ResearchReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "plan": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "claim_ledger": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "question": {
+      "type": "string"
+    },
+    "recommendation": {
+      "type": "string"
+    },
+    "body_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "extraction_report_digest": {
+      "$ref": "../common.schema.json#/$defs/digest",
+      "x-asmh-derived": {
+        "rule": "SR-13"
+      }
+    },
+    "cited_claims": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^CLM-[0-9]+$"
+      }
+    },
+    "extracted_statements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "material": {
+            "type": "boolean"
+          },
+          "matched_claim": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "SUPPORTED",
+              "LABELLED_CONTESTED",
+              "OVERSTATED",
+              "UNSUPPORTED"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "FACT",
+              "HYPOTHESIS",
+              "UNCERTAINTY",
+              "RECOMMENDATION"
+            ]
+          },
+          "labelled": {
+            "type": "boolean",
+            "description": "draft.4 (H06): the report itself labels this hypothesis or uncertainty as such"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "material",
+          "verdict"
+        ]
+      }
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        "by": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "by",
+        "unsupported"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-13"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "plan",
+    "claim_ledger",
+    "question",
+    "recommendation",
+    "body_digest",
+    "cited_claims"
+  ]
+}

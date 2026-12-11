@@ -1,0 +1,31 @@
+{
+ "body": {
+  "choice": "x",
+  "context": "x",
+  "evidence_refs": [],
+  "options": [
+   {
+    "cons": [],
+    "name": "x",
+    "pros": []
+   },
+   {
+    "cons": [],
+    "name": "x",
+    "pros": []
+   }
+  ],
+  "title": "x",
+  "unresolved_limitations": []
+ },
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "adr.draft",
+ "lease_id": "x",
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

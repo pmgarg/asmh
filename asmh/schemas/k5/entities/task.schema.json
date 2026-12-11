@@ -1,0 +1,505 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/task.schema.json",
+  "title": "Task",
+  "description": "Task with kind and authorization basis (K2 AUTH-1..4). VERIFICATION_JOB tasks are ordered only by the verification controller.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "objective": {
+      "type": "string"
+    },
+    "completion_check": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "../common.schema.json#/$defs/taskKind"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "planner",
+        "builder",
+        "verifier",
+        "research"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "BLOCKED",
+        "READY",
+        "LEASED",
+        "RUNNING",
+        "SUSPENDED",
+        "VERIFYING",
+        "SUCCEEDED",
+        "FAILED_RETRYABLE",
+        "FAILED_TERMINAL",
+        "CANCELLED",
+        "INVALIDATED"
+      ]
+    },
+    "suspended_from": {
+      "type": "string",
+      "enum": [
+        "RUNNING",
+        "VERIFYING"
+      ]
+    },
+    "authorization_basis": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "PROJECT_REQUEST",
+            "APPROVED_REQUIREMENTS",
+            "INCIDENT",
+            "MAINTENANCE",
+            "ASSURANCE_ORDER"
+          ]
+        },
+        "request_ref": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        },
+        "incident_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "maintenance_item": {
+          "type": "string"
+        },
+        "ordered_by": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "subject_ref": {
+          "$ref": "../common.schema.json#/$defs/artifactRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "requirement_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+    },
+    "acceptance_criteria_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/criterionId"
+      }
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    },
+    "component_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/id"
+      }
+    },
+    "interface_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "required_policies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "egress_control",
+          "secret_isolation",
+          "tool_policy_hook",
+          "fs_confinement",
+          "subprocess_containment",
+          "resume",
+          "cancel",
+          "telemetry",
+          "subagent_inheritance",
+          "private_model_route"
+        ]
+      }
+    },
+    "risk_class": {
+      "$ref": "../common.schema.json#/$defs/riskClass"
+    },
+    "budget": {
+      "$ref": "../common.schema.json#/$defs/budget"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_attempts": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "last_failure_class": {
+      "$ref": "../common.schema.json#/$defs/failureClass"
+    },
+    "suspension_reason": {
+      "type": "string"
+    },
+    "rejected_runtimes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assurance_type": {
+      "type": "string",
+      "enum": [
+        "TEST_AUTHORING",
+        "SEMANTIC_JUDGE",
+        "CLAIM_CHECK",
+        "TRACE_DISCOVERY",
+        "REQUIREMENT_REVIEW"
+      ]
+    },
+    "nversion_group": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "string"
+        },
+        "candidate_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 5
+        },
+        "strategy_hint": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group_id",
+        "candidate_no",
+        "n"
+      ]
+    },
+    "experiment_budget": {
+      "$ref": "../common.schema.json#/$defs/budget"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "objective",
+    "completion_check",
+    "kind",
+    "role",
+    "state",
+    "authorization_basis",
+    "requirement_refs",
+    "depends_on",
+    "required_policies",
+    "risk_class",
+    "budget",
+    "attempt",
+    "max_attempts"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "IMPLEMENTATION",
+              "REPAIR"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requirement_refs": {
+            "minItems": 1
+          },
+          "acceptance_criteria_refs": {
+            "minItems": 1
+          },
+          "authorization_basis": {
+            "properties": {
+              "kind": {
+                "const": "APPROVED_REQUIREMENTS"
+              }
+            }
+          }
+        },
+        "required": [
+          "acceptance_criteria_refs"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "DESIGN"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requirement_refs": {
+            "minItems": 1
+          },
+          "authorization_basis": {
+            "properties": {
+              "kind": {
+                "const": "APPROVED_REQUIREMENTS"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "DISCOVERY",
+              "ELICITATION",
+              "PLANNING"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "role": {
+            "const": "planner"
+          },
+          "authorization_basis": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "PROJECT_REQUEST",
+                  "APPROVED_REQUIREMENTS"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "RESEARCH"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "role": {
+            "const": "research"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "authorization_basis": {
+            "properties": {
+              "kind": {
+                "const": "PROJECT_REQUEST"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "authorization_basis"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "DISCOVERY",
+              "ELICITATION",
+              "RESEARCH",
+              "PLANNING"
+            ]
+          },
+          "authorization_basis": {
+            "required": [
+              "request_ref"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "OPERATIONS"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "authorization_basis": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "INCIDENT",
+                  "MAINTENANCE"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "SUSPENDED"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "suspended_from",
+          "suspension_reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "VERIFICATION_JOB"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "assurance_type"
+        ],
+        "properties": {
+          "role": {
+            "const": "verifier"
+          },
+          "authorization_basis": {
+            "required": [
+              "ordered_by",
+              "subject_ref"
+            ],
+            "properties": {
+              "kind": {
+                "const": "ASSURANCE_ORDER"
+              },
+              "ordered_by": {
+                "properties": {
+                  "kind": {
+                    "const": "service"
+                  },
+                  "id": {
+                    "const": "asmh-verification-controller"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "authorization_basis": {
+            "properties": {
+              "kind": {
+                "const": "ASSURANCE_ORDER"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "authorization_basis"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "VERIFICATION_JOB"
+          }
+        }
+      }
+    }
+  ]
+}

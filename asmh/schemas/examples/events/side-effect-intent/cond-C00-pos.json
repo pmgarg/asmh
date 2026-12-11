@@ -1,0 +1,15 @@
+{
+ "attempts": 0,
+ "created_by_transition": "T01",
+ "idempotency_key": "x",
+ "intent_id": "tsk_01J00000000000000000000000",
+ "kind": "DEPLOY_STAGING",
+ "params": {},
+ "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "policy_decision_id": "x",
+ "project_id": "tsk_01J00000000000000000000000",
+ "release_id": "tsk_01J00000000000000000000000",
+ "state": "INTENDED",
+ "target": "x",
+ "updated_at": "2026-12-08T00:00:00.000Z"
+}

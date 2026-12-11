@@ -1,0 +1,444 @@
+{
+ "machine": "gate",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "PENDING",
+  "PASS",
+  "FAIL",
+  "BLOCKED",
+  "STALE",
+  "NOT_APPLICABLE",
+  "WAIVED"
+ ],
+ "initial": "PENDING",
+ "terminal": [],
+ "transitions": [
+  {
+   "id": "G01",
+   "from": [
+    "BLOCKED",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "PASS",
+    "PENDING",
+    "STALE",
+    "WAIVED"
+   ],
+   "from_any": true,
+   "to": "NOT_APPLICABLE",
+   "trigger": "gate.evaluate",
+   "pre": [
+    "gate_not_applicable"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "G02",
+   "from": [
+    "BLOCKED",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "PASS",
+    "PENDING",
+    "STALE",
+    "WAIVED"
+   ],
+   "from_any": true,
+   "to": "BLOCKED",
+   "trigger": "gate.evaluate",
+   "pre": [
+    "gate_input_blocked"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "G03",
+   "from": [
+    "BLOCKED",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "PASS",
+    "PENDING",
+    "STALE",
+    "WAIVED"
+   ],
+   "from_any": true,
+   "to": "PENDING",
+   "trigger": "gate.evaluate",
+   "pre": [
+    "gate_evidence_incomplete"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "G04",
+   "from": [
+    "BLOCKED",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "PASS",
+    "PENDING",
+    "STALE",
+    "WAIVED"
+   ],
+   "from_any": true,
+   "to": "PASS",
+   "trigger": "gate.evaluate",
+   "pre": [
+    "gate_items_pass"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "G05",
+   "from": [
+    "BLOCKED",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "PASS",
+    "PENDING",
+    "STALE",
+    "WAIVED"
+   ],
+   "from_any": true,
+   "to": "FAIL",
+   "trigger": "gate.evaluate",
+   "pre": [
+    "gate_items_fail"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "G06",
+   "from": [
+    "FAIL"
+   ],
+   "from_any": false,
+   "to": "WAIVED",
+   "trigger": "waiver.activated",
+   "pre": [
+    "waivers_cover_failures"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "G07",
+   "from": [
+    "FAIL",
+    "PASS",
+    "PENDING",
+    "WAIVED"
+   ],
+   "from_any": false,
+   "to": "STALE",
+   "trigger": "dependency.new_version",
+   "pre": [
+    "dependency_new_version"
+   ],
+   "effects": [
+    "gate.invalidate_evidence"
+   ],
+   "couples": []
+  },
+  {
+   "id": "G08",
+   "from": [
+    "WAIVED"
+   ],
+   "from_any": false,
+   "to": "FAIL",
+   "trigger": "waiver.expired | waiver.revoked",
+   "pre": [],
+   "effects": [],
+   "couples": []
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "PENDING",
+   "G01",
+   true
+  ],
+  [
+   "PASS",
+   "G01",
+   true
+  ],
+  [
+   "FAIL",
+   "G01",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G01",
+   true
+  ],
+  [
+   "STALE",
+   "G01",
+   true
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G01",
+   true
+  ],
+  [
+   "WAIVED",
+   "G01",
+   true
+  ],
+  [
+   "PENDING",
+   "G02",
+   true
+  ],
+  [
+   "PASS",
+   "G02",
+   true
+  ],
+  [
+   "FAIL",
+   "G02",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G02",
+   true
+  ],
+  [
+   "STALE",
+   "G02",
+   true
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G02",
+   true
+  ],
+  [
+   "WAIVED",
+   "G02",
+   true
+  ],
+  [
+   "PENDING",
+   "G03",
+   true
+  ],
+  [
+   "PASS",
+   "G03",
+   true
+  ],
+  [
+   "FAIL",
+   "G03",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G03",
+   true
+  ],
+  [
+   "STALE",
+   "G03",
+   true
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G03",
+   true
+  ],
+  [
+   "WAIVED",
+   "G03",
+   true
+  ],
+  [
+   "PENDING",
+   "G04",
+   true
+  ],
+  [
+   "PASS",
+   "G04",
+   true
+  ],
+  [
+   "FAIL",
+   "G04",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G04",
+   true
+  ],
+  [
+   "STALE",
+   "G04",
+   true
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G04",
+   true
+  ],
+  [
+   "WAIVED",
+   "G04",
+   true
+  ],
+  [
+   "PENDING",
+   "G05",
+   true
+  ],
+  [
+   "PASS",
+   "G05",
+   true
+  ],
+  [
+   "FAIL",
+   "G05",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G05",
+   true
+  ],
+  [
+   "STALE",
+   "G05",
+   true
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G05",
+   true
+  ],
+  [
+   "WAIVED",
+   "G05",
+   true
+  ],
+  [
+   "PENDING",
+   "G06",
+   false
+  ],
+  [
+   "PASS",
+   "G06",
+   false
+  ],
+  [
+   "FAIL",
+   "G06",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G06",
+   false
+  ],
+  [
+   "STALE",
+   "G06",
+   false
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G06",
+   false
+  ],
+  [
+   "WAIVED",
+   "G06",
+   false
+  ],
+  [
+   "PENDING",
+   "G07",
+   true
+  ],
+  [
+   "PASS",
+   "G07",
+   true
+  ],
+  [
+   "FAIL",
+   "G07",
+   true
+  ],
+  [
+   "BLOCKED",
+   "G07",
+   false
+  ],
+  [
+   "STALE",
+   "G07",
+   false
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G07",
+   false
+  ],
+  [
+   "WAIVED",
+   "G07",
+   true
+  ],
+  [
+   "PENDING",
+   "G08",
+   false
+  ],
+  [
+   "PASS",
+   "G08",
+   false
+  ],
+  [
+   "FAIL",
+   "G08",
+   false
+  ],
+  [
+   "BLOCKED",
+   "G08",
+   false
+  ],
+  [
+   "STALE",
+   "G08",
+   false
+  ],
+  [
+   "NOT_APPLICABLE",
+   "G08",
+   false
+  ],
+  [
+   "WAIVED",
+   "G08",
+   true
+  ]
+ ]
+}

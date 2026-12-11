@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/policy/decision.schema.json",
+  "title": "Policy decision (K6)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "decision_id": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "MODIFY",
+        "ASK",
+        "DEFER"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "params_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "modified_action": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "params_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "target",
+        "params",
+        "params_digest"
+      ]
+    },
+    "ask": {
+      "type": "object",
+      "properties": {
+        "approval_kind": {
+          "type": "string",
+          "enum": [
+            "SPEC",
+            "DISCOVERY",
+            "TEST_REVIEW",
+            "ASK",
+            "ESCALATION",
+            "REVIEW",
+            "STAGING_DEPLOY",
+            "RELEASE",
+            "POLICY_CHANGE",
+            "HARNESS_PROMOTION",
+            "RISK_ACCEPTANCE"
+          ]
+        },
+        "required_role": {
+          "type": "string"
+        },
+        "expires_in_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "approval_kind",
+        "required_role",
+        "expires_in_s"
+      ]
+    },
+    "defer": {
+      "type": "object",
+      "properties": {
+        "until_condition": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recheck_after_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "until_condition",
+        "recheck_after_s"
+      ]
+    },
+    "bundle": {
+      "$ref": "../common.schema.json#/$defs/policyBundle"
+    }
+  },
+  "required": [
+    "decision_id",
+    "decision",
+    "reasons",
+    "params_digest",
+    "bundle"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "MODIFY"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "required": [
+          "modified_action"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "ask"
+              ]
+            },
+            {
+              "required": [
+                "defer"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "ASK"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "required": [
+          "ask"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "modified_action"
+              ]
+            },
+            {
+              "required": [
+                "defer"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "DEFER"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "required": [
+          "defer"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "modified_action"
+              ]
+            },
+            {
+              "required": [
+                "ask"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "enum": [
+              "ALLOW",
+              "DENY"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "modified_action"
+              ]
+            },
+            {
+              "required": [
+                "ask"
+              ]
+            },
+            {
+              "required": [
+                "defer"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+ "artifact_type": "CalibrationItemSet",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "items": [
+  {
+   "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "id": "x",
+   "label": "POSITIVE",
+   "risk_class": "LOW"
+  }
+ ],
+ "labelled_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

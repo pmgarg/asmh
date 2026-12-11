@@ -1,0 +1,16 @@
+[
+ {
+  "authority": "x",
+  "compensating_controls": [
+   "x"
+  ],
+  "expires_at": "2026-12-08T00:00:00.000Z",
+  "gate": "REQUIREMENTS",
+  "items": [
+   "x"
+  ],
+  "reason": "x",
+  "release_id": "tsk_01J00000000000000000000000",
+  "risk_accepted": "x"
+ }
+]

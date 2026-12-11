@@ -1,0 +1,39 @@
+{
+ "acceptance_criteria": [
+  {
+   "given": "x",
+   "then": "x",
+   "when": "x"
+  }
+ ],
+ "assumption_ids": [
+  "x"
+ ],
+ "depends_on": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "kind": "BUSINESS",
+ "parent": {
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ },
+ "priority": "MANDATORY",
+ "prohibitions": [
+  "xxx"
+ ],
+ "quality_characteristic": "x",
+ "source_refs": [
+  {
+   "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "kind": "SECTION",
+   "source_id": "x",
+   "value": "x"
+  }
+ ],
+ "statement": "xxxxxxxxxx",
+ "target": "x",
+ "title": "xxx"
+}

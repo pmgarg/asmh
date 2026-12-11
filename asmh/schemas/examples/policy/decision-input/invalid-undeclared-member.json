@@ -1,0 +1,27 @@
+{
+ "action": {
+  "params": {},
+  "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "target": "x",
+  "type": "tool.call"
+ },
+ "context": {
+  "time": "2026-12-08T00:00:00.000Z"
+ },
+ "data_classes": [],
+ "history": {
+  "prior_denials_same_params": 0
+ },
+ "project": {
+  "id": "tsk_01J00000000000000000000000",
+  "lifecycle_state": "INTAKE",
+  "profile": [],
+  "risk_class": "LOW"
+ },
+ "subject": {
+  "kind": "human",
+  "principal": "x",
+  "role": "x"
+ },
+ "zz_undeclared": 1
+}

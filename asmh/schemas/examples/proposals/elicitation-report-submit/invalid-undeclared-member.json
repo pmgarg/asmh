@@ -1,0 +1,43 @@
+{
+ "report": {
+  "ambiguities": [],
+  "artifact_type": "ElicitationReport",
+  "assumptions": [],
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   }
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "review": {
+   "completeness": "PASS",
+   "consistency": "PASS",
+   "findings": [],
+   "rounds": 0,
+   "testability": "PASS",
+   "unambiguity": "PASS"
+  },
+  "rounds": [
+   {
+    "questions": [],
+    "round": 1
+   }
+  ],
+  "schema_version": "1.0.0-draft.3",
+  "sources": [
+   {
+    "modality": "TEXT",
+    "ref": {
+     "artifact_id": "tsk_01J00000000000000000000000",
+     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_id": "x"
+   }
+  ],
+  "validation_outcome": "READY_FOR_SPEC",
+  "version": 1
+ },
+ "zz_undeclared": 1
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/project-create.schema.json",
+  "title": "API request: project-create",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "GREENFIELD",
+        "BROWNFIELD"
+      ]
+    },
+    "risk_class": {
+      "$ref": "../common.schema.json#/$defs/riskClass"
+    },
+    "profile_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "domain_profile": {
+      "type": "string"
+    },
+    "owners": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "repository": {
+      "type": "string",
+      "format": "uri"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "scope",
+    "kind",
+    "risk_class",
+    "profile_ids",
+    "owners"
+  ]
+}

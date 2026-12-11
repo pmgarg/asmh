@@ -1,0 +1,80 @@
+{
+ "architecture": {
+  "dependencies": [],
+  "dependency_graph": [],
+  "entry_points": [
+   "x"
+  ],
+  "file_tree": [
+   "x"
+  ],
+  "stable_interfaces": []
+ },
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "paper": {
+  "arxiv_or_doi": "x",
+  "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "title": "x"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "reference_evidence": [],
+ "repair_budget": 0,
+ "schema_version": "1.0.0-draft.3",
+ "units": [
+  {
+   "code_obligations": [
+    "x"
+   ],
+   "implementation_surfaces": [
+    "x"
+   ],
+   "paper_evidence": [
+    "x"
+   ],
+   "source": [
+    {
+     "kind": "SECTION",
+     "source_id": "x",
+     "value": "x"
+    }
+   ],
+   "statement": "x",
+   "status": "ACTIVE",
+   "type": "METHOD",
+   "unit_id": "unit_001",
+   "verification_targets": [
+    {
+     "description": "x",
+     "kind": "ARTIFACT",
+     "method": "STATIC_REVIEW"
+    }
+   ]
+  }
+ ],
+ "validation_plan": {
+  "replay_command": "x",
+  "requirement_review": false,
+  "runtime_checks": [],
+  "unit_checks": []
+ },
+ "version": 1,
+ "work_packages": [
+  {
+   "artifacts": [],
+   "depends_on": [],
+   "evidence_ids": [],
+   "goal": "x",
+   "id": "wp_core",
+   "public_interface": [],
+   "units": [
+    "x"
+   ]
+  }
+ ]
+}

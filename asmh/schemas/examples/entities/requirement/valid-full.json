@@ -1,0 +1,79 @@
+{
+ "acceptance_criteria": [
+  {
+   "given": "x",
+   "id": "req_01J00000000000000000000000.AC1",
+   "then": "x",
+   "when": "x"
+  }
+ ],
+ "approver": {
+  "id": "x",
+  "kind": "human"
+ },
+ "assumption_ids": [
+  "x"
+ ],
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "critical": false,
+ "data_class": "SOURCE_CODE",
+ "depends_on": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "derived_from": {
+  "adds_behaviour": false,
+  "criterion_trace": [
+   {
+    "child_criterion": "req_01J00000000000000000000000.AC1",
+    "parent_criteria": [
+     "req_01J00000000000000000000000.AC1"
+    ]
+   }
+  ],
+  "design_task": "tsk_01J00000000000000000000000",
+  "parent": {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ },
+ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "elicitation_report": {
+  "artifact_id": "tsk_01J00000000000000000000000",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "id": "tsk_01J00000000000000000000000",
+ "kind": "BUSINESS",
+ "parent": {
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ },
+ "priority": "MANDATORY",
+ "prohibitions": [
+  {
+   "id": "x",
+   "rule": "x"
+  }
+ ],
+ "project_id": "tsk_01J00000000000000000000000",
+ "quality_characteristic": "x",
+ "source_refs": [
+  {
+   "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "kind": "SECTION",
+   "source_id": "x",
+   "value": "x"
+  }
+ ],
+ "state": "DRAFT",
+ "statement": "x",
+ "target": "x",
+ "title": "x",
+ "version": 1
+}

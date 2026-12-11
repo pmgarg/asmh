@@ -1,0 +1,95 @@
+{
+ "artifacts": [
+  {
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "name": "x",
+   "provenance_ref": "x",
+   "sbom_ref": "x",
+   "signature_ref": "x"
+  }
+ ],
+ "created_at": "11 Dec 2026",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "gates": [
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  },
+  {
+   "evaluated_at": "2026-12-08T00:00:00.000Z",
+   "evidence_ids": [],
+   "gate": "REQUIREMENTS",
+   "stage": "PRE_STAGING",
+   "state": "PASS"
+  }
+ ],
+ "id": "tsk_01J00000000000000000000000",
+ "name": "x",
+ "project_id": "tsk_01J00000000000000000000000",
+ "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "state": "DRAFT",
+ "version": 1
+}

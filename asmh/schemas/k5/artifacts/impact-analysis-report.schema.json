@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/impact-analysis-report.schema.json",
+  "title": "Impact Analysis Report",
+  "description": "Conservative change-impact analysis with explicit completeness (C08.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ImpactAnalysisReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "base_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "head_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "changed_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "base_commit",
+        "head_commit",
+        "changed_files"
+      ]
+    },
+    "index_commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    },
+    "index_fresh": {
+      "type": "boolean"
+    },
+    "affected": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "symbols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "config_keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "files",
+        "symbols",
+        "components",
+        "tests",
+        "requirements",
+        "config_keys",
+        "interfaces"
+      ]
+    },
+    "closure": {
+      "type": "object",
+      "properties": {
+        "depth_reached": {
+          "type": "integer"
+        },
+        "fixpoint": {
+          "type": "boolean"
+        },
+        "cost_limit_hit": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "depth_reached",
+        "fixpoint",
+        "cost_limit_hit"
+      ]
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "REFLECTION",
+              "DYNAMIC_DISPATCH",
+              "GENERATED_CODE",
+              "EXTERNAL_INTERFACE",
+              "CONFIG_WIRING",
+              "MACRO_OR_TEMPLATE",
+              "FUNCTION_POINTER",
+              "IPC_OR_PROTOCOL",
+              "STALE_INDEX",
+              "UNPARSED_FILE",
+              "MISSING_COVERAGE"
+            ]
+          },
+          "location": {
+            "type": "string"
+          },
+          "expansion": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "location",
+          "expansion"
+        ]
+      }
+    },
+    "completeness": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "APPROXIMATE"
+      ]
+    },
+    "verification_scope": {
+      "type": "string",
+      "enum": [
+        "SELECTED",
+        "EXPANDED",
+        "FULL_SUITE"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "change",
+    "index_commit",
+    "index_fresh",
+    "affected",
+    "closure",
+    "uncertainty",
+    "completeness",
+    "verification_scope"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "completeness": {
+            "const": "APPROXIMATE"
+          }
+        },
+        "required": [
+          "completeness"
+        ]
+      },
+      "then": {
+        "properties": {
+          "verification_scope": {
+            "enum": [
+              "EXPANDED",
+              "FULL_SUITE"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "index_fresh": {
+            "const": false
+          }
+        },
+        "required": [
+          "index_fresh"
+        ]
+      },
+      "then": {
+        "properties": {
+          "completeness": {
+            "const": "APPROXIMATE"
+          },
+          "verification_scope": {
+            "const": "FULL_SUITE"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+ "artifact_type": "RepairTicket",
+ "budget_remaining": 0,
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "defect_report_ids": [
+  "tsk_01J00000000000000000000000"
+ ],
+ "evidence_ids": [
+  "x"
+ ],
+ "failed_units": [
+  "x"
+ ],
+ "feedback_tier": "TIER1_FULL",
+ "invalidated_evidence": [
+  "x"
+ ],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  },
+  "run_id": "tsk_01J00000000000000000000000",
+  "task_id": "tsk_01J00000000000000000000000"
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "protected_files": [
+  "x"
+ ],
+ "protected_region_edits": [
+  {
+   "authorised_by": {
+    "id": "x",
+    "kind": "human"
+   },
+   "justification": "x",
+   "unit_id": "x"
+  }
+ ],
+ "protected_units": [
+  "x"
+ ],
+ "required_edits": [
+  "x"
+ ],
+ "reverify_units": [
+  "x"
+ ],
+ "schema_version": "1.0.0-draft.3",
+ "scope": "FILE_LOCAL",
+ "target_files": [
+  "x"
+ ],
+ "task_id": "tsk_01J00000000000000000000000",
+ "version": 1
+}

@@ -1,0 +1,13 @@
+{
+ "judge": {
+  "model": {
+   "model_id": "x",
+   "model_version": "x",
+   "provider": "x"
+  },
+  "prompt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "rubric_family": "x",
+ "status": "INVALID_RUN",
+ "submitted": {}
+}

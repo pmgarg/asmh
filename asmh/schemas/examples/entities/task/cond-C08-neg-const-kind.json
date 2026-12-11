@@ -1,0 +1,43 @@
+{
+ "assurance_type": "TEST_AUTHORING",
+ "attempt": 0,
+ "authorization_basis": {
+  "kind": "ASSURANCE_ORDER",
+  "ordered_by": {
+   "id": "asmh-verification-controller",
+   "kind": "service"
+  },
+  "request_ref": {
+   "artifact_id": "art_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "subject_ref": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  }
+ },
+ "budget": {
+  "cost_usd": 0,
+  "tokens": 0,
+  "wall_seconds": 0
+ },
+ "completion_check": "x",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "depends_on": [],
+ "id": "tsk_01J00000000000000000000000",
+ "kind": "__VIOLATES_CONST__",
+ "max_attempts": 1,
+ "objective": "x",
+ "project_id": "tsk_01J00000000000000000000000",
+ "required_policies": [],
+ "requirement_refs": [],
+ "risk_class": "LOW",
+ "role": "verifier",
+ "state": "PENDING",
+ "version": 1
+}

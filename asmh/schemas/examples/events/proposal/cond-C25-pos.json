@@ -1,0 +1,21 @@
+{
+ "body": {
+  "ecosystem": "npm",
+  "integrity_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "name": "x",
+  "reason": "x",
+  "registry": "x",
+  "scope": "SCRATCH",
+  "version": "x"
+ },
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "experiment_dependency.add",
+ "lease_id": "x",
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

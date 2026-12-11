@@ -1,0 +1,43 @@
+{
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "interface": {
+  "consumes": [],
+  "id": "IF-LOGIN",
+  "kind": "UI_VIEW",
+  "location": "x",
+  "name": "x",
+  "produces": [],
+  "realises": [
+   "req_01J00000000000000000000000.AC1"
+  ],
+  "requirement_nodes": [
+   "x"
+  ],
+  "reuse": {
+   "decision": "NEW"
+  },
+  "semantics": {
+   "errors": [],
+   "idempotent": false,
+   "operation": "x",
+   "postconditions": [
+    "x"
+   ],
+   "state_effects": [],
+   "version": "x"
+  },
+  "signature": {
+   "key0": "x"
+  },
+  "status": "PROPOSED"
+ },
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "version": 1
+}

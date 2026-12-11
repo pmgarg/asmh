@@ -1,0 +1,65 @@
+{
+ "report": {
+  "artifact_digests": [
+   "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "artifact_type": "SpikeReport",
+  "commands": [
+   "x"
+  ],
+  "conclusion": "x",
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "environment_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "hypothesis": "x",
+  "limitations": [
+   "x"
+  ],
+  "metrics": [
+   {
+    "ci95": [
+     0,
+     0
+    ],
+    "name": "x",
+    "option": "x",
+    "runs": 1,
+    "unit": "x",
+    "value": 0
+   }
+  ],
+  "options": [
+   "x"
+  ],
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   },
+   "run_id": "tsk_01J00000000000000000000000",
+   "task_id": "tsk_01J00000000000000000000000"
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "replay": {
+   "by": {
+    "id": "x",
+    "kind": "human"
+   },
+   "metrics": [
+    {
+     "name": "x",
+     "option": "x",
+     "value": 0
+    }
+   ],
+   "rel_tol": 0
+  },
+  "schema_version": "1.0.0-draft.3",
+  "seeds": [
+   1
+  ],
+  "setup": "x",
+  "status": "CLAIMED",
+  "subtask_id": "x",
+  "version": 1
+ }
+}

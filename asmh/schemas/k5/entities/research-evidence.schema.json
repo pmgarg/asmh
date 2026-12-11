@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/entities/research-evidence.schema.json",
+  "title": "ResearchEvidence",
+  "description": "Research result: sources, claim ledger, plan and stopping outcome (C09). Claim status is set by the independent claim checker, never by the research agent.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "data_class": {
+      "$ref": "../common.schema.json#/$defs/dataClass"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "created_by": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "question": {
+      "type": "string"
+    },
+    "plan": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "claim_ledger": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "paper_contract": {
+      "$ref": "../common.schema.json#/$defs/artifactRef"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "retrieved_at": {
+            "$ref": "../common.schema.json#/$defs/timestamp"
+          },
+          "content_digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "title": {
+            "type": "string"
+          },
+          "published_or_version": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "PAPER",
+              "OFFICIAL_DOCS",
+              "STANDARD",
+              "SOURCE_CODE",
+              "BENCHMARK",
+              "VENDOR",
+              "BLOG",
+              "FORUM",
+              "OTHER"
+            ]
+          },
+          "credibility": {
+            "type": "string",
+            "enum": [
+              "PRIMARY",
+              "SECONDARY",
+              "TERTIARY"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "url",
+          "retrieved_at",
+          "content_digest",
+          "source_type",
+          "credibility"
+        ]
+      },
+      "minItems": 1
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "SUFFICIENT",
+        "INCONCLUSIVE",
+        "BUDGET_EXHAUSTED",
+        "SOURCE_UNAVAILABLE",
+        "EXPERT_REVIEW_REQUIRED"
+      ]
+    },
+    "stopping_reason": {
+      "type": "string"
+    },
+    "decision_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "task_ref": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "project_id",
+    "data_class",
+    "created_at",
+    "created_by",
+    "level",
+    "question",
+    "sources",
+    "outcome",
+    "stopping_reason"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "level": {
+            "minimum": 2
+          }
+        },
+        "required": [
+          "level"
+        ]
+      },
+      "then": {
+        "required": [
+          "plan",
+          "claim_ledger"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "level": {
+            "const": 3
+          }
+        },
+        "required": [
+          "level"
+        ]
+      },
+      "then": {
+        "required": [
+          "paper_contract"
+        ]
+      }
+    }
+  ]
+}

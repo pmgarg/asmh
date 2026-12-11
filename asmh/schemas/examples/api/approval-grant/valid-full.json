@@ -1,0 +1,7 @@
+{
+ "acknowledged_assumptions": [
+  "x"
+ ],
+ "comment": "x",
+ "expected_binds_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}

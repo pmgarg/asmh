@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/constraint-evaluation.schema.json",
+  "title": "Constraint Evaluation",
+  "description": "Deterministic constraint-graph evaluation for one candidate (LLD C06.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ConstraintEvaluation"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "candidate": {
+      "type": "object",
+      "properties": {
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "run_id"
+      ]
+    },
+    "constraint_set_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "CONTRADICTORY_PARAMS",
+              "ORDER_CYCLE",
+              "MANDATORY_VS_MANDATORY",
+              "PREFERRED_VS_MANDATORY"
+            ]
+          },
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "ESCALATED",
+              "PREFERRED_DROPPED",
+              "RANK_APPLIED"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "constraints",
+          "kind",
+          "resolution"
+        ]
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "constraint": {
+            "$ref": "../common.schema.json#/$defs/versionRef"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ATOMIC",
+              "AND",
+              "THEN",
+              "PRIORITY"
+            ]
+          },
+          "verdict": {
+            "$ref": "../common.schema.json#/$defs/verdict"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "checker": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "constraint",
+          "kind",
+          "verdict",
+          "evidence"
+        ]
+      },
+      "minItems": 1
+    },
+    "strict_all_mandatory": {
+      "$ref": "../common.schema.json#/$defs/verdict"
+    },
+    "ccr": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "constraint compliance rate over all items"
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "candidate",
+    "constraint_set_digest",
+    "conflicts",
+    "results",
+    "strict_all_mandatory",
+    "ccr"
+  ]
+}

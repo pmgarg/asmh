@@ -1,0 +1,19 @@
+{
+ "acceptance_criteria": [
+  {
+   "given": "x",
+   "parent_criteria": [],
+   "then": "x",
+   "when": "x"
+  }
+ ],
+ "kind": "BUSINESS",
+ "parent": {
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ },
+ "priority": "MANDATORY",
+ "rationale": "x",
+ "statement": "xxxxxxxxxx",
+ "title": "xxx"
+}

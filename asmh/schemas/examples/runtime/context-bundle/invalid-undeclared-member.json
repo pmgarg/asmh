@@ -1,0 +1,23 @@
+{
+ "bundle_id": "tsk_01J00000000000000000000000",
+ "data_classes": [],
+ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "items": [
+  {
+   "bytes": 1,
+   "data_class": "SOURCE_CODE",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "kind": "PROJECT_RULES",
+   "pinned": false,
+   "ref": "x"
+  }
+ ],
+ "model": {
+  "model_id": "x",
+  "model_version": "x",
+  "provider": "x"
+ },
+ "role": "planner",
+ "task_kind": "DISCOVERY",
+ "zz_undeclared": 1
+}

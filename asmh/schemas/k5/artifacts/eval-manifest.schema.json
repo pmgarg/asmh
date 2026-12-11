@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/eval-manifest.schema.json",
+  "title": "Evaluation Manifest",
+  "description": "Evaluation task package manifest, including multi-step sequences (P07 \u00a72.4-\u00a72.5, P09 \u00a72.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "EvaluationManifest"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "setting": {
+      "type": "string",
+      "enum": [
+        "SINGLE_STEP",
+        "MULTI_STEP",
+        "PROJECT_COMPLETION",
+        "PROJECT_CREATION",
+        "BROWNFIELD_CHANGE"
+      ]
+    },
+    "set": {
+      "type": "string",
+      "enum": [
+        "TRAINING",
+        "VALIDATION",
+        "SEALED"
+      ]
+    },
+    "scenario_tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "instruction_ref": {
+            "type": "string"
+          },
+          "fail_to_pass": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pass_to_pass": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "budget": {
+            "$ref": "../common.schema.json#/$defs/budget"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "step",
+          "instruction_ref",
+          "fail_to_pass",
+          "pass_to_pass"
+        ]
+      },
+      "minItems": 1
+    },
+    "scoring": {
+      "type": "object",
+      "properties": {
+        "per_step": {
+          "type": "boolean"
+        },
+        "cumulative_regression": {
+          "type": "boolean"
+        },
+        "whole_project_success": {
+          "type": "boolean"
+        },
+        "project_metrics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "BUILD_SUCCESS",
+              "REQUIREMENT_COVERAGE",
+              "PUBLIC_INTERFACE_COMPATIBILITY",
+              "REPO_INTEGRATION",
+              "COMPLETE_PRODUCT_SUCCESS"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "per_step",
+        "cumulative_regression",
+        "whole_project_success",
+        "project_metrics"
+      ]
+    },
+    "validity": {
+      "type": "object",
+      "properties": {
+        "f2p_fail_before": {
+          "type": "boolean"
+        },
+        "f2p_pass_after": {
+          "type": "boolean"
+        },
+        "p2p_pass_before_and_after": {
+          "type": "boolean"
+        },
+        "flake_runs": {
+          "type": "integer",
+          "minimum": 5
+        },
+        "spec_covers_tests": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "VALID",
+            "INVALID",
+            "PENDING"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "f2p_fail_before",
+        "f2p_pass_after",
+        "p2p_pass_before_and_after",
+        "flake_runs",
+        "spec_covers_tests",
+        "status"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "task_id",
+    "setting",
+    "set",
+    "steps",
+    "scoring",
+    "validity"
+  ]
+}

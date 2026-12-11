@@ -1,0 +1,4446 @@
+{
+ "conditional_rules": {
+  "total": 103,
+  "uncovered": []
+ },
+ "generator": "tools/gen_k5_examples.py",
+ "schemas": {
+  "api/approval-deny.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-reason.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/approval-grant.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-expected_binds_digest.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/hold.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-reason.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/human-review-decision.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-verdict.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-verdict.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/intent-resolve.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-observed.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-observed.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/project-create.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-name.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/release-abandon.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-reason.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/release-create.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-source_commit.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/release-deploy.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-environment.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-environment.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/request-accept.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/request-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-text.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/spec-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-requirement_versions.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/task-cancel.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-reason.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/task-reopen.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-max_attempts.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/task-resume.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-note.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/waiver-create.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-release_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-gate.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-expires_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "api/waiver-decision.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-expected_binds_digest.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/application-runtime-manifest.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/architecture-basis.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/architecture-comparison.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/calibration-item-set.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/capability-register.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/claim-ledger.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "properties/claims/items/allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-checked_by.json",
+     "rule": "properties/claims/items/allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "properties/claims/items/allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-checked_by.json",
+     "rule": "properties/claims/items/allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N11",
+     "file": "invalid-N11-claim-supported-without-checker.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/constraint-evaluation.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/defect-ticket.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-stage.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/design-compilation.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "properties/interfaces/items/allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-verification.json",
+     "rule": "properties/interfaces/items/allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "properties/interfaces/items/allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-verification.minItems-evidence_ids.json",
+     "rule": "properties/interfaces/items/allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/design-coverage-report.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-maxItems-criteria_without_interface.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-verdict.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N18",
+     "file": "invalid-N18-complete-coverage-with-gaps.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/diagnosis.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-enum-recovery_action.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-recovery_action.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N15",
+     "file": "invalid-N15-unknown-diagnosis-repairs.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/discovery-report.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/elicitation-report.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-ambiguities[0].nested.enum-status.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-validation_outcome.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/eval-manifest.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-setting.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N30",
+     "file": "invalid-N30-eval-scoring-without-cumulative.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/feasibility-check.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-outcome.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/file-contract.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/gate-catalogue.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-version.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/harness-optimization-candidate.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-change.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-const-decision.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C02-pos.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C02-neg-drop-results.json",
+     "rule": "allOf/2"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-root_cause.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N14",
+     "file": "invalid-N14-optimiser-proceeds-on-model-capability.json",
+     "keyword": null
+    },
+    {
+     "audit_case": "N28",
+     "file": "invalid-N28-promotion-with-failed-security-suite.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/impact-analysis-report.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-enum-verification_scope.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-const-completeness.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-completeness.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N12",
+     "file": "invalid-N12-approximate-impact-selected-scope.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/implementation-provenance.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/integration-verification.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-outcome.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/interface-contract.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "properties/interface/allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-verification.json",
+     "rule": "properties/interface/allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "properties/interface/allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-verification.minItems-evidence_ids.json",
+     "rule": "properties/interface/allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/judge-calibration-report.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-artifact_type.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-invalid_reasons.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-rubric_family.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/maintenance-item.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/middleware-manifest.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-pattern-contract_version.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/model-profile.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-streaming.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/nversion-selection.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-subject.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/obligation-set.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/paper-contract.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/product-validation-session.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-stage.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/profile-definition.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/protected-suite-manifest.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/protected-test.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-mode.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-pattern-obligation_id.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/repair-ticket.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-scope.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/repro-validation-report.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-unit_verdicts.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-report_type.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/research-plan.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-stopping_reason.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "properties/subtasks/items/allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-waiver.json",
+     "rule": "properties/subtasks/items/allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-outcome.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N26",
+     "file": "invalid-N26-research-outcome-without-reason.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/research-report.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/rubric-score.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-enum-verdict.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "properties/items/items/allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-minItems-evidence.json",
+     "rule": "properties/items/items/allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C02-pos.json",
+     "rule": "properties/items/items/allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C02-neg-const-score.json",
+     "rule": "properties/items/items/allOf/1"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C03-pos.json",
+     "rule": "properties/items/items/allOf/2"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C03-neg-minItems-evidence.json",
+     "rule": "properties/items/items/allOf/2"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-verdict.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N17",
+     "file": "invalid-N17-rubric-score-without-evidence.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/scientific-replay-record.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-expert_review.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-minimum-total_score.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-verdict.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N19",
+     "file": "invalid-N19-reproduced-without-expert.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/spike-report.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/trace-link.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-minItems-evidence.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-edge.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N13",
+     "file": "invalid-N13-trace-link-validated-by-agent.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/trace-validation-report.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-const-blocking_findings.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-verdict.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N24",
+     "file": "invalid-N24-trace-complete-with-blocking.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/usage-record.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-role.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-pattern-component.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N29",
+     "file": "invalid-N29-usage-without-cache-split.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/verification-rubric.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "artifacts/verifier-validation-report.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-artifact_type.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "common.schema.json": {
+   "conditional": [],
+   "invalid": [],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/approval.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-enum-state.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-approver.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-record_type.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N21",
+     "file": "invalid-N21-approval-with-waiver-state.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/architecture-decision.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-evidence_refs.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-evidence_refs.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/artifact.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-artifact_schema.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/component.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/constraint.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-checker.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-relation.drop-direction.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-priority.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/defect-report.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/deployment.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-environment.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/execution-run.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-restart_of.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-state.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N23",
+     "file": "invalid-N23-restart-without-restart-of.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/incident.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-severity.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/organization-policy.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/project.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-hold_reason.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/release.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-state.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/requirement.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-quality_characteristic.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-approver.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/research-evidence.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-plan.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-paper_contract.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-outcome.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/task.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-acceptance_criteria_refs.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-minItems-requirement_refs.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C02-pos.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C02-neg-const-role.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C03-pos.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C03-neg-const-role.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C04-pos.json",
+     "rule": "allOf/4"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C04-neg-enum-kind.json",
+     "rule": "allOf/4"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C05-pos.json",
+     "rule": "allOf/5"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C05-neg-authorization_basis.enum-kind.json",
+     "rule": "allOf/5"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C06-pos.json",
+     "rule": "allOf/6"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C06-neg-drop-suspended_from.json",
+     "rule": "allOf/6"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C07-pos.json",
+     "rule": "allOf/7"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C07-neg-drop-assurance_type.json",
+     "rule": "allOf/7"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C08-pos.json",
+     "rule": "allOf/8"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C08-neg-const-kind.json",
+     "rule": "allOf/8"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-role.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N20",
+     "file": "invalid-N20-implementation-on-project-request.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "entities/verification-evidence.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-subject.drop-requirement.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-subject.drop-gate_item.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C02-pos.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C02-neg-drop-rubric_score.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C03-pos.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C03-neg-drop-replay_record.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C04-pos.json",
+     "rule": "allOf/4"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C04-neg-drop-trace_report.json",
+     "rule": "allOf/4"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C05-pos.json",
+     "rule": "allOf/5"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C05-neg-const-level.json",
+     "rule": "allOf/5"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C06-pos.json",
+     "rule": "allOf/6"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C06-neg-observation.const-channel.json",
+     "rule": "allOf/6"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C07-pos.json",
+     "rule": "allOf/7"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C07-neg-observation.const-channel.json",
+     "rule": "allOf/7"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-scope.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-created_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N22",
+     "file": "invalid-N22-criterion-evidence-without-criterion.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "events/event.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-transition_id.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-seq.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-type.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-pattern-transition_id.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-format-date-time-ts.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "events/proposal.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-type-body.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-type-body.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C02-pos.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C02-neg-type-body.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C03-pos.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C03-neg-type-body.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C04-pos.json",
+     "rule": "allOf/4"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C04-neg-type-body.json",
+     "rule": "allOf/4"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C05-pos.json",
+     "rule": "allOf/5"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C05-neg-type-body.json",
+     "rule": "allOf/5"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C06-pos.json",
+     "rule": "allOf/6"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C06-neg-type-body.json",
+     "rule": "allOf/6"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C07-pos.json",
+     "rule": "allOf/7"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C07-neg-type-body.json",
+     "rule": "allOf/7"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C08-pos.json",
+     "rule": "allOf/8"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C08-neg-type-body.json",
+     "rule": "allOf/8"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C09-pos.json",
+     "rule": "allOf/9"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C09-neg-type-body.json",
+     "rule": "allOf/9"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C10-pos.json",
+     "rule": "allOf/10"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C10-neg-type-body.json",
+     "rule": "allOf/10"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C11-pos.json",
+     "rule": "allOf/11"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C11-neg-type-body.json",
+     "rule": "allOf/11"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C12-pos.json",
+     "rule": "allOf/12"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C12-neg-type-body.json",
+     "rule": "allOf/12"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C13-pos.json",
+     "rule": "allOf/13"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C13-neg-type-body.json",
+     "rule": "allOf/13"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C14-pos.json",
+     "rule": "allOf/14"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C14-neg-type-body.json",
+     "rule": "allOf/14"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C15-pos.json",
+     "rule": "allOf/15"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C15-neg-type-body.json",
+     "rule": "allOf/15"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C16-pos.json",
+     "rule": "allOf/16"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C16-neg-type-body.json",
+     "rule": "allOf/16"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C17-pos.json",
+     "rule": "allOf/17"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C17-neg-type-body.json",
+     "rule": "allOf/17"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C18-pos.json",
+     "rule": "allOf/18"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C18-neg-type-body.json",
+     "rule": "allOf/18"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C19-pos.json",
+     "rule": "allOf/19"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C19-neg-type-body.json",
+     "rule": "allOf/19"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C20-pos.json",
+     "rule": "allOf/20"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C20-neg-type-body.json",
+     "rule": "allOf/20"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C21-pos.json",
+     "rule": "allOf/21"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C21-neg-type-body.json",
+     "rule": "allOf/21"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C22-pos.json",
+     "rule": "allOf/22"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C22-neg-type-body.json",
+     "rule": "allOf/22"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C23-pos.json",
+     "rule": "allOf/23"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C23-neg-type-body.json",
+     "rule": "allOf/23"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C24-pos.json",
+     "rule": "allOf/24"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C24-neg-type-body.json",
+     "rule": "allOf/24"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C25-pos.json",
+     "rule": "allOf/25"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C25-neg-type-body.json",
+     "rule": "allOf/25"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C26-pos.json",
+     "rule": "allOf/26"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C26-neg-type-body.json",
+     "rule": "allOf/26"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-proposal_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "audit_case": "N25",
+     "file": "invalid-N25-proposal-body-of-other-kind.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "events/side-effect-intent.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-release_id.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-observed.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-intent_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-pattern-created_by_transition.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-format-date-time-updated_at.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "policy/decision-input.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-subject.drop-run_id.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-action.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "audit_case": "N05",
+     "file": "invalid-N05-agent-subject-without-fencing.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "policy/decision.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-modified_action.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-ask.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C02-pos.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C02-neg-drop-defer.json",
+     "rule": "allOf/2"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C03-pos.json",
+     "rule": "allOf/3"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C03-neg-not-anyOf-modified_action.json",
+     "rule": "allOf/3"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-decision_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-decision.json",
+     "keyword": "enum"
+    },
+    {
+     "audit_case": "N01",
+     "file": "invalid-N01-allow-with-ask.json",
+     "keyword": null
+    },
+    {
+     "audit_case": "N02",
+     "file": "invalid-N02-modify-without-action.json",
+     "keyword": null
+    },
+    {
+     "audit_case": "N03",
+     "file": "invalid-N03-ask-with-defer.json",
+     "keyword": null
+    },
+    {
+     "audit_case": "N04",
+     "file": "invalid-N04-decision-without-params-digest.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/adr-draft.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-title.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/artifact-register.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-kind.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/claim-verdict-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-ledger.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/constraint-add.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-statement.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-priority.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/consultation-request.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-question.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/dependency-add.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-ecosystem.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-ecosystem.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-pattern-integrity_hash.json",
+     "keyword": "pattern"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/design-compilation-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-compilation.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/discovery-report-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-report.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/elicitation-report-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-report.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/experiment-dependency-add.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-ecosystem.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-ecosystem.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-pattern-integrity_hash.json",
+     "keyword": "pattern"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/implementation-provenance-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-provenance.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/interface-contract-update.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-contract.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/memory-propose.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-entry_kind.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-entry_kind.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/merge-request.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-source_branch.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/paper-contract-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-contract.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/protected-test-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-test.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/requirement-clarify.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-requirement_ref.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/requirement-derive.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-parent.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/requirement-draft.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-title.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-kind.json",
+     "keyword": "enum"
+    },
+    {
+     "audit_case": "N27",
+     "file": "invalid-N27-requirement-draft-unsourced.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/research-evidence-add.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-question.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/research-plan-update.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-plan.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/research-report-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-report.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/rubric-score-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-score.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/spike-report-submit.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-report.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/task-graph-update.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-objectives.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/trace-link-discover.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-link.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "proposals/trace-link-propose.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-link.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/cancel-request.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-deadline.json",
+     "keyword": "format"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/cancel-result.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "audit_case": "N06",
+     "file": "invalid-N06-cancel-result-forced-string.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/capability-declaration.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-runtime.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-transport.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/context-bundle.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-bundle_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-role.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/heartbeat-ack.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-expires_at.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    },
+    {
+     "file": "invalid-format-date-time-expires_at.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N10",
+     "file": "invalid-N10-heartbeat-ack-ok-without-expiry.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/heartbeat.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-format-date-time-ts.json",
+     "keyword": "format"
+    },
+    {
+     "audit_case": "N09",
+     "file": "invalid-N09-heartbeat-without-lease.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/negotiate-request.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-task_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/negotiate-result.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-anyOf-all-branches.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-task_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-outcome.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/permission-request.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/proposal-ack.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-errors.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-committed.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-proposal_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/result-ack.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-errors.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/resume-request.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/resume-response.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-reason.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-outcome.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/run-result.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-failure.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-drop-commit.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    },
+    {
+     "audit_case": "N07",
+     "file": "invalid-N07-run-result-failed-without-failure.json",
+     "keyword": null
+    },
+    {
+     "audit_case": "N08",
+     "file": "invalid-N08-run-result-completed-without-commit.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/start-ack.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-reason.json",
+     "rule": "allOf/0"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-status.json",
+     "keyword": "enum"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/start-request.schema.json": {
+   "conditional": [
+    {
+     "expect_valid": true,
+     "file": "cond-C00-pos.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C00-neg-drop-checkpoint.json",
+     "rule": "allOf/0"
+    },
+    {
+     "expect_valid": true,
+     "file": "cond-C01-pos.json",
+     "rule": "allOf/1"
+    },
+    {
+     "expect_valid": false,
+     "file": "cond-C01-neg-workspace.const-mode.json",
+     "rule": "allOf/1"
+    }
+   ],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-task_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-out-of-enum-mode.json",
+     "keyword": "enum"
+    },
+    {
+     "audit_case": "N16",
+     "file": "invalid-N16-pre-spec-task-rw-workspace.json",
+     "keyword": null
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  },
+  "runtime/telemetry-batch.schema.json": {
+   "conditional": [],
+   "invalid": [
+    {
+     "file": "invalid-wrong-top-level-type.json",
+     "keyword": "type"
+    },
+    {
+     "file": "invalid-missing-required-run_id.json",
+     "keyword": "required"
+    },
+    {
+     "file": "invalid-undeclared-member.json",
+     "keyword": "additionalProperties"
+    }
+   ],
+   "valid": [
+    "valid-min.json",
+    "valid-full.json"
+   ]
+  }
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "body": "x",
+ "fencing_token": 1,
+ "idempotency_key": "xxxxxxxx",
+ "kind": "merge.request",
+ "lease_id": "x",
+ "proposal_id": "tsk_01J00000000000000000000000",
+ "run_id": "tsk_01J00000000000000000000000",
+ "target": {
+  "entity": "x"
+ },
+ "task_id": "tsk_01J00000000000000000000000"
+}

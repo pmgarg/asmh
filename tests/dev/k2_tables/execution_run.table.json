@@ -1,0 +1,1345 @@
+{
+ "machine": "execution_run",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "REQUESTED",
+  "NEGOTIATING",
+  "REJECTED",
+  "STARTING",
+  "RUNNING",
+  "SUSPENDED",
+  "RESUMING",
+  "CANCELLING",
+  "CANCELLED",
+  "COMPLETED",
+  "FAILED",
+  "EXPIRED",
+  "SUPERSEDED"
+ ],
+ "initial": "REQUESTED",
+ "terminal": [
+  "CANCELLED",
+  "COMPLETED",
+  "EXPIRED",
+  "FAILED",
+  "REJECTED",
+  "SUPERSEDED"
+ ],
+ "transitions": [
+  {
+   "id": "R01",
+   "from": [
+    "REQUESTED"
+   ],
+   "from_any": false,
+   "to": "NEGOTIATING",
+   "trigger": "outbox.runtime.negotiate",
+   "pre": [],
+   "effects": [
+    "runtime.negotiate"
+   ],
+   "couples": []
+  },
+  {
+   "id": "R02",
+   "from": [
+    "NEGOTIATING"
+   ],
+   "from_any": false,
+   "to": "REJECTED",
+   "trigger": "negotiation.fail",
+   "pre": [],
+   "effects": [],
+   "couples": [
+    "T05"
+   ]
+  },
+  {
+   "id": "R03",
+   "from": [
+    "NEGOTIATING"
+   ],
+   "from_any": false,
+   "to": "STARTING",
+   "trigger": "negotiation.pass",
+   "pre": [],
+   "effects": [
+    "sandbox.create",
+    "runtime.start"
+   ],
+   "couples": []
+  },
+  {
+   "id": "R04",
+   "from": [
+    "STARTING"
+   ],
+   "from_any": false,
+   "to": "RUNNING",
+   "trigger": "runtime.start_ack",
+   "pre": [
+    "lease_token_current"
+   ],
+   "effects": [],
+   "couples": [
+    "T04"
+   ]
+  },
+  {
+   "id": "R05",
+   "from": [
+    "RUNNING"
+   ],
+   "from_any": false,
+   "to": "SUSPENDED",
+   "trigger": "task.T07",
+   "pre": [],
+   "effects": [
+    "sandbox.pause_or_destroy"
+   ],
+   "couples": [
+    "T07"
+   ]
+  },
+  {
+   "id": "R06",
+   "from": [
+    "SUSPENDED"
+   ],
+   "from_any": false,
+   "to": "RESUMING",
+   "trigger": "task.T03",
+   "pre": [
+    "lease_token_current",
+    "resume_supported"
+   ],
+   "effects": [
+    "runtime.resume"
+   ],
+   "couples": [
+    "T03"
+   ]
+  },
+  {
+   "id": "R07",
+   "from": [
+    "RESUMING"
+   ],
+   "from_any": false,
+   "to": "RUNNING",
+   "trigger": "runtime.resume_ok",
+   "pre": [
+    "lease_token_current"
+   ],
+   "effects": [],
+   "couples": [
+    "T04"
+   ]
+  },
+  {
+   "id": "R08",
+   "from": [
+    "SUSPENDED"
+   ],
+   "from_any": false,
+   "to": "SUPERSEDED",
+   "trigger": "task.T03",
+   "pre": [
+    "resume_not_supported"
+   ],
+   "effects": [
+    "sandbox.destroy"
+   ],
+   "couples": [
+    "T03"
+   ]
+  },
+  {
+   "id": "R09",
+   "from": [
+    "RESUMING",
+    "RUNNING",
+    "STARTING"
+   ],
+   "from_any": false,
+   "to": "CANCELLING",
+   "trigger": "cancel.request | task.T10 | task.T20",
+   "pre": [],
+   "effects": [
+    "runtime.cancel"
+   ],
+   "couples": [
+    "T10",
+    "T20"
+   ]
+  },
+  {
+   "id": "R10",
+   "from": [
+    "RESUMING"
+   ],
+   "from_any": false,
+   "to": "SUPERSEDED",
+   "trigger": "runtime.resume_impossible",
+   "pre": [],
+   "effects": [
+    "sandbox.destroy",
+    "run.create_restart"
+   ],
+   "couples": []
+  },
+  {
+   "id": "R11",
+   "from": [
+    "CANCELLING"
+   ],
+   "from_any": false,
+   "to": "CANCELLED",
+   "trigger": "runtime.cancel_ack | cancel.timeout",
+   "pre": [],
+   "effects": [
+    "sandbox.destroy"
+   ],
+   "couples": [
+    "T19",
+    "T20"
+   ]
+  },
+  {
+   "id": "R12",
+   "from": [
+    "RUNNING"
+   ],
+   "from_any": false,
+   "to": "COMPLETED",
+   "trigger": "runtime.result",
+   "pre": [
+    "run_result_valid"
+   ],
+   "effects": [
+    "sandbox.destroy"
+   ],
+   "couples": [
+    "T06"
+   ]
+  },
+  {
+   "id": "R13",
+   "from": [
+    "RESUMING",
+    "RUNNING",
+    "STARTING"
+   ],
+   "from_any": false,
+   "to": "FAILED",
+   "trigger": "runtime.result | runtime.error",
+   "pre": [],
+   "effects": [
+    "sandbox.destroy"
+   ],
+   "couples": [
+    "T05",
+    "T09",
+    "T10"
+   ]
+  },
+  {
+   "id": "R14",
+   "from": [
+    "NEGOTIATING",
+    "RESUMING",
+    "RUNNING",
+    "STARTING"
+   ],
+   "from_any": false,
+   "to": "EXPIRED",
+   "trigger": "lease.expired",
+   "pre": [],
+   "effects": [
+    "credentials.revoke",
+    "sandbox.destroy"
+   ],
+   "couples": [
+    "T05",
+    "T08",
+    "T10"
+   ]
+  },
+  {
+   "id": "R15",
+   "from": [
+    "SUSPENDED"
+   ],
+   "from_any": false,
+   "to": "CANCELLED",
+   "trigger": "task.T18 | task.T20",
+   "pre": [],
+   "effects": [
+    "sandbox.destroy"
+   ],
+   "couples": [
+    "T18",
+    "T20"
+   ]
+  },
+  {
+   "id": "R16",
+   "from": [
+    "NEGOTIATING",
+    "REQUESTED"
+   ],
+   "from_any": false,
+   "to": "CANCELLED",
+   "trigger": "cancel.request | task.T10 | task.T20",
+   "pre": [],
+   "effects": [],
+   "couples": [
+    "T10",
+    "T19",
+    "T20"
+   ]
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "REQUESTED",
+   "R01",
+   true
+  ],
+  [
+   "NEGOTIATING",
+   "R01",
+   false
+  ],
+  [
+   "REJECTED",
+   "R01",
+   false
+  ],
+  [
+   "STARTING",
+   "R01",
+   false
+  ],
+  [
+   "RUNNING",
+   "R01",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R01",
+   false
+  ],
+  [
+   "RESUMING",
+   "R01",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R01",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R01",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R01",
+   false
+  ],
+  [
+   "FAILED",
+   "R01",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R01",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R01",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R02",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R02",
+   true
+  ],
+  [
+   "REJECTED",
+   "R02",
+   false
+  ],
+  [
+   "STARTING",
+   "R02",
+   false
+  ],
+  [
+   "RUNNING",
+   "R02",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R02",
+   false
+  ],
+  [
+   "RESUMING",
+   "R02",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R02",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R02",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R02",
+   false
+  ],
+  [
+   "FAILED",
+   "R02",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R02",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R02",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R03",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R03",
+   true
+  ],
+  [
+   "REJECTED",
+   "R03",
+   false
+  ],
+  [
+   "STARTING",
+   "R03",
+   false
+  ],
+  [
+   "RUNNING",
+   "R03",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R03",
+   false
+  ],
+  [
+   "RESUMING",
+   "R03",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R03",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R03",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R03",
+   false
+  ],
+  [
+   "FAILED",
+   "R03",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R03",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R03",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R04",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R04",
+   false
+  ],
+  [
+   "REJECTED",
+   "R04",
+   false
+  ],
+  [
+   "STARTING",
+   "R04",
+   true
+  ],
+  [
+   "RUNNING",
+   "R04",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R04",
+   false
+  ],
+  [
+   "RESUMING",
+   "R04",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R04",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R04",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R04",
+   false
+  ],
+  [
+   "FAILED",
+   "R04",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R04",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R04",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R05",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R05",
+   false
+  ],
+  [
+   "REJECTED",
+   "R05",
+   false
+  ],
+  [
+   "STARTING",
+   "R05",
+   false
+  ],
+  [
+   "RUNNING",
+   "R05",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "R05",
+   false
+  ],
+  [
+   "RESUMING",
+   "R05",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R05",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R05",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R05",
+   false
+  ],
+  [
+   "FAILED",
+   "R05",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R05",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R05",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R06",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R06",
+   false
+  ],
+  [
+   "REJECTED",
+   "R06",
+   false
+  ],
+  [
+   "STARTING",
+   "R06",
+   false
+  ],
+  [
+   "RUNNING",
+   "R06",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R06",
+   true
+  ],
+  [
+   "RESUMING",
+   "R06",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R06",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R06",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R06",
+   false
+  ],
+  [
+   "FAILED",
+   "R06",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R06",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R06",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R07",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R07",
+   false
+  ],
+  [
+   "REJECTED",
+   "R07",
+   false
+  ],
+  [
+   "STARTING",
+   "R07",
+   false
+  ],
+  [
+   "RUNNING",
+   "R07",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R07",
+   false
+  ],
+  [
+   "RESUMING",
+   "R07",
+   true
+  ],
+  [
+   "CANCELLING",
+   "R07",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R07",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R07",
+   false
+  ],
+  [
+   "FAILED",
+   "R07",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R07",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R07",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R08",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R08",
+   false
+  ],
+  [
+   "REJECTED",
+   "R08",
+   false
+  ],
+  [
+   "STARTING",
+   "R08",
+   false
+  ],
+  [
+   "RUNNING",
+   "R08",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R08",
+   true
+  ],
+  [
+   "RESUMING",
+   "R08",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R08",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R08",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R08",
+   false
+  ],
+  [
+   "FAILED",
+   "R08",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R08",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R08",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R09",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R09",
+   false
+  ],
+  [
+   "REJECTED",
+   "R09",
+   false
+  ],
+  [
+   "STARTING",
+   "R09",
+   true
+  ],
+  [
+   "RUNNING",
+   "R09",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "R09",
+   false
+  ],
+  [
+   "RESUMING",
+   "R09",
+   true
+  ],
+  [
+   "CANCELLING",
+   "R09",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R09",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R09",
+   false
+  ],
+  [
+   "FAILED",
+   "R09",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R09",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R09",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R10",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R10",
+   false
+  ],
+  [
+   "REJECTED",
+   "R10",
+   false
+  ],
+  [
+   "STARTING",
+   "R10",
+   false
+  ],
+  [
+   "RUNNING",
+   "R10",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R10",
+   false
+  ],
+  [
+   "RESUMING",
+   "R10",
+   true
+  ],
+  [
+   "CANCELLING",
+   "R10",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R10",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R10",
+   false
+  ],
+  [
+   "FAILED",
+   "R10",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R10",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R10",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R11",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R11",
+   false
+  ],
+  [
+   "REJECTED",
+   "R11",
+   false
+  ],
+  [
+   "STARTING",
+   "R11",
+   false
+  ],
+  [
+   "RUNNING",
+   "R11",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R11",
+   false
+  ],
+  [
+   "RESUMING",
+   "R11",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R11",
+   true
+  ],
+  [
+   "CANCELLED",
+   "R11",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R11",
+   false
+  ],
+  [
+   "FAILED",
+   "R11",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R11",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R11",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R12",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R12",
+   false
+  ],
+  [
+   "REJECTED",
+   "R12",
+   false
+  ],
+  [
+   "STARTING",
+   "R12",
+   false
+  ],
+  [
+   "RUNNING",
+   "R12",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "R12",
+   false
+  ],
+  [
+   "RESUMING",
+   "R12",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R12",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R12",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R12",
+   false
+  ],
+  [
+   "FAILED",
+   "R12",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R12",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R12",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R13",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R13",
+   false
+  ],
+  [
+   "REJECTED",
+   "R13",
+   false
+  ],
+  [
+   "STARTING",
+   "R13",
+   true
+  ],
+  [
+   "RUNNING",
+   "R13",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "R13",
+   false
+  ],
+  [
+   "RESUMING",
+   "R13",
+   true
+  ],
+  [
+   "CANCELLING",
+   "R13",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R13",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R13",
+   false
+  ],
+  [
+   "FAILED",
+   "R13",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R13",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R13",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R14",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R14",
+   true
+  ],
+  [
+   "REJECTED",
+   "R14",
+   false
+  ],
+  [
+   "STARTING",
+   "R14",
+   true
+  ],
+  [
+   "RUNNING",
+   "R14",
+   true
+  ],
+  [
+   "SUSPENDED",
+   "R14",
+   false
+  ],
+  [
+   "RESUMING",
+   "R14",
+   true
+  ],
+  [
+   "CANCELLING",
+   "R14",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R14",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R14",
+   false
+  ],
+  [
+   "FAILED",
+   "R14",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R14",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R14",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R15",
+   false
+  ],
+  [
+   "NEGOTIATING",
+   "R15",
+   false
+  ],
+  [
+   "REJECTED",
+   "R15",
+   false
+  ],
+  [
+   "STARTING",
+   "R15",
+   false
+  ],
+  [
+   "RUNNING",
+   "R15",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R15",
+   true
+  ],
+  [
+   "RESUMING",
+   "R15",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R15",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R15",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R15",
+   false
+  ],
+  [
+   "FAILED",
+   "R15",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R15",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R15",
+   false
+  ],
+  [
+   "REQUESTED",
+   "R16",
+   true
+  ],
+  [
+   "NEGOTIATING",
+   "R16",
+   true
+  ],
+  [
+   "REJECTED",
+   "R16",
+   false
+  ],
+  [
+   "STARTING",
+   "R16",
+   false
+  ],
+  [
+   "RUNNING",
+   "R16",
+   false
+  ],
+  [
+   "SUSPENDED",
+   "R16",
+   false
+  ],
+  [
+   "RESUMING",
+   "R16",
+   false
+  ],
+  [
+   "CANCELLING",
+   "R16",
+   false
+  ],
+  [
+   "CANCELLED",
+   "R16",
+   false
+  ],
+  [
+   "COMPLETED",
+   "R16",
+   false
+  ],
+  [
+   "FAILED",
+   "R16",
+   false
+  ],
+  [
+   "EXPIRED",
+   "R16",
+   false
+  ],
+  [
+   "SUPERSEDED",
+   "R16",
+   false
+  ]
+ ]
+}

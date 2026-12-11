@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/repro-validation-report.schema.json",
+  "title": "Repro Validation Report",
+  "description": "ReproAgent's two typed reports: requirement review and runtime validation (P20 \u00a73.4).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ReproValidationReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "report_type": {
+      "type": "string",
+      "enum": [
+        "REQUIREMENT_REVIEW",
+        "RUNTIME_VALIDATION"
+      ]
+    },
+    "source_commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    },
+    "contract_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "unit_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "unit_id": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "MISSING",
+              "WRONG_SURFACE",
+              "INCONSISTENT_WITH_SOURCE"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "unit_id",
+          "verdict"
+        ]
+      }
+    },
+    "runtime_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string",
+            "enum": [
+              "INSTALL",
+              "IMPORT",
+              "ENTRY_POINTS",
+              "SMOKE",
+              "BENCHMARK"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "SKIPPED"
+            ]
+          },
+          "log_digest": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "check",
+          "outcome",
+          "log_digest"
+        ]
+      }
+    },
+    "invariant_violations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "unit_id": {
+            "type": "string"
+          },
+          "predicate": {
+            "type": "string",
+            "enum": [
+              "OWNERSHIP",
+              "FILE_PROJECTION",
+              "PROVENANCE",
+              "VERDICT"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "unit_id",
+          "predicate"
+        ]
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "report_type",
+    "source_commit",
+    "contract_digest",
+    "invariant_violations"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "report_type": {
+            "const": "REQUIREMENT_REVIEW"
+          }
+        },
+        "required": [
+          "report_type"
+        ]
+      },
+      "then": {
+        "required": [
+          "unit_verdicts"
+        ]
+      },
+      "else": {
+        "required": [
+          "runtime_checks"
+        ]
+      }
+    }
+  ]
+}

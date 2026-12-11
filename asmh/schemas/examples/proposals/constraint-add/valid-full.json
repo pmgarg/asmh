@@ -1,0 +1,33 @@
+{
+ "check_kind": "RULE",
+ "checker": {
+  "name": "x",
+  "params": {}
+ },
+ "evidence_type": "DIFF",
+ "priority": "MANDATORY",
+ "rank": 0,
+ "relation": {
+  "direction": "FIRST_BEFORE_SECOND",
+  "members": [
+   {
+    "id": "tsk_01J00000000000000000000000",
+    "version": 1
+   },
+   {
+    "id": "tsk_01J00000000000000000000000",
+    "version": 1
+   }
+  ],
+  "type": "AND"
+ },
+ "source_refs": [
+  {
+   "excerpt_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "kind": "SECTION",
+   "source_id": "x",
+   "value": "x"
+  }
+ ],
+ "statement": "x"
+}

@@ -1,0 +1,39 @@
+{
+ "artifact_type": "RubricScore",
+ "candidate": {
+  "artifact_digests": [
+   "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "items": [
+  {
+   "evidence": [
+    {
+     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+     "kind": "x",
+     "ref": "x"
+    }
+   ],
+   "item": "x",
+   "rationale": "x",
+   "score": 1,
+   "verdict": "PASS"
+  }
+ ],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "rubric": {
+  "artifact_id": "tsk_01J00000000000000000000000",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "schema_version": "1.0.0-draft.3",
+ "verdict": "FAIL",
+ "version": 1
+}

@@ -1,0 +1,253 @@
+{
+ "machine": "waiver",
+ "version": "1.0.0-draft.3",
+ "states": [
+  "REQUESTED",
+  "ACTIVE",
+  "DENIED",
+  "EXPIRED",
+  "REVOKED",
+  "STALE"
+ ],
+ "initial": "REQUESTED",
+ "terminal": [
+  "DENIED",
+  "EXPIRED",
+  "REVOKED",
+  "STALE"
+ ],
+ "transitions": [
+  {
+   "id": "W01",
+   "from": [
+    "REQUESTED"
+   ],
+   "from_any": false,
+   "to": "ACTIVE",
+   "trigger": "human.grant",
+   "pre": [
+    "items_waivable",
+    "approver_authorised",
+    "separation_of_duties",
+    "binds_digest_current"
+   ],
+   "effects": [
+    "gate.evaluate"
+   ],
+   "couples": []
+  },
+  {
+   "id": "W02",
+   "from": [
+    "REQUESTED"
+   ],
+   "from_any": false,
+   "to": "DENIED",
+   "trigger": "human.deny | rule.non_waivable",
+   "pre": [
+    "deny_authorised_or_rule"
+   ],
+   "effects": [],
+   "couples": []
+  },
+  {
+   "id": "W03",
+   "from": [
+    "ACTIVE"
+   ],
+   "from_any": false,
+   "to": "EXPIRED",
+   "trigger": "clock",
+   "pre": [],
+   "effects": [
+    "gate.evaluate"
+   ],
+   "couples": []
+  },
+  {
+   "id": "W04",
+   "from": [
+    "ACTIVE"
+   ],
+   "from_any": false,
+   "to": "REVOKED",
+   "trigger": "human.revoke",
+   "pre": [
+    "approver_authorised"
+   ],
+   "effects": [
+    "gate.evaluate"
+   ],
+   "couples": []
+  },
+  {
+   "id": "W05",
+   "from": [
+    "ACTIVE",
+    "REQUESTED"
+   ],
+   "from_any": false,
+   "to": "STALE",
+   "trigger": "dependency.new_version",
+   "pre": [
+    "dependency_new_version"
+   ],
+   "effects": [
+    "gate.evaluate"
+   ],
+   "couples": []
+  }
+ ],
+ "enabled_matrix": [
+  [
+   "REQUESTED",
+   "W01",
+   true
+  ],
+  [
+   "ACTIVE",
+   "W01",
+   false
+  ],
+  [
+   "DENIED",
+   "W01",
+   false
+  ],
+  [
+   "EXPIRED",
+   "W01",
+   false
+  ],
+  [
+   "REVOKED",
+   "W01",
+   false
+  ],
+  [
+   "STALE",
+   "W01",
+   false
+  ],
+  [
+   "REQUESTED",
+   "W02",
+   true
+  ],
+  [
+   "ACTIVE",
+   "W02",
+   false
+  ],
+  [
+   "DENIED",
+   "W02",
+   false
+  ],
+  [
+   "EXPIRED",
+   "W02",
+   false
+  ],
+  [
+   "REVOKED",
+   "W02",
+   false
+  ],
+  [
+   "STALE",
+   "W02",
+   false
+  ],
+  [
+   "REQUESTED",
+   "W03",
+   false
+  ],
+  [
+   "ACTIVE",
+   "W03",
+   true
+  ],
+  [
+   "DENIED",
+   "W03",
+   false
+  ],
+  [
+   "EXPIRED",
+   "W03",
+   false
+  ],
+  [
+   "REVOKED",
+   "W03",
+   false
+  ],
+  [
+   "STALE",
+   "W03",
+   false
+  ],
+  [
+   "REQUESTED",
+   "W04",
+   false
+  ],
+  [
+   "ACTIVE",
+   "W04",
+   true
+  ],
+  [
+   "DENIED",
+   "W04",
+   false
+  ],
+  [
+   "EXPIRED",
+   "W04",
+   false
+  ],
+  [
+   "REVOKED",
+   "W04",
+   false
+  ],
+  [
+   "STALE",
+   "W04",
+   false
+  ],
+  [
+   "REQUESTED",
+   "W05",
+   true
+  ],
+  [
+   "ACTIVE",
+   "W05",
+   true
+  ],
+  [
+   "DENIED",
+   "W05",
+   false
+  ],
+  [
+   "EXPIRED",
+   "W05",
+   false
+  ],
+  [
+   "REVOKED",
+   "W05",
+   false
+  ],
+  [
+   "STALE",
+   "W05",
+   false
+  ]
+ ]
+}

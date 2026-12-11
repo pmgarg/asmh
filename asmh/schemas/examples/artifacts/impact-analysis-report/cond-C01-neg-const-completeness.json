@@ -1,0 +1,37 @@
+{
+ "affected": {
+  "components": [],
+  "config_keys": [],
+  "files": [],
+  "interfaces": [],
+  "requirements": [],
+  "symbols": [],
+  "tests": []
+ },
+ "artifact_type": "ImpactAnalysisReport",
+ "change": {
+  "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "changed_files": [],
+  "head_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ "closure": {
+  "cost_limit_hit": false,
+  "depth_reached": 1,
+  "fixpoint": false
+ },
+ "completeness": "__VIOLATES_CONST__",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "index_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "index_fresh": false,
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "project_id": "tsk_01J00000000000000000000000",
+ "schema_version": "1.0.0-draft.3",
+ "uncertainty": [],
+ "verification_scope": "FULL_SUITE",
+ "version": 1
+}

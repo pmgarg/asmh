@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/defect-ticket.schema.json",
+  "title": "Defect Ticket",
+  "description": "Draft.5 (FR-VR-38, LLD C13.23): a product defect found by product validation, with reproduction steps, a regression test id and a root-cause route; closes only on a later PASS session of the same stage.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "DefectTicket"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "INCREMENT",
+        "MERGE_CANDIDATE",
+        "RELEASE_CANDIDATE",
+        "STAGING",
+        "PRODUCTION_HEALTH"
+      ]
+    },
+    "class": {
+      "type": "string"
+    },
+    "where": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reproduction": {},
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "regression_test": {
+      "type": "string"
+    },
+    "route": {
+      "type": "string",
+      "enum": [
+        "IMPLEMENTATION_REPAIR",
+        "ARCHITECTURE_REDESIGN",
+        "RESEARCH",
+        "REQUIREMENT_CLARIFICATION",
+        "OBLIGATION_REPAIR"
+      ]
+    },
+    "mandatory": {
+      "type": "boolean"
+    },
+    "closed_by": {
+      "type": "string"
+    },
+    "triage": {
+      "type": "object",
+      "properties": {
+        "class": {
+          "type": "string",
+          "enum": [
+            "IMPLEMENTATION_ERROR",
+            "SPEC_GAP",
+            "RIGID_CHECK",
+            "FLAKY"
+          ]
+        },
+        "by": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class",
+        "by",
+        "reason"
+      ],
+      "description": "Draft.6 (P09 \u00a72.3): rollout-guided triage of a failed obligation"
+    },
+    "closed_by_human": {
+      "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "close_reason": {
+      "type": "string"
+    },
+    "defect_key": {
+      "$ref": "../common.schema.json#/$defs/digest",
+      "description": "draft.6 (K09): stable project-level identity (class, place, criteria)"
+    },
+    "affected": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "verified_fixed_in": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "occurrences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "INCREMENT",
+              "MERGE_CANDIDATE",
+              "RELEASE_CANDIDATE",
+              "STAGING",
+              "PRODUCTION_HEALTH"
+            ]
+          },
+          "reproduction": {}
+        },
+        "additionalProperties": false,
+        "required": [
+          "session",
+          "subject",
+          "stage"
+        ]
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "session",
+    "subject",
+    "stage",
+    "class",
+    "reproduction",
+    "regression_test",
+    "route",
+    "mandatory"
+  ]
+}

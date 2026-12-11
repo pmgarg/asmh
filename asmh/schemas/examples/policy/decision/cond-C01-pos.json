@@ -1,0 +1,17 @@
+{
+ "ask": {
+  "approval_kind": "SPEC",
+  "expires_in_s": 1,
+  "required_role": "x"
+ },
+ "bundle": {
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "version": "x"
+ },
+ "decision": "ASK",
+ "decision_id": "x",
+ "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "reasons": [
+  "x"
+ ]
+}

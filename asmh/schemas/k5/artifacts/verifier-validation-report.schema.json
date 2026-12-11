@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/verifier-validation-report.schema.json",
+  "title": "Verifier Validation Report",
+  "description": "Measured false-negative and false-positive rates of the verifier on seeded defects and known-good candidates (C13.8).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "VerifierValidationReport"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "verifier_version": {
+      "type": "string"
+    },
+    "suite": {
+      "type": "object",
+      "properties": {
+        "seeded_defect_candidates": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "known_good_candidates": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seeding_methods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "MUTATION",
+              "REQUIREMENT_VIOLATION",
+              "REGRESSION_INJECTION",
+              "SECURITY_FLAW",
+              "REWARD_HACK_TRAJECTORY"
+            ]
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "seeded_defect_candidates",
+        "known_good_candidates",
+        "seeding_methods"
+      ]
+    },
+    "per_level": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "level": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "detected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "false_alarms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fnr": {
+            "type": "number",
+            "x-asmh-derived": {
+              "rule": "SR-18"
+            }
+          },
+          "fpr": {
+            "type": "number",
+            "x-asmh-derived": {
+              "rule": "SR-18"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "level",
+          "detected",
+          "missed",
+          "false_alarms",
+          "fnr",
+          "fpr"
+        ]
+      },
+      "minItems": 1
+    },
+    "thresholds": {
+      "type": "object",
+      "properties": {
+        "max_fnr_mandatory": {
+          "type": "number"
+        },
+        "max_fpr": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_fnr_mandatory",
+        "max_fpr"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "VALID",
+        "INVALID"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-18"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "verifier_version",
+    "suite",
+    "per_level",
+    "thresholds",
+    "status"
+  ]
+}

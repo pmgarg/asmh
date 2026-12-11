@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/runtime/negotiate-result.schema.json",
+  "title": "Negotiation result",
+  "description": "",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "run_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "adapter_digest": {
+      "$ref": "../common.schema.json#/$defs/digest"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "ACCEPTED",
+        "REJECTED"
+      ]
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "egress_control",
+          "secret_isolation",
+          "tool_policy_hook",
+          "fs_confinement",
+          "subprocess_containment",
+          "resume",
+          "cancel",
+          "telemetry",
+          "subagent_inheritance",
+          "private_model_route"
+        ]
+      }
+    },
+    "missing_model_features": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "probe_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "task_id",
+    "run_id",
+    "adapter_digest",
+    "outcome",
+    "missing",
+    "probe_refs"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "REJECTED"
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "properties": {
+              "missing": {
+                "minItems": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "missing_model_features"
+            ],
+            "properties": {
+              "missing_model_features": {
+                "minItems": 1
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

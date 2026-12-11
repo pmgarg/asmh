@@ -1,0 +1,6 @@
+{
+  "name": "asmh-ajv-check",
+  "private": true,
+  "description": "Independent second validator (ajv, JSON Schema 2020-12) for the K5 examples (S0.1.2 differential check)",
+  "dependencies": { "ajv": "8.17.1", "ajv-formats": "3.0.1" }
+}

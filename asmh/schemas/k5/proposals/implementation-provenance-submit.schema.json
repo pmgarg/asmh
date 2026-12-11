@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/implementation-provenance-submit.schema.json",
+  "title": "Proposal body: implementation_provenance.submit",
+  "description": "Artifact TYPED_RECORD implementation-provenance",
+  "type": "object",
+  "properties": {
+    "provenance": {
+      "$ref": "../artifacts/implementation-provenance.schema.json"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "provenance"
+  ]
+}

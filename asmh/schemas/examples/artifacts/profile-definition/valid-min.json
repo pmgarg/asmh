@@ -1,0 +1,29 @@
+{
+ "artifact_type": "ProfileDefinition",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "domain": "WEB_SAAS",
+ "interface_kinds": [
+  "UI_VIEW"
+ ],
+ "kind": "PROJECT",
+ "layer_order": [
+  [
+   "UI_VIEW"
+  ]
+ ],
+ "produced_by": {
+  "principal": {
+   "id": "x",
+   "kind": "human"
+  }
+ },
+ "profile_id": "x",
+ "project_id": "tsk_01J00000000000000000000000",
+ "removes_core_control": false,
+ "schema_version": "1.0.0-draft.3",
+ "test_levels": [
+  "x"
+ ],
+ "verification_methods": [],
+ "version": 1
+}

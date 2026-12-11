@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/proposals/requirement-derive.schema.json",
+  "title": "Proposal body: requirement.derive",
+  "description": "child Requirement in DRAFT with derived_from = parent version and criterion_trace; Q06 auto-approval only when SR-14 finds no added behaviour, otherwise Q01 and a SPEC approval",
+  "type": "object",
+  "properties": {
+    "parent": {
+      "$ref": "../common.schema.json#/$defs/versionRef"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 3
+    },
+    "statement": {
+      "type": "string",
+      "minLength": 10
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "BUSINESS",
+        "FUNCTIONAL",
+        "NON_FUNCTIONAL"
+      ]
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "MANDATORY",
+        "PREFERRED",
+        "OPTIONAL"
+      ]
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "given": {
+            "type": "string",
+            "minLength": 1
+          },
+          "when": {
+            "type": "string",
+            "minLength": 1
+          },
+          "then": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parent_criteria": {
+            "type": "array",
+            "items": {
+              "$ref": "../common.schema.json#/$defs/criterionId"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "given",
+          "when",
+          "then",
+          "parent_criteria"
+        ]
+      },
+      "minItems": 1
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "parent",
+    "title",
+    "statement",
+    "kind",
+    "priority",
+    "acceptance_criteria",
+    "rationale"
+  ]
+}

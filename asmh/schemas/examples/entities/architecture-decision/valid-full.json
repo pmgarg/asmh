@@ -1,0 +1,63 @@
+{
+ "checks": [
+  {
+   "kind": "LAYERING",
+   "ref": "x"
+  }
+ ],
+ "choice": "x",
+ "comparison": {
+  "artifact_id": "tsk_01J00000000000000000000000",
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "context": "x",
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "data_class": "SOURCE_CODE",
+ "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "evidence_refs": [
+  {
+   "id": "tsk_01J00000000000000000000000",
+   "version": 1
+  }
+ ],
+ "id": "tsk_01J00000000000000000000000",
+ "options": [
+  {
+   "cons": [
+    "x"
+   ],
+   "evidence_claims": [
+    "CLM-1"
+   ],
+   "name": "x",
+   "pros": [
+    "x"
+   ]
+  },
+  {
+   "cons": [
+    "x"
+   ],
+   "evidence_claims": [
+    "CLM-1"
+   ],
+   "name": "x",
+   "pros": [
+    "x"
+   ]
+  }
+ ],
+ "project_id": "tsk_01J00000000000000000000000",
+ "research_level": 0,
+ "risk_acceptance_approval": "tsk_01J00000000000000000000000",
+ "status": "PROPOSED",
+ "title": "x",
+ "unresolved_limitations": [
+  "x"
+ ],
+ "version": 1
+}

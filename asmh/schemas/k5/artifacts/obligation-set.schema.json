@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/obligation-set.schema.json",
+  "title": "Obligation Set",
+  "description": "Expected verification obligations of one task candidate and the evidence observed for each (C13.2, G04). Computed by the verification controller; T12 reads only this record.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ObligationSet"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "candidate": {
+      "type": "object",
+      "properties": {
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "artifact_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "artifact_digests"
+      ]
+    },
+    "expected": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "CRITERION",
+              "RUBRIC_ITEM",
+              "REGRESSION",
+              "CONSTRAINT",
+              "TRACE",
+              "MONITOR",
+              "SEMANTIC_RULE"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "mandatory": {
+            "type": "boolean"
+          },
+          "requires_controller_observation": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "ref",
+          "mandatory",
+          "requires_controller_observation"
+        ]
+      }
+    },
+    "observed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "obligation_id": {
+            "type": "string"
+          },
+          "evidence_id": {
+            "$ref": "../common.schema.json#/$defs/id"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "ERROR",
+              "UNVERIFIABLE"
+            ]
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "CONTROLLER_OBSERVED",
+              "CANDIDATE_REPORTED"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "obligation_id",
+          "evidence_id",
+          "outcome",
+          "current",
+          "channel"
+        ]
+      }
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-asmh-derived": {
+        "rule": "SR-10"
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "x-asmh-derived": {
+        "rule": "SR-10"
+      }
+    },
+    "mandatory_pass": {
+      "type": "boolean",
+      "x-asmh-derived": {
+        "rule": "SR-10"
+      }
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "task_id",
+    "candidate",
+    "expected",
+    "observed",
+    "missing",
+    "complete",
+    "mandatory_pass"
+  ]
+}

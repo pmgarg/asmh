@@ -1,0 +1,578 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/scientific-replay-record.schema.json",
+  "title": "Scientific Replay Record",
+  "description": "Clean replay and hierarchical scientific grading (P21 \u00a73.4, App B). Draft.3: verdict, scores and numeric pass flags are computed by the verification controller (SR-06); an expert REJECT forces NOT_REPRODUCED.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_type": {
+      "const": "ScientificReplayRecord"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.3"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ]
+    },
+    "submission": {
+      "type": "object",
+      "properties": {
+        "source_commit": {
+          "$ref": "../common.schema.json#/$defs/commit"
+        },
+        "package_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "replay_entry": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "package_digest",
+        "replay_entry"
+      ]
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "image_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "lockfile_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "hardware": {
+          "type": "string"
+        },
+        "network": {
+          "const": "disabled"
+        },
+        "limits": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "image_digest",
+        "lockfile_digest",
+        "hardware",
+        "network",
+        "limits"
+      ]
+    },
+    "replay": {
+      "type": "object",
+      "properties": {
+        "cleaned_outputs": {
+          "type": "boolean"
+        },
+        "exit_status": {
+          "type": "integer"
+        },
+        "wall_seconds": {
+          "type": "number"
+        },
+        "seeds": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "input_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          }
+        },
+        "source_hashes": {
+          "type": "array",
+          "items": {
+            "$ref": "../common.schema.json#/$defs/digest"
+          }
+        },
+        "regenerated_artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "digest": {
+                "$ref": "../common.schema.json#/$defs/digest"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "RAW_OUTPUT",
+                  "LOG",
+                  "METRIC",
+                  "CONVERGENCE_RECORD",
+                  "FIGURE",
+                  "TABLE"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "digest",
+              "kind"
+            ]
+          }
+        },
+        "failure": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cleaned_outputs",
+        "exit_status",
+        "seeds",
+        "input_digests",
+        "regenerated_artifacts"
+      ]
+    },
+    "numeric_comparisons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "paper_value": {
+            "type": "number"
+          },
+          "reproduced_value": {
+            "type": "number"
+          },
+          "abs_tol": {
+            "type": "number",
+            "minimum": 0
+          },
+          "rel_tol": {
+            "type": "number",
+            "minimum": 0
+          },
+          "tolerance_source": {
+            "type": "string",
+            "enum": [
+              "PAPER",
+              "AUTHOR_CODE",
+              "STATISTICAL",
+              "EXPERT_APPROVED"
+            ]
+          },
+          "pass": {
+            "type": "boolean",
+            "x-asmh-derived": {
+              "rule": "SR-06"
+            }
+          },
+          "artifact": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "ABS",
+              "REL",
+              "ABS_OR_REL",
+              "ABS_AND_REL"
+            ]
+          },
+          "stochastic": {
+            "type": "object",
+            "properties": {
+              "runs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 1
+              },
+              "aggregate": {
+                "type": "number"
+              },
+              "ci": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "seeds_min": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "aggregation": {
+                "type": "string",
+                "enum": [
+                  "MEAN",
+                  "MEDIAN"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "runs",
+              "values",
+              "seeds_min",
+              "aggregation"
+            ]
+          },
+          "numerics": {
+            "type": "object",
+            "properties": {
+              "nan_or_inf": {
+                "type": "boolean"
+              },
+              "overflow": {
+                "type": "boolean"
+              },
+              "converged": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "nan_or_inf",
+              "overflow",
+              "converged"
+            ]
+          },
+          "baseline": {
+            "type": "object",
+            "properties": {
+              "reproduced": {
+                "type": "boolean"
+              },
+              "same_conditions": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "reproduced",
+              "same_conditions"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "metric",
+          "paper_value",
+          "reproduced_value",
+          "tolerance_source",
+          "pass",
+          "artifact",
+          "mode",
+          "numerics"
+        ]
+      }
+    },
+    "rubric": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "MODELING",
+              "EXECUTION",
+              "VALIDATION"
+            ]
+          },
+          "requirement": {
+            "type": "string"
+          },
+          "evidence_needed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "scoring_rule": {
+            "type": "string",
+            "enum": [
+              "DETERMINISTIC",
+              "TOLERANCE",
+              "JUDGE",
+              "EXPERT"
+            ]
+          },
+          "tolerance": {
+            "type": "object",
+            "properties": {
+              "abs": {
+                "type": "number",
+                "minimum": 0
+              },
+              "rel": {
+                "type": "number",
+                "minimum": 0
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "PAPER",
+                  "AUTHOR_CODE",
+                  "STATISTICAL",
+                  "EXPERT_APPROVED"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "source"
+            ]
+          },
+          "weight": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "mandatory": {
+            "type": "boolean"
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "stage",
+          "requirement",
+          "evidence_needed",
+          "scoring_rule",
+          "weight",
+          "mandatory"
+        ]
+      },
+      "minItems": 1
+    },
+    "stage_scores": {
+      "type": "object",
+      "properties": {
+        "MODELING": {
+          "type": "number"
+        },
+        "EXECUTION": {
+          "type": "number"
+        },
+        "VALIDATION": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "MODELING",
+        "EXECUTION",
+        "VALIDATION"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-06"
+      }
+    },
+    "total_score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "x-asmh-derived": {
+        "rule": "SR-06"
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "REPRODUCED",
+        "PARTIALLY_REPRODUCED",
+        "NOT_REPRODUCED",
+        "UNVERIFIABLE"
+      ],
+      "x-asmh-derived": {
+        "rule": "SR-06"
+      }
+    },
+    "expert_review": {
+      "type": "object",
+      "properties": {
+        "reviewer": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "ACCEPT",
+            "ACCEPT_WITH_LIMITATIONS",
+            "REJECT"
+          ]
+        },
+        "comments": {
+          "type": "string"
+        },
+        "tolerances_approved": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "decision",
+        "tolerances_approved"
+      ]
+    },
+    "platform": {
+      "type": "object",
+      "properties": {
+        "reference_hardware": {
+          "type": "string"
+        },
+        "replay_hardware": {
+          "type": "string"
+        },
+        "variation_policy": {
+          "type": "string",
+          "enum": [
+            "IDENTICAL_REQUIRED",
+            "TOLERANCE_WIDENED_APPROVED",
+            "ANY"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reference_hardware",
+        "replay_hardware",
+        "variation_policy"
+      ]
+    },
+    "dataset_availability": {
+      "type": "string",
+      "enum": [
+        "AVAILABLE",
+        "SUBSTITUTED_APPROVED",
+        "MISSING"
+      ]
+    }
+  },
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "submission",
+    "environment",
+    "replay",
+    "numeric_comparisons",
+    "rubric",
+    "stage_scores",
+    "total_score",
+    "verdict",
+    "platform",
+    "dataset_availability"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "enum": [
+              "REPRODUCED",
+              "PARTIALLY_REPRODUCED"
+            ]
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "then": {
+        "required": [
+          "expert_review"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "REPRODUCED"
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "then": {
+        "properties": {
+          "total_score": {
+            "minimum": 0.9
+          },
+          "expert_review": {
+            "properties": {
+              "decision": {
+                "enum": [
+                  "ACCEPT",
+                  "ACCEPT_WITH_LIMITATIONS"
+                ]
+              },
+              "tolerances_approved": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+# ASMH harness CI (S0.1.1, S0.1.2, S0.1.3, S0.1.5; NFR-MT-01). Every job is required on main by branch protection.
+# Actions are pinned to commit SHAs; Python dependencies are pinned in uv.lock, Node dependencies in package-lock.json.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"        # nightly full validator (all checks, all negative tests)
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  UV_FROZEN: "1"
+jobs:
+  baseline-integrity:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
+      - name: Frozen baseline matches its release manifest and lock
+        run: python3 -I tools/verify_baseline.py
+      - name: Baseline, protected tests, evidence and owner records are not changed by this PR
+        if: github.event_name == 'pull_request'
+        run: python3 -I tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
+      - name: Implementation ledger accounting lint (not acceptance)
+        run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: Import contract (LLD-0.1)
+        run: uv run --frozen lint-imports --no-cache
+      - name: Generated artifacts are in sync (K5 examples, models, K2 tables)
+        run: |
+          uv run --frozen python tools/gen_k5_examples.py
+          uv run --frozen python tools/gen_models.py
+          uv run --frozen python tools/gen_k2_tables.py
+          git status --porcelain
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+      - name: Developer and acceptance tests (no skips or xfails allowed)
+        run: uv run --frozen python tools/run_tests.py
+  ajv-differential:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: "22" }
+      - run: npm ci --prefix tools/ajv_check
+      - run: node tools/ajv_check/check.js .
+  contract-validator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: CHK-00..CHK-16 and their negative tests (S0.1.5, S0.4.1)
+        run: uv run --frozen python tools/run_contract_validator.py --checks CHK-00,CHK-01,CHK-02,CHK-03,CHK-04,CHK-05,CHK-06,CHK-07,CHK-08,CHK-09,CHK-10,CHK-11,CHK-12,CHK-13,CHK-14,CHK-15,CHK-16 --json validator.json --md validator.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: contract-validator, path: "validator.*" }
+  contract-validator-full:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: All checks CHK-00..CHK-19 and every negative test
+        run: uv run --frozen python tools/run_contract_validator.py --json validator-full.json --md validator-full.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: contract-validator-full, path: "validator-full.*" }

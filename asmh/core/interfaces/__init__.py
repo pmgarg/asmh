@@ -1,0 +1,9 @@
+"""Core interfaces shared by every module (LLD-0.1 'core interfaces'): typed errors (LLD-0.3), identifiers and
+digests (LLD-0.2). This package imports nothing else from `asmh` (checked by the import contract)."""
+from .errors import (AsmhError, ValidationError, PolicyDenied, NotFound, Conflict, PreconditionFailed,
+                     Unavailable)
+from .ids import PREFIXES, new_id, is_id, prefix_of
+from .digests import canonical_json, record_digest, bytes_digest, is_digest
+
+__all__ = ["AsmhError", "ValidationError", "PolicyDenied", "NotFound", "Conflict", "PreconditionFailed", "Unavailable",
+           "PREFIXES", "new_id", "is_id", "prefix_of", "canonical_json", "record_digest", "bytes_digest", "is_digest"]

@@ -1,0 +1,166 @@
+{
+ "plan": {
+  "artifact_type": "ResearchPlan",
+  "created_at": "2026-12-08T00:00:00.000Z",
+  "decision_context": "x",
+  "ephemeral_rubric": [
+   {
+    "description": "x",
+    "gap_type": "COVERAGE_GAP",
+    "guidance": "x",
+    "id": "x",
+    "kind": "PERSISTENT",
+    "mandatory": false,
+    "name": "x"
+   }
+  ],
+  "executions": [
+   {
+    "action_ids": [
+     "x"
+    ],
+    "iteration": 0
+   }
+  ],
+  "iteration": 0,
+  "level": 2,
+  "limits": {
+   "budget": {
+    "cost_usd": 0,
+    "tokens": 0,
+    "wall_seconds": 0
+   },
+   "inner_rounds": 1,
+   "reflection_rounds": 1,
+   "t_max": 1
+  },
+  "outcome": "IN_PROGRESS",
+  "persistent_rubric": [
+   {
+    "description": "x",
+    "gap_type": "COVERAGE_GAP",
+    "guidance": "x",
+    "id": "x",
+    "kind": "PERSISTENT",
+    "mandatory": false,
+    "name": "x"
+   },
+   {
+    "description": "x",
+    "gap_type": "COVERAGE_GAP",
+    "guidance": "x",
+    "id": "x",
+    "kind": "PERSISTENT",
+    "mandatory": false,
+    "name": "x"
+   },
+   {
+    "description": "x",
+    "gap_type": "COVERAGE_GAP",
+    "guidance": "x",
+    "id": "x",
+    "kind": "PERSISTENT",
+    "mandatory": false,
+    "name": "x"
+   }
+  ],
+  "produced_by": {
+   "principal": {
+    "id": "x",
+    "kind": "human"
+   },
+   "run_id": "tsk_01J00000000000000000000000",
+   "task_id": "tsk_01J00000000000000000000000"
+  },
+  "project_id": "tsk_01J00000000000000000000000",
+  "question": "x",
+  "reflections": [
+   {
+    "action_ids": [
+     "x"
+    ],
+    "iteration": 1,
+    "outcomes": [
+     {
+      "action_id": "x",
+      "result": "ACCEPTED"
+     }
+    ],
+    "reason": "x",
+    "verdict": "ACCEPT"
+   }
+  ],
+  "replans": [
+   {
+    "iteration": 1,
+    "ops": [
+     {
+      "op": "ADD",
+      "subtask": "x"
+     }
+    ],
+    "rationale": "x",
+    "trigger": "TASK_FAILED_OR_OFF_TOPIC"
+   }
+  ],
+  "report": {
+   "artifact_id": "tsk_01J00000000000000000000000",
+   "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "resolution": {
+   "approval_id": "tsk_01J00000000000000000000000",
+   "kind": "SUFFICIENT",
+   "synthesis_audit": {
+    "artifact_id": "tsk_01J00000000000000000000000",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  "schema_version": "1.0.0-draft.3",
+  "scope": {
+   "exclusions": [
+    "x"
+   ],
+   "source_classes": [
+    "ACADEMIC"
+   ],
+   "time_window": "x"
+  },
+  "stopping_reason": "x",
+  "subtasks": [
+   {
+    "addresses": [
+     "x"
+    ],
+    "depends_on": [
+     "x"
+    ],
+    "depth": 0,
+    "evidence_accepted": false,
+    "evidence_ids": [
+     "x"
+    ],
+    "executed": false,
+    "id": "ST-1",
+    "queries": [
+     "x"
+    ],
+    "question": "x",
+    "search_level": 0,
+    "status": "PENDING",
+    "type": "SEARCH",
+    "waiver": {
+     "approval": "x",
+     "by": {
+      "id": "x",
+      "kind": "human"
+     },
+     "reason": "x"
+    }
+   }
+  ],
+  "unknowns": [
+   "x"
+  ],
+  "version": 1
+ }
+}

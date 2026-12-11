@@ -1,0 +1,13 @@
+{
+ "blocking": false,
+ "criterion_ref": "req_01J00000000000000000000000.AC1",
+ "options": [
+  "x",
+  "x"
+ ],
+ "question": "x",
+ "requirement_ref": {
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ }
+}

@@ -1,0 +1,21 @@
+{
+ "attempt": 1,
+ "created_at": "2026-12-08T00:00:00.000Z",
+ "created_by": {
+  "id": "x",
+  "kind": "human"
+ },
+ "criterion_ref": "req_01J00000000000000000000000.AC1",
+ "data_class": "SOURCE_CODE",
+ "failure_class": "LOCAL_DEFECT",
+ "id": "tsk_01J00000000000000000000000",
+ "project_id": "tsk_01J00000000000000000000000",
+ "report_no": 1,
+ "requirement_ref": {
+  "id": "tsk_01J00000000000000000000000",
+  "version": 1
+ },
+ "task_id": "tsk_01J00000000000000000000000",
+ "version": 1,
+ "zz_undeclared": 1
+}

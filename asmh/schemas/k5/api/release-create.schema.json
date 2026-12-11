@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/api/release-create.schema.json",
+  "title": "API request: release-create",
+  "type": "object",
+  "properties": {
+    "source_commit": {
+      "$ref": "../common.schema.json#/$defs/commit"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope_requirements": {
+      "type": "array",
+      "items": {
+        "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "source_commit",
+    "name",
+    "scope_requirements"
+  ]
+}
