@@ -28,3 +28,9 @@
 
 ## Next step proposed
 Batch 2: S0.4.1, S0.4.2 (needs CR-0001 decision), S0.2.1, S0.2.2.
+
+## Addendum 2026-12-11 04:55 UTC (defect found after handoff)
+* The single-job full validator run on this branch (CI run 48701255594) was still going after 2 hours and was
+  cancelled; the full validator now runs as 8 parallel shards (batch 2a).
+* Defect in this candidate: `hypothesis` was pinned to 6.151.9 instead of the baseline's 6.170.33, which made NT-S09
+  undetectable (OBS-0001). Fixed on `phase0/batch-02` (which contains this batch); review batch 1 at that branch head.
