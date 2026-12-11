@@ -65,3 +65,15 @@ def test_job_scripts_never_see_hidden_tests_or_keys():
 def test_plan_refuses_a_budget_too_small_for_one_worst_case_call(capsys):
     assert pb.main(["plan", "--tasks", TASK, "--model", "m", "--budget-usd", "0.2", "--price", "0.5", "2.5"]) == 1
     assert pb.main(["plan", "--tasks", TASK, "--model", "m", "--budget-usd", "5", "--price", "0.5", "2.5"]) == 0
+
+
+def test_calibration_measures_one_plain_sample_per_task_and_estimates_the_cap(tmp_path, capsys):
+    from types import SimpleNamespace
+    ex = pb.VmExecutor(tmp_path, tmp_path, tmp_path / "out", "m-small", Price(1.0, 5.0), "anthropic",
+                       tmp_path / "cache", session=fake_session(set()))
+    a = SimpleNamespace(tasks=[TASK], trials=5, model="m-small", budget_usd=0.5, out=tmp_path / "out")
+    assert pb.calibrate(a, Price(1.0, 5.0), ex) == 0
+    got = json.loads((tmp_path / "out" / "calibration.json").read_text())
+    assert got["rows"][0]["task"] == TASK and got["rows"][0]["calls"] == 0 and got["rows"][0]["spend_usd"] == 0
+    assert got["estimated_baseline_usd"] == 0 and got["trials"] == 5
+    assert sum(pb.COST_FACTORS.values()) == 1 + pb.N_SAMPLES + 2 * (1 + pb.ROUNDS)

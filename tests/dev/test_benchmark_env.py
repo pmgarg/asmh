@@ -349,3 +349,17 @@ def test_trial_guest_config_holds_no_key_and_points_only_at_the_gateway():
         with pytest.raises(SystemExit):
             be.main(["trial", "--artefacts", "/x", "--rootfs", "/x", "--out", "/x", "--net-slot", "1",
                      "--budget-usd", bad])
+
+
+def test_long_prompt_tier_priced_by_the_bound_and_by_reported_usage():
+    from asmh.security.gateway import Price, actual_usd, worst_case_usd
+    p = Price(0.10, 0.50, 0.50, 2.50, 100_000)
+    small, big = b"x" * 50_000, b"x" * 200_000
+    assert worst_case_usd(small, 1000, p) == pytest.approx(((50_000 + 4096) * 0.10 * 1.25 + 1000 * 0.50) / 1e6)
+    assert worst_case_usd(big, 1000, p) == pytest.approx(((200_000 + 4096) * 0.50 * 1.25 + 1000 * 2.50) / 1e6)
+    assert actual_usd({"input_tokens": 90_000, "output_tokens": 10}, p) == pytest.approx((9_000 + 5) / 1e6)
+    assert actual_usd({"input_tokens": 60_000, "cache_read_input_tokens": 50_000, "output_tokens": 10}, p) == \
+        pytest.approx((65_000 * 0.50 + 10 * 2.50) / 1e6)       # tier by total prompt size, cache reads included
+    for bad in ((0.1, 0.5, 0.5, None, 100), (0.1, 0.5, 0.05, 2.5, 100), (0.1, 0.5, 0.5, 2.5, 0)):
+        with pytest.raises(ValidationError):
+            Price(*bad)

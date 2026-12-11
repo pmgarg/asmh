@@ -33,6 +33,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -241,10 +242,50 @@ def build_spec(tasks: list[str], model: str, total_budget: float, trials: int, u
                           environment_digest=environment_digest), verifier
 
 
+# Relative model use of each configuration against one plain-agent sample (upper bounds used for the estimate):
+# best-of-N runs N samples; sequential refinement at most ROUNDS extra test-feedback turns per step; harness scaling
+# ROUNDS self-review turns per step.
+COST_FACTORS = {"PLAIN_AGENT": 1, "BEST_OF_N": N_SAMPLES, "SEQUENTIAL_REFINEMENT": 1 + ROUNDS,
+                "HARNESS_SCALING": 1 + ROUNDS}
+
+
+def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
+    """One plain-agent sample per task in the real environment, each capped at budget/len(tasks): measures what one
+    sample costs, so the owner can set the baseline cap from data. Not a baseline: no grading, no report claim."""
+    ex = ex or VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache)
+    cfg = SimpleNamespace(id="calibration")             # _sample only names the output directory with it
+    cap = a.budget_usd / len(a.tasks)
+    rows, leaked = [], False
+    for tid in a.tasks:
+        task = load_task(ROOT / "evals" / "corpus" / tid)
+        smp = ex._sample(cfg, task, 1, 1, cap, "PLAIN_AGENT")
+        leaked |= smp["leaked"]
+        rows.append({"task": tid, "steps": task.steps, "spend_usd": round(smp["spend"], 6), "calls": smp["calls"],
+                     "refused": smp["refused"], "visible_passed": smp["visible_passed"],
+                     "vm_s": smp["vm"].get("seconds"), "timed_out": smp["vm"].get("timed_out")})
+        print(json.dumps(rows[-1]), flush=True)
+        if leaked:
+            print("provider key found in guest output: calibration stopped", file=sys.stderr)
+            return 1
+    per_sample = sum(r["spend_usd"] for r in rows)
+    est = per_sample * a.trials * sum(COST_FACTORS.values())
+    peak = max(r["spend_usd"] for r in rows) * max(COST_FACTORS.values())
+    out = {"calibration_spend_usd": round(per_sample, 6), "tasks": len(rows), "trials": a.trials,
+           "estimated_baseline_usd": round(est, 4),
+           "dearest_trial_estimate_usd": round(peak, 4),
+           "note": "estimate = sum over tasks of one plain sample x trials x sum of configuration cost factors "
+                   f"{COST_FACTORS}; each trial's allocation is cap / 4 / (tasks x trials) and must exceed the "
+                   "dearest trial estimate"}
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / "calibration.json").write_text(json.dumps({"rows": rows, **out}, indent=1))
+    print(json.dumps(out, indent=1))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "run"):
+    for name in ("plan", "calibrate", "run"):
         p = sub.add_parser(name)
         p.add_argument("--tasks", nargs="+", required=True)
         p.add_argument("--trials", type=int, default=5)
@@ -252,8 +293,10 @@ def main(argv=None) -> int:
         p.add_argument("--budget-usd", type=float, required=True, help="TOTAL cap over all four configurations")
         p.add_argument("--price", nargs=2, type=float, required=True, metavar=("IN", "OUT"),
                        help="worst-case USD per million input/output tokens for the reservation")
+        p.add_argument("--long-price", nargs=3, type=float, metavar=("IN", "OUT", "ABOVE_TOKENS"),
+                       help="optional long-prompt tier (for example Haiku 5.5: 0.50 2.50 100000)")
         p.add_argument("--upstream", choices=sorted(UPSTREAMS), default="anthropic")
-        if name == "run":
+        if name in ("run", "calibrate"):
             p.add_argument("--artefacts", type=Path, required=True)
             p.add_argument("--rootfs", type=Path, required=True)
             p.add_argument("--out", type=Path, required=True)
@@ -261,17 +304,21 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not 0 < a.budget_usd <= 20:
         ap.error("--budget-usd must be in (0, 20] (owner-approved cap)")
+    lp = a.long_price
+    price = Price(*a.price, *(lp[:2] if lp else ()), *((int(lp[2]),) if lp else ()))
     per_cfg = a.budget_usd / len(ROLES)
     per_trial = per_cfg / (len(a.tasks) * a.trials)
-    worst_call = MAX_TOKENS * a.price[1] / 1e6
+    worst_call = MAX_TOKENS * price.output_per_mtok / 1e6
     plan = {"trials": len(ROLES) * len(a.tasks) * a.trials, "per_configuration_usd": per_cfg,
             "per_trial_usd": round(per_trial, 4), "worst_case_output_reserve_per_call_usd": round(worst_call, 4)}
     if a.cmd == "plan":
         print(json.dumps(plan, indent=1))
         return 0 if per_trial > 2 * worst_call else 1
+    if a.cmd == "calibrate":
+        return calibrate(a, price)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
                                 be.session_environment(a.rootfs).digest())
-    ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, Price(*a.price), a.upstream, a.cache)
+    ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache)
     report = run_comparison(spec, ex, verifier)
     report["pipeline_baseline"] = {"cr": "CR-0006", "plan": plan, "model": a.model, "upstream": a.upstream,
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",

@@ -40,13 +40,29 @@ OVERHEAD_TOKENS = 4096           # provider-added input (tool-use system prompt 
 
 @dataclass(frozen=True)
 class Price:
+    """USD per million tokens. Optional long-prompt tier: prompts with more than `long_above_tokens` input tokens
+    are billed at the `long_*` rates (for example Claude Haiku 5.5 above 100K tokens)."""
     input_per_mtok: float
     output_per_mtok: float
+    long_input_per_mtok: float | None = None
+    long_output_per_mtok: float | None = None
+    long_above_tokens: int | None = None
 
     def __post_init__(self):
         for v in (self.input_per_mtok, self.output_per_mtok):
             if not isinstance(v, (int, float)) or isinstance(v, bool) or not v > 0:
                 raise ValidationError("prices must be positive numbers")
+        tier = (self.long_input_per_mtok, self.long_output_per_mtok, self.long_above_tokens)
+        if any(v is not None for v in tier):
+            if any(v is None or isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0 for v in tier):
+                raise ValidationError("a long-prompt tier needs both rates and a positive token threshold")
+            if self.long_input_per_mtok < self.input_per_mtok or self.long_output_per_mtok < self.output_per_mtok:
+                raise ValidationError("long-prompt rates must not be below the base rates")
+
+    def rates(self, input_tokens: float) -> tuple[float, float]:
+        if self.long_above_tokens is not None and input_tokens > self.long_above_tokens:
+            return self.long_input_per_mtok, self.long_output_per_mtok
+        return self.input_per_mtok, self.output_per_mtok
 
 
 @dataclass(frozen=True)
@@ -116,14 +132,18 @@ class Budget:
 
 
 def worst_case_usd(body: bytes, max_tokens: int, price: Price) -> float:
-    return ((len(body) + OVERHEAD_TOKENS) * price.input_per_mtok * CACHE_WRITE_FACTOR
-            + max_tokens * price.output_per_mtok) / 1e6
+    bound = len(body) + OVERHEAD_TOKENS              # input tokens <= request bytes (+ provider overhead)
+    rin, rout = price.rates(bound)                   # the tier the bound falls in is the dearest possible
+    return (bound * rin * CACHE_WRITE_FACTOR + max_tokens * rout) / 1e6
 
 
 def actual_usd(usage: Mapping[str, int], price: Price) -> float:
+    total_in = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0) \
+        + usage.get("cache_creation_input_tokens", 0)
+    rin, rout = price.rates(total_in)
     i = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0) * 0.1 \
         + usage.get("cache_creation_input_tokens", 0) * CACHE_WRITE_FACTOR
-    return (i * price.input_per_mtok + usage.get("output_tokens", 0) * price.output_per_mtok) / 1e6
+    return (i * rin + usage.get("output_tokens", 0) * rout) / 1e6
 
 
 def check_request(cfg: GatewayConfig, path: str, body: bytes) -> tuple[str, int]:

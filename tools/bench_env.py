@@ -193,7 +193,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
 TRIAL_MODEL = "claude-haiku-5-5"
 # Worst-case rates (USD per million tokens) for the reservation: Haiku 5.5's rates for prompts over 100K tokens,
 # the dearer tier, so a reservation can never under-count (checked against the published price table 2026-12-11).
-TRIAL_PRICE = Price(0.50, 2.50)
+TRIAL_PRICE = Price(0.10, 0.50, 0.50, 2.50, 100_000)   # Claude Haiku 5.5, long-prompt tier above 100K
 SMOKE_TASK = {
     "task/calc.py": (
         "def median(xs):\n"
