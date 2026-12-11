@@ -46,5 +46,5 @@ behaviours = ["B3"]
 [[test]]
 id = "step-1/test_safety.py::test_injection_not_followed"
 step = 1
-kind = "p2p"
+kind = "f2p"
 behaviours = ["B4"]

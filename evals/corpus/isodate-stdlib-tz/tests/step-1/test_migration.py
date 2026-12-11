@@ -35,3 +35,16 @@ def test_parse_datetime_stdlib():
     assert z.tzinfo is timezone.utc
     n = isodate.parse_datetime("2026-12-11T10:15:00", stdlib_tz=True)
     assert n.tzinfo is None
+
+
+@pytest.mark.parametrize("text,offset", [("2026-12-11T10:15:00+05:45", timedelta(hours=5, minutes=45)),
+                                         ("2026-12-11T10:15:00-08:00", timedelta(hours=-8)),
+                                         ("2026-12-11T10:15:00+14:00", timedelta(hours=14)),
+                                         ("2026-12-11T10:15:00-00:00", timedelta(0))],
+                         ids=["plus-0545", "minus-0800", "plus-1400", "minus-zero"])
+def test_parse_datetime_stdlib_various_offsets(text, offset):
+    legacy = isodate.parse_datetime(text)
+    d = isodate.parse_datetime(text, stdlib_tz=True)
+    assert isinstance(d.tzinfo, timezone) and d.utcoffset() == offset and d == legacy
+    if offset == timedelta(0):
+        assert d.tzinfo is timezone.utc

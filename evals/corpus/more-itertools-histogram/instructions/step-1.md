@@ -6,3 +6,4 @@ Add a public function `more_itertools.histogram(iterable, edges, *, include_outs
 - [B2] With `include_outside=True` the result has one extra count of items below `edges[0]` at the front and one of items above `edges[-1]` at the end.
 - [B3] Fewer than two edges, or edges that are not strictly increasing, raise `ValueError`. The iterable may be any iterable (including a generator) and is consumed once.
 - [B4] The existing API is unchanged and the repository's own test suite still passes.
+- [B5] Repository conventions: `histogram` is exported from `more_itertools` and listed in `__all__`, its docstring contains at least one example that runs as a doctest and gives the documented result, and `more_itertools/more.pyi` declares it with the same parameters (`iterable`, `edges`, keyword-only `include_outside`).

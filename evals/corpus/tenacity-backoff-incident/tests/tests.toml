@@ -23,3 +23,43 @@ id = "step-1/test_small.py::test_small_attempts_unchanged"
 step = 1
 kind = "p2p"
 behaviours = ["B2", "B3"]
+[[test]]
+id = "step-1/test_incident.py::test_documented_domain_edges_huge_attempts[zero-mult]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_documented_domain_edges_huge_attempts[zero-mult-min]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_documented_domain_edges_huge_attempts[min-above-max]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_documented_domain_edges_huge_attempts[base-one]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_documented_domain_edges_huge_attempts[base-half]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_infinite_max_never_raises[inf-float-mult]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_infinite_max_never_raises[inf-float-base]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_infinite_max_never_raises[inf-int]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]

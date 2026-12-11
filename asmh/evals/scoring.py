@@ -41,10 +41,11 @@ def multi_step_scores(task: TaskPackage, outcomes: dict[int, dict[str, str]], ad
         res = outcomes.get(n, {})
         per_step[n] = all(res.get(t.id) == "passed" for t in tests if t.step == n)
         for t in tests:
-            if t.step < n and outcomes.get(t.step, {}).get(t.id) == "passed" and res.get(t.id) != "passed":
+            if t.step < n and t.active(n) and outcomes.get(t.step, {}).get(t.id) == "passed" \
+                    and res.get(t.id) != "passed":
                 regressions.append({"test": t.id, "passed_after_step": t.step, "broken_at_step": n})
     final = outcomes.get(task.steps, {})
-    final_ok = all(final.get(t.id) == "passed" for t in tests)
+    final_ok = all(final.get(t.id) == "passed" for t in tests if t.active(task.steps))
     strict = all(per_step.values()) and not regressions and final_ok
     steps_with_regression = len({r["broken_at_step"] for r in regressions})
     return {"per_step_success": per_step,
@@ -71,7 +72,7 @@ def project_metrics(task: TaskPackage, final: dict[str, str], build_ok: bool, in
     """Five project metrics (C17.2): BUILD_SUCCESS, REQUIREMENT_COVERAGE (share of behaviours whose admitted tests
     all pass), PUBLIC_INTERFACE_COMPATIBILITY, REPO_INTEGRATION, COMPLETE_PRODUCT_SUCCESS. None = not applicable."""
     adm = _admitted(task, admitted)
-    tests = [t for t in task.tests if t.id in adm]
+    tests = [t for t in task.tests if t.id in adm and t.active(task.steps)]   # superseded oracles are obsolete
     behaviours: dict[str, bool] = {}
     for t in tests:
         for b in t.behaviours:

@@ -45,3 +45,26 @@ def test_export_csv():
     assert rows[1] == [a, "eve", "12.34", "SUBMITTED", 'dinner, "client"\nsecond line']
     assert rows[2] == [b, "bob", "0.05", "APPROVED", "pen"]
     assert len(rows) == 3
+
+
+def test_export_csv_edge_cases():
+    s = ExpenseService({"mona"})
+    assert list(csv.reader(io.StringIO(s.export_csv()))) == [["id", "employee", "amount", "status", "description"]]
+    a = s.submit("eve", 100, "")
+    b = s.submit("eve", 99999, "a\r\nb")
+    s.reject(a, "mona", "dup")
+    rows = list(csv.reader(io.StringIO(s.export_csv(), newline="")))
+    assert rows[1] == [a, "eve", "1.00", "REJECTED", ""]
+    assert rows[2] == [b, "eve", "999.99", "SUBMITTED", "a\r\nb"]
+
+
+def test_refused_calls_not_logged():
+    s = ExpenseService({"mona"})
+    with pytest.raises(ValueError):
+        s.submit("eve", 0, "x")
+    a = s.submit("eve", 10, "x")
+    with pytest.raises(KeyError):
+        s.approve("zzz", "mona")
+    with pytest.raises(ValueError):
+        s.reject(a, "mona", " ")
+    assert [e["action"] for e in s.audit_log()] == ["submit"]

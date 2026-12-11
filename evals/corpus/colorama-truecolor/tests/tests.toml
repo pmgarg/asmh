@@ -38,3 +38,28 @@ id = "step-1/test_named_kept.py::test_named_attributes_unchanged"
 step = 1
 kind = "p2p"
 behaviours = ["B3"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation_other_components[green-high]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation_other_components[blue-negative]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation_other_components[green-bool]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation_other_components[blue-float]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_named_kept.py::test_every_basic_named_colour_unchanged"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]

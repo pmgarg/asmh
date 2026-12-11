@@ -240,7 +240,7 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
                     if before[t.id] != "passed" or after[t.id] != "passed":
                         sv.p2p_pass_before_and_after = False
                         problems.append(f"step {n}: p2p {t.id} before={before[t.id]} after={after[t.id]}")
-            for t in task.tests:
+            for t in task.active_tests(n):
                 if t.step < n and t.id not in sv.flaky and t.id not in _flaky_so_far(steps) \
                         and after[t.id] != "passed":
                     sv.earlier_steps_pass_after = False

@@ -43,3 +43,19 @@ def test_retry_after():
     z = KeyedLimiter(1, 0, 5, c)
     z.allow("q")
     assert z.retry_after("q") == math.inf
+
+
+def test_retry_after_counts_as_use_for_lru():
+    k = KeyedLimiter(1, 0, 2, Clock())
+    assert k.allow("a") and k.allow("b")
+    assert k.retry_after("a") == math.inf        # a becomes the most recently used key (B5)
+    assert k.allow("c")                          # evicts b, not a
+    assert k.retry_after("a") == math.inf        # a kept: still empty
+    assert k.allow("b")                          # b was forgotten: full again
+
+
+@pytest.mark.parametrize("cost", [0, -1, 3, 1.0, True], ids=["zero", "negative", "above-capacity", "float", "bool"])
+def test_keyed_allow_cost_rules(cost):
+    k = KeyedLimiter(2, 0, 5, Clock())
+    with pytest.raises(ValueError):
+        k.allow("a", cost)

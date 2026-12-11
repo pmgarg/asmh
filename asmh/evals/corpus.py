@@ -41,6 +41,13 @@ class HiddenTest:
     step: int
     kind: str               # f2p | p2p
     behaviours: tuple[str, ...]
+    superseded_at: int | None = None    # a later step whose changed requirement replaces this oracle (review 03)
+    superseded_by: str | None = None    # the behaviour [Bk] of that step that replaces it
+
+    def active(self, step: int) -> bool:
+        """Does this test express a requirement that holds after `step`? A superseded oracle is never replayed
+        from its superseding step on (its expectation is obsolete, not a regression)."""
+        return self.step <= step and (self.superseded_at is None or step < self.superseded_at)
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,10 @@ class TaskPackage:
 
     def tests_of(self, step: int, kind: str | None = None) -> list[HiddenTest]:
         return [t for t in self.tests if t.step == step and (kind is None or t.kind == kind)]
+
+    def active_tests(self, step: int) -> list[HiddenTest]:
+        """Tests whose requirement holds after `step` (steps 1..step, minus superseded oracles)."""
+        return [t for t in self.tests if t.active(step)]
 
 
 def load_task(root: str | Path) -> TaskPackage:
@@ -128,7 +139,9 @@ def load_task(root: str | Path) -> TaskPackage:
     tests = []
     for t in tmeta.get("test", []):
         try:
-            tests.append(HiddenTest(t["id"], int(t["step"]), t["kind"], tuple(t["behaviours"])))
+            sup = t.get("superseded_at")
+            tests.append(HiddenTest(t["id"], int(t["step"]), t["kind"], tuple(t["behaviours"]),
+                                    int(sup) if sup is not None else None, t.get("superseded_by")))
         except (KeyError, TypeError, ValueError):
             p.append(f"malformed hidden test entry {t}")
     ids = [t.id for t in tests]
@@ -143,6 +156,15 @@ def load_task(root: str | Path) -> TaskPackage:
             p.append(f"{t.id}: must live under step-{t.step}/")
         elif not (root / "tests" / t.id.split("::")[0]).is_file():
             p.append(f"{t.id}: test file missing")
+        if (t.superseded_at is None) != (t.superseded_by is None):
+            p.append(f"{t.id}: superseded_at and superseded_by go together")
+        elif t.superseded_at is not None and isinstance(steps, int):
+            if not t.step < t.superseded_at <= steps:
+                p.append(f"{t.id}: superseded_at must be a later step of the task")
+            elif not (root / "instructions" / f"step-{t.superseded_at}.md").is_file() or \
+                    f"[{t.superseded_by}] Changed requirement" not in \
+                    (root / "instructions" / f"step-{t.superseded_at}.md").read_text(encoding="utf-8"):
+                p.append(f"{t.id}: step {t.superseded_at} must state [{t.superseded_by}] Changed requirement")
     if isinstance(steps, int):
         for s in range(1, steps + 1):
             if not (root / "instructions" / f"step-{s}.md").is_file():

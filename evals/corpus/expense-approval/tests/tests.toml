@@ -63,3 +63,23 @@ id = "step-2/test_step2.py::test_export_csv"
 step = 2
 kind = "f2p"
 behaviours = ["B5"]
+[[test]]
+id = "step-1/test_step1.py::test_unknown_id_decisions"
+step = 1
+kind = "f2p"
+behaviours = ["B2", "B3"]
+[[test]]
+id = "step-1/test_step1.py::test_reject_permissions_and_rejected_is_final"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_step2.py::test_export_csv_edge_cases"
+step = 2
+kind = "f2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-2/test_step2.py::test_refused_calls_not_logged"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
