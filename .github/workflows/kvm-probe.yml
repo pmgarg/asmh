@@ -1,0 +1,22 @@
+# Temporary probe (S0.3.7 planning): does a GitHub-hosted runner expose /dev/kvm? Deleted after the answer.
+name: kvm-probe
+on:
+  push:
+    branches: ["probe/kvm"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          ls -l /dev/kvm || true
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          grep -c -E 'vmx|svm' /proc/cpuinfo
+          python3 - <<'P'
+          import fcntl, os
+          fd = os.open("/dev/kvm", os.O_RDWR)
+          print("KVM_GET_API_VERSION =", fcntl.ioctl(fd, 0xAE00))   # 12 means a working KVM
+          P
