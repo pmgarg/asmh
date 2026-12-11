@@ -21,7 +21,7 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | 7c | S0.1.4, S0.5.2 | CANDIDATE_READY (same PR); both need owner review before acceptance / before any run | governance/handoffs/batch-07c.md |
 | review-02 | corrections IR09-IR17 to batches 4 and 7 | merged to `main` (PR 6, `b630530`); stories stay CANDIDATE_READY | governance/handoffs/review-02-fixes.md |
 | review-03 | relevance gaps, CR-0004, CR-0005, review rate, runner admission, Z6 ingestion | CANDIDATE_READY on `phase0/review-03-fixes` (PR pending owner merge) | governance/handoffs/review-03-fixes.md |
-| 5, 6 | S0.3.7 (KVM), S0.3.5 / S0.4.3 (model key) | NOT_STARTED / WIP; BLOCKED (KVM host; model key and budget). S0.3.7 WIP parked on `phase0/s0.3.7-wip` (not a candidate) | - |
+| 5, 6 | S0.3.7 (KVM), S0.3.5 / S0.4.3 (model key) | S0.3.7 IN_PROGRESS on `phase0/s0.3.7`: microVM isolation verified on the owner's KVM runner (no-network and gateway-only runs, run 48842217096); a real trial through the gateway still needs the model key. S0.3.5 / S0.4.3 BLOCKED (model key and budget) | governance/handoffs/s0.3.7-isolation.md |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's
 record is theirs, not reproduced here): 8.8/10. IR02-IR06 and IR08 corrected within current scope; IR01 partial

@@ -1788,9 +1788,13 @@
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/s0.3.7-isolation.md",
+    "https://github.com/pmgarg/asmh/actions/runs/48842217096 (kvm-bench-env: MICROVM_NO_NETWORK + MICROVM_GATEWAY_ONLY on the owner's KVM runner)"
+   ],
+   "independent_review": null,
+   "open": "real trial through the model gateway with the same environment digest for every configuration (needs model API key and budget)"
   },
   "S0.3.8": {
    "status": "CANDIDATE_READY",
