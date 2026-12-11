@@ -333,3 +333,19 @@ def test_host_network_helper_refuses_anything_but_a_slot_number(arg):
     import subprocess
     r = subprocess.run(["bash", str(ROOT / "tools/host/asmh-bench-net"), "up", arg], capture_output=True, text=True)
     assert r.returncode == 2 and "slot must be 0..63" in r.stderr
+
+
+# ---------------------------------------------------------------- real-trial wiring (no VM, no spend)
+def test_trial_guest_config_holds_no_key_and_points_only_at_the_gateway():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bench_env", ROOT / "tools/bench_env.py")
+    be = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(be)
+    cfg = json.loads(be._pi_models("172.31.1.1", be.TRIAL_MODEL))["providers"]["asmh-gateway"]
+    assert cfg["baseUrl"] == "http://172.31.1.1:18080" and cfg["api"] == "anthropic-messages"
+    assert "sk-" not in cfg["apiKey"] and "ASMHCANARY" not in cfg["apiKey"]
+    assert "< /dev/null" in be.TRIAL_JOB                         # pi -p reads piped stdin and would otherwise wait
+    for bad in ("0", "-1", "25"):
+        with pytest.raises(SystemExit):
+            be.main(["trial", "--artefacts", "/x", "--rootfs", "/x", "--out", "/x", "--net-slot", "1",
+                     "--budget-usd", bad])
