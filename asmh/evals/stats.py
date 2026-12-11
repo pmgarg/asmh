@@ -27,6 +27,8 @@ BOOTSTRAP_B = 10_000
 EXACT_MAX = 16
 MC_PERMUTATIONS = 100_000
 MIN_TRIALS = 5              # FR-EV-03 default
+ACCEPTANCE_MIN_TASKS = 10   # FR-EV-06 (10 to 20 projects) and SR-23 (at least 10 pre-registered paired tasks)
+ALPHA = 0.05
 
 
 def _check(xs: Sequence[float], what: str) -> list[float]:
@@ -122,10 +124,12 @@ class PairedComparison:
     p_value: float
     p_holm: float
     mmi: float
-    verdict: str                       # BETTER | WORSE | NO_DIFFERENCE
+    qualification: str                 # ACCEPTANCE | DESCRIPTIVE
+    verdict: str                       # BETTER | WORSE | NO_DIFFERENCE | INCONCLUSIVE | NOT_QUALIFIED
 
 
 def verdict(mean_diff: float, ci: Interval, mmi: float) -> str:
+    """FR-EV-13 interval rule (MMI and corrected interval)."""
     if mean_diff > mmi and ci.low > 0:
         return "BETTER"
     if mean_diff < -mmi and ci.high < 0:
@@ -133,11 +137,30 @@ def verdict(mean_diff: float, ci: Interval, mmi: float) -> str:
     return "NO_DIFFERENCE"
 
 
+def qualified_verdict(mean_diff: float, ci: Interval, mmi: float, p_holm: float, n_tasks: int,
+                      qualification: str) -> str:
+    """IR05. Only an ACCEPTANCE comparison (pre-registered, >= ACCEPTANCE_MIN_TASKS paired tasks) can claim a
+    difference: the FR-EV-13 interval rule must hold AND the Holm-corrected paired test must agree (p < ALPHA);
+    when the interval rule fires but the test does not, the result is INCONCLUSIVE (no claim). A DESCRIPTIVE
+    comparison reports its numbers with verdict NOT_QUALIFIED."""
+    if qualification != "ACCEPTANCE":
+        return "NOT_QUALIFIED"
+    if n_tasks < ACCEPTANCE_MIN_TASKS:
+        return "NOT_QUALIFIED"
+    v = verdict(mean_diff, ci, mmi)
+    if v != "NO_DIFFERENCE" and not p_holm < ALPHA:
+        return "INCONCLUSIVE"
+    return v
+
+
 def compare_paired(candidate: str, cand_scores: dict[str, float], baselines: dict[str, dict[str, float]],
-                   mmi: float = DEFAULT_MMI, level: float = 0.95, seed: int = DEFAULT_SEED) -> list[PairedComparison]:
+                   mmi: float = DEFAULT_MMI, level: float = 0.95, seed: int = DEFAULT_SEED,
+                   qualification: str = "DESCRIPTIVE") -> list[PairedComparison]:
     """Candidate against each baseline on the same tasks (per-task mean scores)."""
-    if mmi < 0:
-        raise ValidationError("minimum meaningful improvement must be >= 0")
+    if qualification not in ("ACCEPTANCE", "DESCRIPTIVE"):
+        raise ValidationError("qualification must be ACCEPTANCE or DESCRIPTIVE")
+    if not (isinstance(mmi, (int, float)) and math.isfinite(mmi)) or mmi < 0:
+        raise ValidationError("minimum meaningful improvement must be a finite number >= 0")
     if not baselines:
         raise ValidationError("a comparison needs at least one baseline")
     tasks = sorted(cand_scores)
@@ -153,5 +176,6 @@ def compare_paired(candidate: str, cand_scores: dict[str, float], baselines: dic
     out = []
     for (name, diffs, ci, p), ph in zip(raw, adj):
         md = fmean(diffs)
-        out.append(PairedComparison(candidate, name, len(tasks), md, ci, p, ph, mmi, verdict(md, ci, mmi)))
+        out.append(PairedComparison(candidate, name, len(tasks), md, ci, p, ph, mmi, qualification,
+                                    qualified_verdict(md, ci, mmi, ph, len(tasks), qualification)))
     return out

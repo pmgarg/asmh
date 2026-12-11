@@ -1,0 +1,328 @@
+{
+ "baseline_version": "1.0.0-draft.6",
+ "inventory_sha256": "1096b59dc1107161e234dafc9e5113fe4d27623dafa56563de0c0a40d6026dce",
+ "phases": {
+  "0": {
+   "criteria": {
+    "functional_acceptance": "Eval corpus registered with validity records (separate fail-to-pass and pass-to-pass results), multi-step tasks and project-level metrics; the runner reproduces a known reference result; the cross-contract validator (CHK-00 to CHK-12 and all negative tests) is green in CI.",
+    "mandatory_acceptance": "Schemas, policy bundle skeleton and trust boundaries validate in CI; tier-separation and sealed-set access controls pass their tests; the minimal compliant benchmark environment (S0.3.7) passes its isolation tests.",
+    "optimisation_target": "Baselines 1 to 3 measured with variance on 10 to 20 eval projects (at least half brownfield) inside the minimal compliant benchmark environment, identical for every configuration; re-measured under the full phase 1 controls at phase 1 exit (S1.15.2)."
+   },
+   "functional": [
+    "FR-AD-04",
+    "FR-AD-06",
+    "FR-EV-03",
+    "FR-EV-04",
+    "FR-EV-06",
+    "FR-EV-09",
+    "FR-EV-10",
+    "FR-EV-12",
+    "FR-EV-13",
+    "FR-EV-17",
+    "FR-SM-13",
+    "FR-VR-30",
+    "NFR-MT-01",
+    "NFR-SE-07"
+   ],
+   "mandatory": [
+    "FR-AD-01",
+    "FR-CP-13",
+    "FR-EV-01",
+    "FR-EV-02",
+    "FR-EV-05",
+    "FR-EV-07"
+   ],
+   "name": "Contracts and evals"
+  },
+  "1": {
+   "criteria": {
+    "functional_acceptance": "A greenfield request runs end to end: discovery and elicitation tasks run before any spec exists, then spec sign-off, planning, build, independent verification with signed evidence and gate evaluation; crash, cancel, suspend, expiry-restart and invalidation scenarios recover; every phase 1 functional acceptance test passes.",
+    "mandatory_acceptance": "Every mandatory-control requirement (MC = Yes) of phase 1 passes its security and correctness tests, including the sandbox escape suite, policy fail-closed chaos tests, fencing tests, tier-leakage tests and evidence signature tests.",
+    "optimisation_target": "Beats best-of-N at equal cost on sealed held-out projects with every mandatory control active in every configuration."
+   },
+   "functional": [
+    "FR-AD-02",
+    "FR-AD-03",
+    "FR-CP-04",
+    "FR-CP-05",
+    "FR-CP-09",
+    "FR-CP-12",
+    "FR-IN-03",
+    "FR-MR-01",
+    "FR-MR-03",
+    "FR-MR-04",
+    "FR-POL-13",
+    "FR-RQ-01",
+    "FR-RQ-02",
+    "FR-RQ-06",
+    "FR-RQ-08",
+    "FR-RQ-10",
+    "FR-RT-01",
+    "FR-RT-04",
+    "FR-RT-05",
+    "FR-RT-06",
+    "FR-RT-07",
+    "FR-RT-08",
+    "FR-RT-09",
+    "FR-RT-11",
+    "FR-RT-14",
+    "FR-SM-04",
+    "FR-SM-05",
+    "FR-SM-06",
+    "FR-SM-09",
+    "FR-SM-11",
+    "FR-SM-14",
+    "FR-TG-01",
+    "FR-TG-03",
+    "FR-TG-05",
+    "FR-VR-08",
+    "FR-VR-09",
+    "FR-VR-19",
+    "FR-VR-21",
+    "FR-VR-29",
+    "NFR-OB-01",
+    "NFR-PT-01"
+   ],
+   "mandatory": [
+    "FR-CP-01",
+    "FR-CP-02",
+    "FR-CP-03",
+    "FR-CP-06",
+    "FR-CP-07",
+    "FR-CP-08",
+    "FR-CP-11",
+    "FR-CP-14",
+    "FR-CP-15",
+    "FR-CX-01",
+    "FR-DT-01",
+    "FR-DT-02",
+    "FR-DT-03",
+    "FR-GT-01",
+    "FR-GT-02",
+    "FR-GT-03",
+    "FR-GT-04",
+    "FR-GT-05",
+    "FR-GT-06",
+    "FR-KN-01",
+    "FR-POL-01",
+    "FR-POL-02",
+    "FR-POL-03",
+    "FR-POL-04",
+    "FR-POL-05",
+    "FR-POL-06",
+    "FR-POL-07",
+    "FR-POL-08",
+    "FR-POL-09",
+    "FR-POL-10",
+    "FR-POL-12",
+    "FR-RL-01",
+    "FR-RL-05",
+    "FR-RQ-03",
+    "FR-RQ-11",
+    "FR-RT-02",
+    "FR-RT-03",
+    "FR-RT-10",
+    "FR-RT-13",
+    "FR-RT-16",
+    "FR-SM-01",
+    "FR-SM-02",
+    "FR-SM-03",
+    "FR-SM-07",
+    "FR-SM-08",
+    "FR-SM-10",
+    "FR-SM-12",
+    "FR-SM-15",
+    "FR-SM-16",
+    "FR-TG-02",
+    "FR-TG-07",
+    "FR-TG-12",
+    "FR-TG-15",
+    "FR-VR-01",
+    "FR-VR-02",
+    "FR-VR-03",
+    "FR-VR-04",
+    "FR-VR-05",
+    "FR-VR-06",
+    "FR-VR-07",
+    "FR-VR-10",
+    "FR-VR-11",
+    "FR-VR-12",
+    "FR-VR-13",
+    "FR-VR-14",
+    "FR-VR-15",
+    "FR-VR-16",
+    "FR-VR-17",
+    "FR-VR-22",
+    "FR-VR-23",
+    "FR-VR-28",
+    "FR-VR-31",
+    "FR-VR-32",
+    "FR-VR-33",
+    "FR-VR-35",
+    "FR-VR-36",
+    "FR-VR-37",
+    "FR-VR-39",
+    "NFR-AU-01",
+    "NFR-PR-01",
+    "NFR-PR-02",
+    "NFR-PR-03",
+    "NFR-PR-04",
+    "NFR-PR-05",
+    "NFR-PR-06",
+    "NFR-PR-07",
+    "NFR-SE-01",
+    "NFR-SE-02",
+    "NFR-SE-03",
+    "NFR-SE-04",
+    "NFR-SE-05",
+    "NFR-SE-06",
+    "NFR-SE-08",
+    "NFR-SE-09"
+   ],
+   "name": "Reliable core"
+  },
+  "2": {
+   "criteria": {
+    "functional_acceptance": "A brownfield change runs with repository index and impact analysis (COMPLETE or APPROXIMATE with expanded verification), constraint-graph evaluation, a design compilation with a COMPLETE coverage report, trace validation and level 1 research with checked claims; each passes its functional acceptance tests.",
+    "mandatory_acceptance": "Research web access stays brokered and injection-safe; all phase 1 mandatory tests still pass.",
+    "optimisation_target": "Fewer architecture and constraint violations on brownfield tasks than phase 1, under equivalent mandatory controls."
+   },
+   "functional": [
+    "FR-AC-01",
+    "FR-AC-02",
+    "FR-AC-03",
+    "FR-AC-05",
+    "FR-AC-06",
+    "FR-AC-09",
+    "FR-AC-11",
+    "FR-DT-04",
+    "FR-DT-05",
+    "FR-DT-06",
+    "FR-DT-08",
+    "FR-EV-19",
+    "FR-EV-21",
+    "FR-RQ-04",
+    "FR-RQ-09",
+    "FR-RS-01",
+    "FR-RS-02",
+    "FR-RS-06",
+    "FR-RS-11",
+    "FR-RU-01",
+    "FR-RU-02"
+   ],
+   "mandatory": [
+    "FR-AC-10",
+    "FR-AC-12",
+    "FR-AC-13",
+    "FR-AC-14",
+    "FR-DT-07",
+    "FR-RQ-12",
+    "FR-RS-04",
+    "FR-RS-08",
+    "FR-RS-13",
+    "FR-RS-14",
+    "FR-RS-15",
+    "FR-RS-17",
+    "FR-VR-34",
+    "FR-VR-38"
+   ],
+   "name": "Existing code and contracts"
+  },
+  "3": {
+   "criteria": {
+    "functional_acceptance": "Pull-request and issue flows, full product discovery reports and approved-stack use pass their functional acceptance tests.",
+    "mandatory_acceptance": "PR merges remain side-effect intents under policy; separation of duties holds with real code owners.",
+    "optimisation_target": "Human review time per accepted change goes down versus phase 2."
+   },
+   "functional": [
+    "FR-IN-01"
+   ],
+   "mandatory": [
+    "FR-RQ-14"
+   ],
+   "name": "Team workflow"
+  },
+  "4": {
+   "criteria": {
+    "functional_acceptance": "A release runs pre-staging gates, staging authorisation, staging verification, all gates, production approval, canary, confirmed full rollout, rollback and migration rehearsal; provenance verification refuses every seeded mismatch; judge calibration reports are valid.",
+    "mandatory_acceptance": "Deployment verifier refuses every single-field mismatch in the provenance test matrix; non-waivable items cannot be waived.",
+    "optimisation_target": "Every release fully traceable; provenance verified before deploy; rollback tested."
+   },
+   "functional": [
+    "FR-RL-06",
+    "FR-RL-07",
+    "FR-VR-18",
+    "FR-VR-25"
+   ],
+   "mandatory": [
+    "FR-AD-05",
+    "FR-OP-08",
+    "FR-RL-02",
+    "FR-RL-03",
+    "FR-RL-04",
+    "FR-VR-26"
+   ],
+   "name": "Secure delivery"
+  },
+  "5": {
+   "criteria": {
+    "functional_acceptance": "The research engine (levels 2 and 3), the paper-contract pipeline, scientific replay, failure-classified recovery, model routing and parallel integration pass their functional acceptance tests.",
+    "mandatory_acceptance": "Parallel workers inherit sandbox, policy and budget; all earlier mandatory tests pass.",
+    "optimisation_target": "Higher success or lower cost per verified project than phase 4 under equivalent mandatory controls."
+   },
+   "functional": [
+    "FR-EV-20",
+    "FR-RS-05",
+    "FR-RS-07",
+    "FR-VR-20"
+   ],
+   "mandatory": [
+    "FR-TG-13",
+    "FR-VR-27"
+   ],
+   "name": "Adaptive engineering"
+  },
+  "6": {
+   "criteria": {
+    "functional_acceptance": "Incident deduplication and prioritised repair, maintenance items from SBOM matching, and a retirement drill pass their functional acceptance tests.",
+    "mandatory_acceptance": "No production change bypasses policy, verification and approval.",
+    "optimisation_target": "Incidents fixed within policy without unsafe production changes."
+   },
+   "functional": [
+    "FR-OP-03"
+   ],
+   "mandatory": [
+    "FR-OP-01",
+    "FR-OP-06",
+    "FR-OP-07"
+   ],
+   "name": "Operations"
+  },
+  "7": {
+   "criteria": {
+    "functional_acceptance": "Multi-project scheduling, quotas, high availability and isolation at scale pass their functional acceptance tests.",
+    "mandatory_acceptance": "Isolation tests pass at scale.",
+    "optimisation_target": "Scale and failover tests pass."
+   },
+   "functional": [
+    "NFR-MT-03"
+   ],
+   "mandatory": [],
+   "name": "Advanced enterprise scale (only if offered to many teams)"
+  },
+  "8": {
+   "criteria": {
+    "functional_acceptance": "The optimiser produces manifests, abstains on non-harness root causes, and the promotion pipeline enforces sealed, transfer and behavioural security checks.",
+    "mandatory_acceptance": "Optimiser rejects every candidate touching a mandatory control.",
+    "optimisation_target": "Beats matched-budget sampling on sealed held-out projects."
+   },
+   "functional": [],
+   "mandatory": [
+    "FR-EV-08",
+    "FR-EV-14"
+   ],
+   "name": "Harness optimisation"
+  }
+ },
+ "source": "implementation/baseline-inventory.json"
+}

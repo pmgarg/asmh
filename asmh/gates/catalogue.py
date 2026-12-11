@@ -5,12 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
-from types import MappingProxyType
 from typing import Any, Mapping
 
 import yaml
 
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import FrozenDict, ValidationError, freeze, record_digest
 from asmh.schemas import k5
 
 
@@ -29,7 +28,7 @@ class GateItem:
 class GateCatalogue:
     version: str
     digest: str
-    gates: Mapping[str, Mapping[str, Any]]          # gate id -> gate definition without items
+    gates: Mapping[str, Mapping[str, Any]]          # gate id -> gate definition without items (deep-frozen)
     items: tuple[GateItem, ...]
 
     def item_ids(self) -> frozenset[str]:
@@ -45,14 +44,14 @@ def build_catalogue(doc: dict) -> GateCatalogue:
     for g in doc["gates"]:
         if g["id"] in gates:
             raise ValidationError(f"gate catalogue: duplicate gate {g['id']}")
-        gates[g["id"]] = MappingProxyType({k: v for k, v in g.items() if k != "items"})
+        gates[g["id"]] = freeze({k: v for k, v in g.items() if k != "items"})
         for it in g["items"]:
             if it["id"] in seen:
                 raise ValidationError(f"gate catalogue: duplicate item {it['id']}")
             seen.add(it["id"])
             items.append(GateItem(g["id"], it["id"], it["text"], it["mandatory"], it["waivable"], it.get("weight"),
                                   "core"))
-    return GateCatalogue(str(doc["version"]), record_digest(doc), MappingProxyType(gates), tuple(items))
+    return GateCatalogue(str(doc["version"]), record_digest(doc), FrozenDict(gates), tuple(items))
 
 
 @lru_cache(maxsize=1)

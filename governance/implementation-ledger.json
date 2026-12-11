@@ -1673,30 +1673,32 @@
   "S0.2.1": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "candidates/batch-02b/"
+    "candidates/batch-02b/",
+    "candidates/review-01/"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase0/batch-02b",
-    "handoff": "governance/handoffs/batch-02b.md",
-    "ci_run": "48719126296",
-    "ci_sha": "d845d43"
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
-   "note": "CR-0003 approved 2026-12-11; no conditional parts"
+   "note": "CR-0003 approved 2026-12-11; no conditional parts; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.2.2": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "candidates/batch-02b/"
+    "candidates/batch-02b/",
+    "candidates/review-01/"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase0/batch-02b",
-    "handoff": "governance/handoffs/batch-02b.md",
-    "ci_run": "48719126296",
-    "ci_sha": "d845d43"
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
-   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003"
+   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.1": {
    "status": "NOT_STARTED",
@@ -1716,15 +1718,17 @@
   "S0.3.4": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "candidates/batch-03/"
+    "candidates/batch-03/",
+    "candidates/review-01/"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase0/batch-03",
-    "handoff": "governance/handoffs/batch-03.md",
-    "ci_run": "48722798433",
-    "ci_sha": "8fb0736"
-   }
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.5": {
    "status": "NOT_STARTED",
@@ -1734,15 +1738,17 @@
   "S0.3.6": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "candidates/batch-03/"
+    "candidates/batch-03/",
+    "candidates/review-01/"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase0/batch-03",
-    "handoff": "governance/handoffs/batch-03.md",
-    "ci_run": "48722798433",
-    "ci_sha": "8fb0736"
-   }
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.7": {
    "status": "NOT_STARTED",
@@ -1757,15 +1763,17 @@
   "S0.3.9": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "candidates/batch-03/"
+    "candidates/batch-03/",
+    "candidates/review-01/"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase0/batch-03",
-    "handoff": "governance/handoffs/batch-03.md",
-    "ci_run": "48722798433",
-    "ci_sha": "8fb0736"
-   }
+    "branch": "phase0/review-01-fixes",
+    "handoff": "governance/handoffs/review-01-fixes.md",
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
+   },
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.4.1": {
    "status": "CANDIDATE_READY",

@@ -10,7 +10,8 @@
     "fixed_true": {
       "type": "boolean",
       "x-asmh-mc": true,
-      "x-asmh-tighten": "fixed_true"
+      "x-asmh-tighten": "fixed_true",
+      "const": true
     },
     "decrease": {
       "type": "integer",

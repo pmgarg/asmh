@@ -1,4 +1,5 @@
-# ASMH harness CI (S0.1.1, S0.1.2, S0.1.3, S0.1.5; NFR-MT-01). Every job is required on main by branch protection.
+# ASMH harness CI (S0.1.1, S0.1.2, S0.1.3, S0.1.5; NFR-MT-01). These jobs are MEANT to be required checks on main;
+# whether the host enforces that is reported only by tools/check_repo_controls.py (IR07), never assumed from this file.
 # Actions are pinned to commit SHAs; Python dependencies are pinned in uv.lock, Node dependencies in package-lock.json.
 name: ci
 on:

@@ -70,7 +70,9 @@
                   "corrected_interval",
                   "p_value",
                   "p_holm",
-                  "claimed"
+                  "claimed",
+                  "n_tasks",
+                  "qualification"
                 ],
                 "properties": {
                   "candidate": {
@@ -104,7 +106,19 @@
                     "enum": [
                       "BETTER",
                       "WORSE",
-                      "NO_DIFFERENCE"
+                      "NO_DIFFERENCE",
+                      "INCONCLUSIVE",
+                      "NOT_QUALIFIED"
+                    ]
+                  },
+                  "n_tasks": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "qualification": {
+                    "enum": [
+                      "ACCEPTANCE",
+                      "DESCRIPTIVE"
                     ]
                   }
                 }

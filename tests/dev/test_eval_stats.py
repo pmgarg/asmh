@@ -71,8 +71,12 @@ def test_compare_paired_refuses_unpaired_and_corrects():
     with pytest.raises(ValidationError, match="unpaired"):
         compare_paired("c", cand, {"b": {"t0": 0.1}})
     base = {f"t{i}": 0.5 + (0.01 if i % 2 else -0.01) for i in range(12)}
-    res = compare_paired("c", cand, {"b1": base, "b2": base, "b3": base})
+    res = compare_paired("c", cand, {"b1": base, "b2": base, "b3": base}, qualification="ACCEPTANCE")
     assert all(x.verdict == "BETTER" for x in res)
+    desc = compare_paired("c", cand, {"b1": base})                      # IR05: descriptive never claims
+    assert desc[0].verdict == "NOT_QUALIFIED" and desc[0].qualification == "DESCRIPTIVE"
+    few = compare_paired("c", {"t0": 0.9}, {"b": {"t0": 0.1}}, qualification="ACCEPTANCE")[0]
+    assert few.verdict == "NOT_QUALIFIED"                               # one task cannot give BETTER
     assert all(x.p_holm >= x.p_value for x in res)
     one = compare_paired("c", cand, {"b1": base})[0]
     assert res[0].corrected_interval.low <= one.corrected_interval.low     # Bonferroni widens
@@ -82,8 +86,11 @@ def test_compare_paired_refuses_unpaired_and_corrects():
 @given(st.lists(st.floats(-1, 1), min_size=2, max_size=20), st.floats(0, 0.2))
 def test_noise_band_property(diffs, mmi):
     tasks = {f"t{i}": d for i, d in enumerate(diffs)}
-    x = compare_paired("c", tasks, {"b": {t: 0.0 for t in tasks}}, mmi=mmi)[0]
+    x = compare_paired("c", tasks, {"b": {t: 0.0 for t in tasks}}, mmi=mmi, qualification="ACCEPTANCE")[0]
+    if len(diffs) < 10:
+        assert x.verdict == "NOT_QUALIFIED"
+        return
     if x.verdict == "BETTER":
-        assert x.mean_difference > mmi and x.corrected_interval.low > 0
+        assert x.mean_difference > mmi and x.corrected_interval.low > 0 and x.p_holm < 0.05
     if abs(x.mean_difference) <= mmi:
         assert x.verdict == "NO_DIFFERENCE"

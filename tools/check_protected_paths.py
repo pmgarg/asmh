@@ -4,7 +4,8 @@
 Usage: check_protected_paths.py <base-ref> <head-ref>. Protected: the frozen baseline and its lock, the implementation
 kit, protected acceptance tests, evidence, and owner/reviewer governance records. Changes there need the owning role's
 approval through CODEOWNERS on a separate PR; this check makes the restriction visible in CI as well. It is defence in
-depth, not the control itself: branch protection and CODEOWNERS enforce it with real permissions.
+depth, not the control itself: only host branch protection with code-owner review can enforce it, and whether
+that is in force is reported by tools/check_repo_controls.py (IR07), not assumed.
 """
 import subprocess
 import sys
