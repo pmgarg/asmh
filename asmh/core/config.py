@@ -16,6 +16,7 @@ from typing import Any, Mapping
 import yaml
 from jsonschema import Draft202012Validator
 
+from asmh.core.floors import floors
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import ValidationError, record_digest
 
@@ -81,6 +82,10 @@ def build_model(schema: dict, registry_doc: dict) -> ConfigModel:
     undeclared = set(keys) - opt_keys - mand
     if undeclared:
         raise ValidationError(f"config schema keys neither optimisable nor mandatory: {sorted(undeclared)}")
+    non_boolean = {k for k, sp in keys.items() if sp.mc and sp.tighten != "fixed_true"}
+    if set(floors().rules) != non_boolean:
+        raise ValidationError(f"CR-0004 floors must cover exactly the non-boolean mandatory keys: missing "
+                              f"{sorted(non_boolean - set(floors().rules))}, extra {sorted(set(floors().rules) - non_boolean)}")
     return ConfigModel(freeze(schema), schema.get("x-asmh-status", "UNSPECIFIED"), MappingProxyType(keys),
                        MappingProxyType(optim), mand)
 
@@ -126,19 +131,20 @@ def validate_partial(overrides: Mapping[str, Any], model: ConfigModel | None = N
     m = model or config_model()
     if not isinstance(overrides, Mapping):
         raise ValidationError("configuration overlay must be a mapping")
-    issues = _schema_issues(overrides, m)
+    issues = _schema_issues(overrides, m) + floors().issues(overrides)
     if issues:
         raise ValidationError("configuration overlay does not conform to the config schema", issues=issues)
 
 
 def validate_config(cfg: Mapping[str, Any], model: ConfigModel | None = None) -> str:
     """A complete effective configuration (what a run or an evaluation configuration uses): every mandatory-control
-    key present and satisfying the mandatory floor of the approved schema (CR-0003: always-on controls are true).
+    key present and satisfying the mandatory floor of the approved schema (CR-0003: always-on controls are true) and
+    the CR-0004 floors derived from the frozen contracts (approved policies resolved and digest-verified).
     Returns the digest of exactly the validated value (LLD-0.4: recorded on every run)."""
     m = model or config_model()
     if not isinstance(cfg, Mapping):
         raise ValidationError("configuration must be a mapping")
-    issues = _schema_issues(cfg, m)
+    issues = _schema_issues(cfg, m) + floors().issues(cfg)
     missing = sorted(m.mandatory - set(cfg))
     issues += [f"/{k}: mandatory control missing" for k in missing]
     if issues:

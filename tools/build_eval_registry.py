@@ -18,16 +18,17 @@ import os  # noqa: E402
 
 from asmh.evals.sealed import EVALUATION_SERVICE, HmacAuthenticator, SetRegistry  # noqa: E402
 from asmh.evals.validity import admission, admitted_tests, check_validity, relevance_review  # noqa: E402
-from asmh.schemas import k5  # noqa: E402
+from asmh.schemas.overlays import k5_with_overlays  # noqa: E402
 
 CORPUS = ROOT / "evals/corpus"
 OUT = ROOT / "evals/registry"
 CATALOGUE_PROJECT = "prj_00000000000000000000000000"
 CREATED = "2026-12-11T00:00:00Z"
-# The frozen K5 eval-manifest enumerates TRAINING | VALIDATION | SEALED only. PUBLIC_DEV tasks (exposed former
-# SEALED-1, IR09) have the rights of TRAINING tasks (development and descriptive use, never a final comparison), so
-# their manifest says TRAINING; the registry keeps PUBLIC_DEV and the contamination record. CR-0005 proposes the enum.
-K5_SET = {"PUBLIC_DEV": "TRAINING"}
+# CR-0005 (approved 2026-12-11): PUBLIC_DEV manifests are validated against the versioned overlay schema
+# (artifacts/eval-manifest.cr-0005.schema.json) and carry their contamination provenance; other sets keep the frozen
+# K5 schema unchanged.
+FROZEN_MANIFEST = "artifacts/eval-manifest.schema.json"
+OVERLAY_MANIFEST = "artifacts/eval-manifest.cr-0005.schema.json"
 CONTAMINATION = ("2026-12-11 independent review 02 IR09: hidden tests and reference solutions were authored by the "
                  "builder and the repository became public; retired as contaminated, tasks re-registered as "
                  "PUBLIC_DEV-1")
@@ -41,15 +42,20 @@ def manifest(task, validity):
                 "fail_to_pass": [t.id for t in task.tests_of(n, "f2p") if t.id in adm],
                 "pass_to_pass": [t.id for t in task.tests_of(n, "p2p") if t.id in adm]}
         steps.append(step)
-    m = {"artifact_type": "EvaluationManifest", "schema_version": "1.0.0-draft.3", "project_id": CATALOGUE_PROJECT,
+    public_dev = task.set == "PUBLIC_DEV"
+    m = {"artifact_type": "EvaluationManifest",
+         "schema_version": "1.0.0-draft.3+CR-0005" if public_dev else "1.0.0-draft.3", "project_id": CATALOGUE_PROJECT,
          "version": 1, "created_at": CREATED,
          "produced_by": {"principal": {"id": "asmh-evaluation-service", "kind": "service"}},
-         "task_id": task.id, "setting": task.setting, "set": K5_SET.get(task.set, task.set), "scenario_tags": list(task.scenario_tags),
+         "task_id": task.id, "setting": task.setting, "set": task.set, "scenario_tags": list(task.scenario_tags),
          "steps": steps,
          "scoring": {"per_step": task.steps > 1, "cumulative_regression": task.steps > 1,
                      "whole_project_success": True, "project_metrics": list(task.project_metrics)},
          "validity": validity.manifest_validity()}
-    k5().validate("artifacts/eval-manifest.schema.json", m)
+    if public_dev:
+        m["public_dev_provenance"] = {"origin_set": "SEALED-1", "reason": CONTAMINATION, "acceptance_eligible": False,
+                                      "sealed_eligible": False}
+    k5_with_overlays().validate(OVERLAY_MANIFEST if public_dev else FROZEN_MANIFEST, m)
     return m
 
 

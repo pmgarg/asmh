@@ -18,3 +18,26 @@ id = "step-1/test_legacy_default.py::test_default_keeps_legacy_classes"
 step = 1
 kind = "p2p"
 behaviours = ["B3"]
+[[test]]
+id = "step-1/test_migration.py::test_parse_datetime_stdlib_various_offsets[plus-0545]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_migration.py::test_parse_datetime_stdlib_various_offsets[minus-0800]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_migration.py::test_parse_datetime_stdlib_various_offsets[plus-1400]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_migration.py::test_parse_datetime_stdlib_various_offsets[minus-zero]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[expected_missing]]
+step = 1
+symbols = ["isodate.to_stdlib_tz"]

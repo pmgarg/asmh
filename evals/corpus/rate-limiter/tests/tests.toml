@@ -83,3 +83,62 @@ id = "step-3/test_keyed_kept.py::test_step2_keyed_behaviour_kept"
 step = 3
 kind = "p2p"
 behaviours = ["B4", "B5"]
+[[test]]
+id = "step-2/test_keyed.py::test_retry_after_counts_as_use_for_lru"
+step = 2
+kind = "f2p"
+behaviours = ["B5", "B6"]
+[[test]]
+id = "step-3/test_multi.py::test_refused_allow_all_still_uses_keys_for_lru"
+step = 3
+kind = "f2p"
+behaviours = ["B5", "B7"]
+[[test]]
+id = "step-2/test_keyed.py::test_keyed_allow_cost_rules[zero]"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_keyed.py::test_keyed_allow_cost_rules[negative]"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_keyed.py::test_keyed_allow_cost_rules[above-capacity]"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_keyed.py::test_keyed_allow_cost_rules[float]"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_keyed.py::test_keyed_allow_cost_rules[bool]"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-3/test_multi.py::test_allow_all_cost_rules[negative]"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
+[[test]]
+id = "step-3/test_multi.py::test_allow_all_cost_rules[above-capacity]"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
+[[test]]
+id = "step-3/test_multi.py::test_allow_all_cost_rules[bool]"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
+[[expected_missing]]
+step = 1
+symbols = ["ratelimit"]
+[[expected_missing]]
+step = 2
+symbols = ["ratelimit.KeyedLimiter"]
+[[expected_missing]]
+step = 3
+symbols = ["KeyedLimiter.allow_all", "KeyedLimiter.forget"]

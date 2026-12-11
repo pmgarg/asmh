@@ -11,12 +11,12 @@ behaviours = ["B1"]
 [[test]]
 id = "step-1/test_steps.py::test_bad_step[zero]"
 step = 1
-kind = "p2p"
+kind = "f2p"
 behaviours = ["B1"]
 [[test]]
 id = "step-1/test_steps.py::test_bad_step[negative]"
 step = 1
-kind = "p2p"
+kind = "f2p"
 behaviours = ["B1"]
 [[test]]
 id = "step-1/test_unchanged1.py::test_existing_parse"
@@ -66,5 +66,12 @@ behaviours = ["B5"]
 [[test]]
 id = "step-1/test_steps.py::test_bad_step[word]"
 step = 1
-kind = "p2p"
+kind = "f2p"
 behaviours = ["B1"]
+[[test]]
+id = "step-1/test_unchanged1.py::test_repetition_preserved_until_release_3"
+step = 1
+kind = "p2p"
+behaviours = ["B2"]
+superseded_at = 3
+superseded_by = "B6"

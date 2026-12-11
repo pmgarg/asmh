@@ -82,9 +82,11 @@ def test_rejects_loosening_mandatory_config(tmp_path):
     d = make(tmp_path, config="sandbox.network_default_deny: false\n")
     with pytest.raises(ValidationError):                  # refused already when the bundle is read (IR01)
         apply_profiles(BASE, [read_bundle(d)])
-    d3 = make(tmp_path / "3", config="identity.token_ttl: 3600\n")
-    with pytest.raises(ValidationError, match="loosens"):
-        apply_profiles(BASE, [read_bundle(d3)])
+    with pytest.raises(ValidationError):                  # above the CR-0004 floor: refused when read
+        read_bundle(make(tmp_path / "4", config="identity.token_ttl: 3600\n"))
+    d3 = make(tmp_path / "3", config="identity.token_ttl: 800\n")
+    with pytest.raises(ValidationError, match="loosens"):     # inside the floor, but looser than the base
+        apply_profiles({**BASE, "identity.token_ttl": 600}, [read_bundle(d3)])
     d2 = make(tmp_path / "2", config="egress.allowlist_policy: [pypi.org, evil.example]\n")
     with pytest.raises(ValidationError):
         apply_profiles(BASE, [read_bundle(d2)])

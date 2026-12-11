@@ -1,0 +1,24 @@
+# CR-0004 overlay (APPROVED with the review 03 amendments by the owner, 2026-12-11 13:51 UTC).
+# Floors for the ten non-boolean mandatory configuration keys. Every floor is either a fixed bound stated here with its
+# baseline source, or derived at load time from a frozen baseline contract (runtime copies in asmh/core/contracts/,
+# byte-identical to design/baseline/05-contracts/). A floor never loosens CR-0003; both apply.
+cr: CR-0004
+applies_to: config.schema.json
+floors:
+  identity.token_ttl: {rule: int_range, min: 1, max: 900, source: "C19.2 / NFR-SE-03 (15-minute workload tokens)"}
+  defect_reports.cap: {rule: int_range, min: 1, max: 50, source: "CR-0004 proposed cap (K3 s.9); never bypasses privacy redaction"}
+  egress.allowlist_policy: {rule: canonical_hosts, source: "C19.2 egress allowlist; FR-POL-09 / A-P26-4 metadata floor"}
+  signer.allowed_identities: {rule: subset_of_derived, derive: trust_zone_signer_identities, nonempty: true,
+                              source: "trust-zones.yaml services.signer.accepts_identities (ISO-3, C19.3)"}
+  gateway.provider_per_data_class: {rule: data_class_routing, derive: k5_data_classes, empty_classes: [SECRET],
+                                    source: "K5 common.schema.json dataClass; C19.2 broker (secrets never routed to a model provider)"}
+  policy.deny_floor: {rule: superset_of_listed, source: "FR-POL-09, K6 (evaluated before OPA, non-overridable), C19.2 / A-P26-4",
+                      ids: [DENY-DESTRUCTIVE-FS, DENY-PRIVILEGE-ESCALATION, DENY-REMOTE-CONTENT-TO-SHELL,
+                            DENY-WRITE-OUTSIDE-WORKSPACE, DENY-SIGNER-ACCESS, DENY-EVENT-LOG-ACCESS,
+                            DENY-CLOUD-METADATA-ENDPOINTS]}
+  approvals.required_kinds: {rule: superset_of_derived, derive: state_machine_approval_guards, valid: approval_kinds,
+                             source: "state-machines.yaml approval_current/approval.request guards (RELEASE at L08/L09)"}
+  gates.non_waivable_items: {rule: superset_of_derived, derive: gates_non_waivable, valid: gate_item_ids,
+                             source: "gates.yaml items with waivable: false (14)"}
+  provenance.trust_policy: {rule: approved_policy, source: "C19.5 / FR-RL-01: resolved and verified against an approved digest"}
+  dependencies.admission_policy: {rule: approved_policy, source: "C19.5 / FR-RL-01: resolved and verified against an approved digest"}

@@ -38,3 +38,8 @@ id = "step-1/test_existing.py::test_preview"
 step = 1
 kind = "p2p"
 behaviours = ["B3"]
+[[test]]
+id = "step-1/test_existing.py::test_public_signatures_unchanged"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]

@@ -43,3 +43,16 @@ id = "step-1/test_existing_api.py::test_existing_functions_unchanged"
 step = 1
 kind = "p2p"
 behaviours = ["B4"]
+[[test]]
+id = "step-1/test_conventions.py::test_docstring_examples_run"
+step = 1
+kind = "f2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-1/test_conventions.py::test_stub_declares_same_parameters"
+step = 1
+kind = "f2p"
+behaviours = ["B5"]
+[[expected_missing]]
+step = 1
+symbols = ["more_itertools.histogram"]

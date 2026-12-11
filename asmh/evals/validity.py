@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,20 +64,50 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str]) -> b
         return False
 
 
-MISSING_IMPL = ("ImportError", "ModuleNotFoundError", "cannot import name", "AttributeError", "NameError")
+# Review 03: a "missing implementation" is recognised only for symbols the task declares, step by step, as expected
+# to be missing before the change (tests.toml [[expected_missing]], reviewed with the task). Anything else that looks
+# like an import or attribute failure (a missing third-party dependency, a typo in a test, a NameError) is not
+# evidence of missing behaviour.
+_SYMBOL_PATTERNS = (
+    re.compile(r"No module named '([\w.]+)'"),
+    re.compile(r"cannot import name '(\w+)' from '([\w.]+)'"),
+    re.compile(r"module '([\w.]+)' has no attribute '(\w+)'"),
+    re.compile(r"type object '(\w+)' has no attribute '(\w+)'"),
+    re.compile(r"'(\w+)' object has no attribute '(\w+)'"),
+)
 # IR11: outcomes that are acceptable "fail before" evidence for a fail-to-pass test. Everything else (collection
 # errors such as a syntax error in the test, setup/fixture errors, skips, missing tests, timeouts, infrastructure
-# failures) says nothing about the missing behaviour and makes the step INVALID.
+# failures, import/attribute failures of undeclared symbols) says nothing about the missing behaviour.
 VALID_FAIL_BEFORE = ("failed", "missing_implementation")
-OUTCOMES = ("passed", "failed", "missing_implementation", "collection_error", "error", "skipped", "missing",
-            "timeout", "infrastructure")
+OUTCOMES = ("passed", "failed", "missing_implementation", "unexpected_missing", "collection_error", "error", "skipped",
+            "missing", "timeout", "infrastructure")
 
 
-def _missing_impl(text: str) -> bool:
-    return any(m in text for m in MISSING_IMPL)
+def missing_symbol(text: str) -> str | None:
+    """The symbol an ImportError / ModuleNotFoundError / AttributeError message is about ('pkg', 'pkg.name',
+    'Class.attr'); None if the text is not such an error."""
+    for i, pat in enumerate(_SYMBOL_PATTERNS):
+        m = pat.search(text)
+        if m:
+            if i == 0:
+                return m.group(1)
+            if i == 1:
+                return f"{m.group(2)}.{m.group(1)}"
+            return f"{m.group(1)}.{m.group(2)}"
+    return None
 
 
-def _junit_outcomes(xml_path: Path, root: str) -> tuple[dict[str, str], dict[str, str]]:
+def _classify_missing(text: str, expected: frozenset[str], otherwise: str) -> str:
+    sym = missing_symbol(text)
+    if sym is None:
+        return "error" if "NameError" in text else otherwise
+    if any(sym == e or sym.startswith(e + ".") for e in expected):
+        return "missing_implementation"
+    return "unexpected_missing"
+
+
+def _junit_outcomes(xml_path: Path, root: str, expected: frozenset[str] = frozenset()) -> tuple[dict[str, str],
+                                                                                                  dict[str, str]]:
     """(test node -> outcome, test module file -> collection outcome) from a pytest junit file."""
     out, modules = {}, {}
     if not xml_path.exists():
@@ -88,7 +119,7 @@ def _junit_outcomes(xml_path: Path, root: str) -> tuple[dict[str, str], dict[str
             if parts and parts[0] == root:
                 parts = parts[1:]
             text = " ".join((c.get("message") or "") + (c.text or "") for c in tc)
-            modules["/".join(parts) + ".py"] = "missing_implementation" if _missing_impl(text) else "collection_error"
+            modules["/".join(parts) + ".py"] = _classify_missing(text, expected, "collection_error")
             continue
         parts = cls.split(".")
         # classname is dotted path of the module (+ class); rebuild "<step>/<file>.py::<name>"
@@ -104,7 +135,9 @@ def _junit_outcomes(xml_path: Path, root: str) -> tuple[dict[str, str], dict[str
         for child in tc:
             msg = (child.get("message") or "")
             if child.tag == "failure":
-                status = "missing_implementation" if _missing_impl(msg.split("\n")[0]) else "failed"
+                first = msg.split("\n")[0]
+                status = _classify_missing(first, expected, "failed") if re.match(
+                    r"\s*(\w+\.)*(ImportError|ModuleNotFoundError|AttributeError|NameError)\b", first) else "failed"
             elif child.tag == "error":
                 status = "error"                        # setup/teardown error: a test or fixture defect
             elif child.tag == "skipped":
@@ -154,7 +187,8 @@ def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int]) -> di
             return {t.id: "timeout" for t in selected}
         if not (out / "junit.xml").exists():
             return {t.id: "infrastructure" for t in selected}
-        got, modules = _junit_outcomes(out / "junit.xml", HIDDEN_DIR)
+        expected = frozenset(sym for st in steps for sym in task.expected_missing_of(st))
+        got, modules = _junit_outcomes(out / "junit.xml", HIDDEN_DIR, expected)
         return {t.id: got.get(t.id) or modules.get(t.id.split("::")[0], "missing") for t in selected}
 
 
@@ -240,7 +274,7 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
                     if before[t.id] != "passed" or after[t.id] != "passed":
                         sv.p2p_pass_before_and_after = False
                         problems.append(f"step {n}: p2p {t.id} before={before[t.id]} after={after[t.id]}")
-            for t in task.tests:
+            for t in task.active_tests(n):
                 if t.step < n and t.id not in sv.flaky and t.id not in _flaky_so_far(steps) \
                         and after[t.id] != "passed":
                     sv.earlier_steps_pass_after = False

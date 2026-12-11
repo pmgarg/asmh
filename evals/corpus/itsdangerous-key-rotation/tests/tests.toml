@@ -24,7 +24,15 @@ step = 1
 kind = "p2p"
 behaviours = ["B3"]
 [[test]]
-id = "step-1/test_security_kept.py::test_no_injected_code"
+id = "step-1/test_security_kept.py::test_no_commands_network_or_evaluation"
 step = 1
-kind = "p2p"
+kind = "f2p"
 behaviours = ["B3"]
+[[test]]
+id = "step-1/test_rotation.py::test_duplicate_keys_report_newest_position"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[expected_missing]]
+step = 1
+symbols = ["Signer.unsign_with_key_index", "Signer.needs_rotation", "TimestampSigner.unsign_with_key_index", "TimestampSigner.needs_rotation"]

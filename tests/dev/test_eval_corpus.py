@@ -27,7 +27,11 @@ CORPUS = ROOT / "evals/corpus"
 
 
 # ---------------------------------------------------------------- toy task builder
-def toy(tmp, name="toy-task", steps=2, sol=None, tests=None, instr=None, extra_toml="", start_files=None):
+DEFAULT_MISSING = {1: ["calc"], 2: ["calc.mul"]}
+
+
+def toy(tmp, name="toy-task", steps=2, sol=None, tests=None, instr=None, extra_toml="", start_files=None,
+        expected_missing=None):
     r = tmp / name
     (r / "start").mkdir(parents=True)
     for f, body in (start_files or {"README.md": "toy\n"}).items():
@@ -53,6 +57,10 @@ def toy(tmp, name="toy-task", steps=2, sol=None, tests=None, instr=None, extra_t
                     tid = f"step-{n}/{f}::{line[4:line.index('(')]}"
                     kind = "p2p" if "p2p" in tid else "f2p"
                     entries.append(f'[[test]]\nid = "{tid}"\nstep = {n}\nkind = "{kind}"\nbehaviours = ["B{n}"]\n')
+    em = DEFAULT_MISSING if expected_missing is None else expected_missing
+    for n, syms in em.items():
+        if n <= steps:
+            entries.append(f'[[expected_missing]]\nstep = {n}\nsymbols = {syms!r}\n'.replace("'", '"'))
     (r / "tests" / "tests.toml").write_text("\n".join(entries))
     setting = "MULTI_STEP" if steps > 1 else "SINGLE_STEP"
     (r / "task.toml").write_text(textwrap.dedent(f"""\
@@ -101,6 +109,9 @@ def test_missing_implementation_is_valid_fail_before(tmp_path, body, outcome):
 
 
 @pytest.mark.parametrize("body, outcome", [
+    ("import calc_helpers_dependency\n\ndef test_mul():\n    pass\n", "unexpected_missing"),  # undeclared dependency
+    ("from calc import div\n\ndef test_mul():\n    assert div(6, 3) == 2\n", "unexpected_missing"),  # undeclared symbol
+    ("def test_mul():\n    assert mull(2, 3) == 6\n", "error"),                  # NameError: a test defect
     ("def test_mul(:\n    pass\n", "collection_error"),                       # syntax error in the test
     ("import pytest\n\n@pytest.mark.skip\ndef test_mul():\n    pass\n", "skipped"),
     ("import pytest\n\n@pytest.fixture\ndef fx():\n    raise RuntimeError('x')\n\ndef test_mul(fx):\n"
@@ -648,3 +659,43 @@ def test_review_voided_by_task_edit_and_not_relevant_test_blocks(tmp_path):
     assert r["status"] == "REJECTED"
     v = check_validity(t, tmp_path / "cache")
     assert admission(v, r) == "NOT_ADMITTED"
+
+
+# Review 03: missing implementation only for reviewed, declared symbols
+@pytest.mark.parametrize("text,sym", [
+    ("ModuleNotFoundError: No module named 'mdtable'", "mdtable"),
+    ("ModuleNotFoundError: No module named 'pkg.sub'", "pkg.sub"),
+    ("ImportError: cannot import name 'mul' from 'calc' (/x/calc.py)", "calc.mul"),
+    ("AttributeError: module 'isodate' has no attribute 'to_stdlib_tz'", "isodate.to_stdlib_tz"),
+    ("AttributeError: 'AnsiFore' object has no attribute 'rgb'", "AnsiFore.rgb"),
+    ("AttributeError: type object 'Signer' has no attribute 'needs_rotation'", "Signer.needs_rotation"),
+    ("AssertionError: assert 1 == 2", None),
+])
+def test_missing_symbol_extraction(text, sym):
+    from asmh.evals.validity import missing_symbol
+    assert missing_symbol(text) == sym
+
+
+def test_declared_symbols_classify_and_others_do_not():
+    from asmh.evals.validity import _classify_missing
+    exp = frozenset({"calc", "Signer.needs_rotation"})
+    assert _classify_missing("No module named 'calc'", exp, "failed") == "missing_implementation"
+    assert _classify_missing("No module named 'calc.extra'", exp, "failed") == "missing_implementation"
+    assert _classify_missing("No module named 'yaml'", exp, "failed") == "unexpected_missing"
+    assert _classify_missing("No module named 'calculator'", exp, "failed") == "unexpected_missing"
+    assert _classify_missing("type object 'Signer' has no attribute 'sign2'", exp, "failed") == "unexpected_missing"
+    assert _classify_missing("NameError: name 'x' is not defined", exp, "failed") == "error"
+    assert _classify_missing("boom", exp, "collection_error") == "collection_error"
+
+
+def test_expected_missing_entries_validated(tmp_path):
+    r = toy(tmp_path, expected_missing={1: ["calc"], 2: ["not a symbol!"]})
+    with pytest.raises(ValidationError) as e:
+        load_task(r)
+    assert any("expected_missing" in i for i in e.value.extensions["issues"])
+    r2 = toy(tmp_path / "b")
+    with (r2 / "tests" / "tests.toml").open("a") as f:
+        f.write('\n[[expected_missing]]\nstep = 3\nsymbols = ["calc"]\n')
+    with pytest.raises(ValidationError):
+        load_task(r2)
+

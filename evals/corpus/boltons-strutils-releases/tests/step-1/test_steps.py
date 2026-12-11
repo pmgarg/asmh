@@ -15,5 +15,8 @@ def test_custom_step_delim():
 
 @pytest.mark.parametrize("text", ["1-9:0", "1-9:-2", "1-9:x"], ids=["zero", "negative", "word"])
 def test_bad_step(text):
+    # The same range with a valid step parses, so the ValueError is caused by the step value (B1), not by the
+    # range syntax being unsupported.
+    assert strutils.parse_int_list(text.rsplit(":", 1)[0] + ":2") == [1, 3, 5, 7, 9]
     with pytest.raises(ValueError):
         strutils.parse_int_list(text)

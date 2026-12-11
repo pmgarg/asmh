@@ -19,7 +19,8 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Mapping
 
 from asmh.core.api import ValidationError, freeze
 
@@ -33,6 +34,7 @@ COVERAGE_TAGS = ("PROJECT_CREATION_FROM_REQUIREMENTS", "LIBRARY_FROM_SPEC")   # 
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 _BEH = re.compile(r"\[(B\d+)\]")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
+_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,13 @@ class HiddenTest:
     step: int
     kind: str               # f2p | p2p
     behaviours: tuple[str, ...]
+    superseded_at: int | None = None    # a later step whose changed requirement replaces this oracle (review 03)
+    superseded_by: str | None = None    # the behaviour [Bk] of that step that replaces it
+
+    def active(self, step: int) -> bool:
+        """Does this test express a requirement that holds after `step`? A superseded oracle is never replayed
+        from its superseding step on (its expectation is obsolete, not a regression)."""
+        return self.step <= step and (self.superseded_at is None or step < self.superseded_at)
 
 
 @dataclass(frozen=True)
@@ -59,6 +68,11 @@ class TaskPackage:
     project_metrics: tuple[str, ...] = field(default=())
     requirements_doc: str | None = None
     coverage_tags: tuple[str, ...] = field(default=())
+    expected_missing: Mapping[int, tuple[str, ...]] = field(default_factory=dict)   # step -> reviewed symbols
+
+    def expected_missing_of(self, step: int) -> tuple[str, ...]:
+        """Symbols reviewed as legitimately missing before `step` (a missing implementation, not a defect)."""
+        return tuple(self.expected_missing.get(step, ()))
 
     def instruction(self, step: int) -> str:
         return (self.root / "instructions" / f"step-{step}.md").read_text(encoding="utf-8")
@@ -73,9 +87,19 @@ class TaskPackage:
     def tests_of(self, step: int, kind: str | None = None) -> list[HiddenTest]:
         return [t for t in self.tests if t.step == step and (kind is None or t.kind == kind)]
 
+    def active_tests(self, step: int) -> list[HiddenTest]:
+        """Tests whose requirement holds after `step` (steps 1..step, minus superseded oracles)."""
+        return [t for t in self.tests if t.active(step)]
+
 
 def load_task(root: str | Path) -> TaskPackage:
-    root = Path(root)
+    """Public loader (repository corpus): SEALED tasks are always refused."""
+    return _load(Path(root), sealed=False)
+
+
+def _load(root: Path, *, sealed: bool) -> TaskPackage:
+    """sealed=True only from the private evaluator-only loader (asmh/evals/z6.py), which requires an authenticated
+    evaluation-service credential and a Z6 store outside the repository; there the task MUST be SEALED."""
     meta = tomllib.loads((root / "task.toml").read_text(encoding="utf-8"))
     tmeta = tomllib.loads((root / "tests" / "tests.toml").read_text(encoding="utf-8"))
     p: list[str] = []
@@ -84,7 +108,10 @@ def load_task(root: str | Path) -> TaskPackage:
         p.append(f"id {tid!r} must be a slug equal to the directory name {root.name!r}")
     if meta.get("setting") not in SETTINGS:
         p.append(f"setting must be one of {SETTINGS}")
-    if meta.get("set") == "SEALED":
+    if sealed:
+        if meta.get("set") != "SEALED":
+            p.append("the private Z6 loader loads SEALED tasks only")
+    elif meta.get("set") == "SEALED":
         p.append("SEALED tasks may not be stored in the repository corpus (public): sealed material lives only in "
                  "the Z6 store outside the repository (IR09)")
     elif meta.get("set") not in SETS:
@@ -128,9 +155,21 @@ def load_task(root: str | Path) -> TaskPackage:
     tests = []
     for t in tmeta.get("test", []):
         try:
-            tests.append(HiddenTest(t["id"], int(t["step"]), t["kind"], tuple(t["behaviours"])))
+            sup = t.get("superseded_at")
+            tests.append(HiddenTest(t["id"], int(t["step"]), t["kind"], tuple(t["behaviours"]),
+                                    int(sup) if sup is not None else None, t.get("superseded_by")))
         except (KeyError, TypeError, ValueError):
             p.append(f"malformed hidden test entry {t}")
+    expected_missing: dict[int, tuple[str, ...]] = {}
+    for em in tmeta.get("expected_missing", []):
+        st, syms = em.get("step"), em.get("symbols")
+        if not isinstance(st, int) or not isinstance(syms, list) or not syms or \
+                not all(isinstance(x, str) and _SYMBOL.match(x) for x in syms) or st in expected_missing:
+            p.append(f"malformed expected_missing entry {em}")
+            continue
+        if isinstance(steps, int) and not 1 <= st <= steps:
+            p.append(f"expected_missing step {st} out of range")
+        expected_missing[st] = tuple(syms)
     ids = [t.id for t in tests]
     if len(ids) != len(set(ids)):
         p.append("duplicate hidden test ids")
@@ -143,6 +182,15 @@ def load_task(root: str | Path) -> TaskPackage:
             p.append(f"{t.id}: must live under step-{t.step}/")
         elif not (root / "tests" / t.id.split("::")[0]).is_file():
             p.append(f"{t.id}: test file missing")
+        if (t.superseded_at is None) != (t.superseded_by is None):
+            p.append(f"{t.id}: superseded_at and superseded_by go together")
+        elif t.superseded_at is not None and isinstance(steps, int):
+            if not t.step < t.superseded_at <= steps:
+                p.append(f"{t.id}: superseded_at must be a later step of the task")
+            elif not (root / "instructions" / f"step-{t.superseded_at}.md").is_file() or \
+                    f"[{t.superseded_by}] Changed requirement" not in \
+                    (root / "instructions" / f"step-{t.superseded_at}.md").read_text(encoding="utf-8"):
+                p.append(f"{t.id}: step {t.superseded_at} must state [{t.superseded_by}] Changed requirement")
     if isinstance(steps, int):
         for s in range(1, steps + 1):
             if not (root / "instructions" / f"step-{s}.md").is_file():
@@ -155,7 +203,7 @@ def load_task(root: str | Path) -> TaskPackage:
         raise ValidationError(f"task package {root.name} invalid", issues=p)
     return TaskPackage(root, tid, meta.get("title", tid), meta["setting"], meta["set"], tags,
                        bool(meta.get("brownfield")), freeze(start), freeze(run), steps, tuple(tests), metrics,
-                       req_doc, cov)
+                       req_doc, cov, MappingProxyType(expected_missing))
 
 
 def spec_coverage(task: TaskPackage) -> list[str]:

@@ -46,3 +46,25 @@ def test_manager_cannot_approve_own_expense():
     with pytest.raises(PermissionError):
         s.approve(a, "mona")
     s.approve(a, "mike")
+
+
+def test_unknown_id_decisions():
+    s = svc()
+    with pytest.raises(KeyError):
+        s.approve("zzz", "mona")
+    with pytest.raises(KeyError):
+        s.reject("zzz", "mona", "no receipt")
+
+
+def test_reject_permissions_and_rejected_is_final():
+    s = svc()
+    a = s.submit("mona", 100, "x")
+    with pytest.raises(PermissionError):
+        s.reject(a, "mona", "own expense")          # a manager may not reject their own expense
+    with pytest.raises(PermissionError):
+        s.reject(a, "eve", "not a manager")
+    assert s.status(a) == "SUBMITTED"
+    s.reject(a, "mike", "no receipt")
+    with pytest.raises(ValueError):
+        s.approve(a, "mike")                        # a rejected expense is no longer SUBMITTED
+    assert s.status(a) == "REJECTED"

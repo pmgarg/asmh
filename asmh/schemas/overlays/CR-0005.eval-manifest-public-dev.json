@@ -1,0 +1,27 @@
+{
+  "cr": "CR-0005",
+  "status": "APPROVED by the owner 2026-12-11 13:51 UTC (review 03 decision 4)",
+  "base_schema": "artifacts/eval-manifest.schema.json",
+  "overlay_key": "artifacts/eval-manifest.cr-0005.schema.json",
+  "overlay_id": "https://schemas.asmh.local/v1/artifacts/eval-manifest.cr-0005.schema.json",
+  "schema_version": "1.0.0-draft.3+CR-0005",
+  "add_set_values": ["PUBLIC_DEV"],
+  "add_properties": {
+    "public_dev_provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin_set", "reason", "acceptance_eligible", "sealed_eligible"],
+      "properties": {
+        "origin_set": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "acceptance_eligible": {"const": false},
+        "sealed_eligible": {"const": false}
+      }
+    }
+  },
+  "rules": [
+    {"if": {"properties": {"set": {"const": "PUBLIC_DEV"}}, "required": ["set"]},
+     "then": {"required": ["public_dev_provenance"]},
+     "else": {"not": {"required": ["public_dev_provenance"]}}}
+  ]
+}

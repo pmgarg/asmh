@@ -34,3 +34,20 @@ def test_forget():
     k.forget("a")
     assert len(k) == 0 and k.allow("a")
     k.forget("never-seen")
+
+
+@pytest.mark.parametrize("cost", [-1, 3, True], ids=["negative", "above-capacity", "bool"])
+def test_allow_all_cost_rules(cost):
+    k = KeyedLimiter(2, 0, 5, clock)
+    with pytest.raises(ValueError):
+        k.allow_all(["a", "b"], cost=cost)
+
+
+def test_refused_allow_all_still_uses_keys_for_lru():
+    k = KeyedLimiter(1, 0, 3, clock)
+    assert k.allow("a") and k.allow("b") and k.allow("c")     # a is least recently used
+    assert k.allow_all(["a", "n"]) is False                   # a refuses; n gets a new bucket, b is forgotten
+    assert len(k) == 3
+    assert not k.allow("a")                                   # a kept (it was used), still empty
+    assert k.allow("n")                                       # n kept its full bucket: nothing was taken
+    assert k.allow("b")                                       # b was forgotten: full again

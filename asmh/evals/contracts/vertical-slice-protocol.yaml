@@ -29,7 +29,11 @@ budget:
   matched_to: F                      # every arm gets F's pre-declared total budget
   tolerance: 0.05                    # spent budgets within 5% (LLD C17.6 SR-23 rule)
   includes: [model_tokens, infrastructure, human_review_minutes, harness_optimisation_spend]
-  human_review_rate: OWNER_TO_SET    # currency per hour; must be set before review (see open_items)
+  human_review_rate: 75              # USD per hour (owner decision 2026-12-11 13:51 UTC, review 03 decision 5)
+  currency: USD
+  rate_basis: internal accounting assumption, not a wage or market estimate; the same rate applies to every arm;
+    actual human minutes are recorded; changing the rate changes the protocol digest (preregistered before trials)
+  sensitivity_rates: [50, 100]       # reported alongside the primary accounting, never used to pass a budget check
 
 analysis:
   trials_per_arm_task: 5             # minimum (FR-EV-03); more allowed, never fewer
@@ -111,12 +115,13 @@ slices:
     exit_evidence: [paper contract, replay record, claim ledger, expert review, per-arm endpoint table,
                     detection and false-alarm rates]
 
-open_items:   # owner decisions this review must settle; each one blocks runs until closed
+decisions:    # owner decisions recorded 2026-12-11 13:51 UTC (independent review 03)
   - id: OI-1
-    question: The three slices register 5 paired tasks in total, below the 10 needed for an ACCEPTANCE comparison, so
-      every arm comparison is DESCRIPTIVE (feasibility only, as LLD C17.14 states). Accept, or add tasks to reach 10.
+    decision: keep the five-task protocol for DESCRIPTIVE feasibility evaluation only (no ACCEPTANCE comparison)
   - id: OI-2
-    question: Set the human review rate used in matched budgets.
+    decision: human review accounting rate USD 75/hour; sensitivity reported at USD 50 and 100/hour
+
+open_items:   # owner decisions this review must settle; each one blocks runs until closed
   - id: OI-3
     question: Select the SLICE-2 repository and the SLICE-3 paper from shortlists meeting the criteria.
   - id: OI-4

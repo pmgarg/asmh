@@ -4,6 +4,8 @@ from asmh.evals.exit_report import (EvidenceRecord, EvidenceResolver, ExpectedOb
                                     expected_obligations, metric_catalogue, phase_exit_decision, template)
 from asmh.evals.protocol import (ArmRecord, ProtocolReview, analyse, check_protocol, endpoint_table, load_protocol,
                                  pipeline_rates, protocol_digest, run_authorised, total_tasks)
+from asmh.evals.admission import (AdmissionAuthority, AdmissionVerifier, ReviewAttestation, ReviewerCredential,
+                                  SignedAdmission, TaskAdmission)
 from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialExecutor, TrialResult, preflight,
                                render_markdown, run_comparison)
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
@@ -14,4 +16,6 @@ __all__ = ["ArmRecord", "endpoint_table", "pipeline_rates", "ProtocolReview", "a
            "ExpectedObligations", "check_exit_report", "expected_obligations", "metric_catalogue",
            "phase_exit_decision", "template", "ACCEPTANCE_MIN_TASKS", "qualified_verdict", "ComparisonSpec", "EvalConfiguration", "TrialExecutor", "TrialResult",
            "preflight", "render_markdown", "run_comparison", "DEFAULT_MMI", "Interval", "PairedComparison",
-           "bootstrap_mean_interval", "compare_paired", "holm", "paired_lower_bound_t", "sign_flip_p", "verdict"]
+           "bootstrap_mean_interval", "compare_paired", "holm", "paired_lower_bound_t", "sign_flip_p", "verdict",
+           "AdmissionAuthority", "AdmissionVerifier", "ReviewAttestation", "ReviewerCredential", "SignedAdmission",
+           "TaskAdmission"]

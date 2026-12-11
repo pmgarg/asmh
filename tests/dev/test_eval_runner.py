@@ -8,11 +8,47 @@ import pathlib
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.evals.api import ComparisonSpec, EvalConfiguration, TrialResult, render_markdown, run_comparison
-from tests.dev.test_config_and_capabilities import BASE
+from asmh.evals.api import (AdmissionAuthority, AdmissionVerifier, ComparisonSpec, EvalConfiguration,
+                            ReviewerCredential, TrialResult, render_markdown, run_comparison)
+from tests.dev.config_fixture import BASE
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TASKS = tuple(f"task-{i:02d}" for i in range(12))
+
+# Fixture keys for builder tests only (real keys live with the services, never in the repository).
+PUB_KEY, Z6_KEY, REV_KEY = b"p" * 32, b"z" * 32, b"r" * 32
+VERIFIER = AdmissionVerifier({"asmh-evaluation-service": (PUB_KEY, "PUBLIC"), "asmh-eval-runner": (Z6_KEY, "Z6")},
+                             {"independent-reviewer": REV_KEY})
+PUBLIC = AdmissionAuthority("asmh-evaluation-service", PUB_KEY, "PUBLIC", VERIFIER)
+Z6 = AdmissionAuthority("asmh-eval-runner", Z6_KEY, "Z6", VERIFIER)
+REVIEWER = ReviewerCredential("independent-reviewer", REV_KEY)
+
+
+def _tests_of(task):
+    return (f"{task}::t1", f"{task}::t2")
+
+
+def manifest(task, set_):
+    a, b = _tests_of(task)
+    return {"task_id": task, "set": set_, "steps": [{"step": 1, "fail_to_pass": [a], "pass_to_pass": [b]}]}
+
+
+def admit(task, sealed=False):
+    if sealed:
+        return Z6.issue(task_id=task, task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+                        admitted_tests=_tests_of(task), manifest=manifest(task, "SEALED"),
+                        attestation=REVIEWER.attest("sha256:" + "d" * 64, _tests_of(task)))
+    return PUBLIC.issue(task_id=task, task_digest="sha256:" + "d" * 64, set_="TRAINING", validity_status="VALID",
+                        admitted_tests=_tests_of(task), manifest=manifest(task, "TRAINING"))
+
+
+def cspec(id_, cand, cfgs, tasks, purpose="DESCRIPTIVE", **kw):
+    adm = tuple(admit(t, sealed=purpose == "ACCEPTANCE") for t in tasks)
+    return ComparisonSpec(id_, cand, tuple(cfgs), tuple(tasks), purpose=purpose, admissions=adm, **kw)
+
+
+def run(s, ex):
+    return run_comparison(s, ex, VERIFIER)
 
 
 def cfg(id_, role, model="m-1", budget=60.0, **over):
@@ -22,7 +58,7 @@ def cfg(id_, role, model="m-1", budget=60.0, **over):
 def spec(cfgs=None, **kw):
     cfgs = cfgs or (cfg("asmh", "CANDIDATE"), cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"),
                     cfg("seq", "SEQUENTIAL_REFINEMENT"))
-    return ComparisonSpec("cmp-1", "asmh", tuple(cfgs), TASKS, **kw)
+    return cspec("cmp-1", "asmh", cfgs, TASKS, **kw)
 
 
 class Table:
@@ -30,12 +66,12 @@ class Table:
     def __init__(self, rates, infra=(), spend=1.0):
         self.rates, self.infra, self.spend, self.calls = rates, set(infra), spend, []
 
-    def run(self, c, task, trial, budget):
+    def run(self, c, task, trial, budget, admitted):
         self.calls.append((c.id, task, trial, budget))
         if (c.id, task, trial) in self.infra:
-            return TrialResult(0.9, 0.2, "INFRA_FAILURE", "runner lost")
-        p = self.rates[c.id]
-        return TrialResult(1.0 if (trial / 5) <= p + 1e-9 else 0.0, self.spend)
+            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost")
+        ok = (trial / 5) <= self.rates[c.id] + 1e-9
+        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend)
 
 
 RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
@@ -43,7 +79,7 @@ RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
 
 def test_report_has_n_means_intervals_paired_tests_and_matched_values():
     ex = Table(RATES, infra={("asmh", "task-00", 1)})
-    rep = run_comparison(spec(purpose="ACCEPTANCE"), ex)
+    rep = run(spec(purpose="ACCEPTANCE"), ex)
     assert len(ex.calls) == 4 * 12 * 5 and {c[3] for c in ex.calls} == {1.0}
     by = {c["id"]: c for c in rep["configurations"]}
     assert by["plain"]["mean"] == pytest.approx(0.4) and by["plain"]["n_trials"] == 60 and by["plain"]["n_tasks"] == 12
@@ -57,7 +93,7 @@ def test_report_has_n_means_intervals_paired_tests_and_matched_values():
     md = render_markdown(rep)
     assert "95% interval" in md and "p (Holm)" in md and "| asmh | CANDIDATE | 12 | 60 |" in md
     json.dumps(rep)
-    assert run_comparison(spec(purpose="ACCEPTANCE"), Table(RATES, infra={("asmh", "task-00", 1)}))["report_digest"] \
+    assert run(spec(purpose="ACCEPTANCE"), Table(RATES, infra={("asmh", "task-00", 1)}))["report_digest"] \
         == rep["report_digest"]
 
 
@@ -74,7 +110,7 @@ def test_report_has_n_means_intervals_paired_tests_and_matched_values():
 def test_refuses_unmatched_comparison(bad, match):
     ex = Table(RATES)
     with pytest.raises(PolicyDenied) as e:
-        run_comparison(spec(bad), ex)
+        run(spec(bad), ex)
     assert any(match in i for i in e.value.extensions["issues"]) and ex.calls == []
 
 
@@ -82,23 +118,23 @@ def test_refuses_missing_mandatory_control_and_few_trials():
     stripped = {k: v for k, v in BASE.items() if k != "sanitizer.enabled"}
     c = EvalConfiguration("plain", "PLAIN_AGENT", "m-1", 60.0, stripped)
     with pytest.raises(PolicyDenied):
-        run_comparison(spec((cfg("asmh", "CANDIDATE"), c, cfg("bon", "BEST_OF_N"),
+        run(spec((cfg("asmh", "CANDIDATE"), c, cfg("bon", "BEST_OF_N"),
                              cfg("seq", "SEQUENTIAL_REFINEMENT"))), Table(RATES))
     with pytest.raises(PolicyDenied, match="5 trials"):
-        run_comparison(spec(trials=4), Table(RATES))
+        run(spec(trials=4), Table(RATES))
     with pytest.raises(ValidationError):
-        run_comparison(spec(cfgs=(cfg("asmh", "CANDIDATE"), cfg("asmh", "BEST_OF_N"))), Table(RATES))
+        run(spec(cfgs=(cfg("asmh", "CANDIDATE"), cfg("asmh", "BEST_OF_N"))), Table(RATES))
 
 
 def test_exact_allocation_completes():
-    rep = run_comparison(spec(), Table(RATES, spend=1.0))          # 60 USD / 60 trials = 1.0 reserved per trial
+    rep = run(spec(), Table(RATES, spend=1.0))          # 60 USD / 60 trials = 1.0 reserved per trial
     assert rep["status"] == "COMPLETE" and all(c["spend_usd"] == pytest.approx(60.0) for c in rep["configurations"])
 
 
 @pytest.mark.parametrize("spend", [2.10, 1.01, 2.0])
 def test_overspend_invalidates_comparison(spend):
     ex = Table(RATES, spend=spend)
-    rep = run_comparison(spec(), ex)
+    rep = run(spec(), ex)
     assert rep["status"] == "INVALID" and rep["comparisons"] == []
     assert len(ex.calls) == 1                                       # stops at the first violation
     assert rep["budget_violations"][0]["configuration"] == "asmh"
@@ -106,15 +142,15 @@ def test_overspend_invalidates_comparison(spend):
 
 
 class OneOversized(Table):
-    def run(self, c, task, trial, budget):
-        r = super().run(c, task, trial, budget)
+    def run(self, c, task, trial, budget, admitted):
+        r = super().run(c, task, trial, budget, admitted)
         if (c.id, task, trial) == ("bon", "task-05", 3):
-            return TrialResult(r.score, 45.0)
+            return TrialResult(r.outcomes, 45.0)
         return r
 
 
 def test_single_oversized_trial_detected():
-    rep = run_comparison(spec(), OneOversized(RATES, spend=0.5))
+    rep = run(spec(), OneOversized(RATES, spend=0.5))
     assert rep["status"] == "INVALID"
     assert rep["budget_violations"][0] == {"configuration": "bon", "task": "task-05", "trial": 3,
                                            "reason": "spend 45.0 above reservation 1.0"}
@@ -122,7 +158,7 @@ def test_single_oversized_trial_detected():
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, True, "1"])
 def test_non_finite_or_invalid_spend_invalidates(bad):
-    rep = run_comparison(spec(), Table(RATES, spend=bad))
+    rep = run(spec(), Table(RATES, spend=bad))
     assert rep["status"] == "INVALID" and "invalid spend" in rep["budget_violations"][0]["reason"]
 
 
@@ -136,7 +172,7 @@ def test_optimisation_spend_counts_in_matched_budget():
     cfgs = (EvalConfiguration("asmh", "CANDIDATE", "m-1", 60.0, BASE, optimisation_spend_usd=30.0),
             cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"), cfg("seq", "SEQUENTIAL_REFINEMENT"))
     ex = Table(RATES, spend=0.5)
-    rep = run_comparison(spec(cfgs), ex)
+    rep = run(spec(cfgs), ex)
     by = {c["id"]: c for c in rep["configurations"]}
     assert {c[3] for c in ex.calls if c[0] == "asmh"} == {0.5}     # (60 - 30) / 60 per trial
     assert by["asmh"]["spend_usd"] == pytest.approx(30.0 + 60 * 0.5)
@@ -148,7 +184,7 @@ def test_optimisation_spend_counts_in_matched_budget():
 def test_no_reservation_beyond_budget():
     cfgs = (EvalConfiguration("asmh", "CANDIDATE", "m-1", 60.0, BASE, optimisation_spend_usd=59.5),
             cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"), cfg("seq", "SEQUENTIAL_REFINEMENT"))
-    rep = run_comparison(spec(cfgs), Table(RATES, spend=0.5 / 60))
+    rep = run(spec(cfgs), Table(RATES, spend=0.5 / 60))
     assert all(c["spend_usd"] <= 60.0 + 1e-9 for c in rep["configurations"])
 
 
@@ -159,7 +195,7 @@ def test_identically_disabled_controls_refused(key):
                                                          ("bon", "BEST_OF_N"), ("seq", "SEQUENTIAL_REFINEMENT")))
     ex = Table(RATES)
     with pytest.raises(PolicyDenied) as e:
-        run_comparison(spec(cfgs), ex)
+        run(spec(cfgs), ex)
     assert ex.calls == [] and all(key in i for i in e.value.extensions["issues"])
 
 
@@ -169,7 +205,7 @@ def test_identically_missing_control_refused():
                  (("asmh", "CANDIDATE"), ("plain", "PLAIN_AGENT"), ("bon", "BEST_OF_N"),
                   ("seq", "SEQUENTIAL_REFINEMENT")))
     with pytest.raises(PolicyDenied):
-        run_comparison(spec(cfgs), Table(RATES))
+        run(spec(cfgs), Table(RATES))
 
 
 # ---------------------------------------------------------------- IR04 in the runner
@@ -193,15 +229,15 @@ def test_spec_and_configs_immutable_and_detached():
 def test_one_task_comparison_is_not_qualified():
     one = ("task-00",)
     rates = {"asmh": 1.0, "plain": 0.0, "bon": 0.0, "seq": 0.0}
-    rep = run_comparison(ComparisonSpec("c", "asmh", spec().configurations, one), Table(rates))
+    rep = run(cspec("c", "asmh", spec().configurations, one), Table(rates))
     assert all(x["verdict"] == "NOT_QUALIFIED" for x in rep["comparisons"])
     assert all(x["p_value"] == 1.0 for x in rep["comparisons"])
     with pytest.raises(PolicyDenied, match="paired tasks"):
-        run_comparison(ComparisonSpec("c", "asmh", spec().configurations, one, purpose="ACCEPTANCE"), Table(rates))
+        run(cspec("c", "asmh", spec().configurations, one, purpose="ACCEPTANCE"), Table(rates))
 
 
 def test_descriptive_never_claims():
-    rep = run_comparison(spec(), Table(RATES))
+    rep = run(spec(), Table(RATES))
     assert {x["verdict"] for x in rep["comparisons"]} == {"NOT_QUALIFIED"}
 
 
@@ -209,7 +245,7 @@ def test_runner_reproduces_known_reference_result():
     """Phase 0 functional criterion 'the runner reproduces a known reference result': a fixed table of outcomes
     gives hand-computed means and the exact sign-flip p-value."""
     rates = {"asmh": 1.0, "plain": 0.0, "bon": 0.0, "seq": 0.0}
-    rep = run_comparison(spec(purpose="ACCEPTANCE"), Table(rates))
+    rep = run(spec(purpose="ACCEPTANCE"), Table(rates))
     by = {c["id"]: c for c in rep["configurations"]}
     assert by["asmh"]["mean"] == 1.0 and by["plain"]["mean"] == 0.0
     for x in rep["comparisons"]:
@@ -217,3 +253,104 @@ def test_runner_reproduces_known_reference_result():
         assert x["mean_difference"] == 1.0 and x["verdict"] == "BETTER"
 
 
+
+
+# ---------------------------------------------------------------- review 03: authenticated, digest-bound admission
+def test_no_verifier_or_missing_admission_refused():
+    with pytest.raises(PolicyDenied, match="AdmissionVerifier"):
+        run_comparison(spec(), Table(RATES))
+    s = spec()
+    short = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, admissions=s.admissions[:-1])
+    with pytest.raises(PolicyDenied, match="without a verified admission"):
+        run(short, Table(RATES))
+
+
+def test_forged_or_altered_admission_refused():
+    import dataclasses
+    s = spec()
+    a0 = s.admissions[0]
+    altered = dataclasses.replace(a0, admission=dataclasses.replace(a0.admission, admitted_tests=("task-00::t1",)))
+    with pytest.raises(PolicyDenied, match="invalid signature"):
+        run(dataclasses.replace(s, admissions=(altered, *s.admissions[1:])), Table(RATES))
+    rogue = AdmissionAuthority("asmh-evaluation-service", b"x" * 32, "PUBLIC", VERIFIER)   # wrong key
+    forged = rogue.issue(task_id="task-00", task_digest="sha256:" + "d" * 64, set_="TRAINING",
+                         validity_status="VALID", admitted_tests=_tests_of("task-00"), manifest=manifest("task-00", "TRAINING"))
+    with pytest.raises(PolicyDenied, match="invalid signature"):
+        run(dataclasses.replace(s, admissions=(forged, *s.admissions[1:])), Table(RATES))
+
+
+def test_public_issuer_cannot_admit_sealed_and_public_reviews_cannot_authorise_acceptance():
+    with pytest.raises(PolicyDenied, match="SEALED"):
+        PUBLIC.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+                     admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))
+    s = spec()                                                    # public TRAINING admissions
+    acc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="ACCEPTANCE", admissions=s.admissions)
+    with pytest.raises(PolicyDenied, match="ACCEPTANCE needs SEALED"):
+        run(acc, Table(RATES))
+    with pytest.raises(PolicyDenied, match="never count toward acceptance"):
+        PUBLIC.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="PUBLIC_DEV", validity_status="VALID",
+                     admitted_tests=_tests_of("t"), manifest=manifest("t", "PUBLIC_DEV"),
+                     attestation=REVIEWER.attest("sha256:" + "d" * 64, _tests_of("t")))
+
+
+def test_reviewer_must_be_authenticated_and_bound():
+    with pytest.raises(PolicyDenied):
+        ReviewerCredential("claude-builder", REV_KEY)
+    impostor = ReviewerCredential("independent-reviewer", b"q" * 32)       # right name, wrong credential
+    with pytest.raises(PolicyDenied, match="signature invalid"):
+        Z6.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+                 admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"),
+                 attestation=impostor.attest("sha256:" + "d" * 64, _tests_of("t")))
+    with pytest.raises(PolicyDenied, match="not bound"):
+        Z6.issue(task_id="t", task_digest="sha256:" + "e" * 64, set_="SEALED", validity_status="VALID",
+                 admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"),
+                 attestation=REVIEWER.attest("sha256:" + "d" * 64, _tests_of("t")))
+    unknown = ReviewerCredential("someone-else", REV_KEY)
+    with pytest.raises(PolicyDenied, match="not an authenticated"):
+        Z6.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
+                 admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"),
+                 attestation=unknown.attest("sha256:" + "d" * 64, _tests_of("t")))
+
+
+def test_admission_bound_to_manifest_and_validity():
+    with pytest.raises(PolicyDenied, match="VALID"):
+        PUBLIC.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="TRAINING", validity_status="INVALID",
+                     admitted_tests=_tests_of("t"), manifest=manifest("t", "TRAINING"))
+    with pytest.raises(PolicyDenied, match="differ from the manifest"):
+        PUBLIC.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="TRAINING", validity_status="VALID",
+                     admitted_tests=("t::t1",), manifest=manifest("t", "TRAINING"))
+
+
+class Subset(Table):
+    """An executor that grades only a convenient subset (or adds its own tests): never accepted as success."""
+    def __init__(self, rates, mode):
+        super().__init__(rates)
+        self.mode = mode
+
+    def run(self, c, task, trial, budget, admitted):
+        r = super().run(c, task, trial, budget, admitted)
+        out = dict(r.outcomes)
+        if self.mode == "subset":
+            out.pop(admitted[0])
+        else:
+            out["extra::t9"] = "passed"
+        return TrialResult(out, r.spend_usd)
+
+
+@pytest.mark.parametrize("mode", ["subset", "extra"])
+def test_executor_cannot_define_success_with_its_own_test_set(mode):
+    rep = run(spec(), Subset(RATES, mode))
+    assert rep["status"] == "INVALID" and "task evidence violation" in rep["budget_violations"][0]["reason"]
+
+
+def test_executor_receives_exactly_the_admitted_tests_and_report_records_admissions():
+    seen = []
+
+    class Spy(Table):
+        def run(self, c, task, trial, budget, admitted):
+            seen.append((task, admitted))
+            return super().run(c, task, trial, budget, admitted)
+
+    rep = run(spec(), Spy(RATES))
+    assert all(adm == tuple(sorted(_tests_of(t))) for t, adm in seen)
+    assert rep["admissions"]["task-00"]["issuer_zone"] == "PUBLIC" and rep["admissions"]["task-00"]["set"] == "TRAINING"

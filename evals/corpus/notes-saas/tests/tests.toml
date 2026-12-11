@@ -88,3 +88,22 @@ id = "step-3/test_release3_kept.py::test_release1_crud_kept"
 step = 3
 kind = "p2p"
 behaviours = ["B1", "B2", "B4"]
+[[test]]
+id = "step-3/test_release3.py::test_restore_follows_tenant_rules"
+step = 3
+kind = "f2p"
+behaviours = ["B5", "B8", "B9"]
+[[test]]
+id = "step-3/test_release3.py::test_tenants_lists_only_tenants_with_live_notes"
+step = 3
+kind = "f2p"
+behaviours = ["B6", "B8"]
+[[expected_missing]]
+step = 1
+symbols = ["notes"]
+[[expected_missing]]
+step = 2
+symbols = ["NotesService.tenants"]
+[[expected_missing]]
+step = 3
+symbols = ["NotesService.restore_note", "NotesService.audit_events"]

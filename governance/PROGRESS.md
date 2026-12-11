@@ -19,7 +19,8 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | 7a | S0.5.1, S0.5.4 | CANDIDATE_READY (merged to `main`, PR 5 `d26a53c`; CI run 48778795759 on `f7aa798`) | governance/handoffs/batch-07a.md |
 | 7b | S0.5.3 | CANDIDATE_READY (same PR); TLC 13/13 faults found, R31 reproduced | governance/handoffs/batch-07b.md |
 | 7c | S0.1.4, S0.5.2 | CANDIDATE_READY (same PR); both need owner review before acceptance / before any run | governance/handoffs/batch-07c.md |
-| review-02 | corrections IR09-IR17 to batches 4 and 7 | CANDIDATE_READY on `phase0/review-02-fixes` (PR pending owner merge); stories stay CANDIDATE_READY | governance/handoffs/review-02-fixes.md |
+| review-02 | corrections IR09-IR17 to batches 4 and 7 | merged to `main` (PR 6, `b630530`); stories stay CANDIDATE_READY | governance/handoffs/review-02-fixes.md |
+| review-03 | relevance gaps, CR-0004, CR-0005, review rate, runner admission, Z6 ingestion | CANDIDATE_READY on `phase0/review-03-fixes` (PR pending owner merge) | governance/handoffs/review-03-fixes.md |
 | 5, 6 | S0.3.7 (KVM), S0.3.5 / S0.4.3 (model key) | NOT_STARTED / WIP; BLOCKED (KVM host; model key and budget). S0.3.7 WIP parked on `phase0/s0.3.7-wip` (not a candidate) | - |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's
@@ -36,3 +37,9 @@ Independent review 02 of batches 4 and 7 at `main` `d26a53c` (relayed by the own
 architecture; corrections IR09-IR17. SEALED-1 retired as CONTAMINATED (repository public); its tasks are PUBLIC_DEV.
 No final sealed evaluation on exposed tasks. Fresh held-out tasks, relevance reviews, CR-0004, CR-0005 and the review
 rate are owner items (see governance/handoffs/review-02-fixes.md). IR07, R05, R08, R31 stay open.
+
+Independent review 03 of `main` `b630530` (owner relay 2026-12-11 13:51 UTC) with owner decisions: ChatGPT is the
+independent source reviewer (authenticated credential still to be established); held-out tasks authored outside the
+repository (builder has no access); CR-0004 approved with amendments; CR-0005 approved; review rate USD 75/hour
+(sensitivity 50/100); five-task protocol descriptive only; waivers stay unauthorised until C14. See
+governance/handoffs/review-03-fixes.md.
