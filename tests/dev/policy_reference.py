@@ -24,9 +24,10 @@ def _tokens(expr):
     return out
 
 
-def licence_outcome(policy, profile, expr):
+def licence_outcome(policy, profile, expr, recorded_refs=()):
     lic = policy["licences"]
     prof = lic["profiles"][profile]
+    exc = lic.get("exceptions")                # v4: exceptions by their actual terms
 
     def term(name):
         if name in lic["permitted_everywhere"]:
@@ -37,7 +38,9 @@ def licence_outcome(policy, profile, expr):
             return "PROHIBITED"
         if name in prof["assessment_required"]:
             return "ASSESSMENT_REQUIRED"
-        if name.startswith("LicenseRef-") or not _SPDX_ID.fullmatch(name):
+        if name.startswith("LicenseRef-"):
+            return "ASSESSMENT_REQUIRED" if exc is not None and name in recorded_refs else "UNKNOWN"
+        if not _SPDX_ID.fullmatch(name):
             return "UNKNOWN"
         return "ASSESSMENT_REQUIRED"            # other known SPDX ids
 
@@ -71,9 +74,15 @@ def licence_outcome(policy, profile, expr):
         v = term(t)
         if peek() == "WITH":
             take()
-            exc = take()
-            if exc in ("(", ")", "AND", "OR", "WITH"):
+            e = take()
+            if e in ("(", ")", "AND", "OR", "WITH"):
                 raise Unparseable(expr)
+            if exc is not None:
+                if e in exc["restricting"]:
+                    r = term(e)
+                    v = v if RANK[v] <= RANK[r] else r
+                elif e not in exc["permission_adding"]:
+                    v = "UNKNOWN"
         return v
 
     def conj():
@@ -107,9 +116,20 @@ SAFE = {"exists": True, "source": "approved", "malicious": False, "module_name_g
         "risk_signal": False, "unmodelled": False, "manifest_verified": True}
 
 
-def decide(policy, profile, **over):
+def vulnerability_fact(sources):
+    """v4: all approved advisory sources; a source answering None has no data. Worst finding wins; None if no
+    approved source could establish the fact (UNKNOWN)."""
+    answers = [s["result"] for s in sources if s.get("approved") and s.get("result") is not None]
+    if not answers:
+        return None
+    return "high" if "high" in answers else "none"
+
+
+def decide(policy, profile, recorded_refs=(), vulnerability_sources=None, **over):
     """(decision, [rule ids]) for a dependency described by facts; None means UNKNOWN, 'NOT_APPLICABLE' as given."""
     f = {**SAFE, **over}
+    if vulnerability_sources is not None:
+        f["vulnerability"] = vulnerability_fact(vulnerability_sources)
     deny_ids = {d["id"] for d in policy["deny"]}
     ask_ids = {a["id"] for a in policy["ask"]}
     deny, ask = [], []
@@ -133,7 +153,7 @@ def decide(policy, profile, **over):
         deny.append("VULNERABLE")
     if f["unmodelled"] and not f["manifest_verified"]:
         deny.append("UNMODELLED_UNVERIFIED")
-    lic = licence_outcome(policy, profile, f["licence"])
+    lic = licence_outcome(policy, profile, f["licence"], recorded_refs)
     if lic in ("PROHIBITED", "NO_PERMISSION"):
         deny.append("LICENCE_NOT_PERMITTED")
     elif lic == "ASSESSMENT_REQUIRED":

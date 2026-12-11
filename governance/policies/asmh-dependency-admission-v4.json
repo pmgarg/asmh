@@ -1,0 +1,264 @@
+{
+  "policy_id": "asmh-dependency-admission-v4",
+  "config_key": "dependencies.admission_policy",
+  "baseline": "1.0.0-draft.6",
+  "supersedes": "asmh-dependency-admission-v3",
+  "amends_for": "owner approval of v3 (2026-12-11 15:54 UTC), implementation acceptance conditions 1 (SPDX WITH exceptions and custom licence conditions by their actual terms) and 2 (vulnerability facts from approved registry and external advisory sources); no other change",
+  "sources": [
+    "FR-RL-01 with amendments A-P17-1, A-R2-4, A-R3-4, A-R4-2, A-R5-3, A-R6-4",
+    "NFR-SE-09",
+    "FR-AD-01 (profiles add checks, never weaken mandatory controls)",
+    "FR-AD-05 (licence obligations)",
+    "FR-POL-11"
+  ],
+  "scope": "Every new or changed dependency and its transitive closure, on every dependency-add path (product and experiments), before installation; re-decided against current registry facts at merge and at release.",
+  "decision_order": "DENY > ASK > ALLOW",
+  "facts": "Facts are fetched by the controller itself from an approved registry or proxy, and vulnerability facts also from the approved external advisory sources (applicability.vulnerability_data). Each fact is KNOWN (with its value), NOT_APPLICABLE or UNKNOWN. NOT_APPLICABLE is decided only by the trusted ecosystem applicability rules below, never by the package or an agent; any fact the controller could not establish and that is not NOT_APPLICABLE is UNKNOWN.",
+  "approved_sources": "Only the registries or proxies listed for the project's ecosystems in its signed project trust record. Direct URLs, git references, local paths and extra or alternative indexes are never installed from directly.",
+  "deny": [
+    {
+      "id": "NONEXISTENT",
+      "rule": "The approved registry confirms that no package with that exact name exists (hallucinated or typosquatted name)."
+    },
+    {
+      "id": "UNAPPROVED_SOURCE",
+      "rule": "The dependency resolves from a source other than an approved registry or proxy (direct URL, git, local path, extra or alternative index); controlled_ingestion is the only route for such packages."
+    },
+    {
+      "id": "MALICIOUS",
+      "rule": "A malicious-package record (OSV MAL-*) or a registry security placeholder exists in the name's history."
+    },
+    {
+      "id": "UNPINNED",
+      "rule": "The resolved dependency is not one exact version. Version ranges in a source manifest are acceptable only when every dependency is resolved to an exact version in a verified lockfile or equivalent immutable dependency record; without one, a range refuses."
+    },
+    {
+      "id": "NO_INTEGRITY",
+      "rule": "No integrity hash is recorded for the exact resolved artifact in the lockfile or immutable dependency record."
+    },
+    {
+      "id": "INTEGRITY_MISMATCH",
+      "rule": "The downloaded artifact's hash differs from the recorded integrity hash or from the registry's published hash."
+    },
+    {
+      "id": "UNAUTHORISED_INSTALL_SCRIPT",
+      "rule": "The package runs install-time scripts (for example npm lifecycle scripts or a source build) and no scoped approval allows scripts for that exact name and version; installation always runs with scripts disabled otherwise."
+    },
+    {
+      "id": "VULNERABLE",
+      "rule": "The pinned version has a known HIGH or CRITICAL vulnerability. A scoped exception would be needed, and exceptions cannot be granted until trusted C14 owner records exist."
+    },
+    {
+      "id": "MODULE_NAME_SUBSTITUTION",
+      "rule": "An import (module) name is given where a distribution name is required; it is never substituted automatically."
+    },
+    {
+      "id": "UNMODELLED_UNVERIFIED",
+      "rule": "A dependency of a language the resolver does not model has no build-manifest entry giving its identity (ecosystem, name, exact version, source) and integrity hash, or the hash does not match."
+    },
+    {
+      "id": "LICENCE_NOT_PERMITTED",
+      "rule": "The licence is known and the evaluated SPDX expression gives no permitted path for the project's licence profile: a prohibited licence with no permitted alternative, or confirmed absence of licensing permission (no licence granted, all rights reserved, or a proprietary licence without a recorded rights grant)."
+    }
+  ],
+  "ask": [
+    {
+      "id": "UNKNOWN_FACT",
+      "rule": "Any fact that is UNKNOWN (not KNOWN and not NOT_APPLICABLE under the applicability rules), including a vulnerability fact no approved advisory source could establish and a licence expression with an unknown exception or an unrecorded LicenseRef."
+    },
+    {
+      "id": "KNOWN_HALLUCINATION_NOW_EXISTS",
+      "rule": "A name on the organisation's known-hallucination list that now exists. Never automatic ALLOW: any later approval is explicitly scoped (package, exact version, project) and recorded, and the name stays on the list."
+    },
+    {
+      "id": "RISK_SIGNAL",
+      "rule": "Package age or reputation below the organisation's thresholds."
+    },
+    {
+      "id": "LICENCE_ASSESSMENT",
+      "rule": "The SPDX expression has no permitted path but has a path that needs an approved compatibility and rights assessment."
+    }
+  ],
+  "ask_resolution": [
+    "ASK never authorises installation by itself.",
+    "UNKNOWN_FACT cannot be approved: the controller must establish the fact (or the applicability rules must make it NOT_APPLICABLE) and decide again; a review cannot stand in for a missing fact.",
+    "LICENCE_ASSESSMENT needs an approved compatibility and rights assessment; none can be recorded until trusted C14 owner records exist, so installation stays blocked.",
+    "KNOWN_HALLUCINATION_NOW_EXISTS and RISK_SIGNAL can become a scoped ALLOW only through a granted review bound to the digest of the exact dependency view and to its scope (scratch experiment or product); the approval is recorded and never automatic."
+  ],
+  "allow_requires": [
+    "approved source (directly or after controlled ingestion)",
+    "package exists under that exact name",
+    "publisher identity or provenance verified, or NOT_APPLICABLE for the ecosystem",
+    "licence expression has a PERMITTED path for the project's profile",
+    "no known HIGH or CRITICAL vulnerability",
+    "exact resolved version from a verified lockfile or immutable dependency record",
+    "integrity hash recorded and matching",
+    "no install-time scripts (or NOT_APPLICABLE), or scripts allowed by a scoped approval for that exact name and version",
+    "no UNKNOWN fact",
+    "no ASK outcome left unresolved"
+  ],
+  "merge_rules": [
+    "Imports are derived from the candidate's files and resolved the way each language resolves them (source roots, relative paths, exact core module names); anything that is not the standard library, a repository path or an admitted product dependency keyed by ecosystem and module refuses the merge, and an import that resolves to nothing refuses the merge.",
+    "Vendored third-party directories need admission like any dependency.",
+    "Dependencies of unmodelled languages (and C or C++ headers outside the repository and toolchain) are admitted only from the build manifest or lockfile: identity (ecosystem, name, exact version, source) and integrity hash must be present and verified against the approved source; otherwise UNMODELLED_UNVERIFIED."
+  ],
+  "records": "Every HALLUCINATED_PACKAGE event adds the name to the organisation's known-hallucination list. Every decision is recorded with the facts and their sources.",
+  "exceptions": "Exceptions and waivers are scoped approvals and stay unauthorised until trusted C14 owner records exist (owner decision 2026-12-11).",
+  "approval": {
+    "development": "Owner approval recorded in the approved-policy register (decision card) suffices for Phase 0 development and configuration validation.",
+    "production": "Production enforcement requires an authenticated owner approval: a signed C14 owner record over this document's digest."
+  },
+  "applicability": {
+    "publisher_provenance": "NOT_APPLICABLE only for ecosystems whose approved registry offers no publisher attestation (listed per ecosystem in the project trust record); otherwise required.",
+    "install_scripts": "NOT_APPLICABLE for ecosystems without install-time code execution (for example Go modules); for npm lifecycle scripts, Python source distributions and native builds it is a known fact.",
+    "integrity_hash": "never NOT_APPLICABLE.",
+    "licence": "never NOT_APPLICABLE.",
+    "vulnerability_data": "never NOT_APPLICABLE. The fact is established from all approved advisory sources for the ecosystem: the approved registry's advisories and the approved external advisory sources listed in the project trust record (for example OSV, the GitHub Advisory Database or the ecosystem's own advisory database). A registry without advisory data does not stop the check: the other approved sources are consulted. The fact is KNOWN when at least one approved source covering the ecosystem, package and exact version answered; a HIGH or CRITICAL finding from any approved source is VULNERABLE (the worst finding wins); if no approved source can establish it, it is UNKNOWN and installation is blocked."
+  },
+  "controlled_ingestion": "Legitimate private, legacy and vendored dependencies are admitted by ingesting them into an approved registry or proxy: an owner-authorised ingestion record names the package, exact version, origin, licence and the integrity hash of the ingested artifact; after ingestion the package is decided like any other dependency from the approved source. There is no direct unverified source bypass.",
+  "licences": {
+    "evaluation": "The declared licence is evaluated as a complete SPDX expression with AND, OR, WITH and parentheses (WITH binds tightest, then AND, then OR). An unparseable expression, or an undeclared licence, is UNKNOWN.",
+    "term_outcomes": [
+      "PERMITTED",
+      "PROHIBITED",
+      "ASSESSMENT_REQUIRED",
+      "NO_PERMISSION",
+      "UNKNOWN"
+    ],
+    "expression_outcome": "Terms and operands are ranked PERMITTED > ASSESSMENT_REQUIRED > UNKNOWN > PROHIBITED = NO_PERMISSION; OR takes the highest-ranked operand (the chosen alternative is recorded), AND the lowest. Result PERMITTED: the licence fact passes. PROHIBITED or NO_PERMISSION: DENY LICENCE_NOT_PERMITTED. UNKNOWN: ASK UNKNOWN_FACT (installation blocked). ASSESSMENT_REQUIRED: ASK LICENCE_ASSESSMENT (installation blocked until an approved compatibility and rights assessment exists).",
+    "profile_selection": "The licence profile comes from the project's profile bundle (FR-AD-01); an agent cannot choose, change or weaken it, and a changed profile is a new owner-approved policy decision.",
+    "profiles": {
+      "COMMERCIAL_SAAS": {
+        "default": true,
+        "prohibited": [
+          "AGPL-3.0-only",
+          "AGPL-3.0-or-later",
+          "SSPL-1.0",
+          "BUSL-1.1",
+          "Commons-Clause"
+        ],
+        "assessment_required": [
+          "GPL-2.0-only",
+          "GPL-2.0-or-later",
+          "GPL-3.0-only",
+          "GPL-3.0-or-later",
+          "LGPL-2.1-only",
+          "LGPL-2.1-or-later",
+          "LGPL-3.0-only",
+          "LGPL-3.0-or-later",
+          "MPL-2.0",
+          "proprietary"
+        ]
+      },
+      "ENTERPRISE_ON_PREMISE": {
+        "prohibited": [
+          "SSPL-1.0",
+          "BUSL-1.1",
+          "Commons-Clause"
+        ],
+        "assessment_required": [
+          "AGPL-3.0-only",
+          "AGPL-3.0-or-later",
+          "GPL-2.0-only",
+          "GPL-2.0-or-later",
+          "GPL-3.0-only",
+          "GPL-3.0-or-later",
+          "LGPL-2.1-only",
+          "LGPL-2.1-or-later",
+          "LGPL-3.0-only",
+          "LGPL-3.0-or-later",
+          "MPL-2.0",
+          "proprietary"
+        ]
+      },
+      "OPEN_SOURCE": {
+        "prohibited": [],
+        "assessment_required": [
+          "AGPL-3.0-only",
+          "AGPL-3.0-or-later",
+          "SSPL-1.0",
+          "BUSL-1.1",
+          "Commons-Clause",
+          "GPL-2.0-only",
+          "GPL-2.0-or-later",
+          "GPL-3.0-only",
+          "GPL-3.0-or-later",
+          "LGPL-2.1-only",
+          "LGPL-2.1-or-later",
+          "LGPL-3.0-only",
+          "LGPL-3.0-or-later",
+          "MPL-2.0",
+          "proprietary"
+        ],
+        "note": "assessment checks compatibility with the project's own licence"
+      },
+      "RESEARCH": {
+        "prohibited": [],
+        "assessment_required": [
+          "AGPL-3.0-only",
+          "AGPL-3.0-or-later",
+          "SSPL-1.0",
+          "BUSL-1.1",
+          "Commons-Clause",
+          "GPL-2.0-only",
+          "GPL-2.0-or-later",
+          "GPL-3.0-only",
+          "GPL-3.0-or-later",
+          "LGPL-2.1-only",
+          "LGPL-2.1-or-later",
+          "LGPL-3.0-only",
+          "LGPL-3.0-or-later",
+          "MPL-2.0",
+          "proprietary"
+        ],
+        "note": "scratch experiments only; promotion to a product re-decides under that product's profile"
+      }
+    },
+    "permitted_everywhere": [
+      "MIT",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "Apache-2.0",
+      "ISC",
+      "0BSD",
+      "Zlib",
+      "PSF-2.0",
+      "Python-2.0",
+      "Unlicense",
+      "CC0-1.0"
+    ],
+    "no_permission": [
+      "LicenseRef-no-licence",
+      "LicenseRef-all-rights-reserved"
+    ],
+    "other_known_licences": "A known SPDX licence id not listed above is ASSESSMENT_REQUIRED.",
+    "assessment": "An approved compatibility and rights assessment is a recorded owner or legal decision scoped to the package, exact version, licence expression and project. It is a legal decision: until trusted C14 owner records exist none can be recorded, so ASSESSMENT_REQUIRED stays ASK with installation blocked.",
+    "same_security_controls": "Every profile keeps all deny rules other than LICENCE_NOT_PERMITTED unchanged and the same ASK rules; profiles differ only in licence lists.",
+    "exceptions": {
+      "rule": "A WITH term is evaluated by the actual terms of its exception, never by recognising the base licence alone.",
+      "permission_adding": [
+        "Classpath-exception-2.0",
+        "LLVM-exception",
+        "GCC-exception-3.1",
+        "Autoconf-exception-3.0",
+        "Bison-exception-2.2",
+        "Font-exception-2.0",
+        "OpenJDK-assembly-exception-1.0",
+        "Qt-LGPL-exception-1.1",
+        "Universal-FOSS-exception-1.0"
+      ],
+      "permission_adding_outcome": "the outcome of the base licence term (a listed exception only adds permission; it never upgrades ASSESSMENT_REQUIRED, PROHIBITED or NO_PERMISSION to PERMITTED by itself)",
+      "restricting": [
+        "Commons-Clause"
+      ],
+      "restricting_outcome": "evaluated as the base licence AND the restriction (the lower-ranked of the two), so 'Apache-2.0 WITH Commons-Clause' and 'Apache-2.0 AND Commons-Clause' are decided by the Commons Clause entry of the profile; a restriction is never bypassed through base-licence recognition",
+      "unknown_outcome": "any exception not listed above, including a LicenseRef exception, makes the WITH term UNKNOWN (never automatic ALLOW)"
+    },
+    "custom_conditions": "A LicenseRef licence or exception with a recorded licence text is ASSESSMENT_REQUIRED: it is decided by its actual terms through an approved compatibility and rights assessment, never automatically allowed. A LicenseRef without a recorded text is UNKNOWN. LicenseRef-no-licence and LicenseRef-all-rights-reserved stay NO_PERMISSION."
+  },
+  "changes": "Agents cannot weaken, replace or change an approved policy or a project's licence profile; any change is a new policy version approved by the owner and registered as ACTIVE, and the superseded version cannot be selected again.",
+  "policy_versions": {
+    "rule": "Only the ACTIVE version in the approved-policy register is accepted; SUPERSEDED versions stay for audit and cannot be selected (no downgrade).",
+    "supersedes_on_registration": "asmh-dependency-admission-v3"
+  }
+}

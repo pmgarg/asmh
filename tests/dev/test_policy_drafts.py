@@ -70,8 +70,11 @@ def test_dependency_v2_required_rules():
     assert DEPS["decision_order"] == "DENY > ASK > ALLOW"
 
 
-def test_drafts_are_not_registered_until_the_owner_approves():
+def test_v3_registered_exactly_and_v2_drafts_never():
     reg = json.loads((ROOT / "asmh/core/contracts/approved-policies.json").read_text())["policies"]
-    for doc in (TRUST, DEPS):
+    active = {p["policy_id"]: p["digest"] for p in reg if p["status"] == "ACTIVE"}
+    assert active == {TRUST["policy_id"]: record_digest(TRUST), DEPS["policy_id"]: record_digest(DEPS)}
+    for name in ("asmh-trust-policy-v2.json", "asmh-dependency-admission-v2.json"):
+        doc = json.loads((ROOT / "governance/policies" / name).read_text())
         assert doc["policy_id"] not in {p["policy_id"] for p in reg}
         assert record_digest(doc) not in {p["digest"] for p in reg}

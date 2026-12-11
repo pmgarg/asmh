@@ -50,3 +50,5 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-11, review 04 corrections** (branch phase0/review-04-fixes, stacked on PR 8): reviewer provisioning/signing CLI with synthetic-key tests, task fixes (itsdangerous, rate-limiter, tenacity; 11/11 VALID, 159 admitted tests), sealed single-use reservation inside `run_comparison`, v2 policy drafts awaiting owner approval. Handoff `governance/handoffs/review-04-fixes.md`; digests `governance/reviews/review-04/task-inventory.md`. CANDIDATE_READY, not accepted.
 
 **2026-12-11 14:52 UTC:** PR 7 (review 03 fixes) merged as d10f132; PR 8 (CR-0004 policy register) merged as 1d9b730.
+
+**2026-12-11 15:54 UTC, policy v3 ACTIVE.** Owner approved trust v3 (sha256:aab8c6b6...) and dependency admission v3 (sha256:b6b74c38...) for Phase 0 development and configuration validation after ChatGPT review; registered ACTIVE, v1 SUPERSEDED (kept for audit), v2 never registered. Two implementation acceptance conditions recorded on the v3 entry; they need policy text changes, drafted as dependency admission v4 (sha256:762fe1aa..., awaiting approval). PR 9 merged as 7d64311.
