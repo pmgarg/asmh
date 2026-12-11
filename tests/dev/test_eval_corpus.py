@@ -631,9 +631,46 @@ def test_relevance_review_absent_means_descriptive_only(tmp_path):
     t = load_task(toy(tmp_path))
     v = check_validity(t, tmp_path / "cache")
     assert relevance_review(t)["status"] == "ABSENT" and admission(v, relevance_review(t)) == "DESCRIPTIVE_ONLY"
-    _review(t)
-    assert relevance_review(t)["status"] == "CONFIRMED"
-    assert admission(v, relevance_review(t)) == "ACCEPTANCE_ELIGIBLE"
+    _review(t)                                  # unsigned: a reviewer name in a file is not authentication
+    assert relevance_review(t)["status"] == "UNSIGNED"
+    assert admission(v, relevance_review(t)) == "DESCRIPTIVE_ONLY"
+
+
+def _signed_env(tmp_path, t, verdict="RELEVANT_ALL"):
+    from asmh.evals.reviewers import (RELEVANCE_REVIEWER, ReviewerRegister, ReviewerTrust, confirmation_phrase,
+                                      load_credential, prepare_record, provision, sign_record)
+    entry = provision(tmp_path / "rev.cred", "synthetic-relevance-signer", RELEVANCE_REVIEWER)
+    cred = load_credential(tmp_path / "rev.cred")
+    tests = sorted(x.id for x in t.tests)
+    reg = {"tasks": [{"task_id": t.id, "task_digest": task_digest(t), "admitted_tests": tests}]}
+    rec = prepare_record(reg, t.id, verdict=verdict, review_author="ChatGPT (independent technical reviewer)",
+                         review_ref="sha256:" + "e" * 64, signer_identity=cred.identity, signer_key_id=cred.key_id)
+    signed = sign_record(rec, cred, lambda s: confirmation_phrase(rec))
+    (t.root / "relevance-record.json").write_text(json.dumps(signed))
+    return ReviewerTrust(ReviewerRegister([entry]), [cred]), tests
+
+
+def test_signed_relevance_record_confirms_only_when_verified(tmp_path):
+    t = load_task(toy(tmp_path))
+    v = check_validity(t, tmp_path / "cache")
+    before = task_digest(t)
+    trust, tests = _signed_env(tmp_path, t)
+    assert task_digest(t) == before                              # the record is bound to the task, not part of it
+    assert relevance_review(t, admitted=tests)["status"] == "SIGNED_UNVERIFIED"        # public build: no keys
+    assert admission(v, relevance_review(t, admitted=tests)) == "DESCRIPTIVE_ONLY"
+    r = relevance_review(t, trust=trust, admitted=tests)
+    assert r["status"] == "CONFIRMED" and admission(v, r) == "ACCEPTANCE_ELIGIBLE"
+    assert r["review_author"].startswith("ChatGPT") and r["reviewer"] == "synthetic-relevance-signer"
+    assert relevance_review(t, trust=trust, admitted=tests[:-1])["status"] == "INVALID"   # admitted set changed
+    (t.root / "instructions" / "step-1.md").write_text("Add `add(a, b)` [B1]. Changed.")
+    assert relevance_review(load_task(t.root), trust=trust, admitted=tests)["status"] == "INVALID"
+
+
+def test_signed_negative_verdict_rejects(tmp_path):
+    t = load_task(toy(tmp_path))
+    trust, tests = _signed_env(tmp_path, t, verdict="CHANGES_REQUIRED")
+    r = relevance_review(t, trust=trust, admitted=tests)
+    assert r["status"] == "REJECTED" and admission(check_validity(t, tmp_path / "cache"), r) == "NOT_ADMITTED"
 
 
 @pytest.mark.parametrize("over, why", [

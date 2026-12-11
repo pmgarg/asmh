@@ -223,9 +223,28 @@ class Z6Ingestor:
         return corpus._load(root, sealed=True)
 
     def admissions(self, credential: str, authority: AdmissionAuthority, entries: Iterable[dict],
-                   attestations: Mapping[str, ReviewAttestation] | None = None) -> list[SignedAdmission]:
+                   attestations: Mapping[str, ReviewAttestation] | None = None, *,
+                   records: Mapping[str, Mapping] | None = None, trust=None) -> list[SignedAdmission]:
         """Z6 admissions for validated sealed tasks. `entries`: {task_id, set_id, validity_status, admitted_tests,
-        manifest} from the evaluator's own validity run inside Z6."""
+        manifest} from the evaluator's own validity run inside Z6. Review 04: `records` are owner-confirmed signed
+        relevance records (asmh/evals/reviewers.py), verified with `trust` against the digest of the task as loaded
+        from the Z6 store and the admitted tests of this validity run; each verified record supplies the task's
+        attestation."""
+        entries = list(entries)
+        if records:
+            if trust is None:
+                raise PolicyDenied("signed relevance records need a ReviewerTrust to be verified")
+            from asmh.evals.reviewers import verify_record
+            from asmh.evals.validity import task_digest as _digest
+            attestations = dict(attestations or {})
+            for e in entries:
+                rec = records.get(e["task_id"])
+                if rec is None:
+                    continue
+                task = self.load(credential, e["set_id"], e["task_id"])
+                reg = {"tasks": [{"task_id": task.id, "task_digest": _digest(task),
+                                  "admitted_tests": sorted(e["admitted_tests"])}]}
+                attestations[task.id] = verify_record(rec, reg, trust)
         if authority.zone != "Z6":
             raise PolicyDenied("sealed tasks are admitted only by the Z6 authority")
         out = []
