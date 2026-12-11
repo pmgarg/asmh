@@ -43,3 +43,6 @@ independent source reviewer (authenticated credential still to be established); 
 repository (builder has no access); CR-0004 approved with amendments; CR-0005 approved; review rate USD 75/hour
 (sensitivity 50/100); five-task protocol descriptive only; waivers stay unauthorised until C14. See
 governance/handoffs/review-03-fixes.md.
+
+
+**2026-12-11 14:35 UTC, CR-0004 policy register.** Owner approved (decision card) `governance/policies/asmh-trust-policy-v1.json` and `asmh-dependency-admission-v1.json`, both restatements of draft.6 FR-VR-10, FR-RL-01..05 and NFR-SE-09. Entries added to `asmh/core/contracts/approved-policies.json` with approved_by and decision_ref; complete configurations carrying these documents now validate, tampered or unregistered ones stay refused. No C14 signed owner record exists yet; the decision card is the evidence. Branch phase0/policy-approval.

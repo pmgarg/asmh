@@ -90,7 +90,7 @@ DERIVATIONS: dict[str, Callable[[], frozenset[str]]] = {
 
 # ------------------------------------------------------------------ approved policies
 def approved_policies() -> tuple[Mapping[str, Any], ...]:
-    """The owner-approved policy register (empty until the owner approves a policy)."""
+    """The owner-approved policy register (asmh/core/contracts/approved-policies.json)."""
     return tuple(json.loads(_read("approved-policies.json"))["policies"])
 
 
