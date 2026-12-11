@@ -37,6 +37,8 @@ jobs:
           docker version --format '{{.Server.Version}}'
           mkfs.ext4 -V 2>&1 | head -1
           command -v debugfs
+      - name: Gateway key on this host is private and accepted (free GET /v1/models; key never printed)
+        run: uv run --frozen python tools/bench_env.py check-key
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs

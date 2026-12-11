@@ -321,6 +321,28 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     return 0 if ok else 1
 
 
+def check_key(key_file: str) -> int:
+    """Free check of the gateway key on this host: file is private, and the provider accepts it on GET /v1/models
+    (no tokens, no spend). Prints only the outcome, never the key."""
+    import http.client
+    import ssl
+    try:
+        file_secret(key_file)
+    except Exception as e:                                       # noqa: BLE001 - messages never contain the key
+        print(json.dumps({"key_file": "REFUSED", "reason": str(e)}))
+        return 1
+    c = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=30, context=ssl.create_default_context())
+    try:
+        c.request("GET", "/v1/models?limit=1", headers={"x-api-key": read_secret_file(key_file),
+                                                        "anthropic-version": "2023-06-01"})
+        status = c.getresponse().status
+    finally:
+        c.close()
+    ok = status == 200
+    print(json.dumps({"key_file": "PRIVATE", "provider_accepts_key": ok, "http_status": status}))
+    return 0 if ok else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -341,7 +363,11 @@ def main(argv=None) -> int:
     t.add_argument("--budget-usd", type=float, required=True)
     t.add_argument("--key-file", default=DEFAULT_KEY_FILE, help="private key file on this host (never the key)")
     t.add_argument("--timeout", type=int, default=900)
+    k = sub.add_parser("check-key", help="free check that the gateway key file is private and accepted")
+    k.add_argument("--key-file", default=DEFAULT_KEY_FILE)
     a = ap.parse_args(argv)
+    if a.cmd == "check-key":
+        return check_key(a.key_file)
     if a.cmd == "trial":
         if not 0 < a.budget_usd <= 20:
             ap.error("--budget-usd must be in (0, 20]")
