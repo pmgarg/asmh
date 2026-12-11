@@ -10,8 +10,9 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 
 | Batch | Stories | State | Handoff |
 |---|---|---|---|
-| 1 | S0.1.1, S0.1.2, S0.1.3, S0.1.5 | CANDIDATE_READY (awaiting independent review) | governance/handoffs/batch-01.md |
-| 2 | S0.4.1, S0.4.2, S0.2.1, S0.2.2 | NOT_STARTED (next ready) | - |
+| 1 | S0.1.1, S0.1.2, S0.1.3, S0.1.5 | CANDIDATE_READY (awaiting independent review; review at phase0/batch-02 head, see addendum) | governance/handoffs/batch-01.md |
+| 2a | S0.4.1, S0.4.2 | CANDIDATE_READY (CI run 48714671533 green, 157/157 NTs) | governance/handoffs/batch-02a.md |
+| 2b | S0.2.1, S0.2.2 | NOT_STARTED (next; CR-0002 pending) | - |
 | 3-7 | see plan | NOT_STARTED; 5 and 6 BLOCKED (KVM host; model key and budget) | - |
 
 Open owner decisions: repository location, KVM host, model key + spend limit, independent reviewer identity, CR-0001.

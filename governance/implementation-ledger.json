@@ -1693,16 +1693,32 @@
    "independent_review": null
   },
   "S0.4.1": {
-   "status": "IN_PROGRESS",
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-02/"
+   ],
    "independent_review": null,
-   "note": "batch 2a on branch phase0/batch-02"
+   "note": "batch 2a on branch phase0/batch-02",
+   "candidate": {
+    "branch": "phase0/batch-02",
+    "ci_run": "48714671533",
+    "ci_sha": "f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c",
+    "handoff": "governance/handoffs/batch-02a.md"
+   }
   },
   "S0.4.2": {
-   "status": "IN_PROGRESS",
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-02/"
+   ],
    "independent_review": null,
-   "note": "batch 2a on branch phase0/batch-02"
+   "note": "CR-0001 pending",
+   "candidate": {
+    "branch": "phase0/batch-02",
+    "ci_run": "48714671533",
+    "ci_sha": "f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c",
+    "handoff": "governance/handoffs/batch-02a.md"
+   }
   },
   "S0.4.3": {
    "status": "NOT_STARTED",

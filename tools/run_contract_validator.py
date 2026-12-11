@@ -32,6 +32,9 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--md")
     a = ap.parse_args()
+    # resolve report paths before the runner changes directory to the scratch copy (they were lost in CI otherwise)
+    a.json = os.path.abspath(a.json) if a.json else None
+    a.md = os.path.abspath(a.md) if a.md else None
     r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "verify_baseline.py")], capture_output=True, text=True)
     if r.returncode:
         print(r.stdout + r.stderr)

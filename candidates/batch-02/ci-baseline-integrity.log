@@ -1,0 +1,156 @@
+﻿2026-12-11T04:37:54.7213275Z Current runner version: '2.338.2'
+2026-12-11T04:37:54.7232092Z ##[group]Runner Image Provisioner
+2026-12-11T04:37:54.7232811Z Hosted Compute Agent
+2026-12-11T04:37:54.7233266Z Version: 20261111.635
+2026-12-11T04:37:54.7233720Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-11T04:37:54.7234273Z Build Date: 2026-11-11T01:49:01Z
+2026-12-11T04:37:54.7235166Z Worker ID: {fe50f959-9300-4c11-bb4b-c183de2fd532}
+2026-12-11T04:37:54.7235671Z Region: us-west-2
+2026-12-11T04:37:54.7236111Z Cloud: AWS
+2026-12-11T04:37:54.7236569Z ##[endgroup]
+2026-12-11T04:37:54.7237667Z ##[group]Operating System
+2026-12-11T04:37:54.7238109Z Ubuntu
+2026-12-11T04:37:54.7238462Z 24.04.5
+2026-12-11T04:37:54.7238905Z LTS
+2026-12-11T04:37:54.7239285Z ##[endgroup]
+2026-12-11T04:37:54.7239828Z ##[group]Runner Image
+2026-12-11T04:37:54.7240272Z Image: ubuntu-24.04
+2026-12-11T04:37:54.7240678Z Version: 20261129.29.1
+2026-12-11T04:37:54.7241659Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+2026-12-11T04:37:54.7242783Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+2026-12-11T04:37:54.7243468Z ##[endgroup]
+2026-12-11T04:37:54.7244690Z ##[group]GITHUB_TOKEN Permissions
+2026-12-11T04:37:54.7246362Z Contents: read
+2026-12-11T04:37:54.7246769Z Metadata: read
+2026-12-11T04:37:54.7247212Z ##[endgroup]
+2026-12-11T04:37:54.7248879Z Secret source: Actions
+2026-12-11T04:37:54.7249596Z Cache mode: write
+2026-12-11T04:37:54.7250141Z Prepare workflow directory
+2026-12-11T04:37:54.7519073Z Prepare all required actions
+2026-12-11T04:37:54.7571560Z Getting action download info
+2026-12-11T04:37:55.2105185Z Download action repository 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-11T04:37:57.0198495Z Complete job name: baseline-integrity
+2026-12-11T04:37:57.0831881Z ##[group]Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T04:37:57.0832745Z with:
+2026-12-11T04:37:57.0833299Z   fetch-depth: 0
+2026-12-11T04:37:57.0833742Z   repository: pmgarg/asmh
+2026-12-11T04:37:57.0837352Z   token: ***
+2026-12-11T04:37:57.0837797Z   ssh-strict: true
+2026-12-11T04:37:57.0838223Z   ssh-user: git
+2026-12-11T04:37:57.0838688Z   persist-credentials: true
+2026-12-11T04:37:57.0839360Z   clean: true
+2026-12-11T04:37:57.0839795Z   sparse-checkout-cone-mode: true
+2026-12-11T04:37:57.0840389Z   fetch-tags: false
+2026-12-11T04:37:57.0840815Z   show-progress: true
+2026-12-11T04:37:57.0841267Z   lfs: false
+2026-12-11T04:37:57.0841717Z   submodules: false
+2026-12-11T04:37:57.0842180Z   set-safe-directory: true
+2026-12-11T04:37:57.0842742Z   allow-unsafe-pr-checkout: false
+2026-12-11T04:37:57.0843426Z env:
+2026-12-11T04:37:57.0843874Z   UV_FROZEN: 1
+2026-12-11T04:37:57.0844294Z ##[endgroup]
+2026-12-11T04:37:59.7941359Z Syncing repository: pmgarg/asmh
+2026-12-11T04:37:59.7942732Z ##[group]Getting Git version info
+2026-12-11T04:37:59.7943150Z Working directory is '/home/runner/work/asmh/asmh'
+2026-12-11T04:37:59.7943886Z [command]/usr/bin/git version
+2026-12-11T04:38:00.1056951Z git version 2.56.1
+2026-12-11T04:38:00.1071220Z ##[endgroup]
+2026-12-11T04:38:00.1084235Z Temporarily overriding HOME='/home/runner/work/_temp/dfb3afe8-af75-4e65-84f4-8b458bdd1002' before making global git config changes
+2026-12-11T04:38:00.1086608Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T04:38:00.1090060Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/asmh/asmh
+2026-12-11T04:38:00.1432256Z Deleting the contents of '/home/runner/work/asmh/asmh'
+2026-12-11T04:38:00.1437908Z ##[group]Initializing the repository
+2026-12-11T04:38:00.1441427Z [command]/usr/bin/git init /home/runner/work/asmh/asmh
+2026-12-11T04:38:00.2521189Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T04:38:00.2522115Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T04:38:00.2523004Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T04:38:00.2523862Z hint: call:
+2026-12-11T04:38:00.2524128Z hint:
+2026-12-11T04:38:00.2524822Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T04:38:00.2525199Z hint:
+2026-12-11T04:38:00.2525619Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T04:38:00.2526138Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T04:38:00.2526557Z hint:
+2026-12-11T04:38:00.2527389Z hint: 	git branch -m <name>
+2026-12-11T04:38:00.2527722Z hint:
+2026-12-11T04:38:00.2528105Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T04:38:00.2536139Z Initialized empty Git repository in /home/runner/work/asmh/asmh/.git/
+2026-12-11T04:38:00.2540930Z [command]/usr/bin/git remote add origin https://github.com/pmgarg/asmh
+2026-12-11T04:38:00.2588505Z ##[endgroup]
+2026-12-11T04:38:00.2589425Z ##[group]Disabling automatic garbage collection
+2026-12-11T04:38:00.2590594Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-11T04:38:00.2618939Z ##[endgroup]
+2026-12-11T04:38:00.2619599Z ##[group]Setting up auth
+2026-12-11T04:38:00.2625491Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T04:38:00.2653523Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T04:38:00.6928673Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T04:38:00.6963866Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T04:38:00.7120504Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T04:38:00.7151687Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T04:38:00.7295546Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-11T04:38:00.7326314Z ##[endgroup]
+2026-12-11T04:38:00.7327217Z ##[group]Fetching the repository
+2026-12-11T04:38:00.7338611Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-12-11T04:38:01.6637060Z From https://github.com/pmgarg/asmh
+2026-12-11T04:38:01.6638057Z  * [new branch]      bootstrap/baseline-and-governance -> origin/bootstrap/baseline-and-governance
+2026-12-11T04:38:01.6639255Z  * [new branch]      main            -> origin/main
+2026-12-11T04:38:01.6639813Z  * [new branch]      phase0/batch-01 -> origin/phase0/batch-01
+2026-12-11T04:38:01.6652357Z  * [new branch]      phase0/batch-02 -> origin/phase0/batch-02
+2026-12-11T04:38:01.6653925Z [command]/usr/bin/git branch --list --remote origin/phase0/batch-02
+2026-12-11T04:38:01.6692016Z   origin/phase0/batch-02
+2026-12-11T04:38:01.6722115Z [command]/usr/bin/git rev-parse refs/remotes/origin/phase0/batch-02
+2026-12-11T04:38:01.6744135Z f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c
+2026-12-11T04:38:01.6766025Z ##[endgroup]
+2026-12-11T04:38:01.6766599Z ##[group]Determining the checkout info
+2026-12-11T04:38:01.6767194Z ##[endgroup]
+2026-12-11T04:38:01.6767663Z [command]/usr/bin/git sparse-checkout disable
+2026-12-11T04:38:01.6865206Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-11T04:38:01.6896901Z ##[group]Checking out the ref
+2026-12-11T04:38:01.6897973Z [command]/usr/bin/git checkout --progress --force -B phase0/batch-02 refs/remotes/origin/phase0/batch-02
+2026-12-11T04:38:01.8258531Z Switched to a new branch 'phase0/batch-02'
+2026-12-11T04:38:01.8289976Z branch 'phase0/batch-02' set up to track 'origin/phase0/batch-02'.
+2026-12-11T04:38:01.8304908Z ##[endgroup]
+2026-12-11T04:38:01.8339796Z [command]/usr/bin/git log -1 --format=%H
+2026-12-11T04:38:01.8367382Z f2a7fbd8b06c1ff1689ffe74ce541d19ef7cb21c
+2026-12-11T04:38:01.8539319Z ##[group]Run python3 -I tools/verify_baseline.py
+2026-12-11T04:38:01.8539782Z [36;1mpython3 -I tools/verify_baseline.py[0m
+2026-12-11T04:38:02.5335670Z shell: /usr/bin/bash -e {0}
+2026-12-11T04:38:02.5336001Z env:
+2026-12-11T04:38:02.5336544Z   UV_FROZEN: 1
+2026-12-11T04:38:02.5336804Z ##[endgroup]
+2026-12-11T04:38:02.5985413Z {
+2026-12-11T04:38:02.5986610Z  "entries": 897,
+2026-12-11T04:38:02.5987144Z  "mismatched": [],
+2026-12-11T04:38:02.5987556Z  "missing": [],
+2026-12-11T04:38:02.5987976Z  "unlisted_extra": [],
+2026-12-11T04:38:02.5988591Z  "tree_recomputed": "d55726797321e1021ebbdd6738b6302d270187d784fe7ba5ca7d52ad14496fd1",
+2026-12-11T04:38:02.5989279Z  "tree_declared": "d55726797321e1021ebbdd6738b6302d270187d784fe7ba5ca7d52ad14496fd1",
+2026-12-11T04:38:02.5989868Z  "tree_ok": true
+2026-12-11T04:38:02.5990251Z }
+2026-12-11T04:38:02.6096990Z ##[group]Run python3 -I implementation/check_inventory.py governance/implementation-ledger.json
+2026-12-11T04:38:02.6097624Z [36;1mpython3 -I implementation/check_inventory.py governance/implementation-ledger.json[0m
+2026-12-11T04:38:02.6126242Z shell: /usr/bin/bash -e {0}
+2026-12-11T04:38:02.6126515Z env:
+2026-12-11T04:38:02.6126720Z   UV_FROZEN: 1
+2026-12-11T04:38:02.6127014Z ##[endgroup]
+2026-12-11T04:38:02.6423734Z requirements: 259 expected, 259 present; accepted/closed 0
+2026-12-11T04:38:02.6424829Z stories: 213 expected, 213 present; accepted/closed 0
+2026-12-11T04:38:02.6425720Z research_cards: 216 expected, 216 present; accepted/closed 0
+2026-12-11T04:38:02.6426350Z risks: 31 expected, 31 present; accepted/closed 0
+2026-12-11T04:38:02.6426999Z ACCOUNTING LINT: PASS (not implementation acceptance)
+2026-12-11T04:38:02.6565176Z Post job cleanup.
+2026-12-11T04:38:02.7309534Z [command]/usr/bin/git version
+2026-12-11T04:38:02.7345506Z git version 2.56.1
+2026-12-11T04:38:02.7400915Z Temporarily overriding HOME='/home/runner/work/_temp/ebd6b022-3a6a-4d7b-a910-db31a6921011' before making global git config changes
+2026-12-11T04:38:02.7401881Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T04:38:02.7402760Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/asmh/asmh
+2026-12-11T04:38:02.7442726Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T04:38:02.7507240Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T04:38:02.7799679Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T04:38:02.7833218Z http.https://github.com/.extraheader
+2026-12-11T04:38:02.7857012Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-11T04:38:02.7890274Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T04:38:02.8177361Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T04:38:02.8244862Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T04:38:02.8599640Z Cleaning up orphan processes
+2026-12-11T04:38:02.8843910Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@11d5960a326750d5838078e36cf38b85af677262. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
