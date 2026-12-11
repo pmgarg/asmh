@@ -48,3 +48,5 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-11 14:35 UTC, CR-0004 policy register.** Owner approved (decision card) `governance/policies/asmh-trust-policy-v1.json` and `asmh-dependency-admission-v1.json`, both restatements of draft.6 FR-VR-10, FR-RL-01..05 and NFR-SE-09. Entries added to `asmh/core/contracts/approved-policies.json` with approved_by and decision_ref; complete configurations carrying these documents now validate, tampered or unregistered ones stay refused. No C14 signed owner record exists yet; the decision card is the evidence. Branch phase0/policy-approval.
 
 **2026-12-11, review 04 corrections** (branch phase0/review-04-fixes, stacked on PR 8): reviewer provisioning/signing CLI with synthetic-key tests, task fixes (itsdangerous, rate-limiter, tenacity; 11/11 VALID, 159 admitted tests), sealed single-use reservation inside `run_comparison`, v2 policy drafts awaiting owner approval. Handoff `governance/handoffs/review-04-fixes.md`; digests `governance/reviews/review-04/task-inventory.md`. CANDIDATE_READY, not accepted.
+
+**2026-12-11 14:52 UTC:** PR 7 (review 03 fixes) merged as d10f132; PR 8 (CR-0004 policy register) merged as 1d9b730.
