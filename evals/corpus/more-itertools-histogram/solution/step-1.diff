@@ -1,0 +1,67 @@
+diff --git a/more_itertools/more.py b/more_itertools/more.py
+index 032c4a1..d97623a 100755
+--- a/more_itertools/more.py
++++ b/more_itertools/more.py
+@@ -99,6 +99,7 @@ __all__ = [
+     'first',
+     'gray_product',
+     'groupby_transform',
++    'histogram',
+     'ichunked',
+     'idft',
+     'iequals',
+@@ -5683,3 +5684,43 @@ def random_ordered_range(*args):
+     n = len(range_object)
+     for index in _random_ordered_indices(n):
+         yield range_object[index]
++
++
++def histogram(iterable, edges, *, include_outside=False):
++    """Count the items of *iterable* that fall into the bins defined by the
++    sorted sequence *edges*. Bin ``i`` is the half-open interval
++    ``[edges[i], edges[i + 1])``, except that the last bin also includes
++    ``edges[-1]``.
++
++        >>> histogram([1, 2, 2, 3, 9], [0, 2, 4])
++        [1, 3]
++
++    With *include_outside* set, the result also has a count of items below
++    ``edges[0]`` first and a count of items above ``edges[-1]`` last.
++
++        >>> histogram([-1, 1, 5, 7], [0, 2, 4], include_outside=True)
++        [1, 1, 0, 2]
++
++    *edges* must hold at least two values in strictly increasing order,
++    otherwise ``ValueError`` is raised.
++    """
++    from bisect import bisect_right
++
++    edges = list(edges)
++    if len(edges) < 2 or any(a >= b for a, b in zip(edges, edges[1:])):
++        raise ValueError(
++            'edges must have at least two strictly increasing values'
++        )
++    counts = [0] * (len(edges) - 1)
++    below = above = 0
++    for item in iterable:
++        if item < edges[0]:
++            below += 1
++        elif item > edges[-1]:
++            above += 1
++        else:
++            i = bisect_right(edges, item) - 1
++            counts[min(i, len(counts) - 1)] += 1
++    if include_outside:
++        return [below, *counts, above]
++    return counts
+diff --git a/more_itertools/more.pyi b/more_itertools/more.pyi
+index 91340d9..7c1b883 100644
+--- a/more_itertools/more.pyi
++++ b/more_itertools/more.pyi
+@@ -1020,3 +1020,6 @@ def synchronized(
+ def random_ordered_range(
+     *args: int,
+ ) -> Iterator[int]: ...
++def histogram(
++    iterable: Iterable[_T], edges: Iterable[_T], *, include_outside: bool = ...
++) -> list[int]: ...

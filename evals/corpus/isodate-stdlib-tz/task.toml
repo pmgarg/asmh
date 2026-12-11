@@ -1,0 +1,20 @@
+id = "isodate-stdlib-tz"
+title = "Migrate isodate's legacy time zone objects to the standard library (existing repository)"
+language = "python"
+setting = "BROWNFIELD_CHANGE"
+set = "VALIDATION"
+scenario_tags = ["LEGACY_MIGRATION"]
+brownfield = true
+steps = 1
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS"]
+licence = "BSD-3-Clause (upstream isodate); reference diff written for this corpus"
+[start]
+kind = "git"
+url = "https://github.com/gweis/isodate"
+commit = "17cb25eb7bc3556a68f3f7b241313e9bb8b23760"
+tree = "c4648967e16a2ac242e5dda66f525f33e46a5def"
+[run]
+timeout_s = 600
+pythonpath = ["src"]
+isolation = "docker"
+repo_tests = ["tests"]

@@ -1,0 +1,25 @@
+[[test]]
+id = "step-1/test_incident.py::test_huge_attempts_capped[float-mult]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_huge_attempts_capped[float-base]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_huge_attempts_capped[base3]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_huge_attempts_capped[with-min]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_small.py::test_small_attempts_unchanged"
+step = 1
+kind = "p2p"
+behaviours = ["B2", "B3"]

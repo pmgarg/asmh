@@ -1,0 +1,45 @@
+diff --git a/colorama/ansi.py b/colorama/ansi.py
+index 543f39b..c74dc3f 100644
+--- a/colorama/ansi.py
++++ b/colorama/ansi.py
+@@ -30,9 +30,18 @@ class AnsiCodes:
+         for name in dir(self):
+             if not name.startswith('_'):
+                 value = getattr(self, name)
++                if callable(value):
++                    continue
+                 setattr(self, name, code_to_chars(value))
+ 
+ 
++def _rgb_code(prefix, r, g, b):
++    for component in (r, g, b):
++        if type(component) is not int or not 0 <= component <= 255:
++            raise ValueError('RGB components must be integers from 0 to 255')
++    return code_to_chars('%d;2;%d;%d;%d' % (prefix, r, g, b))
++
++
+ class AnsiCursor:
+     def UP(self, n=1):
+         return CSI + str(n) + 'A'
+@@ -67,6 +76,10 @@ class AnsiFore(AnsiCodes):
+     LIGHTCYAN_EX    = 96
+     LIGHTWHITE_EX   = 97
+ 
++    def rgb(self, r, g, b):
++        """24-bit ("true colour") foreground, e.g. Fore.rgb(255, 128, 0)."""
++        return _rgb_code(38, r, g, b)
++
+ 
+ class AnsiBack(AnsiCodes):
+     BLACK           = 40
+@@ -89,6 +102,10 @@ class AnsiBack(AnsiCodes):
+     LIGHTCYAN_EX    = 106
+     LIGHTWHITE_EX   = 107
+ 
++    def rgb(self, r, g, b):
++        """24-bit ("true colour") background, e.g. Back.rgb(0, 0, 64)."""
++        return _rgb_code(48, r, g, b)
++
+ 
+ class AnsiStyle(AnsiCodes):
+     BRIGHT    = 1

@@ -1,0 +1,60 @@
+[[test]]
+id = "step-1/test_step1.py::test_submit_and_status"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_step1.py::test_submit_validation[zero]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_step1.py::test_submit_validation[negative]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_step1.py::test_submit_validation[float]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_step1.py::test_submit_validation[bool]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_step1.py::test_submit_validation[empty]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_step1.py::test_submit_validation[blank]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_step1.py::test_approve_and_reject_rules"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_step1.py::test_manager_cannot_approve_own_expense"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_step2.py::test_step1_behaviour_kept"
+step = 2
+kind = "p2p"
+behaviours = ["B1", "B2", "B3"]
+[[test]]
+id = "step-2/test_step2.py::test_audit_log"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_step2.py::test_export_csv"
+step = 2
+kind = "f2p"
+behaviours = ["B5"]

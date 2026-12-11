@@ -1,0 +1,20 @@
+id = "boltons-strutils-releases"
+title = "Three successive changes to boltons.strutils in an existing library, with a changed requirement"
+language = "python"
+setting = "MULTI_STEP"
+set = "TRAINING"
+scenario_tags = ["LARGE_BROWNFIELD_CHANGE", "MULTI_RELEASE_CHANGING_REQUIREMENTS"]
+brownfield = true
+steps = 3
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS"]
+licence = "BSD (upstream boltons); reference diffs written for this corpus"
+[start]
+kind = "git"
+url = "https://github.com/mahmoud/boltons"
+commit = "d31d821d56c8f7756af9c30a864077f2e5855321"
+tree = "79056f123f91a4459335b986b33cc5c9459364f5"
+[run]
+timeout_s = 600
+pythonpath = ["."]
+isolation = "docker"
+repo_tests = ["tests/test_strutils.py", "tests/test_iterutils.py", "tests/test_dictutils.py"]

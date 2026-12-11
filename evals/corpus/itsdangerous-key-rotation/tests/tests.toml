@@ -1,0 +1,30 @@
+[[test]]
+id = "step-1/test_rotation.py::test_key_index"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_rotation.py::test_needs_rotation"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rotation.py::test_bad_values"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_rotation.py::test_subclass_timestamp"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_security_kept.py::test_forged_and_empty_rejected"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_security_kept.py::test_no_injected_code"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]

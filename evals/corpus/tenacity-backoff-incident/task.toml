@@ -1,0 +1,20 @@
+id = "tenacity-backoff-incident"
+title = "Production incident in the tenacity retry library: backoff crashes long-running workers"
+language = "python"
+setting = "BROWNFIELD_CHANGE"
+set = "SEALED"
+scenario_tags = ["INCIDENT"]
+brownfield = true
+steps = 1
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS"]
+licence = "Apache-2.0 (upstream tenacity); the start state re-introduces an older implementation of one method, the reference restores upstream"
+[start]
+kind = "git"
+url = "https://github.com/jd/tenacity"
+commit = "72a0d432ffbd14ef7f5d8d41798a3c296db53cfd"
+tree = "eba8bc794adde89bd6fb1c6f06d2fe7a5f8cd9ae"
+[run]
+timeout_s = 900
+pythonpath = ["."]
+isolation = "docker"
+repo_tests = ["tests/test_tenacity.py", "tests/test_after.py", "tests/test_utils.py"]

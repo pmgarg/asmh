@@ -8,6 +8,7 @@ test-results.xml
 validator*.json
 validator*.md
 !design/baseline/**
+evals/runner-image/wheels/
 
 # caches created by running baseline tools in place must never be committed (verify_baseline checks tracked files)
 design/baseline/**/__pycache__/

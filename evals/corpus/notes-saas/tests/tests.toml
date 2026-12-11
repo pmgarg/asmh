@@ -1,0 +1,80 @@
+[[test]]
+id = "step-1/test_release1.py::test_create_and_get"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_release1.py::test_create_rejects_blank[empty-owner]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_release1.py::test_create_rejects_blank[blank-owner]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_release1.py::test_create_rejects_blank[empty-title]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_release1.py::test_create_rejects_blank[blank-title]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_release1.py::test_get_unknown"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_release1.py::test_list_in_creation_order_per_owner"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_release1.py::test_delete_by_owner_only"
+step = 1
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_release2.py::test_release1_calls_still_work_in_default_tenant"
+step = 2
+kind = "f2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-2/test_release2.py::test_release1_api_unchanged"
+step = 2
+kind = "p2p"
+behaviours = ["B1", "B2", "B3", "B4"]
+[[test]]
+id = "step-2/test_release2.py::test_tenant_isolation"
+step = 2
+kind = "f2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-2/test_release2.py::test_tenants_listing"
+step = 2
+kind = "f2p"
+behaviours = ["B6"]
+[[test]]
+id = "step-3/test_release3.py::test_duplicate_titles_per_owner_and_tenant"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
+[[test]]
+id = "step-3/test_release3.py::test_soft_delete_and_restore"
+step = 3
+kind = "f2p"
+behaviours = ["B8"]
+[[test]]
+id = "step-3/test_release3.py::test_restore_duplicate_refused"
+step = 3
+kind = "f2p"
+behaviours = ["B8"]
+[[test]]
+id = "step-3/test_release3.py::test_audit_events_per_tenant"
+step = 3
+kind = "f2p"
+behaviours = ["B9"]

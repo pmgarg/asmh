@@ -181,7 +181,7 @@
    ],
    "evidence": [],
    "independent_review": null,
-   "note": "CR-0001 pending (105 vs 106 transitions)"
+   "note": "CR-0001 approved 2026-12-11 (totals derived from the contract: 106/106)"
   },
   "FR-SM-14": {
    "status": "NOT_STARTED",
@@ -1701,19 +1701,44 @@
    "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-04/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-04",
+    "handoff": "governance/handoffs/batch-04.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   }
   },
   "S0.3.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-04/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-04",
+    "handoff": "governance/handoffs/batch-04.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   },
+   "note": "task admission review by the independent reviewer (P11#03, P21#09) open"
   },
   "S0.3.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-04/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-04",
+    "handoff": "governance/handoffs/batch-04.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   }
   },
   "S0.3.4": {
    "status": "CANDIDATE_READY",
@@ -1756,9 +1781,18 @@
    "independent_review": null
   },
   "S0.3.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-04/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-04",
+    "handoff": "governance/handoffs/batch-04.md",
+    "ci_run": "PENDING",
+    "ci_sha": "PENDING"
+   },
+   "note": "scores computed by code; populated with agent attempts only after S0.3.5"
   },
   "S0.3.9": {
    "status": "CANDIDATE_READY",
@@ -1795,7 +1829,7 @@
     "candidates/batch-02/"
    ],
    "independent_review": null,
-   "note": "CR-0001 pending",
+   "note": "CR-0001 approved 2026-12-11",
    "candidate": {
     "branch": "phase0/batch-02",
     "ci_run": "48714671533",

@@ -1,0 +1,20 @@
+[[test]]
+id = "step-1/test_migration.py::test_to_stdlib_tz_values"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_migration.py::test_to_stdlib_tz_rejects_other"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_migration.py::test_parse_datetime_stdlib"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_legacy_default.py::test_default_keeps_legacy_classes"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]

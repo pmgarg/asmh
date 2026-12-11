@@ -1,0 +1,94 @@
+diff --git a/src/isodate/__init__.py b/src/isodate/__init__.py
+index d9cca6a..3f9c697 100644
+--- a/src/isodate/__init__.py
++++ b/src/isodate/__init__.py
+@@ -47,7 +47,7 @@ from isodate.isostrf import (
+ )
+ from isodate.isotime import parse_time, time_isoformat
+ from isodate.isotzinfo import parse_tzinfo, tz_isoformat
+-from isodate.tzinfo import LOCAL, UTC, FixedOffset
++from isodate.tzinfo import LOCAL, UTC, FixedOffset, to_stdlib_tz
+ from isodate.version import version as __version__
+ 
+ __all__ = [
+@@ -64,6 +64,7 @@ __all__ = [
+     "tz_isoformat",
+     "UTC",
+     "FixedOffset",
++    "to_stdlib_tz",
+     "LOCAL",
+     "Duration",
+     "strftime",
+diff --git a/src/isodate/isodatetime.py b/src/isodate/isodatetime.py
+index c69a46a..54dfea1 100644
+--- a/src/isodate/isodatetime.py
++++ b/src/isodate/isodatetime.py
+@@ -13,14 +13,19 @@ from isodate.isodates import parse_date
+ from isodate.isoerror import ISO8601Error
+ from isodate.isostrf import DATE_EXT_COMPLETE, TIME_EXT_COMPLETE, TZ_EXT, strftime
+ from isodate.isotime import parse_time
++from isodate.tzinfo import to_stdlib_tz
+ 
+ 
+-def parse_datetime(datetimestring: str) -> datetime:
++def parse_datetime(datetimestring: str, *, stdlib_tz: bool = False) -> datetime:
+     """Parses ISO 8601 date-times into datetime.datetime objects.
+ 
+     This function uses parse_date and parse_time to do the job, so it allows
+     more combinations of date and time representations, than the actual
+     ISO 8601:2004 standard allows.
++
++    With *stdlib_tz* set, an aware result carries a standard
++    :class:`datetime.timezone` instead of the legacy isodate classes
++    (see :func:`isodate.tzinfo.to_stdlib_tz`).
+     """
+     try:
+         datestring, timestring = datetimestring.split("T")
+@@ -31,7 +36,10 @@ def parse_datetime(datetimestring: str) -> datetime:
+         )
+     tmpdate = parse_date(datestring)
+     tmptime = parse_time(timestring)
+-    return datetime.combine(tmpdate, tmptime)
++    result = datetime.combine(tmpdate, tmptime)
++    if stdlib_tz and result.tzinfo is not None:
++        result = result.replace(tzinfo=to_stdlib_tz(result.tzinfo))
++    return result
+ 
+ 
+ def datetime_isoformat(
+diff --git a/src/isodate/tzinfo.py b/src/isodate/tzinfo.py
+index 6306146..832e5f3 100644
+--- a/src/isodate/tzinfo.py
++++ b/src/isodate/tzinfo.py
+@@ -4,7 +4,7 @@ All those classes are taken from the Python documentation.
+ """
+ 
+ import time
+-from datetime import datetime, timedelta, tzinfo
++from datetime import datetime, timedelta, timezone, tzinfo
+ from typing import Literal, Optional
+ 
+ ZERO = timedelta(0)
+@@ -141,3 +141,22 @@ class LocalTimezone(tzinfo):
+ 
+ # the default instance for local time zone.
+ LOCAL = LocalTimezone()
++
++
++def to_stdlib_tz(tz: Optional[tzinfo]) -> Optional[tzinfo]:
++    """Migrate a legacy isodate time zone object to the standard library.
++
++    ``None`` stays ``None``; ``UTC`` and any zero-offset :class:`FixedOffset`
++    become :data:`datetime.timezone.utc`; other :class:`FixedOffset` objects
++    become :class:`datetime.timezone` with the same offset and name. A
++    ``datetime.timezone`` is returned unchanged. Any other tzinfo raises
++    ``TypeError`` because it has no fixed offset.
++    """
++    if tz is None or isinstance(tz, timezone):
++        return tz
++    if isinstance(tz, (Utc, FixedOffset)):
++        offset = tz.utcoffset(None)
++        if offset == ZERO:
++            return timezone.utc
++        return timezone(offset, tz.tzname(None))
++    raise TypeError(f"cannot migrate {type(tz).__name__} to datetime.timezone")

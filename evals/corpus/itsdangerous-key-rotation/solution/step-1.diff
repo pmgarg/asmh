@@ -1,0 +1,44 @@
+diff --git a/src/itsdangerous/signer.py b/src/itsdangerous/signer.py
+index e324dc0..4d5c2c0 100644
+--- a/src/itsdangerous/signer.py
++++ b/src/itsdangerous/signer.py
+@@ -241,6 +241,39 @@ class Signer:
+ 
+         return False
+ 
++    def unsign_with_key_index(self, signed_value: str | bytes) -> tuple[bytes, int]:
++        """Unsigns the given string and also returns the index in
++        :attr:`secret_keys` of the key whose signature matched. The newest
++        key is tried first. Raises :exc:`BadSignature` like :meth:`unsign`.
++        """
++        signed_value = want_bytes(signed_value)
++
++        if self.sep not in signed_value:
++            raise BadSignature(f"No {self.sep!r} found in value")
++
++        value, sig = signed_value.rsplit(self.sep, 1)
++
++        try:
++            raw_sig = base64_decode(sig)
++        except Exception:
++            raw_sig = None
++
++        if raw_sig is not None:
++            for index in reversed(range(len(self.secret_keys))):
++                key = self.derive_key(self.secret_keys[index])
++
++                if self.algorithm.verify_signature(key, value, raw_sig):
++                    return value, index
++
++        raise BadSignature(f"Signature {sig!r} does not match", payload=value)
++
++    def needs_rotation(self, signed_value: str | bytes) -> bool:
++        """Returns ``True`` if the value has a valid signature made with an
++        older key than the newest one, so it should be signed again. Raises
++        :exc:`BadSignature` if no key matches.
++        """
++        return self.unsign_with_key_index(signed_value)[1] != len(self.secret_keys) - 1
++
+     def unsign(self, signed_value: str | bytes) -> bytes:
+         """Unsigns the given string."""
+         signed_value = want_bytes(signed_value)

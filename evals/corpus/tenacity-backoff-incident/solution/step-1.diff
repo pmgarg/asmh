@@ -1,0 +1,29 @@
+diff --git a/tenacity/wait.py b/tenacity/wait.py
+index 497cd4a..6607e4f 100644
+--- a/tenacity/wait.py
++++ b/tenacity/wait.py
+@@ -225,8 +225,22 @@ class wait_exponential(wait_base):
+ 
+     @override
+     def __call__(self, retry_state: "RetryCallState") -> float:
+-        exp = self.exp_base ** (retry_state.attempt_number - 1)
+-        result = self.multiplier * exp
++        exponent = retry_state.attempt_number - 1
++        if (
++            self.multiplier > 0
++            and self.max > 0
++            and self.exp_base > 1
++            and math.isfinite(self.max)
++            and exponent
++            > math.log(self.max, self.exp_base)
++            - math.log(self.multiplier, self.exp_base)
++        ):
++            return max(max(0, self.min), self.max)
++        try:
++            exp = self.exp_base**exponent
++            result = self.multiplier * exp
++        except OverflowError:
++            return self.max
+         return max(max(0, self.min), min(result, self.max))
+ 
+ 
