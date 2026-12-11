@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import record_digest  # noqa: E402
+from asmh.core.api import record_digest, thaw  # noqa: E402
 from asmh.evals.corpus import check_corpus, corpus_summary, load_corpus  # noqa: E402
 from asmh.evals.sealed import AccessLog, SetRegistry  # noqa: E402
 from asmh.evals.validity import check_validity  # noqa: E402
@@ -52,7 +52,7 @@ def build(cache: Path) -> tuple[dict, list[str]]:
         problems += [f"{t.id}: {p}" for p in v.problems if "flaky tests removed" not in p]
         entries.append({
             "task_id": t.id, "title": t.title, "set": t.set, "brownfield": t.brownfield, "steps": t.steps,
-            "scenario_tags": list(t.scenario_tags), "task_digest": v.task_digest, "start": t.start,
+            "scenario_tags": list(t.scenario_tags), "task_digest": v.task_digest, "start": thaw(t.start),
             "validity": {"status": v.status, "flake_runs": v.flake_runs, "spec_covers_tests": v.spec_covers_tests,
                          "repo_suite": {k: {"passed": a, "failed": b} for k, (a, b) in v.repo_suite.items()},
                          "steps": [{"step": s.step, "f2p_fail_before": s.f2p_fail_before,

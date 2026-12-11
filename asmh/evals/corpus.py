@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from asmh.core.api import ValidationError
+from asmh.core.api import ValidationError, freeze
 
 SETTINGS = ("SINGLE_STEP", "MULTI_STEP", "PROJECT_COMPLETION", "PROJECT_CREATION", "BROWNFIELD_CHANGE")
 SETS = ("TRAINING", "VALIDATION", "SEALED")
@@ -132,7 +132,7 @@ def load_task(root: str | Path) -> TaskPackage:
     if p:
         raise ValidationError(f"task package {root.name} invalid", issues=p)
     return TaskPackage(root, tid, meta.get("title", tid), meta["setting"], meta["set"], tags,
-                       bool(meta.get("brownfield")), start, run, steps, tuple(tests), metrics)
+                       bool(meta.get("brownfield")), freeze(start), freeze(run), steps, tuple(tests), metrics)
 
 
 def spec_coverage(task: TaskPackage) -> list[str]:

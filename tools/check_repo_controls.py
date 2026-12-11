@@ -14,7 +14,8 @@ import json
 import subprocess
 import sys
 
-REQUIRED_CHECKS = ("baseline-integrity", "python", "ajv-differential", "contract-validator", "contract-validator-full")
+REQUIRED_CHECKS = ("baseline-integrity", "python", "eval-corpus", "ajv-differential", "contract-validator",
+                   "contract-validator-full")
 
 
 def gh(path):

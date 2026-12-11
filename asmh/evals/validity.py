@@ -36,7 +36,7 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str]) -> b
     """Run pytest on `targets` in workspace `ws`, junit XML to out/junit.xml. Brownfield tasks (third-party code)
     run only in the offline runner container (no network, no credentials, no capabilities); own code may run as a
     local subprocess with a scrubbed environment. Returns False on timeout."""
-    paths = task.run.get("pythonpath", ["."])
+    paths = list(task.run.get("pythonpath", ["."]))
     args = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors",
             "-o", "junit_family=xunit1", "--import-mode=importlib"]
     if task.run.get("isolation") == "docker":

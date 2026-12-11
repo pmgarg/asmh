@@ -123,7 +123,9 @@ class SetRegistry:
     def iteration_tasks(self, identity: str, set_ids: Iterable[str]) -> list[str]:
         out = []
         for sid in set_ids:
-            s = self.sets[sid]
+            s = self.sets.get(sid)
+            if s is None:
+                raise ValidationError(f"unknown set {sid}")
             if s.kind == "SEALED":
                 self.log.append(identity, "iterate", sid, False, "sealed sets are for final comparisons only")
                 raise PolicyDenied(f"{sid} is sealed: iteration may use TRAINING and VALIDATION sets only")
