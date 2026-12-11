@@ -1,4 +1,21 @@
 {
-    "description": "Owner-approved policy documents for provenance.trust_policy and dependencies.admission_policy (CR-0004). Entries: {key, policy_id, digest, approved_by, decision_ref}. Empty until the owner approves a policy: until then no complete configuration validates (fail closed).",
-    "policies": []
+    "description": "Owner-approved policy documents for provenance.trust_policy and dependencies.admission_policy (CR-0004). Entries: {key, policy_id, digest, approved_by, decision_ref, document_path}. A configuration value must be {policy_id, digest, document} whose document hashes to a registered digest for that key; anything else fails closed.",
+    "policies": [
+        {
+            "key": "provenance.trust_policy",
+            "policy_id": "asmh-trust-policy-v1",
+            "digest": "sha256:ed7d56ca21d4e1ebbc67f1614f8b1193fe17a67a658e67fa0b6a7b09ff76a578",
+            "approved_by": "Prateek (owner)",
+            "decision_ref": "Prateek, decision card 2026-12-11T14:35:09Z (thread 'Implement ASMH starting with phase 0', card cmsg_01RAYRSGvrV4ukAaEnMc8nv5UNkheFeLZtKGLQqQRosjAT, option 'Approve both'); no C14 signed owner record exists yet",
+            "document_path": "governance/policies/asmh-trust-policy-v1.json"
+        },
+        {
+            "key": "dependencies.admission_policy",
+            "policy_id": "asmh-dependency-admission-v1",
+            "digest": "sha256:d79abe8b53aed11bbcc87332865ea405c213d2bec1663af85803ec28220184a8",
+            "approved_by": "Prateek (owner)",
+            "decision_ref": "Prateek, decision card 2026-12-11T14:35:09Z (thread 'Implement ASMH starting with phase 0', card cmsg_01RAYRSGvrV4ukAaEnMc8nv5UNkheFeLZtKGLQqQRosjAT, option 'Approve both'); no C14 signed owner record exists yet",
+            "document_path": "governance/policies/asmh-dependency-admission-v1.json"
+        }
+    ]
 }

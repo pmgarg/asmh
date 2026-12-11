@@ -1,6 +1,6 @@
 """Shared builder-test configuration: a complete effective configuration that meets CR-0003 and the CR-0004 floors.
 The two policy documents are DEVELOPMENT FIXTURES registered only through the test fixture in conftest.py; the real
-approved-policy register (asmh/core/contracts/approved-policies.json) is empty until the owner approves a policy."""
+approved-policy register (asmh/core/contracts/approved-policies.json) holds only owner-approved documents (governance/policies/), never these fixtures."""
 from asmh.core.interfaces import record_digest
 
 TRUST_DOC = {"min_slsa": 3, "fixture": "builder-test only"}

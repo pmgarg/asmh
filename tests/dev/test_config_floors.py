@@ -119,10 +119,43 @@ def test_policies_resolved_and_digest_verified(key, good):
     bad(key, swapped, "not in the approved-policy register")
 
 
-def test_real_register_is_empty_so_no_complete_config_validates(real_policy_register):
+def test_dev_fixture_policies_are_not_in_the_real_register(real_policy_register):
     with pytest.raises(ValidationError) as e:
         validate_config(BASE)
     assert "approved-policy register" in " ".join(e.value.extensions["issues"])
+
+
+def _approved(entry):
+    import json
+    doc = json.loads((ROOT / entry["document_path"]).read_text())
+    return {"policy_id": entry["policy_id"], "digest": entry["digest"], "document": doc}
+
+
+def test_real_register_entries_are_owner_approved_and_match_their_documents(real_policy_register):
+    from asmh.core.floors import approved_policies
+    from asmh.core.interfaces import record_digest
+    entries = approved_policies()
+    assert {e["key"] for e in entries} == {"provenance.trust_policy", "dependencies.admission_policy"}
+    for e in entries:
+        assert e["approved_by"].startswith("Prateek") and "decision card" in e["decision_ref"]
+        v = _approved(e)
+        assert record_digest(v["document"]) == e["digest"]
+        assert v["document"]["policy_id"] == e["policy_id"] and v["document"]["config_key"] == e["key"]
+
+
+def test_complete_config_validates_with_real_approved_policies(real_policy_register):
+    from asmh.core.floors import approved_policies
+    real = {e["key"]: _approved(e) for e in approved_policies()}
+    validate_config({**BASE, **real})
+    # tampered document, swapped keys and an unregistered digest stay refused
+    t = copy.deepcopy(real["provenance.trust_policy"])
+    t["document"]["rules"] = t["document"]["rules"][:-1]
+    bad("provenance.trust_policy", t)
+    with pytest.raises(ValidationError):
+        validate_config({**BASE, **real, "provenance.trust_policy": real["dependencies.admission_policy"]})
+    forged = policy("asmh-trust-policy-v1", {**real["provenance.trust_policy"]["document"], "rules": []})
+    with pytest.raises(ValidationError):
+        validate_config({**BASE, **real, "provenance.trust_policy": forged})
 
 
 def test_floors_also_apply_to_partial_overlays():
