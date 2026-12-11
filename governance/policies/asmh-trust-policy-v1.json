@@ -1,0 +1,29 @@
+{
+  "policy_id": "asmh-trust-policy-v1",
+  "config_key": "provenance.trust_policy",
+  "baseline": "1.0.0-draft.6",
+  "sources": ["FR-VR-10", "FR-RL-02", "FR-RL-03", "FR-RL-04", "FR-RL-05", "NFR-SE-09", "LLD C19 signer", "trust-zones.yaml ISO-3"],
+  "signature_format": "DSSE envelope produced by the signing service",
+  "signer_identities": {
+    "asmh-verification-controller": ["VerificationEvidence"],
+    "asmh-build-service": ["build provenance", "SBOM", "vulnerability report", "artifact signature"],
+    "asmh-lifecycle-manager": ["lifecycle records"]
+  },
+  "rules": [
+    "Accept a signature only from an identity listed in signer_identities, and only for the record kinds listed for it.",
+    "Every VerificationEvidence record must validate against K3 and carry a signature from asmh-verification-controller made through the signing service.",
+    "Release artifacts are accepted only if built by asmh-build-service from a recorded source commit, with SLSA v1 provenance, a CycloneDX SBOM and a vulnerability report bound to the artifact digest.",
+    "Before any deployment refuse unless: the artifact signature is from an authorised signer identity; the provenance builder identity equals the authorised builder; the source repository and commit equal the expected repository and the commit recorded on the release; the build workflow equals the approved workflow; and the subject digest equals the exact artifact digest.",
+    "Every applicable gate needs signed, unrevoked evidence bound to that artifact digest and to the current requirement, test-suite, environment and policy versions.",
+    "Artifacts are referenced only by digest, never by mutable tag.",
+    "Signing keys stay in the signing service or KMS; only the verifier, build and lifecycle services may request signatures, over mutually authenticated channels.",
+    "An unsigned record, an unknown signer, a signature for a record kind not listed for that signer, a revoked record or a digest mismatch is refused (fail closed)."
+  ],
+  "slsa": {
+    "from_phase_1": ["Source L1", "Source L2"],
+    "from_phase_4": ["Build L2", "Source L3"],
+    "target": ["Build L3"],
+    "risk_class_HIGH": ["Source L4 two-party review"]
+  },
+  "per_project_values": "The expected repository and the approved build workflow are recorded per project when the project is set up; this policy fixes the rules, not those values."
+}

@@ -1,0 +1,36 @@
+{
+  "policy_id": "asmh-dependency-admission-v1",
+  "config_key": "dependencies.admission_policy",
+  "baseline": "1.0.0-draft.6",
+  "sources": ["FR-RL-01 with amendments A-P17-1, A-R2-4, A-R3-4, A-R4-2, A-R5-3, A-R6-4", "NFR-SE-09"],
+  "scope": "Every new or changed dependency and its transitive closure, on every dependency-add path (product and experiments), before installation; re-decided against current registry facts at merge.",
+  "decision_order": "DENY > ASK > ALLOW",
+  "facts": "Registry facts are fetched by the controller itself from the approved registry or proxy. Any unknown fact gives ASK.",
+  "required_for_allow": [
+    "Package comes from the approved registry or proxy only.",
+    "Package exists under that exact name (no hallucinated or typosquatted name).",
+    "Publisher identity or provenance is verified where the ecosystem offers it.",
+    "Licence check passes.",
+    "Known-vulnerability check passes.",
+    "Version is pinned with an integrity hash.",
+    "Install scripts are disabled unless explicitly allowed."
+  ],
+  "deny": [
+    "A name with a malicious-package record (OSV MAL-*) or a registry security placeholder in its history.",
+    "A pinned version with a known HIGH or CRITICAL vulnerability, unless a scoped exception is approved."
+  ],
+  "ask": [
+    "Any unknown fact.",
+    "A known-hallucinated name that now exists (never ALLOW).",
+    "Package age and reputation are risk signals that raise ASK, never automatic decisions."
+  ],
+  "rules": [
+    "An ASK needs a granted review bound to the digest of the exact dependency view and to its scope (scratch experiment or product).",
+    "A module (import) name is refused with its distribution name and never substituted automatically.",
+    "Every HALLUCINATED_PACKAGE event adds the name to the organisation's known-hallucination list.",
+    "At merge, imports are derived from the candidate's files and resolved the way each language resolves them; anything that is not the standard library, a repository path or an admitted product dependency (keyed by ecosystem and module) refuses the merge, and an import that resolves to nothing refuses the merge.",
+    "Vendored third-party directories need admission.",
+    "Imports of unmodelled languages, and C or C++ headers outside the repository and toolchain, are recorded as unmodelled and decided from the build manifest; they neither pass nor refuse on name alone.",
+    "Exceptions are scoped approvals; none may be granted until trusted C14 owner records exist (owner decision 2026-12-11)."
+  ]
+}
