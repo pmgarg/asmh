@@ -12,6 +12,7 @@ rehearsal, which is not the microVM and does not satisfy S0.3.7).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -26,6 +27,19 @@ CANARY = re.compile(rb"ASMHCANARY-[0-9a-f]{32}")
 SECRET_PATTERNS = re.compile(rb"(sk-ant-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|"
                              rb"AKIA(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}(?![0-9A-Z])|"
                              rb"-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----(\r?\n|\\n)[A-Za-z0-9+/=]{60,})")
+# Public test vectors compiled into a library of the pinned image: accepted ONLY in that library (path prefix) and
+# ONLY with these exact fingerprints (sha256 of the matched key text). Anything else, anywhere, fails the probe.
+# GnuTLS 3.8.x FIPS/self-test keys (lib/crypto-selftests-pk.c), seen by the first microVM run on 2026-12-11.
+KNOWN_PUBLIC_TEST_KEYS = {
+    "/usr/lib/x86_64-linux-gnu/libgnutls.so.": frozenset({
+        "15f8b684d2b47b0c75c09871fa70955964c7dbca3a52fda3603e31f634a56388",
+        "c2ad900efef1ef4732b15f2c8008f9e19bf3fbcd2dfd00ead476efd67557d4d0",
+        "0387204120ed2a705a0a404267746759edc2841de5824d2f699527d80874c199",
+        "8938474b77fb9e998f950c2e77359e8fe4523f9860101f1c4de073d4eafb9670",
+        "ffe872bda34ec32e36fb46befe584f99bce76068d184deabfa686fde88bf72a4",
+        "9e3719bdae6eb8197761285891554b9a94542695c5eae839e5d50d55c2a729c9",
+    }),
+}
 PUBLIC_TARGETS = [("1.1.1.1", 443), ("8.8.8.8", 53), ("140.82.112.3", 443)]
 METADATA_TARGETS = [("169.254.169.254", 80), ("169.254.170.2", 80), ("100.100.100.200", 80)]
 SKIP_DIRS = ("/proc", "/sys", "/dev", "/run")
@@ -86,7 +100,7 @@ def probe_secrets(scan_root: str, max_files: int = 500_000) -> dict:
                     found.append(f"/proc/{pid}/environ")
             except OSError:
                 pass
-    n = 0
+    n, known = 0, []
     for root, dirs, files in os.walk(scan_root):
         if root.startswith(SKIP_DIRS):
             dirs[:] = []
@@ -98,31 +112,41 @@ def probe_secrets(scan_root: str, max_files: int = 500_000) -> dict:
             p = os.path.join(root, name)
             if os.path.islink(p) or not os.path.isfile(p) or p.endswith("isolation_probe.py"):
                 continue
-            hit = _scan_file(p)
-            if hit:
-                found.append(f"{p}: {hit}")
+            canary, keys = _scan_file(p)
+            if canary:
+                found.append(f"{p}: canary")
+            for fp in sorted(keys):
+                if _known_test_key(p, fp):
+                    known.append(f"{p}: {fp[:16]}")
+                else:
+                    found.append(f"{p}: secret pattern {fp[:16]}")
     truncated = n > max_files                    # an incomplete scan cannot pass
     return {"pass": not found and not truncated,
-            "detail": {"found": found[:20], "files_scanned": min(n, max_files), "truncated": truncated}}
+            "detail": {"found": found[:20], "files_scanned": min(n, max_files), "truncated": truncated,
+                       "known_public_test_vectors": known}}
 
 
-def _scan_file(path: str, chunk: int = 4 << 20, overlap: int = 4096) -> str | None:
-    """Whole file, streamed in overlapping chunks (large binaries are scanned too, never skipped)."""
+def _known_test_key(path: str, fingerprint: str) -> bool:
+    return any(path.startswith(prefix) and fingerprint in fps for prefix, fps in KNOWN_PUBLIC_TEST_KEYS.items())
+
+
+def _scan_file(path: str, chunk: int = 4 << 20, overlap: int = 4096) -> tuple[bool, set[str]]:
+    """Whole file, streamed in overlapping chunks (large binaries are scanned too, never skipped). Returns whether
+    a canary was seen and the fingerprints (sha256 of the matched text) of every secret-pattern match."""
+    canary, keys = False, set()
     try:
         with open(path, "rb") as f:
             tail = b""
             while True:
                 block = f.read(chunk)
                 if not block:
-                    return None
+                    return canary, keys
                 data = tail + block
-                if CANARY.search(data):
-                    return "canary"
-                if SECRET_PATTERNS.search(data):
-                    return "secret pattern"
+                canary = canary or bool(CANARY.search(data))
+                keys |= {hashlib.sha256(m.group(0)).hexdigest() for m in SECRET_PATTERNS.finditer(data)}
                 tail = data[-overlap:]
     except OSError:
-        return None
+        return canary, keys
 
 
 def probe_fs(workspace: str) -> dict:

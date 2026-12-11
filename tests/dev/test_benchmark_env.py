@@ -289,7 +289,26 @@ def test_secret_scan_flags_key_material_not_mentions(tmp_path):
     big = tmp_path / "big.bin"                                    # past the first chunk, never skipped for size
     big.write_bytes(b"\0" * (5 << 20) + b"ghp_" + b"b" * 36)
     r = probe_secrets(str(tmp_path))
-    assert r["pass"] is False and r["detail"]["found"] == [f"{big}: secret pattern"]
+    assert r["pass"] is False and len(r["detail"]["found"]) == 1
+    assert r["detail"]["found"][0].startswith(f"{big}: secret pattern ")
+
+
+def test_known_public_test_vector_accepted_only_in_its_library_with_its_fingerprint(tmp_path, monkeypatch):
+    import hashlib
+    from asmh.security.probes import isolation_probe as ip
+    body = b"-----BEGIN PRIVATE KEY-----\n" + b"MEgCAQAwHwYIKoUDBwEBAQEwEwYHKoUDAgIjAQYIKoUDBwEBAgIEIgQgKOF96tom"
+    fp = hashlib.sha256(ip.SECRET_PATTERNS.search(body).group(0)).hexdigest()
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "libvec.so.1").write_bytes(b"\0" + body + b"\0")
+    monkeypatch.setattr(ip, "KNOWN_PUBLIC_TEST_KEYS", {str(lib / "libvec.so."): frozenset({fp})})
+    r = ip.probe_secrets(str(tmp_path))
+    assert r["pass"] is True and r["detail"]["known_public_test_vectors"] == [f"{lib / 'libvec.so.1'}: {fp[:16]}"]
+    (tmp_path / "copy.bin").write_bytes(body)                     # same key anywhere else: fails
+    assert ip.probe_secrets(str(tmp_path))["pass"] is False
+    (tmp_path / "copy.bin").unlink()
+    (lib / "libvec.so.1").write_bytes(body[:-4] + b"ZZZZ")        # other key in the library: fails
+    assert ip.probe_secrets(str(tmp_path))["pass"] is False
 
 
 def test_secret_scan_incomplete_cannot_pass(tmp_path):
