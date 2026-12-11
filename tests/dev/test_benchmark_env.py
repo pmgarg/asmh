@@ -1,0 +1,273 @@
+"""S0.3.7 (FR-EV-01): benchmark environment - egress policy, sandbox profile checks, VM config, firewall, model
+gateway (credential injection, pre-execution budget cap), runner environment binding. Host-independent parts only;
+the microVM isolation run itself needs /dev/kvm (tools/bench_env.py)."""
+from __future__ import annotations
+
+import http.client
+import json
+import pathlib
+
+import pytest
+
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.security.egress import EgressPolicy, address_refused, canonical_host
+from asmh.security.gateway import Budget, GatewayConfig, ModelGateway, Price, PinnedHTTPS, parse_usage, worst_case_usd
+from asmh.security.sandbox import (BenchmarkEnvironment, TrialNetwork, check_firecracker_config,
+                                   check_profile_request, firecracker_config, guest_environment, nftables_rules)
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SHA = "sha256:" + "a" * 64
+
+
+# ---------------------------------------------------------------- egress
+@pytest.mark.parametrize("spelling", ["169.254.169.254", "2852039166", "0xa9fea9fe", "0251.0376.0251.0376",
+                                      "169.254.43518", "[::ffff:169.254.169.254]", "::ffff:a9fe:a9fe",
+                                      "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "100.100.100.200", "127.1",
+                                      "0x7f.1", "10.0.0.1", "fe80::1", "::1", "0.0.0.0", "100.64.1.1"])
+def test_ip_spellings_of_refused_addresses_are_refused(spelling):
+    h = canonical_host(spelling)
+    assert address_refused(h), (spelling, h)
+    assert not EgressPolicy(["api.anthropic.com:443"]).decide(spelling, 443).allowed
+
+
+@pytest.mark.parametrize("name", ["metadata.google.internal", "METADATA.GOOGLE.INTERNAL.", "metadata",
+                                  "instance-data.ec2.internal", "foo.internal"])
+def test_metadata_names_refused(name):
+    assert not EgressPolicy(["api.anthropic.com:443"]).decide(name, 80).allowed
+
+
+def test_allow_list_is_default_deny_and_canonical():
+    p = EgressPolicy(["API.Anthropic.com.:443"])
+    assert p.decide("api.anthropic.com", 443).allowed
+    assert p.decide("Api.Anthropic.Com.", 443).allowed
+    assert not p.decide("api.anthropic.com", 80).allowed
+    assert not p.decide("api.anthropic.com.evil.example", 443).allowed
+    assert not p.decide("pypi.org", 443).allowed
+    assert not p.decide("", 443).allowed
+    assert not p.decide("bad host", 443).allowed
+
+
+@pytest.mark.parametrize("entry", ["1.2.3.4:443", "metadata.google.internal:80", "api.anthropic.com", "x:0",
+                                   "x:99999"])
+def test_bad_allow_list_entries_rejected(entry):
+    with pytest.raises(ValidationError):
+        EgressPolicy([entry])
+
+
+def test_resolution_recheck_refuses_rebinding_to_private_or_metadata():
+    p = EgressPolicy(["api.anthropic.com:443"])
+    assert p.decide_resolved("api.anthropic.com", 443, ["160.79.104.10"]).allowed
+    for bad in (["160.79.104.10", "10.0.0.5"], ["169.254.169.254"], ["::ffff:127.0.0.1"], []):
+        assert not p.decide_resolved("api.anthropic.com", 443, bad).allowed
+
+
+# ---------------------------------------------------------------- profile and VM
+def test_benchmark_profile_is_inside_builder_profile_and_has_no_protected_store():
+    env = BenchmarkEnvironment(SHA, SHA, SHA)
+    assert env.profile == "builder" and env.mounts == (("workspace", "rw"),)
+    assert env.digest().startswith("sha256:")
+
+
+@pytest.mark.parametrize("mounts, routes, network, match", [
+    ([("sealed_eval_store", "ro")], [], "proxy_only", "ISO-1"),
+    ([("protected_test_store", "ro")], [], "proxy_only", "ISO-1"),
+    ([("expected_answers", "ro")], [], "proxy_only", "ISO-1"),
+    ([("vault", "ro")], [], "proxy_only", "ISO-1"),
+    ([("workspace", "rw"), ("frozen_candidate", "ro")], [], "proxy_only", "not in profile"),
+    ([("workspace", "rw")], ["signer"], "proxy_only", "route signer"),
+    ([("workspace", "rw")], [], "full", "network full"),
+])
+def test_requests_outside_profile_refused(mounts, routes, network, match):
+    with pytest.raises(PolicyDenied) as e:
+        check_profile_request("builder", mounts, routes, network)
+    assert any(match in i for i in e.value.extensions["issues"]), e.value.extensions
+
+
+def test_environment_digest_changes_with_every_behaviour_input():
+    base = BenchmarkEnvironment(SHA, SHA, SHA)
+    for kw in ({"rootfs_sha256": "sha256:" + "b" * 64}, {"vcpu": 4}, {"mem_mib": 8192}, {"wall_clock_s": 7200},
+               {"gateway_paths": ("/v1/messages", "/v1/messages/count_tokens")}):
+        assert BenchmarkEnvironment(**{"firecracker_sha256": SHA, "kernel_sha256": SHA, "rootfs_sha256": SHA,
+                                       **kw}).digest() != base.digest()
+    assert BenchmarkEnvironment(SHA, SHA, SHA).digest() == base.digest()
+
+
+@pytest.mark.parametrize("kw", [{"rootfs_sha256": "abc"}, {"vcpu": 0}, {"mem_mib": True},
+                                {"mounts": (("sealed_eval_store", "ro"),)}])
+def test_bad_environment_rejected(kw):
+    with pytest.raises((ValidationError, PolicyDenied)):
+        BenchmarkEnvironment(**{"firecracker_sha256": SHA, "kernel_sha256": SHA, "rootfs_sha256": SHA, **kw})
+
+
+def test_firecracker_config_read_only_root_single_nic_no_mmds():
+    env = BenchmarkEnvironment(SHA, SHA, SHA)
+    net = TrialNetwork("asmh-t1", "172.16.0.0/30", 8080)
+    cfg = firecracker_config(env, "/k", "/r.ext4", "/w.ext4", net)
+    assert check_firecracker_config(cfg) == []
+    assert "ip=172.16.0.2::172.16.0.1:" in cfg["boot-source"]["boot_args"]
+    bad = json.loads(json.dumps(cfg))
+    bad["mmds-config"] = {"network_interfaces": ["eth0"]}
+    bad["drives"][0]["is_read_only"] = False
+    bad["vsock"] = {"guest_cid": 3}
+    assert len(check_firecracker_config(bad)) == 4
+
+
+def test_firewall_allows_only_gateway_port():
+    net = TrialNetwork("asmh-t1", "172.16.0.0/30", 8080)
+    rules = nftables_rules(net)
+    accepts = [ln for ln in rules.splitlines() if "accept" in ln and "policy" not in ln]
+    assert len(accepts) == 2 and all("8080" in ln for ln in accepts)
+    assert 'iifname "asmh-t1" log prefix "asmh-deny-fwd " drop' in rules
+
+
+@pytest.mark.parametrize("bad", [("eth0!", "172.16.0.0/30", 8080), ("t", "8.8.8.0/30", 8080),
+                                 ("t", "172.16.0.0/24", 8080), ("t", "172.16.0.0/30", 80)])
+def test_bad_trial_network_rejected(bad):
+    with pytest.raises(ValidationError):
+        TrialNetwork(*bad)
+
+
+@pytest.mark.parametrize("k, v", [("ANTHROPIC_API_KEY", "x"), ("GH_TOKEN", "x"), ("FOO", "sk-ant-api03-abc"),
+                                  ("BAR", "ghp_" + "a" * 36), ("AWS_SECRET_ACCESS_KEY", "x")])
+def test_guest_environment_refuses_credentials(k, v):
+    with pytest.raises(PolicyDenied):
+        guest_environment(TrialNetwork("t", "172.16.0.0/30", 8080), {k: v})
+
+
+def test_guest_environment_points_at_gateway():
+    env = guest_environment(TrialNetwork("t", "172.16.0.4/30", 9000), {"LANG": "C.UTF-8"})
+    assert env["ANTHROPIC_BASE_URL"] == "http://172.16.0.5:9000"
+
+
+def test_packaged_trust_zones_identical_to_baseline():
+    a = (ROOT / "asmh/security/contracts/trust-zones.yaml").read_bytes()
+    b = (ROOT / "design/baseline/05-contracts/trust-zones.yaml").read_bytes()
+    assert a == b
+
+
+# ---------------------------------------------------------------- gateway
+PRICES = {"m-small": Price(1.0, 5.0)}
+SECRET = "ASMHCANARY-" + "0" * 32
+
+
+class Upstream:
+    def __init__(self, status=200, usage=None, ctype="application/json", body=None, fail=False):
+        self.calls, self.status, self.usage, self.ctype, self.body, self.fail = [], status, usage, ctype, body, fail
+
+    def __call__(self, path, headers, body):
+        self.calls.append((path, dict(headers), body))
+        if self.fail:
+            raise ConnectionError("down")
+        if self.body is not None:
+            return self.status, self.ctype, self.body
+        return self.status, self.ctype, json.dumps({"usage": self.usage or {"input_tokens": 100,
+                                                                            "output_tokens": 50}}).encode()
+
+
+def gw(budget=1.0, **kw):
+    up = Upstream(**kw)
+    g = ModelGateway(GatewayConfig("api.anthropic.com", PRICES, budget, lambda: SECRET), transport=up)
+    return g, up
+
+
+def req(model="m-small", max_tokens=100, **extra):
+    return json.dumps({"model": model, "max_tokens": max_tokens,
+                       "messages": [{"role": "user", "content": "hi"}], **extra}).encode()
+
+
+def test_gateway_injects_credential_and_strips_client_headers():
+    g, up = gw()
+    st, _, _ = g.handle("/v1/messages", {"x-api-key": "client-key", "Authorization": "Bearer t",
+                                         "anthropic-beta": "x", "anthropic-version": "2023-06-01",
+                                         "Content-Type": "application/json"}, req())
+    assert st == 200
+    _, h, _ = up.calls[0]
+    assert h["x-api-key"] == SECRET
+    assert "authorization" not in h and "anthropic-beta" not in h
+    rec = g.records[0]
+    assert SECRET not in json.dumps(rec.__dict__) and rec.usage_reported
+    assert rec.charged_usd == pytest.approx((100 * 1.0 + 50 * 5.0) / 1e6)
+
+
+@pytest.mark.parametrize("path, body, why", [
+    ("/v1/files", req(), "path"),
+    ("/v1/messages", req(model="other"), "price table"),
+    ("/v1/messages", req(max_tokens=0), "max_tokens"),
+    ("/v1/messages", req(max_tokens=10**6), "max_tokens"),
+    ("/v1/messages", req(max_tokens=True), "max_tokens"),
+    ("/v1/messages", req(tools=[{"type": "web_search_20250305", "name": "web_search"}]), "server-side"),
+    ("/v1/messages", req(mcp_servers=[{"url": "https://x"}]), "MCP"),
+    ("/v1/messages", json.dumps({"model": "m-small", "max_tokens": 5, "messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "url", "url": "http://169.254.169.254/"}}]}]}).encode(), "image"),
+    ("/v1/messages", b"not json", "JSON"),
+])
+def test_gateway_refuses_unboundable_or_disallowed_requests(path, body, why):
+    g, up = gw()
+    st, _, b = g.handle(path, {}, body)
+    assert st == 403 and why in json.loads(b)["error"]["message"]
+    assert up.calls == []
+
+
+def test_budget_cap_is_enforced_before_the_call():
+    body = req(max_tokens=1000)
+    worst = worst_case_usd(body, 1000, PRICES["m-small"])
+    g, up = gw(budget=worst * 1.5)
+    assert g.handle("/v1/messages", {}, body)[0] == 200          # settles at actual (small)
+    g.budget.spent = g.budget.total - worst / 2                  # leave less than one worst case
+    st, _, _ = g.handle("/v1/messages", {}, body)
+    assert st == 429 and len(up.calls) == 1                      # refused without calling upstream
+
+
+def test_unknown_usage_or_upstream_failure_charges_full_reservation():
+    body = req()
+    worst = worst_case_usd(body, 100, PRICES["m-small"])
+    g, _ = gw(body=b"<html>", ctype="text/html")
+    g.handle("/v1/messages", {}, body)
+    assert g.budget.spent == pytest.approx(worst)
+    g, _ = gw(fail=True)
+    assert g.handle("/v1/messages", {}, body)[0] == 502
+    assert g.budget.spent == pytest.approx(worst) and g.budget.reserved == pytest.approx(0)
+
+
+def test_overrun_is_recorded_not_hidden():
+    g, _ = gw(usage={"input_tokens": 10**7, "output_tokens": 0})
+    g.handle("/v1/messages", {}, req())
+    assert g.records[0].over_reservation and g.budget.overruns == 1
+
+
+def test_sse_usage_parsed():
+    sse = ("event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"usage": {
+        "input_tokens": 20, "output_tokens": 1, "cache_read_input_tokens": 5}}}) + "\n\n"
+           "event: message_delta\ndata: " + json.dumps({"type": "message_delta", "usage": {"output_tokens": 42}})
+           + "\n\n").encode()
+    assert parse_usage("text/event-stream", sse) == {"input_tokens": 20, "output_tokens": 42,
+                                                     "cache_read_input_tokens": 5}
+
+
+def test_budget_rejects_bad_totals():
+    for bad in (0, -1, True, "1"):
+        with pytest.raises(ValidationError):
+            Budget(bad)
+
+
+def test_pinned_transport_refuses_private_resolution():
+    t = PinnedHTTPS("api.anthropic.com", 443, EgressPolicy(["api.anthropic.com:443"]),
+                    resolve=lambda h, p: ["127.0.0.1"])
+    with pytest.raises(PolicyDenied, match="resolved address"):
+        t("/v1/messages", {}, b"{}")
+
+
+def test_gateway_http_server_end_to_end():
+    g, up = gw()
+    srv = g.serve("127.0.0.1", 0)
+    port = srv.server_address[1]
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/v1/messages")
+        assert c.getresponse().status == 405
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("POST", "/v1/messages", body=req(), headers={"content-type": "application/json"})
+        r = c.getresponse()
+        assert r.status == 200 and json.loads(r.read())["usage"]["output_tokens"] == 50
+    finally:
+        srv.shutdown()

@@ -14,6 +14,7 @@ from tests.dev.config_fixture import BASE
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TASKS = tuple(f"task-{i:02d}" for i in range(12))
+ENV = "sha256:" + "e" * 64
 
 # Fixture keys for builder tests only (real keys live with the services, never in the repository).
 PUB_KEY, Z6_KEY, REV_KEY = b"p" * 32, b"z" * 32, b"r" * 32
@@ -74,6 +75,7 @@ def cfg(id_, role, model="m-1", budget=60.0, **over):
 def spec(cfgs=None, **kw):
     cfgs = cfgs or (cfg("asmh", "CANDIDATE"), cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"),
                     cfg("seq", "SEQUENTIAL_REFINEMENT"))
+    kw.setdefault("environment_digest", ENV)
     return cspec("cmp-1", "asmh", cfgs, TASKS, **kw)
 
 
@@ -85,9 +87,9 @@ class Table:
     def run(self, c, task, trial, budget, admitted):
         self.calls.append((c.id, task, trial, budget))
         if (c.id, task, trial) in self.infra:
-            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost")
+            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost", ENV)
         ok = (trial / 5) <= self.rates[c.id] + 1e-9
-        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend)
+        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend, environment_digest=ENV)
 
 
 RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
@@ -161,7 +163,7 @@ class OneOversized(Table):
     def run(self, c, task, trial, budget, admitted):
         r = super().run(c, task, trial, budget, admitted)
         if (c.id, task, trial) == ("bon", "task-05", 3):
-            return TrialResult(r.outcomes, 45.0)
+            return TrialResult(r.outcomes, 45.0, environment_digest=ENV)
         return r
 
 
@@ -300,7 +302,8 @@ def test_public_issuer_cannot_admit_sealed_and_public_reviews_cannot_authorise_a
         PUBLIC.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
                      admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))
     s = spec()                                                    # public TRAINING admissions
-    acc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="ACCEPTANCE", admissions=s.admissions)
+    acc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="ACCEPTANCE", admissions=s.admissions,
+                         environment_digest=ENV)
     with pytest.raises(PolicyDenied, match="ACCEPTANCE needs SEALED"):
         run(acc, Table(RATES))
     with pytest.raises(PolicyDenied, match="never count toward acceptance"):
@@ -437,3 +440,30 @@ def test_sealed_admission_needs_its_set_id():
     with pytest.raises(PolicyDenied, match="names its registered set"):
         Z6.issue(task_id="t", task_digest="sha256:" + "d" * 64, set_="SEALED", validity_status="VALID",
                  admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))
+
+
+# S0.3.7: every trial must report running in the pre-registered benchmark environment
+def test_acceptance_needs_environment_digest():
+    with pytest.raises(PolicyDenied, match="environment digest"):
+        run(spec(purpose="ACCEPTANCE", environment_digest=None), Table(RATES))
+
+
+def test_trial_in_other_environment_invalidates_comparison():
+    class Drift(Table):
+        def run(self, c, task, trial, budget, admitted):
+            r = super().run(c, task, trial, budget, admitted)
+            if (c.id, task, trial) == ("plain", "task-03", 2):
+                return TrialResult(r.outcomes, r.spend_usd, r.status, r.detail, "sha256:" + "f" * 64)
+            return r
+    rep = run(spec(purpose="ACCEPTANCE"), Drift(RATES))
+    assert rep["status"] == "INVALID" and rep["comparisons"] == []
+    assert rep["environment_violations"][0]["configuration"] == "plain"
+
+
+def test_environment_digest_recorded_and_bound_into_spec_digest():
+    rep = run(spec(purpose="ACCEPTANCE"), Table(RATES))
+    assert rep["status"] == "COMPLETE" and rep["environment_digest"] == ENV
+    assert all(t["environment_digest"] == ENV for c in rep["configurations"] for t in c["trials"])
+    assert spec(environment_digest="sha256:" + "1" * 64).digest() != spec().digest()
+    with pytest.raises(ValidationError):
+        run(spec(environment_digest="md5:x"), Table(RATES))
