@@ -15,3 +15,26 @@ You are implementing ASMH itself, not using a completed ASMH product. Baseline: 
 
 ## Completion
 A story is not accepted until an independent reviewer has inspected the exact candidate, executed its applicable acceptance checks, verified negative and positive controls, reviewed real integration where required, and recorded an authorized verdict. A phase is not accepted until its full due obligation set is reconciled, due risk actions are closed or explicitly prevented from affecting a gate, cumulative regression and applicable real end-to-end execution pass, and the owner authorizes progression. No percentages, passing unit tests, or AI claims substitute for these conditions.
+
+## Owner standing principle (Prateek, 2026-12-11): token efficiency and cost management, all phases
+Recorded verbatim from the owner; mapping to the baseline in `governance/standing-instructions.md`.
+
+Preserve the frozen ASMH Draft.6 architecture and all mandatory governance controls.
+
+1. Never invoke an LLM for decisions that can be correctly performed through deterministic code.
+2. Do not pass complete design documents, repository contents or historical conversations into every agent context.
+3. Construct minimal, task-specific context bundles with on-demand retrieval of additional relevant information.
+4. Reuse versioned repository indexes, approved research evidence, architecture decisions and verified artifacts.
+5. Activate research, semantic judging, parallel candidates and advanced engineering mechanisms only according to their applicable risk, uncertainty and policy rules.
+6. Use suitable lower-cost models for bounded tasks where available and independently validated. Escalate to stronger models when required.
+7. Implement provider-specific prompt caching, controlled context compaction, tool-output offloading and structured session handoffs.
+8. Enforce per-run and per-project token, cost, execution and exploration budgets.
+9. Detect repeated unsuccessful actions and perform root-cause-based recovery rather than unlimited retries.
+10. Convert discovered product defects and behaviours into independently maintained executable regression scenarios.
+11. Record token usage, cost, cache efficiency, LLM invocation count and retry overhead per component from the initial implementation phases.
+12. Evaluate total cost per independently verified product against standalone coding agents and other approved baselines.
+13. Never skip mandatory verification, security or acceptance obligations to satisfy a token budget. Suspend and escalate if the required budget is unavailable.
+
+The objective is minimum sufficient intelligence for independently verified engineering success, not minimum token consumption at the expense of product correctness.
+
+Do not introduce additional agents or architectural components solely to optimize tokens.
