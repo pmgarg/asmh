@@ -26,6 +26,7 @@ def test_overlay_is_approved_copy_and_additive_only():
     root = Path(__file__).resolve().parents[2]
     name = "CR-0002.optimisable-capabilities.yaml"
     assert (root / "design/overlays" / name).read_bytes() == _read(name).encode()
+    assert (root / "design/overlays/CR-0003.config.schema.json").read_bytes() == _read("config.schema.json").encode()
     base = yaml.safe_load(_read("optimisable-capabilities.yaml"))
     for bad in ({"tool_set": ["x.y"]}, {"new_cap": ["sandbox.network_default_deny"]}, {"new_cap": ["context.strategy"]}):
         with pytest.raises(ValidationError):
@@ -45,7 +46,7 @@ def test_model_mc_flags_match_registry_and_are_disjoint():
     assert not opt & m.mandatory
     assert {k for k, s in m.keys.items() if s.mc} == m.mandatory
     assert {k for k, s in m.keys.items() if not s.mc} == opt
-    assert m.status == "PROPOSED-CR-0003"
+    assert m.status == "APPROVED-CR-0003"
 
 
 def test_model_refuses_mc_key_listed_as_optimisable():

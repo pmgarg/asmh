@@ -4,7 +4,7 @@ the core gates and can never remove or weaken a mandatory control.
 Bundle format `asmh-profile-bundle/1` (builder interpretation, see governance/handoffs/batch-02b.md): a directory with
   bundle.yaml    {format, profile_id, version, files: {name: "sha256:<hex>"}}   (closed file set, digests checked)
   profile.json   K5 ProfileDefinition (removes_core_control const false)
-  config.yaml    optional configuration overrides, applied tighten-only through asmh.core (LLD-0.4, CR-0003)
+  config.yaml    optional configuration overrides, applied tighten-only through asmh.core (LLD-0.4, approved CR-0003)
 Any other file, sub-directory, symlink or digest mismatch is refused. Loading never modifies the core catalogue.
 """
 from __future__ import annotations

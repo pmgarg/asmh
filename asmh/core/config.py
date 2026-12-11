@@ -2,7 +2,7 @@
 
 Mandatory-control keys (`x-asmh-mc: true`, list in optimisable-capabilities.yaml `mandatory_config_keys`) can only be
 tightened by a profile, never loosened; `x-asmh-tighten` says what tighter means per key. The schema is
-asmh/core/contracts/config.schema.json, PROPOSED under CR-0003 (governance/change-requests/CR-0003.md).
+asmh/core/contracts/config.schema.json, approved under CR-0003 (overlay design/overlays/CR-0003.config.schema.json).
 """
 from __future__ import annotations
 

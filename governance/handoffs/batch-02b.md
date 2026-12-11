@@ -1,7 +1,7 @@
 # Candidate handoff - Phase 0 batch 2b (S0.2.1, S0.2.2 CANDIDATE_READY; nothing accepted)
 
-* Baseline 1.0.0-draft.6 (unchanged). Approved CRs: CR-0002 (owner, 2026-12-11 05:12 UTC). Proposed: CR-0003, on
-  which the mandatory-config tightening rules depend.
+* Baseline 1.0.0-draft.6 (unchanged). Approved CRs: CR-0002 (owner, 2026-12-11 05:12 UTC), CR-0003 (owner,
+  2026-12-11 05:38 UTC; only the schema status marker changed after the CI run).
 * Branch `phase0/batch-02b` (contains batches 1 and 2a). CI evidence: run 48719126296 on `d845d43`, 12/12 jobs
   green (3,814 dev tests, 0 skipped; ajv 1009 examples, 0 disagreements; validator 20/20 checks, 157/157 negative
   tests). Logs in `candidates/batch-02b/` with SHA256SUMS. Artifacts now upload (9).
@@ -12,7 +12,7 @@
 | Item | Code | Evidence |
 |---|---|---|
 | S0.2.1 "Loader rejects a profile that removes a core gate" | `asmh/gates/profiles.py` (`read_bundle`, `check_definition`, `apply_profiles`), `asmh/gates/catalogue.py` (gates.yaml validated by the K5 gate-catalogue schema) | `tests/dev/test_profiles.py`: `removes_core_control: true` refused by schema; an addition reusing a core item id (SEC-1) refused; unknown gate refused; the same addition twice refused; postcondition that every core item survives unchanged; no profile = core catalogue |
-| S0.2.1 "... or loosens a mandatory control" | `asmh/core/config.py` (`apply_overrides`, `loosening`), rules from `asmh/core/contracts/config.schema.json` (**PROPOSED CR-0003**) | `tests/dev/test_profiles.py` (bundle `config.yaml` turning off default-deny or adding an egress host refused; tightening TTL accepted, base not modified); `tests/dev/test_config_and_capabilities.py` (9 loosening cases refused, 6 tightening cases accepted) |
+| S0.2.1 "... or loosens a mandatory control" | `asmh/core/config.py` (`apply_overrides`, `loosening`), rules from `asmh/core/contracts/config.schema.json` (approved CR-0003) | `tests/dev/test_profiles.py` (bundle `config.yaml` turning off default-deny or adding an egress host refused; tightening TTL accepted, base not modified); `tests/dev/test_config_and_capabilities.py` (9 loosening cases refused, 6 tightening cases accepted) |
 | S0.2.1 bundle integrity | closed file set, sha256 per file in `bundle.yaml`, no symlinks or directories | unlisted `hook.py`, a changed `profile.json`, and a sub-directory are refused |
 | S0.2.1 Web/SaaS profile v0 | `asmh/gates/profiles/web-saas/` (LLD C10.9 kinds UI_VIEW, API_OPERATION, DATA_ENTITY, JOB; LLD 1644 obligations) | six mandatory items WEB-FUN-1, WEB-QLT-1, WEB-SEC-1, WEB-SEC-2, WEB-ARC-1, WEB-QLT-2 added; core items unchanged; `bundle.yaml` checked in sync |
 | S0.2.2 "no mandatory control appears" + mc flag in config schema | `asmh/core/config.py` (`build_model` refuses overlap, mc flags must equal `mandatory_config_keys`), `asmh/evals/capabilities.py` (`tune` only a capability's own keys; mandatory key -> PolicyDenied) | `tests/dev/test_config_and_capabilities.py` |
@@ -31,8 +31,7 @@
 6. Autonomy rows in a profile (base-bundle loosening check, E1.4) are not part of this batch.
 
 ## Limitations
-* Everything about mandatory-config tightening is conditional on CR-0003; optimisable keys are untyped until their
-  owning stories.
+* Optimisable keys are untyped until their owning stories.
 * Gate evaluation with profile items (C14 pure function) is a later story; this batch only builds the effective
   catalogue.
 * SI-01: deterministic code only; no LLM involved.

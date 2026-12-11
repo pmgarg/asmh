@@ -1356,7 +1356,7 @@
    ],
    "evidence": [],
    "independent_review": null,
-   "note": "registry + switch/tune done (S0.2.2, CR-0002 approved); config typing PROPOSED CR-0003; A-P02-2 promotion path belongs to C17.3 later"
+   "note": "registry + switch/tune done (S0.2.2; CR-0002 and CR-0003 approved); A-P02-2 promotion path belongs to C17.3 later"
   },
   "FR-EV-11": {
    "status": "NOT_STARTED",
@@ -1660,7 +1660,7 @@
     "ci_run": "48719126296",
     "ci_sha": "d845d43"
    },
-   "note": "mandatory-config loosening check uses the PROPOSED CR-0003 config schema; gate/item additivity does not depend on it"
+   "note": "CR-0003 approved 2026-12-11; no conditional parts"
   },
   "S0.2.2": {
    "status": "CANDIDATE_READY",
@@ -1674,7 +1674,7 @@
     "ci_run": "48719126296",
     "ci_sha": "d845d43"
    },
-   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags in config schema per PROPOSED CR-0003"
+   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003"
   },
   "S0.3.1": {
    "status": "NOT_STARTED",

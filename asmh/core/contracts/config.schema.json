@@ -3,7 +3,7 @@
   "$id": "https://schemas.asmh.local/v1/config/harness-config.schema.json",
   "title": "ASMH harness configuration",
   "description": "LLD-0.4 configuration keys (dotted names from optimisable-capabilities.yaml). x-asmh-mc marks mandatory-control keys; x-asmh-tighten says how a profile may change them.",
-  "x-asmh-status": "PROPOSED-CR-0003",
+  "x-asmh-status": "APPROVED-CR-0003",
   "type": "object",
   "additionalProperties": false,
   "$defs": {

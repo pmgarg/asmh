@@ -12,7 +12,7 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 |---|---|---|---|
 | 1 | S0.1.1, S0.1.2, S0.1.3, S0.1.5 | CANDIDATE_READY (awaiting independent review; review at phase0/batch-02 head, see addendum) | governance/handoffs/batch-01.md |
 | 2a | S0.4.1, S0.4.2 | CANDIDATE_READY (CI run 48714671533 green, 157/157 NTs) | governance/handoffs/batch-02a.md |
-| 2b | S0.2.1, S0.2.2 | CANDIDATE_READY (CR-0002 approved; config tightening conditional on CR-0003) | governance/handoffs/batch-02b.md |
+| 2b | S0.2.1, S0.2.2 | CANDIDATE_READY (CR-0002, CR-0003 approved; CI run 48719126296 green) | governance/handoffs/batch-02b.md |
 | 3-7 | see plan | NOT_STARTED; 5 and 6 BLOCKED (KVM host; model key and budget) | - |
 
-Open owner decisions: repository location, KVM host, model key + spend limit, independent reviewer identity, CR-0001, CR-0003.
+Open owner decisions: repository location, KVM host, model key + spend limit, independent reviewer identity, CR-0001.
