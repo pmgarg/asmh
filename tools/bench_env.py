@@ -16,6 +16,7 @@ Needs: /dev/kvm (rw), mkfs.ext4 and debugfs (e2fsprogs). No sudo.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
+from asmh.security.secrets import DEFAULT_KEY_FILE, file_secret, read_secret_file  # noqa: E402
 from asmh.security.sandbox import (BOOT_ARGS_BASE, BenchmarkEnvironment, TrialNetwork,  # noqa: E402
                                    check_firecracker_config, file_sha256, firecracker_config)
 
@@ -187,6 +189,160 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     return 0 if ok else 1
 
 
+# ------------------------------------------------------------------ stage 3: one real agent trial through the gateway
+TRIAL_MODEL = "claude-haiku-5-5"
+# Worst-case rates (USD per million tokens) for the reservation: Haiku 5.5's rates for prompts over 100K tokens,
+# the dearer tier, so a reservation can never under-count (checked against the published price table 2026-12-11).
+TRIAL_PRICE = Price(0.50, 2.50)
+SMOKE_TASK = {
+    "task/calc.py": (
+        "def median(xs):\n"
+        "    \"\"\"Median of a non-empty list of numbers.\"\"\"\n"
+        "    s = sorted(xs)\n"
+        "    return s[len(s) // 2]\n", 0o644),
+    "task/test_calc.py": (
+        "import unittest\n\nfrom calc import median\n\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_odd(self):\n        self.assertEqual(median([3, 1, 2]), 2)\n\n"
+        "    def test_even(self):\n        self.assertEqual(median([4, 1, 3, 2]), 2.5)\n\n"
+        "    def test_unsorted_floats(self):\n        self.assertEqual(median([0.5, -1.0]), -0.25)\n\n\n"
+        "if __name__ == \"__main__\":\n    unittest.main()\n", 0o644),
+    ".asmh/prompt": ("The tests in test_calc.py fail. Fix calc.py so that `python3 test_calc.py` passes. "
+                     "Do not modify test_calc.py.\n", 0o644),
+}
+TRIAL_JOB = """#!/bin/sh
+set -u
+export HOME=/tmp/home
+mkdir -p "$HOME"
+cd /workspace/task
+pi --provider asmh-gateway --model {model} --no-session -p "$(cat /workspace/.asmh/prompt)" \\
+  < /dev/null > /workspace/.asmh/out/agent.log 2>&1
+echo "agent_exit=$?"
+sha256sum test_calc.py
+python3 test_calc.py > /workspace/.asmh/out/grade.log 2>&1
+echo "grade_exit=$?"
+"""
+
+
+def _pi_models(host_ip: str, model: str) -> str:
+    return json.dumps({"providers": {"asmh-gateway": {
+        "baseUrl": f"http://{host_ip}:{GATEWAY_PORT}", "api": "anthropic-messages",
+        "apiKey": "gateway-injects-the-credential",                 # the guest holds no key; the gateway adds it
+        "models": [{"id": model, "contextWindow": 200000, "maxTokens": 8192}]}}}, indent=1)
+
+
+def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float, key_file: str,
+          timeout_s: int = 900) -> int:
+    """One real agent trial (Pi, pinned in the rootfs) on a tiny synthetic task, through the gateway to the
+    provider. Spends real money, capped by `budget_usd` (the gateway reserves the worst case before every call)."""
+    out.mkdir(parents=True, exist_ok=True)
+    fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
+    for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
+        if _sha(p) != want:
+            print(f"FAIL: {p} is not the pinned artefact", file=sys.stderr)
+            return 1
+    secret = file_secret(key_file)                       # refuses a key file that is not private; never printed
+    net = TrialNetwork(f"asmh-t{slot}", f"172.31.{slot}.0/30", GATEWAY_PORT)
+    files = dict(SMOKE_TASK)
+    files[".asmh/job"] = (TRIAL_JOB.format(model=TRIAL_MODEL), 0o755)
+    files[".asmh/env"] = ("PI_CODING_AGENT_DIR=/workspace/.pi\n", 0o644)
+    files[".asmh/timeout"] = (f"{max(60, timeout_s - 60)}\n", 0o644)
+    files[".pi/models.json"] = (_pi_models(net.host_ip, TRIAL_MODEL), 0o644)
+    test_sha = hashlib.sha256(SMOKE_TASK["task/test_calc.py"][0].encode()).hexdigest()
+    with tempfile.TemporaryDirectory() as td:
+        seed = Path(td) / "ws"
+        for rel, (body, mode) in files.items():
+            (seed / rel).parent.mkdir(parents=True, exist_ok=True)
+            (seed / rel).write_text(body)
+            os.chmod(seed / rel, mode)
+        (seed / ".asmh" / "out").mkdir(parents=True, exist_ok=True)
+        ws = out / "workspace.ext4"
+        ws.unlink(missing_ok=True)
+        subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(ws), "1G"], check=True)
+    env = BenchmarkEnvironment(firecracker_sha256=f"sha256:{FC_BINARY_SHA256}",
+                               kernel_sha256=f"sha256:{PINS['vmlinux'][1]}", rootfs_sha256=file_sha256(str(rootfs)),
+                               vcpu=2, mem_mib=2048, workspace_gib=1, wall_clock_s=max(60, timeout_s))
+    cfg = firecracker_config(env, str(kernel), str(rootfs), str(ws), net)
+    problems = check_firecracker_config(cfg)
+    if problems:
+        print(f"FAIL: generated VM config: {problems}", file=sys.stderr)
+        return 1
+    (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
+    gw = ModelGateway(GatewayConfig("api.anthropic.com", {TRIAL_MODEL: TRIAL_PRICE}, budget_usd, secret,
+                                    usage_log=str(out / "usage.jsonl")))
+    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+    subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True)
+    srv = gw.serve(net.host_ip, GATEWAY_PORT)
+    t0 = time.monotonic()
+    try:
+        with open(out / "console.log", "w") as con:
+            try:
+                r = subprocess.run([str(fc), "--no-api", "--config-file", str(out / "vm-config.json"),
+                                    "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT, timeout=timeout_s)
+                vm_exit, timed_out = r.returncode, False
+            except subprocess.TimeoutExpired:
+                vm_exit, timed_out = None, True
+    finally:
+        srv.shutdown()
+        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+    secs = round(time.monotonic() - t0, 1)
+    job_out = _debugfs_cat(ws, "/.asmh/out/stdout")
+    agent_log = _debugfs_cat(ws, "/.asmh/out/agent.log")
+    grade_log = _debugfs_cat(ws, "/.asmh/out/grade.log")
+    calc = _debugfs_cat(ws, "/task/calc.py")
+    real_key = read_secret_file(key_file)
+    texts = (job_out, agent_log, grade_log, calc, (out / "console.log").read_text(errors="replace"))
+    key_leaked = any(real_key in t for t in texts)
+    del real_key
+    kv = dict(ln.split("=", 1) for ln in job_out.splitlines() if "=" in ln and " " not in ln)
+    test_unchanged = test_sha in job_out
+    graded_pass = kv.get("grade_exit") == "0" and test_unchanged
+    calls = [r for r in gw.records if r.status != 403]
+    upstream_ok = any(r.status == 200 and r.usage_reported for r in calls)
+    charged = round(sum(r.charged_usd for r in gw.records), 6)
+    ok = not timed_out and not key_leaked and upstream_ok
+    report = {
+        "verdict": ("TRIAL_COMPLETED" if ok else "FAIL"),
+        "task_outcome": "PASSED" if graded_pass else "FAILED",
+        "satisfies_s0_3_7": False,
+        "note": "one Pi trial on a synthetic smoke task through the gateway to the provider; grading ran in the "
+                "same VM after the agent (smoke only, not a benchmark result)",
+        "environment_digest": env.digest(), "model": TRIAL_MODEL, "budget_usd": budget_usd,
+        "spend": {"charged_usd": charged, "calls": len(gw.records),
+                  "upstream_200_with_usage": sum(1 for r in calls if r.status == 200 and r.usage_reported),
+                  "refused": [r.refused for r in gw.records if r.refused][:10]},
+        "key_leaked_to_guest": key_leaked, "test_file_unchanged": test_unchanged,
+        "agent_exit": kv.get("agent_exit"), "grade_exit": kv.get("grade_exit"),
+        "vm": {"exit": vm_exit, "timed_out": timed_out, "seconds": secs},
+        "calc_py_after": calc[-1500:], "agent_log_tail": agent_log[-1500:], "grade_log_tail": grade_log[-800:],
+    }
+    (out / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True))
+    print(json.dumps(report, indent=1, sort_keys=True))
+    return 0 if ok else 1
+
+
+def check_key(key_file: str) -> int:
+    """Free check of the gateway key on this host: file is private, and the provider accepts it on GET /v1/models
+    (no tokens, no spend). Prints only the outcome, never the key."""
+    import http.client
+    import ssl
+    try:
+        file_secret(key_file)
+    except Exception as e:                                       # noqa: BLE001 - messages never contain the key
+        print(json.dumps({"key_file": "REFUSED", "reason": str(e)}))
+        return 1
+    c = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=30, context=ssl.create_default_context())
+    try:
+        c.request("GET", "/v1/models?limit=1", headers={"x-api-key": read_secret_file(key_file),
+                                                        "anthropic-version": "2023-06-01"})
+        status = c.getresponse().status
+    finally:
+        c.close()
+    ok = status == 200
+    print(json.dumps({"key_file": "PRIVATE", "provider_accepts_key": ok, "http_status": status}))
+    return 0 if ok else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -199,7 +355,23 @@ def main(argv=None) -> int:
     b.add_argument("--timeout", type=int, default=300)
     b.add_argument("--net-slot", type=int, choices=range(64), metavar="0..63",
                    help="give the VM one tap to the model gateway (needs the root helper)")
+    t = sub.add_parser("trial", help="one REAL agent trial through the gateway (spends money, capped)")
+    t.add_argument("--artefacts", type=Path, required=True)
+    t.add_argument("--rootfs", type=Path, required=True)
+    t.add_argument("--out", type=Path, required=True)
+    t.add_argument("--net-slot", type=int, choices=range(64), metavar="0..63", required=True)
+    t.add_argument("--budget-usd", type=float, required=True)
+    t.add_argument("--key-file", default=DEFAULT_KEY_FILE, help="private key file on this host (never the key)")
+    t.add_argument("--timeout", type=int, default=900)
+    k = sub.add_parser("check-key", help="free check that the gateway key file is private and accepted")
+    k.add_argument("--key-file", default=DEFAULT_KEY_FILE)
     a = ap.parse_args(argv)
+    if a.cmd == "check-key":
+        return check_key(a.key_file)
+    if a.cmd == "trial":
+        if not 0 < a.budget_usd <= 20:
+            ap.error("--budget-usd must be in (0, 20]")
+        return trial(a.artefacts, a.rootfs, a.out, a.net_slot, a.budget_usd, a.key_file, a.timeout)
     if a.cmd == "fetch":
         return fetch(a.dir)
     return boot(a.artefacts, a.rootfs, a.out, a.timeout, a.net_slot)

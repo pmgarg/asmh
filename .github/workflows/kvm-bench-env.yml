@@ -10,6 +10,11 @@ on:
   push:
     branches: ["phase0/s0.3.7", "phase0/s0.3.7-*"]
   workflow_dispatch:
+    inputs:
+      trial_budget_usd:
+        description: "Run ONE real agent trial through the gateway with this spend cap in USD (empty = no trial)"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -32,6 +37,8 @@ jobs:
           docker version --format '{{.Server.Version}}'
           mkfs.ext4 -V 2>&1 | head -1
           command -v debugfs
+      - name: Gateway key on this host is private and accepted (free GET /v1/models; key never printed)
+        run: uv run --frozen python tools/bench_env.py check-key
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs
@@ -51,3 +58,13 @@ jobs:
       - name: Console log (gateway)
         if: always()
         run: tail -n 40 "$RUNNER_TEMP/boot-net/console.log" || true
+      - name: One real agent trial through the gateway (manual dispatch with a budget only; spends money)
+        if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
+        env:
+          BUDGET: ${{ inputs.trial_budget_usd }}
+        run: |
+          uv run --frozen python tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/trial" --net-slot 1 --budget-usd "$BUDGET"
+      - name: Trial console log
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
+        run: tail -n 40 "$RUNNER_TEMP/trial/console.log" || true
