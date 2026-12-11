@@ -13,6 +13,7 @@ from tests.dev.test_config_and_capabilities import BASE
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TASKS = tuple(f"task-{i:02d}" for i in range(12))
+ENV = "sha256:" + "e" * 64
 
 
 def cfg(id_, role, model="m-1", budget=60.0, **over):
@@ -22,6 +23,7 @@ def cfg(id_, role, model="m-1", budget=60.0, **over):
 def spec(cfgs=None, **kw):
     cfgs = cfgs or (cfg("asmh", "CANDIDATE"), cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"),
                     cfg("seq", "SEQUENTIAL_REFINEMENT"))
+    kw.setdefault("environment_digest", ENV)
     return ComparisonSpec("cmp-1", "asmh", tuple(cfgs), TASKS, **kw)
 
 
@@ -33,9 +35,9 @@ class Table:
     def run(self, c, task, trial, budget):
         self.calls.append((c.id, task, trial, budget))
         if (c.id, task, trial) in self.infra:
-            return TrialResult(0.9, 0.2, "INFRA_FAILURE", "runner lost")
+            return TrialResult(0.9, 0.2, "INFRA_FAILURE", "runner lost", ENV)
         p = self.rates[c.id]
-        return TrialResult(1.0 if (trial / 5) <= p + 1e-9 else 0.0, self.spend)
+        return TrialResult(1.0 if (trial / 5) <= p + 1e-9 else 0.0, self.spend, environment_digest=ENV)
 
 
 RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
@@ -109,7 +111,7 @@ class OneOversized(Table):
     def run(self, c, task, trial, budget):
         r = super().run(c, task, trial, budget)
         if (c.id, task, trial) == ("bon", "task-05", 3):
-            return TrialResult(r.score, 45.0)
+            return TrialResult(r.score, 45.0, environment_digest=ENV)
         return r
 
 
@@ -217,3 +219,30 @@ def test_runner_reproduces_known_reference_result():
         assert x["mean_difference"] == 1.0 and x["verdict"] == "BETTER"
 
 
+
+
+# S0.3.7: every trial must report running in the pre-registered benchmark environment
+def test_acceptance_needs_environment_digest():
+    with pytest.raises(PolicyDenied, match="environment digest"):
+        run_comparison(spec(purpose="ACCEPTANCE", environment_digest=None), Table(RATES))
+
+
+def test_trial_in_other_environment_invalidates_comparison():
+    class Drift(Table):
+        def run(self, c, task, trial, budget):
+            r = super().run(c, task, trial, budget)
+            if (c.id, task, trial) == ("plain", "task-03", 2):
+                return TrialResult(r.score, r.spend_usd, r.status, r.detail, "sha256:" + "f" * 64)
+            return r
+    rep = run_comparison(spec(purpose="ACCEPTANCE"), Drift(RATES))
+    assert rep["status"] == "INVALID" and rep["comparisons"] == []
+    assert rep["environment_violations"][0]["configuration"] == "plain"
+
+
+def test_environment_digest_recorded_and_bound_into_spec_digest():
+    rep = run_comparison(spec(purpose="ACCEPTANCE"), Table(RATES))
+    assert rep["status"] == "COMPLETE" and rep["environment_digest"] == ENV
+    assert all(t["environment_digest"] == ENV for c in rep["configurations"] for t in c["trials"])
+    assert spec(environment_digest="sha256:" + "1" * 64).digest() != spec().digest()
+    with pytest.raises(ValidationError):
+        run_comparison(spec(environment_digest="md5:x"), Table(RATES))
