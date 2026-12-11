@@ -1,0 +1,158 @@
+{
+  "policy_id": "asmh-trust-policy-v3",
+  "config_key": "provenance.trust_policy",
+  "baseline": "1.0.0-draft.6",
+  "supersedes": "asmh-trust-policy-v1",
+  "amends_for": "independent review 04 items 1-3 and 7; owner decision 2026-12-11 15:28 UTC (v2 approved in principle with amendments 1-5)",
+  "sources": [
+    "K3 sections 2, 3, 4, 5, 10 and 12",
+    "FR-VR-10",
+    "FR-RL-02",
+    "FR-RL-03",
+    "FR-RL-04",
+    "FR-RL-05",
+    "NFR-SE-08",
+    "NFR-SE-09",
+    "trust-zones.yaml signer.accepts_identities",
+    "FR-AD-01",
+    "SLSA v1.2 build track"
+  ],
+  "signature_format": "DSSE envelope over an in-toto Statement v1 whose predicate is the RFC 8785 canonical record, produced by the signing service; keys never leave the KMS",
+  "record_signers": {
+    "https://slsa.dev/provenance/v1": [
+      "asmh-build-service"
+    ],
+    "https://cyclonedx.org/bom": [
+      "asmh-build-service"
+    ],
+    "https://cosign.sigstore.dev/attestation/vuln/v1": [
+      "asmh-build-service"
+    ],
+    "urn:asmh:predicate:verification-evidence:v1": [
+      "asmh-verification-controller"
+    ],
+    "urn:asmh:predicate:typed-record:v1": [
+      "asmh-verification-controller"
+    ],
+    "urn:asmh:predicate:evidence-revocation:v1": [
+      "asmh-verification-controller",
+      "asmh-lifecycle-manager"
+    ],
+    "urn:asmh:predicate:deletion-proof:v1": [
+      "asmh-lifecycle-manager"
+    ],
+    "approval decision record": [
+      "asmh-lifecycle-manager"
+    ],
+    "waiver decision record": [
+      "asmh-lifecycle-manager"
+    ]
+  },
+  "typed_record_schemas": [
+    "rubric score",
+    "judge calibration",
+    "verifier validation",
+    "trace validation",
+    "design coverage",
+    "replay record"
+  ],
+  "record_conditions": {
+    "urn:asmh:predicate:evidence-revocation:v1": "When signed by asmh-lifecycle-manager, revoked_by must be a human security approver whose request the lifecycle manager carried; the reason is one of KEY_COMPROMISE, VERIFIER_DEFECT, SUITE_DEFECT, TAMPERING, OTHER. A revocation never deletes evidence.",
+    "waiver decision record": "Not accepted: waiver and legal-exception authorisation stays blocked until trusted C14 owner records exist (owner decision 2026-12-11). A gate in state WAIVED does not satisfy deployment while this holds.",
+    "approval decision record": "Accepted only when bound to the exact artifact digests and evidence ids it relies on, GRANTED and not STALE."
+  },
+  "artifact_signers": [
+    "asmh-build-service"
+  ],
+  "artifact_signers_basis": "FR-RL-02 (release artifacts built only by the isolated build service) and FR-RL-05 (only the verifier and build services request signatures); K3 section 12 lists no other artifact signer",
+  "verification_rules": [
+    "A record is accepted only if ALL of these hold (conjunctive; no single check, including recognising a typed-record schema, can stand in for another): (1) its predicate type is listed in record_signers; (2) its signer identity is listed for that predicate type; (3) for urn:asmh:predicate:typed-record:v1, its artifact_schema is in typed_record_schemas AND condition (2) holds; (4) the record validates against its schema; (5) the DSSE signature is valid and the canonical form re-computed equals the signed payload; (6) its subject is bound to the exact digest(s) it is used for; (7) it is not revoked. Any other identity is rejected (NFR-SE-08).",
+    "Only CURRENT evidence satisfies a gate: every bound version (requirement, commit, artifact, suite, environment, policy) is the current one. STALE and REVOKED evidence never satisfy a gate.",
+    "Artifacts are referenced only by digest, never by mutable tag.",
+    "Any verifier error refuses (fail closed); the first failing check is logged."
+  ],
+  "slsa": {
+    "min_build_level": {
+      "STAGING": 2,
+      "PRODUCTION": 2
+    },
+    "target_build_level": 3,
+    "verified_level_source": "The build level is derived from the trusted builder register: the provenance builder id and the signing identity must match a builder qualified at that level (qualification recorded by the owner). A buildType, a level or any other field the provenance declares about itself is never trusted as the level.",
+    "qualified_builders": "Per project trust record: builder id, signing identity asmh-build-service, qualified build level, qualification record digest.",
+    "source_levels": {
+      "from_phase_1": [
+        "L1",
+        "L2"
+      ],
+      "from_phase_4": [
+        "L3"
+      ],
+      "risk_class_HIGH": [
+        "L4 two-party review"
+      ]
+    },
+    "rule": "Deployment refuses any artifact whose verified build level is below min_build_level for the target stage. Raising a minimum is a new policy version."
+  },
+  "deployment_checks": {
+    "every_stage": [
+      "every artifact has the release_attestations, each verified under verification_rules",
+      "artifact signature from an identity in artifact_signers",
+      "provenance builder id and signing identity match a qualified builder; verified build level at or above slsa.min_build_level for the stage",
+      "build_definition_checks pass (immutable workflow revision, build type, exact external parameters, source commit)",
+      "provenance source repository equals the expected repository of the project",
+      "every gate's evidence verifies, is CURRENT, not REVOKED, covers the release digests it is used for, and is bound to the current policy, suite and environment digests",
+      "gate state PASS (WAIVED is not accepted while waiver authorisation is blocked)"
+    ],
+    "STAGING": {
+      "intents": [
+        "DEPLOY_STAGING"
+      ],
+      "gates": "applicable PRE_STAGING gates",
+      "approval": "STAGING_DEPLOY approval GRANTED (or autonomy-matrix ALLOW) bound to these digests"
+    },
+    "PRODUCTION": {
+      "intents": [
+        "DEPLOY_CANARY",
+        "DEPLOY_FULL"
+      ],
+      "gates": "applicable gates of both stages",
+      "evidence": "level 5 STAGING_LEVEL5 evidence CURRENT for these digests",
+      "approval": "RELEASE approval GRANTED, not STALE, bound to these digests and evidence ids"
+    },
+    "when": "inside the side-effect executor immediately before each DEPLOY_* intent; staging never requires production-stage evidence"
+  },
+  "per_project_values": [
+    "qualified builders (builder id, build type, qualified level)",
+    "expected source repository",
+    "approved build workflow path with immutable revision or digest",
+    "approved external parameters"
+  ],
+  "per_project_values_rule": "Recorded per project at setup in a signed project trust record; a project without them cannot deploy.",
+  "approval": {
+    "development": "Owner approval recorded in the approved-policy register (decision card) suffices for Phase 0 development and configuration validation.",
+    "production": "Production enforcement requires an authenticated owner approval: a signed C14 owner record over this document's digest. Until it exists this policy version must not be used to authorise a real deployment."
+  },
+  "release_attestations": {
+    "required_per_artifact": [
+      "https://slsa.dev/provenance/v1",
+      "https://cyclonedx.org/bom",
+      "https://cosign.sigstore.dev/attestation/vuln/v1"
+    ],
+    "rule": "Every release artifact needs a signed SLSA provenance, a signed CycloneDX SBOM and a signed vulnerability report, each signed by asmh-build-service and each with a subject equal to the exact artifact digest. A missing, unsigned or differently bound record refuses deployment.",
+    "freshness": {
+      "sbom": "generated by the build that produced the artifact digest (same build invocation id)",
+      "vulnerability_report": "scan time no older than 24 hours at each DEPLOY_* check, using a vulnerability database snapshot no older than 24 hours; otherwise the report is re-run before deployment",
+      "on_new_finding": "a HIGH or CRITICAL finding in a fresh report refuses deployment (no exception can be granted until trusted C14 owner records exist)"
+    }
+  },
+  "build_definition_checks": [
+    "The approved build workflow is bound to an immutable revision (full commit SHA) or content digest, never to a branch or tag name; provenance must show that exact revision or digest.",
+    "buildDefinition.buildType equals the build type recorded for the qualified builder.",
+    "buildDefinition.externalParameters equal the approved set for the workflow: repository, workflow path, workflow revision or digest, and no extra parameters; any unexpected external parameter refuses.",
+    "resolvedDependencies include the source commit recorded on the release."
+  ],
+  "policy_versions": {
+    "rule": "Only the ACTIVE version of a policy in the approved-policy register is accepted for a configuration key. A SUPERSEDED version stays in the register and in history for audit but is refused for new configurations and overlays, so a configuration cannot be moved back to an older version (no downgrade).",
+    "supersedes_on_registration": "asmh-trust-policy-v1"
+  }
+}
