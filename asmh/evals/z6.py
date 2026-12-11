@@ -197,6 +197,7 @@ class Z6Ingestor:
                     raise PolicyDenied(f"{rel} escapes the store")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
+            (tmp / MANIFEST).write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
             loaded = [corpus._load(tmp / "tasks" / tid, sealed=True) for tid in ids]
             tmp.rename(dest)
         except Exception as e:
@@ -230,7 +231,11 @@ class Z6Ingestor:
         out = []
         for e in entries:
             task = self.load(credential, e["set_id"], e["task_id"])
+            att = (attestations or {}).get(task.id)
+            author = json.loads((self.root / e["set_id"] / MANIFEST).read_text(encoding="utf-8")).get("author")
+            if att is not None and att.reviewer == author:
+                raise PolicyDenied(f"{task.id}: the held-out task author {author!r} cannot also attest its relevance")
             out.append(authority.issue(task_id=task.id, task_digest=task_digest(task), set_="SEALED",
                                        validity_status=e["validity_status"], admitted_tests=tuple(e["admitted_tests"]),
-                                       manifest=e["manifest"], attestation=(attestations or {}).get(task.id)))
+                                       manifest=e["manifest"], attestation=att, set_id=e["set_id"]))
         return out

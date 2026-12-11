@@ -1722,7 +1722,7 @@
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
    },
-   "note": "review 02 corrections IR11, IR12, IR17 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: relevance gaps, expected-missing classifier, superseded oracles on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
+   "note": "review 02 corrections IR11, IR12, IR17 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: relevance gaps, expected-missing classifier, superseded oracles on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md); review 04: itsdangerous/rate-limiter/tenacity task corrections on phase0/review-04-fixes (governance/handoffs/review-04-fixes.md)"
   },
   "S0.3.2": {
    "status": "CANDIDATE_READY",
@@ -1750,7 +1750,7 @@
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
    },
-   "note": "review 02 corrections IR12 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
+   "note": "review 02 corrections IR12 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 04: reviewer credentials/register (asmh/evals/reviewers.py) and sealed single use in run_comparison on phase0/review-04-fixes"
   },
   "S0.3.4": {
    "status": "CANDIDATE_READY",
@@ -1765,7 +1765,7 @@
     "ci_run": "48737843416",
     "ci_sha": "a6deee1"
    },
-   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: authenticated digest-bound task admission on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: authenticated digest-bound task admission on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md); review 04: run_comparison reserves/completes/aborts the sealed set; register-backed reviewer verification (phase0/review-04-fixes)"
   },
   "S0.3.5": {
    "status": "NOT_STARTED",

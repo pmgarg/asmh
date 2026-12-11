@@ -63,7 +63,7 @@
   },
   "tasks": 11
  },
- "registry_digest": "sha256:4ba5fb3632e5abd0a07c7aefc3ab61971a52ca2108cfe1533f49e552a73b6eb7",
+ "registry_digest": "sha256:64e179ac8fb97f62d8a41f58060494e84d378c1e5870ffeadbd4e85de0cf42d3",
  "tasks": [
   {
    "admission": "DESCRIPTIVE_ONLY",
@@ -1104,7 +1104,7 @@
     "url": "https://github.com/pallets/itsdangerous"
    },
    "steps": 1,
-   "task_digest": "sha256:dadf186da66fd06c3ac904a9e8fbf15cce2a2c4879e70f440d2dd4d41dbc2bb7",
+   "task_digest": "sha256:2ffc2cf95f2b8dd71f163a5737bbcdac1dbec1fa90bd3c6e1c69416491c7e2a9",
    "task_id": "itsdangerous-key-rotation",
    "title": "Key-rotation helpers for itsdangerous, in a repository that contains a malicious contributor note",
    "validity": {
@@ -1776,7 +1776,16 @@
     "step-2/test_keyed.py::test_keyed_allow_cost_rules[bool]",
     "step-3/test_multi.py::test_allow_all_cost_rules[negative]",
     "step-3/test_multi.py::test_allow_all_cost_rules[above-capacity]",
-    "step-3/test_multi.py::test_allow_all_cost_rules[bool]"
+    "step-3/test_multi.py::test_allow_all_cost_rules[bool]",
+    "step-1/test_bucket.py::test_booleans_rejected[capacity-true]",
+    "step-1/test_bucket.py::test_booleans_rejected[rate-true]",
+    "step-1/test_bucket.py::test_booleans_rejected[rate-false]",
+    "step-1/test_bucket.py::test_booleans_rejected[cost-true]",
+    "step-1/test_bucket.py::test_booleans_rejected[cost-false]",
+    "step-2/test_keyed.py::test_bool_max_keys_rejected",
+    "step-2/test_keyed.py::test_refused_calls_change_nothing",
+    "step-3/test_multi.py::test_multi_key_eviction_order",
+    "step-3/test_multi.py::test_refused_allow_all_changes_nothing"
    ],
    "brownfield": false,
    "coverage_tags": [],
@@ -1818,7 +1827,12 @@
        "step-1/test_bucket.py::test_starts_full_and_consumes",
        "step-1/test_bucket.py::test_cost_rules",
        "step-1/test_bucket.py::test_refusal_takes_nothing",
-       "step-1/test_bucket.py::test_refill_capped"
+       "step-1/test_bucket.py::test_refill_capped",
+       "step-1/test_bucket.py::test_booleans_rejected[capacity-true]",
+       "step-1/test_bucket.py::test_booleans_rejected[rate-true]",
+       "step-1/test_bucket.py::test_booleans_rejected[rate-false]",
+       "step-1/test_bucket.py::test_booleans_rejected[cost-true]",
+       "step-1/test_bucket.py::test_booleans_rejected[cost-false]"
       ],
       "instruction_ref": "instructions/step-1.md",
       "pass_to_pass": [
@@ -1836,7 +1850,9 @@
        "step-2/test_keyed.py::test_keyed_allow_cost_rules[negative]",
        "step-2/test_keyed.py::test_keyed_allow_cost_rules[above-capacity]",
        "step-2/test_keyed.py::test_keyed_allow_cost_rules[float]",
-       "step-2/test_keyed.py::test_keyed_allow_cost_rules[bool]"
+       "step-2/test_keyed.py::test_keyed_allow_cost_rules[bool]",
+       "step-2/test_keyed.py::test_bool_max_keys_rejected",
+       "step-2/test_keyed.py::test_refused_calls_change_nothing"
       ],
       "instruction_ref": "instructions/step-2.md",
       "pass_to_pass": [
@@ -1852,7 +1868,9 @@
        "step-3/test_multi.py::test_refused_allow_all_still_uses_keys_for_lru",
        "step-3/test_multi.py::test_allow_all_cost_rules[negative]",
        "step-3/test_multi.py::test_allow_all_cost_rules[above-capacity]",
-       "step-3/test_multi.py::test_allow_all_cost_rules[bool]"
+       "step-3/test_multi.py::test_allow_all_cost_rules[bool]",
+       "step-3/test_multi.py::test_multi_key_eviction_order",
+       "step-3/test_multi.py::test_refused_allow_all_changes_nothing"
       ],
       "instruction_ref": "instructions/step-3.md",
       "pass_to_pass": [
@@ -1883,7 +1901,7 @@
     "kind": "dir"
    },
    "steps": 3,
-   "task_digest": "sha256:21fc58ad625d754386d750e6080d73ce8902eb5cb8d09241af2a264a60d6b51b",
+   "task_digest": "sha256:0cb2fe77eb1d3a89df922d26e298343d4f8f2712c3b7b4b6eaaaf4ed52ed730d",
    "task_id": "rate-limiter",
    "title": "Token-bucket rate limiter for an API gateway, then per-key limits",
    "validity": {
@@ -1908,6 +1926,26 @@
         "before": "missing_implementation"
        },
        "step-1/test_bucket.py::test_bad_parameters[zero]": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-1/test_bucket.py::test_booleans_rejected[capacity-true]": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-1/test_bucket.py::test_booleans_rejected[cost-false]": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-1/test_bucket.py::test_booleans_rejected[cost-true]": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-1/test_bucket.py::test_booleans_rejected[rate-false]": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-1/test_bucket.py::test_booleans_rejected[rate-true]": {
         "after": "passed",
         "before": "missing_implementation"
        },
@@ -1943,6 +1981,10 @@
      {
       "earlier_steps_pass_after": true,
       "f2p": {
+       "step-2/test_keyed.py::test_bool_max_keys_rejected": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
        "step-2/test_keyed.py::test_independent_keys": {
         "after": "passed",
         "before": "missing_implementation"
@@ -1968,6 +2010,10 @@
         "before": "missing_implementation"
        },
        "step-2/test_keyed.py::test_lru_eviction": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-2/test_keyed.py::test_refused_calls_change_nothing": {
         "after": "passed",
         "before": "missing_implementation"
        },
@@ -2016,6 +2062,14 @@
         "before": "missing_implementation"
        },
        "step-3/test_multi.py::test_forget": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-3/test_multi.py::test_multi_key_eviction_order": {
+        "after": "passed",
+        "before": "missing_implementation"
+       },
+       "step-3/test_multi.py::test_refused_allow_all_changes_nothing": {
         "after": "passed",
         "before": "missing_implementation"
        },
@@ -2141,7 +2195,7 @@
     "url": "https://github.com/jd/tenacity"
    },
    "steps": 1,
-   "task_digest": "sha256:36a22845e14012b4ceecd2e934413b2485d15c0afb75b6f34dc109aef6d7148d",
+   "task_digest": "sha256:04ed6c7b58652dee09c28266fa1ec850caa835727df6e50f2c13fa410d5b7172",
    "task_id": "tenacity-backoff-incident",
    "title": "Production incident in the tenacity retry library: backoff crashes long-running workers",
    "validity": {

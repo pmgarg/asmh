@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.evals.reviewers import RELEVANCE_REVIEWER, ReviewerTrust
 
 ISSUER_ZONES = ("PUBLIC", "Z6")
 ADMISSIONS = ("ACCEPTANCE_ELIGIBLE", "DESCRIPTIVE_ONLY")
@@ -44,28 +45,39 @@ def _key(key: bytes, what: str) -> bytes:
 
 @dataclass(frozen=True)
 class ReviewAttestation:
-    """A reviewer's signed statement that every listed test is RELEVANT to the task's stated behaviour."""
+    """A signed statement by an authenticated signer that every listed test is RELEVANT to the task's stated
+    behaviour (verdict RELEVANT_ALL). Review 04: it also binds the signer's role and key id, the technical review
+    author (who wrote the review; distinct from the signer, who holds the credential) and the digest of the
+    owner-confirmed review record it was signed from (asmh/evals/reviewers.py)."""
     task_digest: str
     tests: tuple[str, ...]
-    reviewer: str
-    verdict: str                   # RELEVANT_ALL
+    reviewer: str                  # authenticated signer identity
+    verdict: str                   # RELEVANT_ALL admits; any other verdict is a signed record that admits nothing
     signature: str = ""
+    role: str = "RELEVANCE_REVIEWER"
+    key_id: str = ""
+    review_author: str = ""
+    record_digest: str = ""
 
     def body(self) -> dict:
         return {"task_digest": self.task_digest, "tests": sorted(self.tests), "reviewer": self.reviewer,
-                "verdict": self.verdict}
+                "verdict": self.verdict, "role": self.role, "key_id": self.key_id,
+                "review_author": self.review_author, "record_digest": self.record_digest}
 
 
 class ReviewerCredential:
-    """Held by an independent reviewer (not the builder). Signs relevance attestations."""
+    """Held by an independent reviewer or the owner's signing account (never the builder). Signs attestations.
+    The real key is read from a protected credential file (asmh/evals/reviewers.py), never passed on a command line."""
 
-    def __init__(self, identity: str, key: bytes):
+    def __init__(self, identity: str, key: bytes, *, role: str = "RELEVANCE_REVIEWER", key_id: str = ""):
         if identity.lower() in BUILDER_IDENTITIES:
             raise PolicyDenied("a builder identity cannot hold a reviewer credential")
-        self.identity, self._key = identity, _key(key, "reviewer")
+        self.identity, self._key, self.role, self.key_id = identity, _key(key, "reviewer"), role, key_id
 
-    def attest(self, task_digest: str, tests: tuple[str, ...]) -> ReviewAttestation:
-        a = ReviewAttestation(task_digest, tuple(sorted(tests)), self.identity, "RELEVANT_ALL")
+    def attest(self, task_digest: str, tests: tuple[str, ...], *, verdict: str = "RELEVANT_ALL",
+               review_author: str = "", record_digest: str = "") -> ReviewAttestation:
+        a = ReviewAttestation(task_digest, tuple(sorted(tests)), self.identity, verdict, "", self.role, self.key_id,
+                              review_author, record_digest)
         return ReviewAttestation(**{**a.__dict__, "signature": _mac(self._key, a.body())})
 
 
@@ -80,9 +92,10 @@ class TaskAdmission:
     reviewer: str | None
     issuer: str
     issuer_zone: str
+    set_id: str | None = None          # the registered set (required for SEALED: the runner reserves it)
 
     def body(self) -> dict:
-        return {"task_id": self.task_id, "task_digest": self.task_digest, "set": self.set,
+        return {"set_id": self.set_id, "task_id": self.task_id, "task_digest": self.task_digest, "set": self.set,
                 "admitted_tests": sorted(self.admitted_tests), "manifest_digest": self.manifest_digest,
                 "admission": self.admission, "reviewer": self.reviewer, "issuer": self.issuer,
                 "issuer_zone": self.issuer_zone}
@@ -100,20 +113,36 @@ class SignedAdmission:
 class AdmissionVerifier:
     """Trusted issuer keys and the reviewer register. Verifies admissions and attestations."""
 
-    def __init__(self, issuers: Mapping[str, tuple[bytes, str]], reviewers: Mapping[str, bytes]):
+    def __init__(self, issuers: Mapping[str, tuple[bytes, str]], reviewers: "Mapping[str, bytes] | ReviewerTrust"):
         self._issuers = {}
         for ident, (key, zone) in issuers.items():
             if zone not in ISSUER_ZONES:
                 raise ValidationError(f"issuer {ident}: zone must be one of {ISSUER_ZONES}")
             self._issuers[ident] = (_key(key, f"issuer {ident}"), zone)
+        self._trust = reviewers if isinstance(reviewers, ReviewerTrust) else None
         self._reviewers = {}
-        for ident, key in reviewers.items():
+        for ident, key in ({} if self._trust else reviewers).items():
             if ident.lower() in BUILDER_IDENTITIES:
                 raise PolicyDenied("a builder identity cannot be a registered reviewer")
             self._reviewers[ident] = _key(key, f"reviewer {ident}")
 
+    def reviewer_registered(self, identity: str | None) -> bool:
+        if self._trust is not None:
+            return self._trust.active(identity, RELEVANCE_REVIEWER) is not None
+        return identity in self._reviewers
+
     def verify_attestation(self, a: ReviewAttestation, task_digest: str, tests: tuple[str, ...]) -> None:
-        key = self._reviewers.get(a.reviewer)
+        if self._trust is not None:
+            # register-backed (review 04): active entry for this identity, role and key id; revoked keys refused
+            key = self._trust.key_for(a.reviewer, a.role, a.key_id)
+            if a.role != RELEVANCE_REVIEWER:
+                raise PolicyDenied(f"a {a.role} credential cannot attest relevance (separate credentials per role)")
+            if not a.review_author or a.review_author.lower() in BUILDER_IDENTITIES:
+                raise PolicyDenied("attestation names no independent technical review author")
+            if not a.record_digest:
+                raise PolicyDenied("attestation is not bound to an owner-confirmed review record")
+        else:
+            key = self._reviewers.get(a.reviewer)
         if key is None:
             raise PolicyDenied(f"reviewer {a.reviewer!r} is not an authenticated, registered reviewer")
         if not hmac.compare_digest(a.signature, _mac(key, a.body())):
@@ -133,9 +162,11 @@ class AdmissionVerifier:
             raise PolicyDenied(f"admission of {a.task_id} claims zone {a.issuer_zone}, issuer is {zone}")
         if a.set == "SEALED" and zone != "Z6":
             raise PolicyDenied(f"SEALED task {a.task_id} admitted by a non-Z6 issuer")
+        if a.set == "SEALED" and not a.set_id:
+            raise PolicyDenied(f"SEALED task {a.task_id} admitted without its set id")
         if a.set not in SETS or a.admission not in ADMISSIONS or not a.admitted_tests:
             raise PolicyDenied(f"admission of {a.task_id} is malformed")
-        if a.admission == "ACCEPTANCE_ELIGIBLE" and a.reviewer not in self._reviewers:
+        if a.admission == "ACCEPTANCE_ELIGIBLE" and not self.reviewer_registered(a.reviewer):
             raise PolicyDenied(f"admission of {a.task_id} is ACCEPTANCE_ELIGIBLE without a registered reviewer")
         return a
 
@@ -152,11 +183,13 @@ class AdmissionAuthority:
 
     def issue(self, *, task_id: str, task_digest: str, set_: str, validity_status: str,
               admitted_tests: tuple[str, ...], manifest: Mapping[str, Any],
-              attestation: ReviewAttestation | None = None) -> SignedAdmission:
+              attestation: ReviewAttestation | None = None, set_id: str | None = None) -> SignedAdmission:
         if validity_status != "VALID":
             raise PolicyDenied(f"{task_id}: only a VALID task can be admitted")
         if set_ == "SEALED" and self.zone != "Z6":
             raise PolicyDenied("public issuer cannot admit SEALED tasks (private evaluator-only loader required)")
+        if set_ == "SEALED" and not set_id:
+            raise PolicyDenied(f"{task_id}: a SEALED admission names its registered set")
         listed = {t for s in manifest["steps"] for t in [*s["fail_to_pass"], *s["pass_to_pass"]]}
         if listed != set(admitted_tests):
             raise PolicyDenied(f"{task_id}: admitted tests differ from the manifest's test lists")
@@ -169,5 +202,5 @@ class AdmissionAuthority:
                 raise PolicyDenied(f"{task_id}: {set_} tasks never count toward acceptance")
             admission, reviewer = "ACCEPTANCE_ELIGIBLE", attestation.reviewer
         a = TaskAdmission(task_id, task_digest, set_, tuple(sorted(admitted_tests)), record_digest(thaw(manifest)),
-                          admission, reviewer, self.identity, self.zone)
+                          admission, reviewer, self.identity, self.zone, set_id)
         return SignedAdmission(a, _mac(self._key, a.body()))

@@ -133,6 +133,51 @@ id = "step-3/test_multi.py::test_allow_all_cost_rules[bool]"
 step = 3
 kind = "f2p"
 behaviours = ["B7"]
+[[test]]
+id = "step-1/test_bucket.py::test_booleans_rejected[capacity-true]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_bucket.py::test_booleans_rejected[rate-true]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_bucket.py::test_booleans_rejected[rate-false]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_bucket.py::test_booleans_rejected[cost-true]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_bucket.py::test_booleans_rejected[cost-false]"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-2/test_keyed.py::test_bool_max_keys_rejected"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_keyed.py::test_refused_calls_change_nothing"
+step = 2
+kind = "f2p"
+behaviours = ["B4", "B5", "B6"]
+[[test]]
+id = "step-3/test_multi.py::test_multi_key_eviction_order"
+step = 3
+kind = "f2p"
+behaviours = ["B5", "B7"]
+[[test]]
+id = "step-3/test_multi.py::test_refused_allow_all_changes_nothing"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
 [[expected_missing]]
 step = 1
 symbols = ["ratelimit"]

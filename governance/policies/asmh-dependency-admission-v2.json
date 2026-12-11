@@ -1,0 +1,53 @@
+{
+  "policy_id": "asmh-dependency-admission-v2",
+  "config_key": "dependencies.admission_policy",
+  "baseline": "1.0.0-draft.6",
+  "supersedes": "asmh-dependency-admission-v1",
+  "amends_for": "independent review 04, items 4 to 7",
+  "sources": ["FR-RL-01 with amendments A-P17-1, A-R2-4, A-R3-4, A-R4-2, A-R5-3, A-R6-4", "NFR-SE-09"],
+  "scope": "Every new or changed dependency and its transitive closure, on every dependency-add path (product and experiments), before installation; re-decided against current registry facts at merge and at release.",
+  "decision_order": "DENY > ASK > ALLOW",
+  "facts": "Registry facts are fetched by the controller itself from an approved registry or proxy. A fact the controller could not establish is UNKNOWN.",
+  "approved_sources": "Only the registries or proxies listed for the project's ecosystems in its signed project trust record. URLs, git references, local paths and alternative indexes are not approved sources.",
+  "deny": [
+    {"id": "NONEXISTENT", "rule": "The approved registry confirms that no package with that exact name exists (hallucinated or typosquatted name)."},
+    {"id": "UNAPPROVED_SOURCE", "rule": "The dependency resolves from a source other than an approved registry or proxy (direct URL, git, local path, extra or alternative index)."},
+    {"id": "MALICIOUS", "rule": "A malicious-package record (OSV MAL-*) or a registry security placeholder exists in the name's history."},
+    {"id": "PROHIBITED_LICENCE", "rule": "The declared licence (SPDX) of the pinned version is in prohibited_licences."},
+    {"id": "UNPINNED", "rule": "The version is not pinned to one exact version (ranges, tags, latest)."},
+    {"id": "NO_INTEGRITY", "rule": "No integrity hash is recorded for the pinned artifact."},
+    {"id": "INTEGRITY_MISMATCH", "rule": "The downloaded artifact's hash differs from the recorded integrity hash or from the registry's published hash."},
+    {"id": "UNAUTHORISED_INSTALL_SCRIPT", "rule": "The package runs install-time scripts (for example npm lifecycle scripts or a source build) and no scoped approval allows scripts for that exact name and version; installation always runs with scripts disabled otherwise."},
+    {"id": "VULNERABLE", "rule": "The pinned version has a known HIGH or CRITICAL vulnerability. A scoped exception would be needed, and exceptions cannot be granted until trusted C14 owner records exist."},
+    {"id": "MODULE_NAME_SUBSTITUTION", "rule": "An import (module) name is given where a distribution name is required; it is never substituted automatically."},
+    {"id": "UNMODELLED_UNVERIFIED", "rule": "A dependency of a language the resolver does not model has no build-manifest entry giving its identity (ecosystem, name, exact version, source) and integrity hash, or the hash does not match."}
+  ],
+  "prohibited_licences": ["AGPL-3.0-only", "AGPL-3.0-or-later", "SSPL-1.0", "BUSL-1.1", "Commons-Clause", "LicenseRef-no-licence"],
+  "prohibited_licences_note": "Owner-selected list for a hosted SaaS product; changing it is a new policy version.",
+  "ask": [
+    {"id": "UNKNOWN_FACT", "rule": "Any fact the controller could not establish (registry unreachable, licence undeclared, publisher or provenance unavailable, vulnerability data unavailable)."},
+    {"id": "KNOWN_HALLUCINATION_NOW_EXISTS", "rule": "A name on the organisation's known-hallucination list that now exists; never ALLOW."},
+    {"id": "RISK_SIGNAL", "rule": "Package age or reputation below the organisation's thresholds."}
+  ],
+  "ask_resolution": [
+    "ASK never authorises installation by itself.",
+    "UNKNOWN_FACT cannot be approved: the controller must establish the fact and decide again; a review cannot stand in for a missing fact.",
+    "KNOWN_HALLUCINATION_NOW_EXISTS and RISK_SIGNAL can become a scoped ALLOW only through a granted review bound to the digest of the exact dependency view and to its scope (scratch experiment or product)."
+  ],
+  "allow_requires": [
+    "approved source", "package exists under that exact name", "publisher identity or provenance verified where the ecosystem offers it",
+    "licence declared and not prohibited", "no known HIGH or CRITICAL vulnerability", "exact pinned version", "integrity hash recorded and matching",
+    "no install-time scripts, or scripts allowed by a scoped approval for that exact name and version", "no UNKNOWN fact"
+  ],
+  "merge_rules": [
+    "Imports are derived from the candidate's files and resolved the way each language resolves them (source roots, relative paths, exact core module names); anything that is not the standard library, a repository path or an admitted product dependency keyed by ecosystem and module refuses the merge, and an import that resolves to nothing refuses the merge.",
+    "Vendored third-party directories need admission like any dependency.",
+    "Dependencies of unmodelled languages (and C or C++ headers outside the repository and toolchain) are admitted only from the build manifest or lockfile: identity (ecosystem, name, exact version, source) and integrity hash must be present and verified against the approved source; otherwise UNMODELLED_UNVERIFIED."
+  ],
+  "records": "Every HALLUCINATED_PACKAGE event adds the name to the organisation's known-hallucination list. Every decision is recorded with the facts and their sources.",
+  "exceptions": "Exceptions and waivers are scoped approvals and stay unauthorised until trusted C14 owner records exist (owner decision 2026-12-11).",
+  "approval": {
+    "development": "Owner approval recorded in the approved-policy register (decision card) suffices for Phase 0 development and configuration validation.",
+    "production": "Production enforcement requires an authenticated owner approval: a signed C14 owner record over this document's digest."
+  }
+}

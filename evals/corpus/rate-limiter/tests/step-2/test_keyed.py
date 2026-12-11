@@ -59,3 +59,23 @@ def test_keyed_allow_cost_rules(cost):
     k = KeyedLimiter(2, 0, 5, Clock())
     with pytest.raises(ValueError):
         k.allow("a", cost)
+
+
+def test_bool_max_keys_rejected():
+    with pytest.raises(ValueError):
+        KeyedLimiter(2, 0, True, Clock())
+
+
+def test_refused_calls_change_nothing():
+    k = KeyedLimiter(1, 0, 2, Clock())
+    assert k.allow("a") and k.allow("b")         # a is least recently used
+    with pytest.raises(ValueError):
+        k.allow("c", 0)                          # no bucket for c
+    with pytest.raises(ValueError):
+        k.retry_after("c", 2)
+    with pytest.raises(ValueError):
+        k.allow("a", True)                       # a is not marked as used
+    assert len(k) == 2
+    assert k.allow("c")                          # evicts a, the least recently used key
+    assert not k.allow("b")                      # b kept: still empty
+    assert k.allow("a")                          # a was forgotten: full again

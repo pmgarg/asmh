@@ -33,9 +33,25 @@ def test_documented_domain_edges_huge_attempts(kw, expected):
 @pytest.mark.parametrize("kw", [dict(multiplier=0.5), dict(multiplier=1, exp_base=2.0), dict(multiplier=2, exp_base=3)],
                          ids=["inf-float-mult", "inf-float-base", "inf-int"])
 def test_infinite_max_never_raises(kw):
+    """With max = inf the wait is the mathematical value multiplier * exp_base ** (attempt - 1): exact for integer
+    arguments, the float value while it fits in a float, and math.inf once a float computation overflows."""
     import math
+    import sys
+    from fractions import Fraction
     w = tenacity.wait_exponential(max=math.inf, **kw)
-    for n in (1, 10, 1031, 40000):
+    m, b = Fraction(kw["multiplier"]), Fraction(kw.get("exp_base", 2))
+    integral = all(isinstance(x, int) for x in (kw["multiplier"], kw.get("exp_base", 2)))
+    previous = 0
+    for n in (1, 2, 3, 10, 100, 1000, 1031, 5000, 40000):
+        exact = m * b ** (n - 1)
         v = w(_State(n))
-        assert v >= 0
-    assert w(_State(3)) == pytest.approx(kw["multiplier"] * kw.get("exp_base", 2) ** 2)
+        if integral:
+            assert v == exact, n                                  # exact integer arithmetic, no rounding
+        elif exact <= sys.float_info.max:
+            assert v == pytest.approx(float(exact), rel=1e-12), n
+        else:
+            assert v == math.inf, n
+        assert v >= previous, n                                   # never decreases for exp_base > 1
+        previous = v
+    floor = tenacity.wait_exponential(max=math.inf, min=5, **kw)
+    assert floor(_State(1)) == 5 and floor(_State(40000)) == w(_State(40000))

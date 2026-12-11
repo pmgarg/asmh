@@ -204,6 +204,24 @@ def test_z6_admissions_for_ingested_tasks(env):
 
 
 
+def test_holdout_author_cannot_attest_its_own_package(env):
+    """Review 04: the held-out task author and the relevance reviewer are separate signers."""
+    env["ing"].ingest(env["cred"], env["pkg"])
+    zkey = b"z" * 32
+    ver = AdmissionVerifier({"asmh-eval-runner": (zkey, "Z6")}, {"holdout-author": AUTHOR_KEY})
+    z6 = AdmissionAuthority("asmh-eval-runner", zkey, "Z6", ver)
+    tests = ("step-1/test_v.py::test_v",)
+    man = {"task_id": "synth-alpha", "set": "SEALED",
+           "steps": [{"step": 1, "fail_to_pass": list(tests), "pass_to_pass": []}]}
+    from asmh.evals.validity import task_digest
+    digest = task_digest(env["ing"].load(env["cred"], SET, "synth-alpha"))
+    self_review = ReviewerCredential("holdout-author", AUTHOR_KEY).attest(digest, tests)
+    entry = {"task_id": "synth-alpha", "set_id": SET, "validity_status": "VALID", "admitted_tests": tests,
+             "manifest": man}
+    with pytest.raises(PolicyDenied, match="cannot also attest"):
+        env["ing"].admissions(env["cred"], z6, [entry], {"synth-alpha": self_review})
+
+
 def test_no_public_ci_job_fetches_private_material():
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "z6" not in ci.lower() and "sealed" not in ci.lower()

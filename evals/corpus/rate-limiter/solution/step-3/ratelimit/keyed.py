@@ -26,10 +26,16 @@ class KeyedLimiter:
     def __len__(self):
         return len(self._buckets)
 
+    def _check_cost(self, cost):
+        if type(cost) is not int or not 1 <= cost <= self._args[0]:
+            raise ValueError("cost must be an int between 1 and capacity")
+
     def allow(self, key, cost=1):
+        self._check_cost(cost)
         return self._bucket(key).allow(cost)
 
     def retry_after(self, key, cost=1):
+        self._check_cost(cost)
         return self._bucket(key).retry_after(cost)
 
     def allow_all(self, keys, cost=1):
@@ -38,9 +44,8 @@ class KeyedLimiter:
             raise ValueError("keys must not be empty")
         if len(distinct) > self._max:
             raise ValueError("more distinct keys than max_keys")
+        self._check_cost(cost)
         buckets = [self._bucket(k) for k in distinct]
-        for b in buckets:
-            b._check(cost)
         if all(b.tokens >= cost for b in buckets):
             for b in buckets:
                 b.allow(cost)
