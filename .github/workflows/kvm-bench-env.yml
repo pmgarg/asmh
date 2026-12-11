@@ -15,6 +15,14 @@ on:
         description: "Run ONE real agent trial through the gateway with this spend cap in USD (empty = no trial)"
         required: false
         default: ""
+      baseline_budget_usd:
+        description: "CR-0006 pipeline baseline: TOTAL spend cap in USD over all four configurations (empty = none)"
+        required: false
+        default: ""
+      baseline_args:
+        description: "Pipeline baseline arguments: --model M --price IN OUT [--upstream openrouter] --tasks ... [--trials N]"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -68,3 +76,16 @@ jobs:
       - name: Trial console log
         if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         run: tail -n 40 "$RUNNER_TEMP/trial/console.log" || true
+      - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
+        env:
+          BUDGET: ${{ inputs.baseline_budget_usd }}
+          ARGS: ${{ inputs.baseline_args }}
+        run: |
+          bash tools/build_runner_image.sh          # offline grader image for brownfield hidden tests
+          # shellcheck disable=SC2086
+          uv run --frozen python tools/pipeline_baseline.py run --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$HOME/asmh-runs/baseline-${{ github.run_id }}" \
+            --budget-usd "$BUDGET" $ARGS
+          python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ('status','environment_digest','configurations','pipeline_baseline')}, indent=1, default=str)[:20000])" \
+            "$HOME/asmh-runs/baseline-${{ github.run_id }}/report.json"

@@ -13,3 +13,4 @@ evals/runner-image/wheels/
 # caches created by running baseline tools in place must never be committed (verify_baseline checks tracked files)
 design/baseline/**/__pycache__/
 design/baseline/**/*.pyc
+evals/trial-rootfs/wheels/
