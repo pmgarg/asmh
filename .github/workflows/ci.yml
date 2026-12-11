@@ -4,7 +4,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ["**"]           # every branch, so candidate branches get CI before any PR exists
   schedule:
     - cron: "17 3 * * *"        # nightly full validator (all checks, all negative tests)
   workflow_dispatch:

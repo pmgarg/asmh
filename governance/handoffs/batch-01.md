@@ -2,6 +2,7 @@
 
 * Baseline: 1.0.0-draft.6, tag `baseline/1.0.0-draft.6`, ZIP sha256 `ff62390861deff05d6035a7bb282e6d542f993fa3314a912534d87555db75f72`, tree `d55726797321e1021ebbdd6738b6302d270187d784fe7ba5ca7d52ad14496fd1`. Approved CRs: none (CR-0001 proposed, not used).
 * Candidate: branch `phase0/batch-01`, commit `1e1689f1801de719aa105c6db29d492325196ee1`, tree `2b12586784f4fb52d5d400a010acbeca4f337002` (code). The evidence commit that adds this file and `candidates/batch-01/` follows it and changes no code.
+* Follow-up commit on the same branch changes only `.github/workflows/ci.yml` (CI also runs on pushes to any branch, so GitHub CI runs on this candidate without a PR). Logs 00-07 were produced on `1e1689f`; GitHub Actions results for the branch head are the CI evidence for the workflow itself.
 * Stories: S0.1.1, S0.1.2, S0.1.3, S0.1.5. Requirement: NFR-MT-01 (Must, not MC; LLD-C02/C04; K5). No research card links to NFR-MT-01. Open risks touching this batch: R19 (validator applies amendments; read the amended SRS), R11/R15/R16/R18/R20/R23 (attack and structural suites run by the full validator, nightly in CI).
 * Environment: local container (see governance/environment.md); Python 3.12.13 via uv, `uv.lock`; Node 22 + ajv 8.17.1 (`package-lock.json`). **GitHub CI has not run** (no repository yet); every CI command was run locally on a clean clone of the exact commit.
 
