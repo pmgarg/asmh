@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 
 from asmh.core.api import FrozenDict, ValidationError, freeze
 
@@ -58,11 +58,39 @@ def check_records(recs) -> list[str]:
     return p
 
 
+RISK_CLASSES = ("LOW", "MEDIUM", "HIGH")
+WAIVER_APPROVER_ROLE = "waiver_approver"
+RISK_OWNER_ROLE = "risk_owner"
+
+
+class TrustedRecords(Protocol):
+    """Authoritative records the decision must read instead of trusting the request (review 02 IR16). In phase 0
+    no such store exists yet (C14 integration, C04 approvals): without one, decisions are structural only."""
+
+    def assessed_risk(self, control_id: str, scope_digest: str) -> str | None:
+        """Risk class from the recorded risk assessment of this control for this scope; None if not assessed."""
+        ...
+
+    def roles(self, identity: str) -> frozenset[str]:
+        """Roles the identity holds in the role directory."""
+        ...
+
+    def authority_applies(self, control_id: str) -> bool | None:
+        """For LEGAL_ELSE_WAIVABLE rows: whether a legal authority governs this control (recorded fact)."""
+        ...
+
+    def authority_permits(self, authority: str, control_id: str, legal_basis_ref: str) -> bool:
+        """Whether the legal register holds a decision of `authority` permitting an exception to this control."""
+        ...
+
+
 @dataclass(frozen=True)
 class ExceptionDecision:
     allowed: bool
     route: str          # NONE | WAIVER | LEGAL
     reason: str
+    structurally_valid: bool = False   # the request is complete and well-formed
+    authoritative: bool = False        # checked against trusted records (only then may `allowed` be true)
 
 
 def _ts(v: Any) -> datetime:
@@ -77,6 +105,8 @@ def _waiver(w: Mapping[str, Any], release_digest: str, scope_digest: str, now: d
     missing = [k for k in need if not w.get(k)]
     if missing:
         return f"waiver incomplete: {missing}"
+    if w["risk_class"] not in RISK_CLASSES:
+        return f"unknown risk class {w['risk_class']!r}"
     if w["release_digest"] != release_digest:
         return "waiver bound to another release digest"
     if w["scope_digest"] != scope_digest:
@@ -92,6 +122,22 @@ def _waiver(w: Mapping[str, Any], release_digest: str, scope_digest: str, now: d
     return None
 
 
+def _waiver_trusted(row: Mapping[str, Any], w: Mapping[str, Any], scope_digest: str,
+                    records: TrustedRecords) -> str | None:
+    assessed = records.assessed_risk(row["id"], scope_digest)
+    if assessed not in RISK_CLASSES:
+        return "no recorded risk assessment for this control and scope: blocks"
+    if RISK_CLASSES.index(w["risk_class"]) < RISK_CLASSES.index(assessed):
+        return f"waiver states risk {w['risk_class']} but the recorded assessment is {assessed} (downgrade refused)"
+    if w["risk_class"] != assessed:
+        return f"waiver risk {w['risk_class']} differs from the recorded assessment {assessed}"
+    if WAIVER_APPROVER_ROLE not in records.roles(w["approver"]):
+        return f"{w['approver']} does not hold the {WAIVER_APPROVER_ROLE} role"
+    if assessed == "HIGH" and RISK_OWNER_ROLE not in records.roles(w["second_approver"]):
+        return f"second approver {w['second_approver']} does not hold the {RISK_OWNER_ROLE} role"
+    return None
+
+
 def _legal(rec: Mapping[str, Any], now: datetime) -> str | None:
     missing = [k for k in ("authority", "legal_basis_ref", "expires_at") if not rec.get(k)]
     if missing:
@@ -101,26 +147,51 @@ def _legal(rec: Mapping[str, Any], now: datetime) -> str | None:
     return None
 
 
+STRUCTURAL_ONLY = "structurally valid; not authoritative: no trusted records (C14 integration pending)"
+
+
 def exception_decision(row: Mapping[str, Any], *, release_digest: str, scope_digest: str, now: datetime,
                        waiver: Mapping[str, Any] | None = None, legal: Mapping[str, Any] | None = None,
-                       authority_applies: bool | None = None) -> ExceptionDecision:
-    """May an UNMET control row be excepted for this release? (A met row needs no exception.)"""
+                       records: TrustedRecords | None = None) -> ExceptionDecision:
+    """May an UNMET control row be excepted for this release? (A met row needs no exception.)
+
+    The request's own fields only establish structural validity. Permission needs `records` (IR16): the waiver's
+    risk class must equal the recorded assessment (unknown or downgraded classes refused), the approvers must hold
+    their roles in the role directory, a legal exception needs the legal register to show that the authority
+    permits it, and whether an authority applies to a LEGAL_ELSE_WAIVABLE row is read from the records, never from
+    the caller. Without records the decision is never `allowed`."""
     cls = row.get("exception_class")
     if cls not in EXCEPTION_CLASSES:
         return ExceptionDecision(False, "NONE", "row has no exception class (FR-AD-06): blocks")
-    if cls == "LEGAL_ELSE_WAIVABLE":
-        if authority_applies is None:
-            return ExceptionDecision(False, "NONE", "whether a legal authority applies is not recorded: blocks")
-        cls = "LEGAL" if authority_applies else "WAIVABLE"
     if cls == "NON_WAIVABLE":
         return ExceptionDecision(False, "NONE", "NON-WAIVABLE: no approval route; meet the control")
+    if cls == "LEGAL_ELSE_WAIVABLE":
+        applies = records.authority_applies(row["id"]) if records is not None else None
+        if applies is None:
+            return ExceptionDecision(False, "NONE", "whether a legal authority applies is not recorded in trusted "
+                                     "records: blocks")
+        cls = "LEGAL" if applies else "WAIVABLE"
     if cls == "LEGAL":
         if legal is None:
             return ExceptionDecision(False, "NONE", "LEGAL: only an authority-permitted legal exception applies"
                                      + (" (a waiver is not accepted)" if waiver else ""))
         why = _legal(legal, now)
-        return ExceptionDecision(why is None, "LEGAL", why or "legal exception recorded")
+        if why:
+            return ExceptionDecision(False, "LEGAL", why)
+        if records is None:
+            return ExceptionDecision(False, "LEGAL", STRUCTURAL_ONLY, structurally_valid=True)
+        if records.authority_permits(legal["authority"], row["id"], legal["legal_basis_ref"]) is not True:
+            return ExceptionDecision(False, "LEGAL", "the legal register does not show that this authority permits "
+                                     "an exception to this control", structurally_valid=True, authoritative=True)
+        return ExceptionDecision(True, "LEGAL", "legal exception permitted by a recorded authority decision", True, True)
     if waiver is None:
         return ExceptionDecision(False, "NONE", "WAIVABLE: no waiver")
     why = _waiver(waiver, release_digest, scope_digest, now)
-    return ExceptionDecision(why is None, "WAIVER", why or "scoped waiver valid")
+    if why:
+        return ExceptionDecision(False, "WAIVER", why)
+    if records is None:
+        return ExceptionDecision(False, "WAIVER", STRUCTURAL_ONLY, structurally_valid=True)
+    why = _waiver_trusted(row, waiver, scope_digest, records)
+    if why:
+        return ExceptionDecision(False, "WAIVER", why, structurally_valid=True, authoritative=True)
+    return ExceptionDecision(True, "WAIVER", "scoped waiver valid against trusted records", True, True)

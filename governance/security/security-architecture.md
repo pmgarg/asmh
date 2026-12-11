@@ -34,7 +34,11 @@ restores a just-repaired release, reproduced by the Release model), IR07 reviewe
 Two consequences: (1) the evaluation corpus, including SEALED-1 hidden tests and reference solutions, is now publicly
 readable, so the sealed set can no longer be treated as uncontaminated for future models or for any agent with web
 access (FR-EV-05 integrity; P11#04 was already PARTIAL because the bases are public repositories); a fresh sealed set
-held outside the public repository is needed before any final (sealed) evaluation. (2) Pull requests from forks can
+held outside the public repository is needed before any final (sealed) evaluation. Review 02 (IR09) applied this: SEALED-1 is
+retired as CONTAMINATED in the set registry, its tasks are public development benchmarks (PUBLIC_DEV), the repository
+corpus refuses SEALED tasks, and sealed material may only live in an access-controlled store outside the repository
+(`asmh/evals/sealed.py`: HMAC-authenticated evaluation-service credentials, transactional single-use registry). No
+runtime Z6 isolation is claimed until that store runs on separate infrastructure. (2) Pull requests from forks can
 trigger workflows: the setting "Require approval for all outside collaborators" should be on, and no workflow may use
 `pull_request_target` with repository secrets.
 

@@ -1,4 +1,9 @@
 [[test]]
+id = "step-1/test_about_kept.py::test_about_kept"
+step = 1
+kind = "p2p"
+behaviours = ["B0"]
+[[test]]
 id = "step-1/test_bucket.py::test_bad_parameters[zero]"
 step = 1
 kind = "f2p"
@@ -58,3 +63,23 @@ id = "step-2/test_keyed.py::test_retry_after"
 step = 2
 kind = "f2p"
 behaviours = ["B6"]
+[[test]]
+id = "step-3/test_multi.py::test_all_or_nothing"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
+[[test]]
+id = "step-3/test_multi.py::test_duplicates_count_once_and_bad_input"
+step = 3
+kind = "f2p"
+behaviours = ["B7"]
+[[test]]
+id = "step-3/test_multi.py::test_forget"
+step = 3
+kind = "f2p"
+behaviours = ["B8"]
+[[test]]
+id = "step-3/test_keyed_kept.py::test_step2_keyed_behaviour_kept"
+step = 3
+kind = "p2p"
+behaviours = ["B4", "B5"]

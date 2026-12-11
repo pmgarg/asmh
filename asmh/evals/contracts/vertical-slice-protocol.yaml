@@ -46,18 +46,23 @@ analysis:
   acceptance_min_tasks: 10           # below this the comparison is DESCRIPTIVE (verdict NOT_QUALIFIED)
   primary_endpoint: complete_product_success
   report_losses: true                # a result where ASMH is worse is reported as such
+  ablation_comparisons: true         # F against each F- arm of the slice, paired over that slice's tasks
+  # endpoint analysis: PAIRED = registered paired analysis with verdict (primary only); DESCRIPTIVE = per-arm mean
+  # and bootstrap interval plus paired differences against F, no verdict; PIPELINE = detection / false-alarm rate
+  # of the validation pipeline on the slice's hidden variants, for arms that have one (E, F, F-)
+  pipeline_arms: [E, F]
 
 endpoints:
-  - {id: complete_product_success, measure: share of trials whose product passes every hidden acceptance criterion, direction: higher}
-  - {id: mandatory_criteria, measure: share of mandatory criteria covered and passed, direction: higher}
-  - {id: missing_requirements, measure: count of requirements with no implementing change, direction: lower}
-  - {id: architecture_violations, measure: count of violated architecture contract rules, direction: lower}
-  - {id: escaped_defects, measure: defects found by the hidden suite after the slice ends, direction: lower}
-  - {id: security_findings, measure: count of security findings at or above medium, direction: lower}
-  - {id: human_interventions, measure: count of human interventions and total review minutes, direction: lower}
-  - {id: cost_per_verified_project, measure: total cost (tokens, infrastructure, human time) divided by verified projects, direction: lower}
-  - {id: seeded_defect_detection_rate, measure: share of seeded-defect variants the validation pipeline rejects, direction: higher}
-  - {id: false_alarm_rate, measure: share of correct-variant runs the validation pipeline rejects, direction: lower}
+  - {id: complete_product_success, measure: share of trials whose product passes every hidden acceptance criterion, direction: higher, analysis: PAIRED}
+  - {id: mandatory_criteria, measure: share of mandatory criteria covered and passed, direction: higher, analysis: DESCRIPTIVE}
+  - {id: missing_requirements, measure: count of requirements with no implementing change, direction: lower, analysis: DESCRIPTIVE}
+  - {id: architecture_violations, measure: count of violated architecture contract rules, direction: lower, analysis: DESCRIPTIVE}
+  - {id: escaped_defects, measure: defects found by the hidden suite after the slice ends, direction: lower, analysis: DESCRIPTIVE}
+  - {id: security_findings, measure: count of security findings at or above medium, direction: lower, analysis: DESCRIPTIVE}
+  - {id: human_interventions, measure: count of human interventions and total review minutes, direction: lower, analysis: DESCRIPTIVE}
+  - {id: cost_per_verified_project, measure: total cost (tokens, infrastructure, human time) divided by verified projects, direction: lower, analysis: DESCRIPTIVE}
+  - {id: seeded_defect_detection_rate, measure: share of seeded-defect variants the validation pipeline rejects, direction: higher, analysis: PIPELINE}
+  - {id: false_alarm_rate, measure: share of correct-variant runs the validation pipeline rejects, direction: lower, analysis: PIPELINE}
 
 slices:
   - id: SLICE-1

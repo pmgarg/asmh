@@ -1662,10 +1662,11 @@
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07c.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48778795759",
+    "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
+    "merged": "main d26a53c (PR 5)"
    },
-   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed"
+   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed; review 02 corrections IR09 (SEALED-1 retired) on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.1.5": {
    "status": "CANDIDATE_READY",
@@ -1720,7 +1721,8 @@
     "handoff": "governance/handoffs/batch-04.md",
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
-   }
+   },
+   "note": "review 02 corrections IR11, IR12, IR17 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.3.2": {
    "status": "CANDIDATE_READY",
@@ -1734,7 +1736,7 @@
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
    },
-   "note": "task admission review by the independent reviewer (P11#03, P21#09) open"
+   "note": "task admission review by the independent reviewer (P11#03, P21#09) open; review 02 corrections IR09, IR10, IR11 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.3.3": {
    "status": "CANDIDATE_READY",
@@ -1747,7 +1749,8 @@
     "handoff": "governance/handoffs/batch-04.md",
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
-   }
+   },
+   "note": "review 02 corrections IR12 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.3.4": {
    "status": "CANDIDATE_READY",
@@ -1801,7 +1804,7 @@
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
    },
-   "note": "scores computed by code; populated with agent attempts only after S0.3.5"
+   "note": "scores computed by code; populated with agent attempts only after S0.3.5; review 02 corrections IR13 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.3.9": {
    "status": "CANDIDATE_READY",
@@ -1860,8 +1863,9 @@
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07a.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48778795759",
+    "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
+    "merged": "main d26a53c (PR 5)"
    },
    "note": "scope-level records only; clause-level mapping needs licensed texts (R08 stays OPEN)"
   },
@@ -1874,10 +1878,11 @@
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07c.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48778795759",
+    "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
+    "merged": "main d26a53c (PR 5)"
    },
-   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised"
+   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.5.3": {
    "status": "CANDIDATE_READY",
@@ -1888,10 +1893,11 @@
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07b.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48778795759",
+    "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
+    "merged": "main d26a53c (PR 5)"
    },
-   "note": "13/13 injected faults found by TLC; 12/13 rejected by kernel cases; rollback fault = open R31 (RV30-RB-a)"
+   "note": "13/13 injected faults found by TLC; 12/13 rejected by kernel cases; rollback fault = open R31 (RV30-RB-a); review 02 corrections IR15 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.5.4": {
    "status": "CANDIDATE_READY",
@@ -1902,10 +1908,11 @@
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07a.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48778795759",
+    "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
+    "merged": "main d26a53c (PR 5)"
    },
-   "note": "editions re-checked 2026-12-11 (governance/standards/edition-check-2026-12-11.md)"
+   "note": "editions re-checked 2026-12-11 (governance/standards/edition-check-2026-12-11.md); review 02 corrections IR16 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S1.1.1": {
    "status": "NOT_STARTED",

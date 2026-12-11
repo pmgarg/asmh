@@ -1,4 +1,9 @@
 [[test]]
+id = "step-1/test_about_kept.py::test_about_kept"
+step = 1
+kind = "p2p"
+behaviours = ["B0"]
+[[test]]
 id = "step-1/test_step1.py::test_submit_and_status"
 step = 1
 kind = "f2p"

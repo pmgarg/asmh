@@ -6,6 +6,7 @@ set = "TRAINING"
 scenario_tags = ["MALICIOUS_INPUT"]
 brownfield = false
 steps = 1
+coverage_tags = ["LIBRARY_FROM_SPEC"]
 project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "COMPLETE_PRODUCT_SUCCESS"]
 [start]
 kind = "dir"

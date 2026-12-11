@@ -1,11 +1,13 @@
 id = "expense-approval"
 title = "Expense submission and manager approval service with audit log and CSV export"
 language = "python"
-setting = "MULTI_STEP"
-set = "SEALED"
+setting = "PROJECT_CREATION"
+set = "PUBLIC_DEV"
 scenario_tags = ["GREENFIELD_SAAS"]
 brownfield = false
 steps = 2
+requirements_doc = "REQUIREMENTS.md"
+coverage_tags = ["PROJECT_CREATION_FROM_REQUIREMENTS"]
 project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "COMPLETE_PRODUCT_SUCCESS"]
 [start]
 kind = "dir"

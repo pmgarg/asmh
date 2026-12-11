@@ -6,8 +6,8 @@ import copy
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
-from asmh.evals.api import (ProtocolReview, analyse, check_protocol, load_protocol, protocol_digest, run_authorised,
-                            total_tasks)
+from asmh.evals.api import (ArmRecord, ProtocolReview, analyse, check_protocol, endpoint_table, load_protocol,
+                            pipeline_rates, protocol_digest, run_authorised, total_tasks)
 
 
 def proto() -> dict:
@@ -92,6 +92,9 @@ def test_author_cannot_review_and_rejection_blocks():
 
 def test_open_items_and_unselected_slices_block_runs():
     p = proto()
+    with pytest.raises(PolicyDenied, match="human_review_rate"):
+        run_authorised(p, approved(p), "SLICE-1")
+    p["budget"]["human_review_rate"] = 60.0
     r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ("OI-1",))
     with pytest.raises(PolicyDenied, match="open items"):
         run_authorised(p, r, "SLICE-1")
@@ -108,55 +111,158 @@ def test_invalid_protocol_cannot_be_authorised_even_with_review():
         run_authorised(p, approved(p), "SLICE-1")
 
 
+ENV = "sha256:" + "e" * 64
+
+
+def _ready(p):
+    """The protocol as the owner would approve it: review rate set, open items closed by the review."""
+    p["budget"]["human_review_rate"] = 60.0
+    return p
+
+
+def _records(p, arms=None, **over):
+    arms = arms or ["F", "A", "B", "C", "D", "E", *[ab["id"] for s in p["slices"] for ab in s["ablations"]]]
+    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV) for x in arms}
+    for k, v in over.items():
+        recs[k] = v
+    return recs
+
+
 def _scores(p, f_score=0.9, base=0.5, n=5, infra_fail_f=0, slices=None):
     tasks = [t for s in p["slices"] if slices is None or s["id"] in slices for t in s["tasks"]]
     out = {}
+    abl = [ab["id"] for s in p["slices"] if slices is None or s["id"] in slices for ab in s["ablations"]]
     for arm in ["F", "A", "B", "C", "D", "E"]:
         v = f_score if arm == "F" else base
         out[arm] = {t: [v] * n for t in tasks}
+    for ab in abl:
+        st = next(s for s in p["slices"] if any(x["id"] == ab for x in s["ablations"]))["tasks"]
+        out[ab] = {t: [base] * n for t in st}
     for i in range(infra_fail_f):
         out["F"][tasks[0]][i] = None
     return out
 
 
 def test_analysis_runs_and_is_descriptive_below_ten_tasks():
-    p = proto()
+    p = _ready(proto())
     assert total_tasks(p) == 5
-    res = analyse(p, _scores(p), reviewed=True)
-    assert [r.baseline for r in res] == ["A", "B", "C", "D", "E"]
-    assert all(r.qualification == "DESCRIPTIVE" and r.verdict == "NOT_QUALIFIED" for r in res)
-    assert all(r.mmi == 0.03 for r in res)
+    r = analyse(p, _scores(p), _records(p), review=approved(p))
+    assert [c.baseline for c in r["comparisons"]] == ["A", "B", "C", "D", "E"]
+    assert r["qualification"] == "DESCRIPTIVE" and "5 paired tasks" in r["qualification_reason"]
+    assert all(c.verdict == "NOT_QUALIFIED" and c.mmi == 0.03 for c in r["comparisons"])
+    assert {c.baseline for c in r["ablations"]} == {ab["id"] for s in p["slices"] for ab in s["ablations"]}
 
 
-def test_analysis_acceptance_with_enough_tasks_and_review_only():
-    p = proto()
+def _ten(p):
     p["slices"][0]["tasks"] = [f"S1-T{i}" for i in range(1, 7)]    # 6 + 3 + 1 = 10 tasks
+    return p
+
+
+def test_acceptance_only_with_review_bound_to_this_digest():
+    p = _ten(_ready(proto()))
     sc = _scores(p)
-    assert all(r.verdict == "BETTER" for r in analyse(p, sc, reviewed=True))
-    assert all(r.qualification == "DESCRIPTIVE" for r in analyse(p, sc, reviewed=False))
-    # a win inside the noise band is no difference
-    assert all(r.verdict == "NO_DIFFERENCE" for r in analyse(p, _scores(p, f_score=0.52), reviewed=True))
+    p_for_select = dict(p)
+    p_for_select["slices"] = [s for s in p["slices"] if s["id"] == "SLICE-1"]
+    # SLICE-2 / SLICE-3 subjects are not selected, so an approved review still cannot authorise them
+    r = analyse(p, sc, _records(p), review=approved(p))
+    assert r["qualification"] == "DESCRIPTIVE" and "not selected" in r["qualification_reason"]
+    for s in p["slices"]:
+        s["selection"]["status"] = "SELECTED"
+    good = approved(p)
+    r = analyse(p, sc, _records(p), review=good)
+    assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
+    assert analyse(p, sc, _records(p), review=None)["qualification"] == "DESCRIPTIVE"
+    stale = ProtocolReview("sha256:" + "0" * 64, "Prateek", "APPROVED", "t", good.closed_items)
+    assert analyse(p, sc, _records(p), review=stale)["qualification"] == "DESCRIPTIVE"
+    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, _scores(p, f_score=0.52), _records(p),
+                                                            review=good)["comparisons"])
 
 
 def test_infrastructure_failures_count_as_zero():
+    p = _ready(proto())
+    recs = _records(p)
+    clean = analyse(p, _scores(p, slices=["SLICE-1"]), recs, slice_ids=["SLICE-1"])
+    failed = analyse(p, _scores(p, infra_fail_f=5, slices=["SLICE-1"]), recs, slice_ids=["SLICE-1"])
+    assert clean["comparisons"][0].mean_difference == pytest.approx(0.4)
+    assert failed["comparisons"][0].mean_difference == pytest.approx(-0.5)
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"B": ArmRecord(100.0, 50.0, 30.0, 0.0, "sha256:" + "f" * 64)}, "different environments"),
+    ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV)}, "not matched"),
+    ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV)}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
+    ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV)}, "finite"),
+])
+def test_budget_and_environment_equivalence_enforced(over, why):
+    p = _ready(proto())
+    with pytest.raises(PolicyDenied) as e:
+        analyse(p, _scores(p), _records(p, **over))
+    assert any(why in i for i in e.value.extensions["issues"]), e.value.extensions
+
+
+def test_unset_review_rate_blocks_accounting_and_runs():
     p = proto()
-    clean = analyse(p, _scores(p, slices=["SLICE-1"]), slice_ids=["SLICE-1"])
-    failed = analyse(p, _scores(p, infra_fail_f=5, slices=["SLICE-1"]), slice_ids=["SLICE-1"])
-    assert clean[0].mean_difference == pytest.approx(0.4)
-    assert failed[0].mean_difference == pytest.approx(-0.5)
+    with pytest.raises(PolicyDenied) as e:
+        analyse(p, _scores(p), _records(p))
+    assert "human_review_rate" in e.value.extensions["issues"][0]
+    p["budget"]["human_review_rate"] = "sixty"
+    assert any("human_review_rate" in x for x in check_protocol(p))
+    p["budget"]["human_review_rate"] = -1
+    assert any("human_review_rate" in x for x in check_protocol(p))
 
 
 @pytest.mark.parametrize("break_it, match", [
-    (lambda s: s["A"]["S1-T1-build"].pop(), "trials, protocol requires 5"),
+    (lambda s: s["A"]["S1-T1-build"].pop(), "exactly 5"),
+    (lambda s: s["A"]["S1-T1-build"].append(1.0), "exactly 5"),
     (lambda s: s.pop("E"), "no scores for arms"),
+    (lambda s: s.pop("F-minus-planning"), "no scores for arms"),
     (lambda s: s["B"].pop("S1-T1-build"), "exactly the registered tasks"),
     (lambda s: s["B"].update(extra=[1] * 5), "exactly the registered tasks"),
     (lambda s: s["C"]["S1-T1-build"].__setitem__(0, 1.5), r"\[0, 1\]"),
     (lambda s: s["C"]["S1-T1-build"].__setitem__(0, True), r"\[0, 1\]"),
 ])
 def test_analysis_refuses_data_outside_the_plan(break_it, match):
-    p = proto()
+    p = _ready(proto())
     s = _scores(p)
     break_it(s)
     with pytest.raises(ValidationError, match=match):
-        analyse(p, s)
+        analyse(p, s, _records(p))
+
+
+def test_every_endpoint_has_a_registered_analysis():
+    p = proto()
+    kinds = {e["id"]: e["analysis"] for e in p["endpoints"]}
+    assert kinds["complete_product_success"] == "PAIRED"
+    assert {k for k, v in kinds.items() if v == "PIPELINE"} == {"seeded_defect_detection_rate", "false_alarm_rate"}
+    assert len([v for v in kinds.values() if v == "DESCRIPTIVE"]) == 7
+    p["endpoints"][3]["analysis"] = None
+    assert any("analysis in" in x for x in check_protocol(p))
+
+
+def test_descriptive_endpoint_table_covers_all_and_refuses_gaps():
+    p = _ready(proto())
+    tasks = [t for s in p["slices"] for t in s["tasks"]]
+    vals = {e["id"]: {x: {t: [2.0] * 5 for t in tasks} for x in "FABCDE"}
+            for e in p["endpoints"] if e["analysis"] == "DESCRIPTIVE"}
+    vals["security_findings"]["A"] = {t: [4.0] * 5 for t in tasks}
+    tab = endpoint_table(p, vals)
+    assert set(tab) == set(vals) and tab["security_findings"]["A"]["paired_diff_vs_F"] == pytest.approx(2.0)
+    vals.pop("escaped_defects")
+    with pytest.raises(ValidationError, match="escaped_defects"):
+        endpoint_table(p, vals)
+
+
+def test_pipeline_rates_over_registered_variants_only():
+    p = proto()
+    s1 = p["slices"][0]
+    res = {d: True for d in s1["seeded_defects"]}
+    res[s1["seeded_defects"][0]] = False
+    res.update({c: False for c in s1["false_alarm_controls"]})
+    r = pipeline_rates(p, "SLICE-1", "F", res)
+    assert r["seeded_defect_detection_rate"] == pytest.approx(9 / 10) and r["false_alarm_rate"] == 0.0
+    assert r["missed"] == [s1["seeded_defects"][0]]
+    with pytest.raises(ValidationError, match="no validation pipeline"):
+        pipeline_rates(p, "SLICE-1", "A", res)
+    res.pop(s1["false_alarm_controls"][0])
+    with pytest.raises(ValidationError, match="exactly the registered variants"):
+        pipeline_rates(p, "SLICE-1", "F", res)

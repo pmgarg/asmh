@@ -1,6 +1,30 @@
 {
  "sets": [
   {
+   "id": "PUBLIC_DEV-1",
+   "kind": "PUBLIC_DEV",
+   "state": "AVAILABLE",
+   "tasks": [
+    "colorama-truecolor",
+    "expense-approval",
+    "tenacity-backoff-incident"
+   ],
+   "used_by": null
+  },
+  {
+   "id": "SEALED-1",
+   "kind": "SEALED",
+   "state": "CONTAMINATED",
+   "tasks": [
+    "colorama-truecolor",
+    "expense-approval",
+    "tenacity-backoff-incident"
+   ],
+   "used_by": {
+    "contamination": "2026-12-11 independent review 02 IR09: hidden tests and reference solutions were authored by the builder and the repository became public; retired as contaminated, tasks re-registered as PUBLIC_DEV-1"
+   }
+  },
+  {
    "id": "TRAINING-1",
    "kind": "TRAINING",
    "state": "AVAILABLE",
@@ -21,17 +45,6 @@
     "isodate-stdlib-tz",
     "itsdangerous-key-rotation",
     "rate-limiter"
-   ],
-   "used_by": null
-  },
-  {
-   "id": "SEALED-1",
-   "kind": "SEALED",
-   "state": "AVAILABLE",
-   "tasks": [
-    "colorama-truecolor",
-    "expense-approval",
-    "tenacity-backoff-incident"
    ],
    "used_by": null
   }

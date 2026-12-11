@@ -53,3 +53,14 @@ def test_conformance_logic_fails_both_ways():
 
 def test_jar_is_pinned():
     assert re.fullmatch(r"[0-9a-f]{64}", RUN.TLA2TOOLS_SHA256) and RUN.TLA2TOOLS_URL.endswith("v1.8.0/tla2tools.jar")
+
+
+def test_revocation_fault_is_modelled_and_mapped_to_kernel_regressions():
+    """Review 02 IR15: Approval.tla models revocation between authorisation and execution; the fault that ignores
+    revocation is a registered TLC fault and maps to reference-kernel stale-approval regression checks."""
+    src = (FORMAL / "Approval.tla").read_text()
+    assert re.search(r"^Revoke\(", src, re.M) and '"ignore_revocation"' in src
+    assert "ignore_revocation" in RUN.MODELS["Approval"]["faults"]
+    cases = CMAP["faults"]["Approval/ignore_revocation"]
+    assert cases and set(cases) <= set(CMAP["negative_checks"])
+    assert all(CMAP["negative_checks"][c] for c in cases)

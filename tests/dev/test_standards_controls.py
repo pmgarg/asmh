@@ -71,19 +71,44 @@ def test_records_immutable():
 @pytest.mark.parametrize("kw", [{}, {"waiver": waiver()}, {"legal": LEGAL},
                                 {"waiver": waiver(risk_class="HIGH", second_approver="carol"), "legal": LEGAL}])
 def test_non_waivable_has_no_route(kw):
-    d = decide(row("NON_WAIVABLE"), **kw)
+    d = decide(row("NON_WAIVABLE"), records=Records(), **kw)
     assert not d.allowed and d.route == "NONE"
 
 
 def test_every_non_waivable_row_refuses_a_perfect_waiver():
     for r in control_records():
         if r["exception_class"] == "NON_WAIVABLE":
-            assert not decide(r, waiver=waiver()).allowed, r["id"]
+            assert not decide(r, waiver=waiver(), records=Records()).allowed, r["id"]
+
+
+class Records:
+    """Trusted records fake: assessed risk per (control, scope), role directory, legal register (IR16)."""
+
+    def __init__(self, risk="MEDIUM", roles=None, applies=None, permits=True):
+        self.risk, self.applies, self.permits = risk, applies, permits
+        self.role_map = roles if roles is not None else {"bob": {"waiver_approver"}, "carol": {"risk_owner"}}
+
+    def assessed_risk(self, control_id, scope_digest):
+        return self.risk if scope_digest == SCOPE else None
+
+    def roles(self, identity):
+        return frozenset(self.role_map.get(identity, ()))
+
+    def authority_applies(self, control_id):
+        return self.applies
+
+    def authority_permits(self, authority, control_id, legal_basis_ref):
+        return self.permits
 
 
 def test_waivable_positive_control():
+    d = decide(row("WAIVABLE"), waiver=waiver(), records=Records())
+    assert d.allowed and d.route == "WAIVER" and d.structurally_valid and d.authoritative
+
+
+def test_structurally_valid_waiver_without_records_is_not_permission():
     d = decide(row("WAIVABLE"), waiver=waiver())
-    assert d.allowed and d.route == "WAIVER"
+    assert not d.allowed and d.structurally_valid and not d.authoritative and "not authoritative" in d.reason
 
 
 @pytest.mark.parametrize("over,msg", [
@@ -96,37 +121,79 @@ def test_waivable_positive_control():
     ({"risk_class": "HIGH", "second_approver": "alice"}, "second"),
     ({"compensating_controls": []}, "incomplete"),
     ({"reason": ""}, "incomplete"),
+    ({"risk_class": "NEGLIGIBLE"}, "unknown risk class"),
+    ({"risk_class": "low"}, "unknown risk class"),
 ])
 def test_waiver_conditions(over, msg):
-    d = decide(row("WAIVABLE"), waiver=waiver(**over))
-    assert not d.allowed and msg in d.reason
+    d = decide(row("WAIVABLE"), waiver=waiver(**over), records=Records())
+    assert not d.allowed and msg in d.reason and not d.structurally_valid
+
+
+@pytest.mark.parametrize("rec,w,msg", [
+    (Records(risk="HIGH"), {}, "downgrade refused"),                                   # stated MEDIUM, assessed HIGH
+    (Records(risk="HIGH"), {"risk_class": "LOW"}, "downgrade refused"),
+    (Records(risk=None), {}, "no recorded risk assessment"),
+    (Records(risk="BOGUS"), {}, "no recorded risk assessment"),                       # unknown assessed class
+    (Records(risk="LOW"), {}, "differs from the recorded assessment"),
+    (Records(roles={}), {}, "waiver_approver"),                                       # approver has no authority
+    (Records(roles={"bob": {"risk_owner"}}), {}, "waiver_approver"),
+    (Records(risk="HIGH", roles={"bob": {"waiver_approver"}}),
+     {"risk_class": "HIGH", "second_approver": "carol"}, "risk_owner"),             # second approver lacks role
+])
+def test_waiver_checked_against_trusted_records(rec, w, msg):
+    d = decide(row("WAIVABLE"), waiver=waiver(**w), records=rec)
+    assert not d.allowed and msg in d.reason and d.structurally_valid and d.authoritative
+
+
+def test_waiver_scope_must_match_the_assessment_scope():
+    class Other(Records):
+        def assessed_risk(self, control_id, scope_digest):
+            return None
+    assert not decide(row("WAIVABLE"), waiver=waiver(), records=Other()).allowed
 
 
 def test_high_risk_with_distinct_second_approver_allowed():
-    assert decide(row("WAIVABLE"), waiver=waiver(risk_class="HIGH", second_approver="carol")).allowed
+    d = decide(row("WAIVABLE"), waiver=waiver(risk_class="HIGH", second_approver="carol"), records=Records(risk="HIGH"))
+    assert d.allowed
 
 
 def test_no_waiver_blocks():
-    assert not decide(row("WAIVABLE")).allowed
+    assert not decide(row("WAIVABLE"), records=Records()).allowed
 
 
-def test_legal_only_by_legal_record():
+def test_legal_only_by_legal_record_and_register():
     r = row("LEGAL")
-    assert not decide(r, waiver=waiver()).allowed                      # a waiver is never a legal exception
-    assert decide(r, legal=LEGAL).allowed
-    assert not decide(r, legal={**LEGAL, "authority": ""}).allowed
-    assert not decide(r, legal={**LEGAL, "expires_at": (NOW - timedelta(days=1)).isoformat()}).allowed
+    assert not decide(r, waiver=waiver(), records=Records()).allowed     # a waiver is never a legal exception
+    assert decide(r, legal=LEGAL, records=Records()).allowed              # positive control
+    assert not decide(r, legal={**LEGAL, "authority": ""}, records=Records()).allowed
+    assert not decide(r, legal={**LEGAL, "expires_at": (NOW - timedelta(days=1)).isoformat()},
+                      records=Records()).allowed
 
 
-def test_legal_else_waivable_needs_recorded_authority_fact():
+def test_legal_fields_alone_do_not_establish_permission():
+    r = row("LEGAL")
+    d = decide(r, legal=LEGAL)                                            # no records: structural only
+    assert not d.allowed and d.structurally_valid and not d.authoritative
+    d = decide(r, legal=LEGAL, records=Records(permits=False))           # register has no such decision
+    assert not d.allowed and "does not show" in d.reason and d.authoritative
+
+
+def test_legal_else_waivable_reads_authority_fact_from_records():
     r = row("LEGAL_ELSE_WAIVABLE")
-    assert not decide(r, waiver=waiver()).allowed                      # unknown: blocks, never guessed
-    assert decide(r, waiver=waiver(), authority_applies=False).allowed
-    assert not decide(r, waiver=waiver(), authority_applies=True).allowed
-    assert decide(r, legal=LEGAL, authority_applies=True).allowed
+    assert not decide(r, waiver=waiver()).allowed                          # no records: unknown, blocks
+    assert not decide(r, waiver=waiver(), records=Records(applies=None)).allowed
+    assert decide(r, waiver=waiver(), records=Records(applies=False)).allowed
+    assert not decide(r, waiver=waiver(), records=Records(applies=True)).allowed
+    assert decide(r, legal=LEGAL, records=Records(applies=True)).allowed
+    assert not decide(r, legal=LEGAL, records=Records(applies=True, permits=False)).allowed
+
+
+def test_caller_cannot_assert_authority_fact():
+    with pytest.raises(TypeError):
+        decide(row("LEGAL_ELSE_WAIVABLE"), waiver=waiver(), authority_applies=False)
 
 
 def test_row_without_class_blocks():
     r = thaw(row("WAIVABLE"))
     r.pop("exception_class")
-    assert not decide(freeze(r), waiver=waiver()).allowed
+    assert not decide(freeze(r), waiver=waiver(), records=Records()).allowed

@@ -15,11 +15,12 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | 2b | S0.2.1, S0.2.2 | CANDIDATE_READY (CR-0002, CR-0003 approved; CI run 48719126296 green) | governance/handoffs/batch-02b.md |
 | 3 | S0.3.4, S0.3.6, S0.3.9 | CANDIDATE_READY (CI run 48722798433 green) | governance/handoffs/batch-03.md |
 | review-01 | corrections IR01-IR08 to batches 1-3 | merged to `main` (PR 2, `eaa211e`); stories stay CANDIDATE_READY | governance/handoffs/review-01-fixes.md |
-| 4 | S0.3.1, S0.3.2, S0.3.3, S0.3.8 | CANDIDATE_READY (merged, PR 4; CI run 48765516781) | governance/handoffs/batch-04.md |
-| 7a | S0.5.1, S0.5.4 | CANDIDATE_READY (PR from phase0/batch-07) | governance/handoffs/batch-07a.md |
+| 4 | S0.3.1, S0.3.2, S0.3.3, S0.3.8 | CANDIDATE_READY (merged to `main`, PR 4 `9842d4f`; CI run 48765516781) | governance/handoffs/batch-04.md |
+| 7a | S0.5.1, S0.5.4 | CANDIDATE_READY (merged to `main`, PR 5 `d26a53c`; CI run 48778795759 on `f7aa798`) | governance/handoffs/batch-07a.md |
 | 7b | S0.5.3 | CANDIDATE_READY (same PR); TLC 13/13 faults found, R31 reproduced | governance/handoffs/batch-07b.md |
 | 7c | S0.1.4, S0.5.2 | CANDIDATE_READY (same PR); both need owner review before acceptance / before any run | governance/handoffs/batch-07c.md |
-| 5-7 | see plan | NOT_STARTED; 5 and 6 BLOCKED (KVM host; model key and budget) | - |
+| review-02 | corrections IR09-IR17 to batches 4 and 7 | CANDIDATE_READY on `phase0/review-02-fixes` (PR pending owner merge); stories stay CANDIDATE_READY | governance/handoffs/review-02-fixes.md |
+| 5, 6 | S0.3.7 (KVM), S0.3.5 / S0.4.3 (model key) | NOT_STARTED / WIP; BLOCKED (KVM host; model key and budget). S0.3.7 WIP parked on `phase0/s0.3.7-wip` (not a candidate) | - |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's
 record is theirs, not reproduced here): 8.8/10. IR02-IR06 and IR08 corrected within current scope; IR01 partial
@@ -30,3 +31,8 @@ obligations are independently satisfied.
 
 Open owner decisions: KVM host, model spend limit, independent reviewer identity, CR-0004 (must be resolved before real
 benchmark execution). CR-0001 APPROVED and CR-0003 Erratum 1 CONFIRMED (owner, 2026-12-11 10:35 UTC). Repository: pmgarg/asmh, branch protection on.
+
+Independent review 02 of batches 4 and 7 at `main` `d26a53c` (relayed by the owner 2026-12-11 12:29 UTC): keep the
+architecture; corrections IR09-IR17. SEALED-1 retired as CONTAMINATED (repository public); its tasks are PUBLIC_DEV.
+No final sealed evaluation on exposed tasks. Fresh held-out tasks, relevance reviews, CR-0004, CR-0005 and the review
+rate are owner items (see governance/handoffs/review-02-fixes.md). IR07, R05, R08, R31 stay open.

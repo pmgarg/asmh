@@ -5,7 +5,7 @@ setting = "MULTI_STEP"
 set = "VALIDATION"
 scenario_tags = ["GREENFIELD_SAAS"]
 brownfield = false
-steps = 2
+steps = 3
 project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "COMPLETE_PRODUCT_SUCCESS"]
 [start]
 kind = "dir"
