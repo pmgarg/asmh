@@ -1708,7 +1708,7 @@
     "ci_run": "48737843416",
     "ci_sha": "a6deee1"
    },
-   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+   "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: CR-0004 floors on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.3.1": {
    "status": "CANDIDATE_READY",
@@ -1722,7 +1722,7 @@
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
    },
-   "note": "review 02 corrections IR11, IR12, IR17 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
+   "note": "review 02 corrections IR11, IR12, IR17 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: relevance gaps, expected-missing classifier, superseded oracles on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.3.2": {
    "status": "CANDIDATE_READY",
@@ -1736,7 +1736,7 @@
     "ci_run": "48765516781",
     "ci_sha": "6da3f96"
    },
-   "note": "task admission review by the independent reviewer (P11#03, P21#09) open; review 02 corrections IR09, IR10, IR11 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
+   "note": "task admission review by the independent reviewer (P11#03, P21#09) open; review 02 corrections IR09, IR10, IR11 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: Z6 ingestion (synthetic fixtures) on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.3.3": {
    "status": "CANDIDATE_READY",
@@ -1765,7 +1765,7 @@
     "ci_run": "48737843416",
     "ci_sha": "a6deee1"
    },
-   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
+   "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: authenticated digest-bound task admission on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.3.5": {
    "status": "NOT_STARTED",
@@ -1882,7 +1882,7 @@
     "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
     "merged": "main d26a53c (PR 5)"
    },
-   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
+   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: review rate 75 USD/h, sensitivity on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.5.3": {
    "status": "CANDIDATE_READY",

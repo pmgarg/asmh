@@ -93,7 +93,13 @@ class TaskPackage:
 
 
 def load_task(root: str | Path) -> TaskPackage:
-    root = Path(root)
+    """Public loader (repository corpus): SEALED tasks are always refused."""
+    return _load(Path(root), sealed=False)
+
+
+def _load(root: Path, *, sealed: bool) -> TaskPackage:
+    """sealed=True only from the private evaluator-only loader (asmh/evals/z6.py), which requires an authenticated
+    evaluation-service credential and a Z6 store outside the repository; there the task MUST be SEALED."""
     meta = tomllib.loads((root / "task.toml").read_text(encoding="utf-8"))
     tmeta = tomllib.loads((root / "tests" / "tests.toml").read_text(encoding="utf-8"))
     p: list[str] = []
@@ -102,7 +108,10 @@ def load_task(root: str | Path) -> TaskPackage:
         p.append(f"id {tid!r} must be a slug equal to the directory name {root.name!r}")
     if meta.get("setting") not in SETTINGS:
         p.append(f"setting must be one of {SETTINGS}")
-    if meta.get("set") == "SEALED":
+    if sealed:
+        if meta.get("set") != "SEALED":
+            p.append("the private Z6 loader loads SEALED tasks only")
+    elif meta.get("set") == "SEALED":
         p.append("SEALED tasks may not be stored in the repository corpus (public): sealed material lives only in "
                  "the Z6 store outside the repository (IR09)")
     elif meta.get("set") not in SETS:

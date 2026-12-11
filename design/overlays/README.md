@@ -5,3 +5,5 @@ The frozen baseline under `design/baseline/` is never edited. A design change is
 (`CR-NNNN.<topic>.md` or a machine-readable patch), referenced by the code that depends on it.
 Approved: CR-0002 (`CR-0002.optimisable-capabilities.yaml`; runtime copy in `asmh/core/contracts/`);
 CR-0003 (`CR-0003.config.schema.json`; runtime copy `asmh/core/contracts/config.schema.json`).
+CR-0004 (`CR-0004.config-floors.yaml`; runtime copy `asmh/core/contracts/`); CR-0005
+(`CR-0005.eval-manifest-public-dev.json`; runtime copy `asmh/schemas/overlays/`).

@@ -17,6 +17,12 @@ trials run, and the comparison is INVALID (no verdicts). This is a post-executio
 spending is the executor's and the model gateway's job (C02.5 budgets, C17.4), so reports say
 `budget_enforcement: "settlement-checked"` and never claim a hard cap.
 
+Task admission (review 03): every task needs a SignedAdmission verified against the trusted issuer keys
+(asmh/evals/admission.py). The executor receives exactly the admitted test ids; a trial's score is derived by the
+runner from the reported outcome of exactly those tests (1.0 when every admitted test passed, else 0.0). Missing,
+extra or unknown outcomes make the trial a task-evidence violation and the comparison INVALID. ACCEPTANCE needs
+every task ACCEPTANCE_ELIGIBLE, SEALED and admitted by the Z6 issuer.
+
 Qualification (IR05): ACCEPTANCE comparisons need >= 10 paired tasks and may claim BETTER/WORSE only when the
 FR-EV-13 interval rule and the Holm-corrected paired test agree; DESCRIPTIVE comparisons report numbers only.
 """
@@ -29,6 +35,7 @@ from typing import Any, Mapping, Protocol
 
 from asmh.core.api import (PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
                            validate_config)
+from asmh.evals.admission import AdmissionVerifier, SignedAdmission, TaskAdmission
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, DEFAULT_SEED, MIN_TRIALS, bootstrap_mean_interval,
                               compare_paired)
 
@@ -87,14 +94,17 @@ class ComparisonSpec:
     mmi: float = DEFAULT_MMI
     seed: int = DEFAULT_SEED
     purpose: str = "DESCRIPTIVE"
+    admissions: tuple[SignedAdmission, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "configurations", tuple(self.configurations))
         object.__setattr__(self, "tasks", tuple(str(t) for t in self.tasks))
+        object.__setattr__(self, "admissions", tuple(self.admissions))
 
     def digest(self) -> str:
         return record_digest({"id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
                               "trials": self.trials, "mmi": self.mmi, "seed": self.seed, "purpose": self.purpose,
+                              "admissions": [a.digest() for a in self.admissions],
                               "configurations": [{"id": c.id, "role": c.role, "model": c.model,
                                                   "total_budget_usd": c.total_budget_usd,
                                                   "optimisation_spend_usd": c.optimisation_spend_usd,
@@ -104,21 +114,45 @@ class ComparisonSpec:
 
 @dataclass(frozen=True)
 class TrialResult:
-    score: float                           # 0..1 (hidden-test based success measure of the task)
+    outcomes: Mapping[str, str]            # admitted hidden-test id -> passed | failed | ... (graded evidence)
     spend_usd: float
     status: str = "OK"
     detail: str = ""
 
 
 class TrialExecutor(Protocol):
-    def run(self, configuration: EvalConfiguration, task: str, trial: int, budget_usd: float) -> TrialResult:
-        """Run one trial. `budget_usd` is a hard limit the executor (and the model gateway it uses) must enforce
-        BEFORE spending; it reports the actual spend."""
+    def run(self, configuration: EvalConfiguration, task: str, trial: int, budget_usd: float,
+            admitted_tests: tuple[str, ...]) -> TrialResult:
+        """Run one trial and grade it on exactly `admitted_tests`. `budget_usd` is a hard limit the executor (and
+        the model gateway it uses) must enforce BEFORE spending; it reports the actual spend."""
         ...
 
 
-def preflight(spec: ComparisonSpec) -> None:
-    """All refusal rules; raises PolicyDenied (FR-EV-01/03/13 controls) or ValidationError (malformed spec)."""
+def verify_admissions(spec: ComparisonSpec, verifier: AdmissionVerifier) -> dict[str, TaskAdmission]:
+    """One verified admission per task of the spec (review 03); raises PolicyDenied otherwise."""
+    if not isinstance(verifier, AdmissionVerifier):
+        raise PolicyDenied("a trusted AdmissionVerifier is required: tasks are never admitted on the caller's word")
+    out: dict[str, TaskAdmission] = {}
+    for sa in spec.admissions:
+        a = verifier.verify(sa)
+        if a.task_id in out:
+            raise PolicyDenied(f"two admissions for task {a.task_id}")
+        out[a.task_id] = a
+    missing = [t for t in spec.tasks if t not in out]
+    extra = sorted(set(out) - set(spec.tasks))
+    if missing or extra:
+        raise PolicyDenied(f"tasks without a verified admission {missing}; admissions for unlisted tasks {extra}")
+    if spec.purpose == "ACCEPTANCE":
+        bad = [t for t, a in out.items() if not (a.admission == "ACCEPTANCE_ELIGIBLE" and a.set == "SEALED"
+                                                 and a.issuer_zone == "Z6")]
+        if bad:
+            raise PolicyDenied(f"ACCEPTANCE needs SEALED, Z6-admitted, ACCEPTANCE_ELIGIBLE tasks; not: {sorted(bad)}")
+    return out
+
+
+def preflight(spec: ComparisonSpec, verifier: AdmissionVerifier | None = None) -> dict[str, TaskAdmission]:
+    """All refusal rules; raises PolicyDenied (FR-EV-01/03/13 controls) or ValidationError (malformed spec).
+    Returns the verified admissions."""
     cfgs = spec.configurations
     if not all(isinstance(c, EvalConfiguration) for c in cfgs):
         raise ValidationError("configurations must be EvalConfiguration objects")
@@ -157,6 +191,7 @@ def preflight(spec: ComparisonSpec) -> None:
         problems.append(f"matched-budget baselines missing: {missing_b} (FR-EV-13)")
     if problems:
         raise PolicyDenied("comparison refused", issues=problems)
+    return verify_admissions(spec, verifier)
 
 
 @dataclass
@@ -170,8 +205,19 @@ class ConfigurationResult:
     budget_refusals: int = 0
 
 
-def run_comparison(spec: ComparisonSpec, executor: TrialExecutor) -> dict:
-    preflight(spec)
+def _graded_score(tr: TrialResult, admitted: tuple[str, ...]) -> tuple[float, str | None]:
+    """Score from the outcomes of exactly the admitted tests; (0, reason) when the evidence does not match."""
+    if not isinstance(tr.outcomes, Mapping):
+        return 0.0, "trial reported no test outcomes"
+    got = set(tr.outcomes)
+    if got != set(admitted):
+        return 0.0, (f"outcomes do not match the admitted tests (missing {sorted(set(admitted) - got)[:5]}, "
+                     f"extra {sorted(got - set(admitted))[:5]})")
+    return (1.0 if all(tr.outcomes[t] == "passed" for t in admitted) else 0.0), None
+
+
+def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: AdmissionVerifier | None = None) -> dict:
+    admitted_by_task = preflight(spec, verifier)
     spec_digest = spec.digest()
     n_trials = len(spec.tasks) * spec.trials
     results: dict[str, ConfigurationResult] = {}
@@ -186,9 +232,10 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor) -> dict:
                     break
                 remaining = c.total_budget_usd - r.spend_usd
                 if remaining + _EPS < allocation:
-                    tr = TrialResult(0.0, 0.0, "BUDGET_EXHAUSTED", "no reservation left in the matched budget")
+                    tr = TrialResult({}, 0.0, "BUDGET_EXHAUSTED", "no reservation left in the matched budget")
                 else:
-                    tr = executor.run(c, task, k, allocation)
+                    admitted = admitted_by_task[task].admitted_tests
+                    tr = executor.run(c, task, k, allocation, admitted)
                     if tr.status not in TRIAL_STATUS:
                         raise ValidationError(f"executor returned unknown status {tr.status}")
                     spend = tr.spend_usd
@@ -196,17 +243,19 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor) -> dict:
                             or spend < 0:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"invalid spend {spend!r}"})
-                        tr = TrialResult(0.0, 0.0, tr.status, tr.detail)
+                        tr = TrialResult(tr.outcomes, 0.0, tr.status, tr.detail)
                     elif spend > allocation + _EPS:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"spend {spend} above reservation {allocation}"})
-                    if not (isinstance(tr.score, (int, float)) and 0.0 <= tr.score <= 1.0):
-                        raise ValidationError("executor returned an out-of-range score")
+                    graded, why = _graded_score(tr, admitted) if tr.status == "OK" else (0.0, None)
+                    if why:
+                        violations.append({"configuration": c.id, "task": task, "trial": k,
+                                           "reason": f"task evidence violation: {why}"})
                 if tr.status == "INFRA_FAILURE":
                     r.infra_failures += 1
                 if tr.status == "BUDGET_EXHAUSTED":
                     r.budget_refusals += 1
-                score = tr.score if tr.status == "OK" else 0.0
+                score = graded if tr.status == "OK" else 0.0
                 r.spend_usd += tr.spend_usd
                 scores.append(score)
                 r.trials.append({"task": task, "trial": k, "status": tr.status, "score": score,
@@ -225,6 +274,9 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor) -> dict:
         "matched": {"model": c0.model, "total_budget_usd": c0.total_budget_usd,
                     "mandatory_controls_digest": record_digest(c0.mandatory_controls())},
         "trials_per_task": spec.trials, "tasks": list(spec.tasks), "mmi": spec.mmi,
+        "admissions": {t: {"task_digest": a.task_digest, "set": a.set, "admission": a.admission,
+                           "issuer": a.issuer, "issuer_zone": a.issuer_zone, "n_admitted_tests": len(a.admitted_tests),
+                           "manifest_digest": a.manifest_digest} for t, a in admitted_by_task.items()},
         "interval_method": "percentile bootstrap over tasks, seed %d" % spec.seed,
         "test_method": "paired sign-flip, Holm-corrected; intervals Bonferroni-corrected",
         "configurations": [], "comparisons": [],
