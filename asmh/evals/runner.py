@@ -95,6 +95,7 @@ class ComparisonSpec:
     seed: int = DEFAULT_SEED
     purpose: str = "DESCRIPTIVE"
     admissions: tuple[SignedAdmission, ...] = ()
+    environment_digest: str | None = None  # S0.3.7: every trial must report running in exactly this environment
 
     def __post_init__(self):
         object.__setattr__(self, "configurations", tuple(self.configurations))
@@ -102,7 +103,8 @@ class ComparisonSpec:
         object.__setattr__(self, "admissions", tuple(self.admissions))
 
     def digest(self) -> str:
-        return record_digest({"id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
+        env = {} if self.environment_digest is None else {"environment_digest": self.environment_digest}
+        return record_digest({**env, "id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
                               "trials": self.trials, "mmi": self.mmi, "seed": self.seed, "purpose": self.purpose,
                               "admissions": [a.digest() for a in self.admissions],
                               "configurations": [{"id": c.id, "role": c.role, "model": c.model,
@@ -118,6 +120,7 @@ class TrialResult:
     spend_usd: float
     status: str = "OK"
     detail: str = ""
+    environment_digest: str | None = None  # digest of the benchmark environment the trial actually ran in
 
 
 class TrialExecutor(Protocol):
@@ -173,6 +176,11 @@ def preflight(spec: ComparisonSpec, verifier: AdmissionVerifier | None = None) -
     _money(spec.mmi, "minimum meaningful improvement", positive=False)
     if spec.purpose == "ACCEPTANCE" and len(spec.tasks) < ACCEPTANCE_MIN_TASKS:
         raise PolicyDenied(f"an ACCEPTANCE comparison needs at least {ACCEPTANCE_MIN_TASKS} paired tasks")
+    if spec.purpose == "ACCEPTANCE" and spec.environment_digest is None:
+        raise PolicyDenied("an ACCEPTANCE comparison must name its benchmark environment digest (S0.3.7)")
+    if spec.environment_digest is not None and (not isinstance(spec.environment_digest, str)
+                                                or not spec.environment_digest.startswith("sha256:")):
+        raise ValidationError("environment_digest must be a sha256: digest")
     problems = []
     for c in cfgs:
         try:
@@ -270,13 +278,14 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
     n_trials = len(spec.tasks) * spec.trials
     results: dict[str, ConfigurationResult] = {}
     violations: list[dict] = []
+    env_violations: list[dict] = []
     for c in spec.configurations:
         r = ConfigurationResult(c.id, c.role, spend_usd=c.optimisation_spend_usd)
         allocation = c.trial_budget_usd / n_trials
         for task in spec.tasks:
             scores = []
             for k in range(1, spec.trials + 1):
-                if violations:
+                if violations or env_violations:
                     break
                 remaining = c.total_budget_usd - r.spend_usd
                 if remaining + _EPS < allocation:
@@ -291,7 +300,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                             or spend < 0:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"invalid spend {spend!r}"})
-                        tr = TrialResult(tr.outcomes, 0.0, tr.status, tr.detail)
+                        tr = TrialResult(tr.outcomes, 0.0, tr.status, tr.detail, tr.environment_digest)
                     elif spend > allocation + _EPS:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"spend {spend} above reservation {allocation}"})
@@ -299,6 +308,10 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                     if why:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"task evidence violation: {why}"})
+                    if spec.environment_digest is not None and tr.environment_digest != spec.environment_digest:
+                        env_violations.append({"configuration": c.id, "task": task, "trial": k,
+                                               "reason": f"trial ran in environment {tr.environment_digest!r}, "
+                                                         f"spec requires {spec.environment_digest}"})
                 if tr.status == "INFRA_FAILURE":
                     r.infra_failures += 1
                 if tr.status == "BUDGET_EXHAUSTED":
@@ -307,7 +320,8 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                 r.spend_usd += tr.spend_usd
                 scores.append(score)
                 r.trials.append({"task": task, "trial": k, "status": tr.status, "score": score,
-                                 "reserved_usd": allocation, "spend_usd": tr.spend_usd, "detail": tr.detail})
+                                 "reserved_usd": allocation, "spend_usd": tr.spend_usd, "detail": tr.detail,
+                                 "environment_digest": tr.environment_digest})
             if scores:
                 r.per_task[task] = fmean(scores)
         results[c.id] = r
@@ -317,7 +331,8 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
     c0 = spec.configurations[0]
     report = {
         "comparison_id": spec.id, "spec_digest": spec_digest, "purpose": spec.purpose,
-        "status": "INVALID" if violations else "COMPLETE", "budget_violations": violations,
+        "status": "INVALID" if violations or env_violations else "COMPLETE", "budget_violations": violations,
+        "environment_digest": spec.environment_digest, "environment_violations": env_violations,
         "budget_enforcement": "settlement-checked (hard cap before spending is the executor's and gateway's)",
         "matched": {"model": c0.model, "total_budget_usd": c0.total_budget_usd,
                     "mandatory_controls_digest": record_digest(c0.mandatory_controls())},
@@ -329,7 +344,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
         "test_method": "paired sign-flip, Holm-corrected; intervals Bonferroni-corrected",
         "configurations": [], "comparisons": [],
     }
-    complete = not violations and all(len(r.per_task) == len(spec.tasks) for r in results.values())
+    complete = not violations and not env_violations and all(len(r.per_task) == len(spec.tasks) for r in results.values())
     if complete:
         cand = results[spec.candidate]
         comps = compare_paired(spec.candidate, cand.per_task,
@@ -359,8 +374,11 @@ def render_markdown(report: dict) -> str:
              f"{m['mandatory_controls_digest']} (identical in every configuration). {report['trials_per_task']} "
              f"trials per task, {len(report['tasks'])} tasks. Minimum meaningful improvement {report['mmi']}. "
              f"Budget enforcement: {report['budget_enforcement']}.", ""]
+    lines.append(f"Benchmark environment: {report.get('environment_digest') or 'not bound (descriptive only)'}.")
     for v in report["budget_violations"]:
         lines.append(f"* BUDGET VIOLATION: {v}")
+    for v in report.get("environment_violations", []):
+        lines.append(f"* ENVIRONMENT VIOLATION: {v}")
     lines += ["", "| Configuration | Role | n tasks | n trials | Mean | 95% interval | Spend USD | Infra failures |",
               "|---|---|---|---|---|---|---|---|"]
     for c in report["configurations"]:

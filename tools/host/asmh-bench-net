@@ -1,0 +1,61 @@
+#!/bin/bash
+# ASMH benchmark-environment network helper (S0.3.7; LLD C19.1). The ONLY command the runner user may run as root
+# (sudoers: `<user> ALL=(root) NOPASSWD: /usr/local/sbin/asmh-bench-net`). Install a reviewed copy owned by root,
+# mode 0755, so the runner user cannot change it. It takes a slot number only: tap name, addresses, port and every
+# firewall rule are fixed here, so the caller cannot ask for anything else.
+#
+#   asmh-bench-net up N      create tap asmh-tN (owned by the invoking user), 172.31.N.1/30, IPv6 off, and the
+#                            default-deny nftables table: the guest (172.31.N.2) may reach ONLY 172.31.N.1:18080
+#   asmh-bench-net down N    remove the tap and its table
+#   asmh-bench-net rules N   print the table (no root needed; tests compare it with asmh.security.sandbox)
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+PORT=18080
+
+slot="${2:-}"
+[[ "$slot" =~ ^([0-9]|[1-5][0-9]|6[0-3])$ ]] || { echo "slot must be 0..63" >&2; exit 2; }
+tap="asmh-t$slot"; host="172.31.$slot.1"; guest="172.31.$slot.2"; table="asmh_asmh_t$slot"
+
+rules() {
+cat <<RULES
+table inet $table {
+  chain input {
+    type filter hook input priority -10; policy accept;
+    iifname "$tap" ip saddr $guest ip daddr $host tcp dport $PORT ct state { new, established } accept
+    iifname "$tap" log prefix "asmh-deny-in " drop
+  }
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    iifname "$tap" log prefix "asmh-deny-fwd " drop
+    oifname "$tap" drop
+  }
+  chain output {
+    type filter hook output priority -10; policy accept;
+    oifname "$tap" ip daddr $guest tcp sport $PORT ct state established accept
+    oifname "$tap" drop
+  }
+}
+RULES
+}
+
+case "${1:-}" in
+  rules) rules ;;
+  up)
+    [ "$(id -u)" = 0 ] || { echo "run via sudo" >&2; exit 2; }
+    owner="${SUDO_UID:?run via sudo}"
+    ip tuntap add dev "$tap" mode tap user "$owner"
+    sysctl -q -w "net.ipv6.conf.$tap.disable_ipv6=1"
+    ip addr add "$host/30" dev "$tap"
+    ip link set "$tap" up
+    nft delete table inet "$table" 2>/dev/null || true
+    rules | nft -f -
+    echo "up $tap $host -> guest $guest port $PORT"
+    ;;
+  down)
+    [ "$(id -u)" = 0 ] || { echo "run via sudo" >&2; exit 2; }
+    nft delete table inet "$table" 2>/dev/null || true
+    ip link del "$tap" 2>/dev/null || true
+    echo "down $tap"
+    ;;
+  *) echo "usage: asmh-bench-net up|down|rules N" >&2; exit 2 ;;
+esac
