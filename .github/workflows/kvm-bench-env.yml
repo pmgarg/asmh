@@ -1,8 +1,10 @@
 # S0.3.7 on the owner's self-hosted KVM runner (WSL2, label `kvm`). Runs ONLY on pushes to phase0/s0.3.7* branches of
 # this repository or a manual dispatch; never on pull_request, so code from forks never reaches the owner's machine.
 # Rootless: build the trial rootfs (docker), fetch the pinned Firecracker + kernel (hash-checked), boot one microVM
-# with NO network and run the in-guest isolation probe. Verdict at most MICROVM_NO_NETWORK (not S0.3.7 PASS: the
-# gateway path needs root for tap + nftables). No secrets are used.
+# with NO network and run the in-guest isolation probe (MICROVM_NO_NETWORK); then boot one with a single tap whose
+# only reachable peer is the model gateway (MICROVM_GATEWAY_ONLY). The tap and firewall come from the root-owned
+# helper tools/host/asmh-bench-net (the runner user's only sudo right). No secrets are used: the gateway's
+# credential is a random canary and it has no upstream. Neither verdict is S0.3.7 PASS on its own.
 name: kvm-bench-env
 on:
   push:
@@ -38,6 +40,14 @@ jobs:
         run: |
           uv run --frozen python tools/bench_env.py boot --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/boot"
-      - name: Console log
+      - name: Console log (no network)
         if: always()
-        run: tail -n 80 "$RUNNER_TEMP/boot/console.log" || true
+        run: tail -n 40 "$RUNNER_TEMP/boot/console.log" || true
+      - name: Boot one microVM whose only route is the model gateway (root helper, no upstream, no model spend)
+        run: |
+          test -x /usr/local/sbin/asmh-bench-net || { echo "root helper not installed (tools/host/asmh-bench-net)"; exit 1; }
+          uv run --frozen python tools/bench_env.py boot --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/boot-net" --net-slot 0
+      - name: Console log (gateway)
+        if: always()
+        run: tail -n 40 "$RUNNER_TEMP/boot-net/console.log" || true
