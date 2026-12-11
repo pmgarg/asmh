@@ -15,7 +15,7 @@ RUN curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v${NODE_VERSION}/node-v
 COPY pi/package.json pi/package-lock.json /opt/pi/
 RUN cd /opt/pi && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi
-RUN useradd --uid 10001 --create-home agent
+RUN useradd --uid 10001 --create-home agent && mkdir -p /workspace     # root is mounted read-only in the VM
 COPY init.sh /asmh-init
 COPY isolation_probe.py /opt/asmh/isolation_probe.py
 RUN chmod 0755 /asmh-init && chmod 0644 /opt/asmh/isolation_probe.py

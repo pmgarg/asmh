@@ -6,7 +6,7 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
 mount -t tmpfs -o mode=1777,size=512m tmp /tmp
-mkdir -p /workspace && mount -t ext4 /dev/vdb /workspace
+mount -t ext4 /dev/vdb /workspace           # mount point is baked into the read-only rootfs
 mkdir -p /workspace/.asmh/out
 chown -R 10001:10001 /workspace
 if [ -x /workspace/.asmh/job ]; then
@@ -20,5 +20,5 @@ else
 fi
 sync
 umount /workspace
-echo o > /proc/sysrq-trigger 2>/dev/null
-reboot -f
+# Firecracker has no power-off device: a guest reboot (reboot=k, keyboard-controller reset) is what ends the VM.
+echo b > /proc/sysrq-trigger
