@@ -83,3 +83,9 @@ id = "step-2/test_step2.py::test_refused_calls_not_logged"
 step = 2
 kind = "f2p"
 behaviours = ["B4"]
+[[expected_missing]]
+step = 1
+symbols = ["expenses"]
+[[expected_missing]]
+step = 2
+symbols = ["ExpenseService.audit_log", "ExpenseService.export_csv"]

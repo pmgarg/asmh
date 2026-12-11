@@ -63,3 +63,6 @@ id = "step-1/test_named_kept.py::test_every_basic_named_colour_unchanged"
 step = 1
 kind = "p2p"
 behaviours = ["B3"]
+[[expected_missing]]
+step = 1
+symbols = ["AnsiFore.rgb", "AnsiBack.rgb"]

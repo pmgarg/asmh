@@ -98,3 +98,12 @@ id = "step-3/test_release3.py::test_tenants_lists_only_tenants_with_live_notes"
 step = 3
 kind = "f2p"
 behaviours = ["B6", "B8"]
+[[expected_missing]]
+step = 1
+symbols = ["notes"]
+[[expected_missing]]
+step = 2
+symbols = ["NotesService.tenants"]
+[[expected_missing]]
+step = 3
+symbols = ["NotesService.restore_note", "NotesService.audit_events"]

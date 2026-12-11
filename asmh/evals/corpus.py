@@ -19,7 +19,8 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Mapping
 
 from asmh.core.api import ValidationError, freeze
 
@@ -33,6 +34,7 @@ COVERAGE_TAGS = ("PROJECT_CREATION_FROM_REQUIREMENTS", "LIBRARY_FROM_SPEC")   # 
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 _BEH = re.compile(r"\[(B\d+)\]")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
+_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,11 @@ class TaskPackage:
     project_metrics: tuple[str, ...] = field(default=())
     requirements_doc: str | None = None
     coverage_tags: tuple[str, ...] = field(default=())
+    expected_missing: Mapping[int, tuple[str, ...]] = field(default_factory=dict)   # step -> reviewed symbols
+
+    def expected_missing_of(self, step: int) -> tuple[str, ...]:
+        """Symbols reviewed as legitimately missing before `step` (a missing implementation, not a defect)."""
+        return tuple(self.expected_missing.get(step, ()))
 
     def instruction(self, step: int) -> str:
         return (self.root / "instructions" / f"step-{step}.md").read_text(encoding="utf-8")
@@ -144,6 +151,16 @@ def load_task(root: str | Path) -> TaskPackage:
                                     int(sup) if sup is not None else None, t.get("superseded_by")))
         except (KeyError, TypeError, ValueError):
             p.append(f"malformed hidden test entry {t}")
+    expected_missing: dict[int, tuple[str, ...]] = {}
+    for em in tmeta.get("expected_missing", []):
+        st, syms = em.get("step"), em.get("symbols")
+        if not isinstance(st, int) or not isinstance(syms, list) or not syms or \
+                not all(isinstance(x, str) and _SYMBOL.match(x) for x in syms) or st in expected_missing:
+            p.append(f"malformed expected_missing entry {em}")
+            continue
+        if isinstance(steps, int) and not 1 <= st <= steps:
+            p.append(f"expected_missing step {st} out of range")
+        expected_missing[st] = tuple(syms)
     ids = [t.id for t in tests]
     if len(ids) != len(set(ids)):
         p.append("duplicate hidden test ids")
@@ -177,7 +194,7 @@ def load_task(root: str | Path) -> TaskPackage:
         raise ValidationError(f"task package {root.name} invalid", issues=p)
     return TaskPackage(root, tid, meta.get("title", tid), meta["setting"], meta["set"], tags,
                        bool(meta.get("brownfield")), freeze(start), freeze(run), steps, tuple(tests), metrics,
-                       req_doc, cov)
+                       req_doc, cov, MappingProxyType(expected_missing))
 
 
 def spec_coverage(task: TaskPackage) -> list[str]:

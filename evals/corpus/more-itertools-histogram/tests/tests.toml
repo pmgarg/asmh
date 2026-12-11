@@ -53,3 +53,6 @@ id = "step-1/test_conventions.py::test_stub_declares_same_parameters"
 step = 1
 kind = "f2p"
 behaviours = ["B5"]
+[[expected_missing]]
+step = 1
+symbols = ["more_itertools.histogram"]

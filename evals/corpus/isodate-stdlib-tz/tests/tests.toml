@@ -38,3 +38,6 @@ id = "step-1/test_migration.py::test_parse_datetime_stdlib_various_offsets[minus
 step = 1
 kind = "f2p"
 behaviours = ["B1", "B2"]
+[[expected_missing]]
+step = 1
+symbols = ["isodate.to_stdlib_tz"]
