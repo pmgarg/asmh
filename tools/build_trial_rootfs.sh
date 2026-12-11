@@ -21,7 +21,7 @@ docker export "$cid" | docker run --rm -i --network none -v "$out:/out" -e HOST_
     -E hash_seed=6d0c1f5e-0b1a-4c4e-9a59-2f7f3a6b0e02 -d /r /out/rootfs.ext4 "${size_mb}M"
   chown "$HOST_UID" /out/rootfs.ext4
   echo "$size_mb" > /out/size-mb.txt'
-docker rm -q "$cid" > /dev/null
+docker rm "$cid" > /dev/null
 size_mb=$(cat "$out/size-mb.txt")
 echo "image $(cat "$out/image-id.txt")"
 echo "rootfs sha256:$(sha256sum "$out/rootfs.ext4" | cut -d' ' -f1) ${size_mb}M"
