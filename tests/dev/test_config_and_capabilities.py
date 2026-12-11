@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from asmh.core.api import (PolicyDenied, ValidationError, apply_overrides, config_model, loosening,
-                           validate_config)
+                           snapshot, validate_config, validate_partial)
 from asmh.core.config import APPROVED_OVERLAYS, _read, apply_registry_overlays, build_model
 from asmh.evals.api import FR_EV_10, CapabilityRegistry
 
@@ -100,11 +100,49 @@ def test_overrides_do_not_mutate_base():
     assert BASE == before
 
 
-def test_mandatory_key_without_base_cannot_be_set_except_fixed_true():
+def test_incomplete_base_refused():
     base = {k: v for k, v in BASE.items() if k not in ("identity.token_ttl", "sanitizer.enabled")}
     with pytest.raises(ValidationError):
         apply_overrides(base, {"identity.token_ttl": 10})
-    assert apply_overrides(base, {"sanitizer.enabled": True})["sanitizer.enabled"] is True
+    with pytest.raises(ValidationError):
+        apply_overrides(base, {"sanitizer.enabled": True})
+
+
+# ------------------------------------------------------------------ IR01: complete vs partial, mandatory floor
+FIXED_TRUE = ["sandbox.network_default_deny", "broker.secret_isolation", "policy.fail_closed", "tiers.separation",
+              "sanitizer.enabled", "approvals.separation_of_duties", "budget.suspend_on_exhaustion",
+              "audit.event_chain", "privacy.redaction", "memory.project_isolation"]
+
+
+def test_fixed_true_keys_are_exactly_the_always_on_controls():
+    m = config_model()
+    assert sorted(k for k, s in m.keys.items() if s.tighten == "fixed_true") == sorted(FIXED_TRUE)
+
+
+@pytest.mark.parametrize("key", FIXED_TRUE)
+def test_complete_config_rejects_disabled_control(key):
+    with pytest.raises(ValidationError) as e:
+        validate_config({**BASE, key: False})
+    assert any(key in i for i in e.value.extensions["issues"])
+
+
+@pytest.mark.parametrize("key", sorted(config_model().mandatory))
+def test_complete_config_rejects_missing_control(key):
+    with pytest.raises(ValidationError) as e:
+        validate_config({k: v for k, v in BASE.items() if k != key})
+    assert any(key in i and "missing" in i for i in e.value.extensions["issues"])
+
+
+def test_positive_controls_complete_and_partial():
+    assert validate_config(BASE).startswith("sha256:")
+    validate_partial({"identity.token_ttl": 300})                    # partial overlay: other keys may be absent
+    validate_partial({"sanitizer.enabled": True})
+    with pytest.raises(ValidationError):
+        validate_partial({"sanitizer.enabled": False})               # disabled is never valid, even in an overlay
+    with pytest.raises(ValidationError):
+        validate_partial({"identity.token_ttl": "900"})
+    with pytest.raises(ValidationError):
+        validate_partial({"no.such.key": 1})
 
 
 def test_registry_has_no_mandatory_control_and_reports_cr0002_gap():
@@ -129,3 +167,27 @@ def test_registry_tune_own_keys_only():
         r.tune(BASE, "parallelism", {"context.strategy": "x"})
     with pytest.raises(ValidationError):
         r.tune(BASE, "no_such", {})
+
+
+# ------------------------------------------------------------------ IR04: immutable snapshots
+def test_snapshot_is_deep_immutable_and_detached():
+    src = copy.deepcopy(BASE)
+    snap = snapshot(src)
+    src["egress.allowlist_policy"].append("evil.example")              # mutate through the original input
+    src["gateway.provider_per_data_class"]["internal"].append("p9")
+    assert "evil.example" not in snap.config["egress.allowlist_policy"]
+    assert validate_config(snap.config) == snap.digest
+    with pytest.raises((TypeError, AttributeError)):
+        snap.config["egress.allowlist_policy"].append("x")             # tuple
+    with pytest.raises(TypeError):
+        snap.config["gateway.provider_per_data_class"]["internal"] = []  # FrozenDict
+    with pytest.raises(TypeError):
+        snap.config["identity.token_ttl"] = 1
+
+
+def test_config_model_metadata_immutable():
+    m = config_model()
+    with pytest.raises(TypeError):
+        m.schema["properties"]["sandbox.network_default_deny"] = {}
+    with pytest.raises(TypeError):
+        m.keys["identity.token_ttl"].schema["exclusiveMinimum"] = -1

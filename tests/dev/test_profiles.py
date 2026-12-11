@@ -36,7 +36,8 @@ def test_builtin_bundle_manifest_in_sync():
 
 def test_no_profile_equals_core():
     e = apply_profiles(BASE)
-    assert e.catalogue.items == core_catalogue().items and dict(e.config) == BASE and e.profiles == ()
+    from asmh.core.api import thaw
+    assert e.catalogue.items == core_catalogue().items and thaw(e.config) == BASE and e.profiles == ()
 
 
 def test_web_saas_adds_mandatory_items_and_keeps_core():
@@ -79,8 +80,11 @@ def test_rejects_duplicate_addition_across_profiles(tmp_path):
 
 def test_rejects_loosening_mandatory_config(tmp_path):
     d = make(tmp_path, config="sandbox.network_default_deny: false\n")
-    with pytest.raises(ValidationError, match="loosens"):
+    with pytest.raises(ValidationError):                  # refused already when the bundle is read (IR01)
         apply_profiles(BASE, [read_bundle(d)])
+    d3 = make(tmp_path / "3", config="identity.token_ttl: 3600\n")
+    with pytest.raises(ValidationError, match="loosens"):
+        apply_profiles(BASE, [read_bundle(d3)])
     d2 = make(tmp_path / "2", config="egress.allowlist_policy: [pypi.org, evil.example]\n")
     with pytest.raises(ValidationError):
         apply_profiles(BASE, [read_bundle(d2)])
@@ -114,3 +118,29 @@ def test_rejects_inconsistent_layers(tmp_path):
     with pytest.raises(PolicyDenied) as e:
         apply_profiles(BASE, [read_bundle(d)])
     assert any("layer_order" in i for i in e.value.extensions["issues"])
+
+
+# ------------------------------------------------------------------ IR04: immutability of profile data
+def test_profile_and_effective_config_immutable(tmp_path):
+    import copy as _copy
+    b = read_bundle(builtin_bundle_path("web-saas"))
+    with pytest.raises(TypeError):
+        b.definition["gate_additions"][0]["mandatory"] = False
+    with pytest.raises((TypeError, AttributeError)):
+        b.definition["interface_kinds"].append("CLI_COMMAND")
+    base = _copy.deepcopy(BASE)
+    e = apply_profiles(base, [b])
+    base["egress.allowlist_policy"].append("evil.example")
+    assert "evil.example" not in e.config["egress.allowlist_policy"]
+    with pytest.raises(TypeError):
+        e.config["gateway.provider_per_data_class"]["internal"] = ["x"]
+    with pytest.raises(TypeError):
+        e.catalogue.gates["SECURITY"]["threshold"] = 0
+    from asmh.core.api import validate_config
+    assert validate_config(e.config) == e.config_digest
+
+
+def test_bundle_config_with_disabled_control_refused(tmp_path):
+    d = make(tmp_path, config="sanitizer.enabled: false\n")
+    with pytest.raises(ValidationError):
+        read_bundle(d)

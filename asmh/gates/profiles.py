@@ -12,13 +12,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Mapping
 
 import yaml
 
-from asmh.core.api import (PolicyDenied, ValidationError, apply_overrides, bytes_digest, config_model,
-                           record_digest, validate_config)
+from asmh.core.api import (FrozenDict, PolicyDenied, ValidationError, apply_overrides, bytes_digest,
+                           config_model, freeze, record_digest, thaw, validate_config, validate_partial)
 from asmh.gates.catalogue import GateCatalogue, GateItem, core_catalogue
 from asmh.schemas import k5
 
@@ -34,8 +33,8 @@ class ProfileBundle:
     profile_id: str
     version: int
     digest: str                                 # record digest of the manifest (which pins every file digest)
-    definition: Mapping[str, Any]
-    config_overrides: Mapping[str, Any] = field(default_factory=dict)
+    definition: FrozenDict
+    config_overrides: FrozenDict = field(default_factory=FrozenDict)
 
     @property
     def source(self) -> str:
@@ -78,8 +77,8 @@ def read_bundle(path: str | Path) -> ProfileBundle:
     overrides = yaml.safe_load(blobs["config.yaml"]) if "config.yaml" in blobs else {}
     if not isinstance(overrides, dict):
         raise ValidationError("config.yaml must be a mapping of configuration keys")
-    return ProfileBundle(man["profile_id"], man["version"], record_digest(man), MappingProxyType(definition),
-                         MappingProxyType(overrides))
+    validate_partial(overrides)
+    return ProfileBundle(man["profile_id"], man["version"], record_digest(man), freeze(definition), freeze(overrides))
 
 
 def check_definition(defn: Mapping[str, Any], catalogue: GateCatalogue) -> None:
@@ -115,7 +114,7 @@ def check_definition(defn: Mapping[str, Any], catalogue: GateCatalogue) -> None:
 @dataclass(frozen=True)
 class EffectiveProfile:
     catalogue: GateCatalogue
-    config: Mapping[str, Any]
+    config: FrozenDict                 # deep-immutable; config_digest is the digest of exactly this value
     config_digest: str
     profiles: tuple[str, ...]
 
@@ -126,7 +125,7 @@ def apply_profiles(base_config: Mapping[str, Any], bundles: list[ProfileBundle] 
     core catalogue and the base configuration unchanged."""
     cat = catalogue or core_catalogue()
     items = list(cat.items)
-    cfg = dict(base_config)
+    cfg = thaw(base_config)
     validate_config(cfg)
     ids = set(cat.item_ids())
     for b in bundles:
@@ -142,7 +141,8 @@ def apply_profiles(base_config: Mapping[str, Any], bundles: list[ProfileBundle] 
             raise PolicyDenied(f"core gate item {core.id} would be removed or changed")
     eff = GateCatalogue(cat.version, record_digest({"core": cat.digest, "profiles": [b.digest for b in bundles]}),
                         cat.gates, tuple(items))
-    return EffectiveProfile(eff, MappingProxyType(cfg), record_digest(cfg), tuple(b.source for b in bundles))
+    frozen = freeze(cfg)
+    return EffectiveProfile(eff, frozen, validate_config(frozen), tuple(b.source for b in bundles))
 
 
 def builtin_bundle_path(name: str) -> Path:

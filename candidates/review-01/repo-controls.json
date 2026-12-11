@@ -1,0 +1,20 @@
+{
+ "repo": "pmgarg/asmh",
+ "branch": "main",
+ "status": "NOT_ENFORCED_OR_UNVERIFIABLE",
+ "controls": {
+  "pr_required": "UNVERIFIABLE",
+  "code_owner_review": "UNVERIFIABLE",
+  "min_one_approval": "UNVERIFIABLE",
+  "dismiss_stale": "UNVERIFIABLE",
+  "required_checks": "UNVERIFIABLE",
+  "enforce_admins": "UNVERIFIABLE",
+  "no_force_push": "UNVERIFIABLE",
+  "no_deletion": "UNVERIFIABLE"
+ },
+ "notes": [
+  "branch protection: host refused (Upgrade to GitHub Pro or make this repository public to enable this feature.)",
+  "rulesets: host refused (Upgrade to GitHub Pro or make this repository public to enable this feature.)"
+ ],
+ "reviewer_separation": "UNVERIFIABLE: needs at least one reviewer account other than the builder's, with code-owner review required (host reports collaborators only to admins)"
+}

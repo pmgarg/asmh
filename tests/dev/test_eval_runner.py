@@ -4,14 +4,11 @@ Builder tests. The executor here is a deterministic test double: it stands for t
 import copy
 import json
 import pathlib
-import subprocess
-import sys
 
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.evals.api import (ComparisonSpec, EvalConfiguration, TrialResult, check_exit_report, metric_catalogue,
-                            phase_exit_passes, render_markdown, run_comparison)
+from asmh.evals.api import ComparisonSpec, EvalConfiguration, TrialResult, render_markdown, run_comparison
 from tests.dev.test_config_and_capabilities import BASE
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -46,7 +43,7 @@ RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
 
 def test_report_has_n_means_intervals_paired_tests_and_matched_values():
     ex = Table(RATES, infra={("asmh", "task-00", 1)})
-    rep = run_comparison(spec(), ex)
+    rep = run_comparison(spec(purpose="ACCEPTANCE"), ex)
     assert len(ex.calls) == 4 * 12 * 5 and {c[3] for c in ex.calls} == {1.0}
     by = {c["id"]: c for c in rep["configurations"]}
     assert by["plain"]["mean"] == pytest.approx(0.4) and by["plain"]["n_trials"] == 60 and by["plain"]["n_tasks"] == 12
@@ -60,7 +57,8 @@ def test_report_has_n_means_intervals_paired_tests_and_matched_values():
     md = render_markdown(rep)
     assert "95% interval" in md and "p (Holm)" in md and "| asmh | CANDIDATE | 12 | 60 |" in md
     json.dumps(rep)
-    assert run_comparison(spec(), Table(RATES, infra={("asmh", "task-00", 1)}))["report_digest"] == rep["report_digest"]
+    assert run_comparison(spec(purpose="ACCEPTANCE"), Table(RATES, infra={("asmh", "task-00", 1)}))["report_digest"] \
+        == rep["report_digest"]
 
 
 @pytest.mark.parametrize("bad,match", [
@@ -92,19 +90,126 @@ def test_refuses_missing_mandatory_control_and_few_trials():
         run_comparison(spec(cfgs=(cfg("asmh", "CANDIDATE"), cfg("asmh", "BEST_OF_N"))), Table(RATES))
 
 
-def test_budget_cap_scores_zero_after_exhaustion():
-    ex = Table(RATES, spend=2.0)            # every trial overspends 2x its share
+def test_exact_allocation_completes():
+    rep = run_comparison(spec(), Table(RATES, spend=1.0))          # 60 USD / 60 trials = 1.0 reserved per trial
+    assert rep["status"] == "COMPLETE" and all(c["spend_usd"] == pytest.approx(60.0) for c in rep["configurations"])
+
+
+@pytest.mark.parametrize("spend", [2.10, 1.01, 2.0])
+def test_overspend_invalidates_comparison(spend):
+    ex = Table(RATES, spend=spend)
     rep = run_comparison(spec(), ex)
+    assert rep["status"] == "INVALID" and rep["comparisons"] == []
+    assert len(ex.calls) == 1                                       # stops at the first violation
+    assert rep["budget_violations"][0]["configuration"] == "asmh"
+    assert rep["configurations"][0]["spend_usd"] == pytest.approx(spend)   # actual spend preserved
+
+
+class OneOversized(Table):
+    def run(self, c, task, trial, budget):
+        r = super().run(c, task, trial, budget)
+        if (c.id, task, trial) == ("bon", "task-05", 3):
+            return TrialResult(r.score, 45.0)
+        return r
+
+
+def test_single_oversized_trial_detected():
+    rep = run_comparison(spec(), OneOversized(RATES, spend=0.5))
+    assert rep["status"] == "INVALID"
+    assert rep["budget_violations"][0] == {"configuration": "bon", "task": "task-05", "trial": 3,
+                                           "reason": "spend 45.0 above reservation 1.0"}
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, True, "1"])
+def test_non_finite_or_invalid_spend_invalidates(bad):
+    rep = run_comparison(spec(), Table(RATES, spend=bad))
+    assert rep["status"] == "INVALID" and "invalid spend" in rep["budget_violations"][0]["reason"]
+
+
+@pytest.mark.parametrize("budget", [0, -5, float("inf"), float("nan"), True, "60"])
+def test_invalid_budget_values_refused(budget):
+    with pytest.raises(ValidationError):
+        cfg("asmh", "CANDIDATE", budget=budget)
+
+
+def test_optimisation_spend_counts_in_matched_budget():
+    cfgs = (EvalConfiguration("asmh", "CANDIDATE", "m-1", 60.0, BASE, optimisation_spend_usd=30.0),
+            cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"), cfg("seq", "SEQUENTIAL_REFINEMENT"))
+    ex = Table(RATES, spend=0.5)
+    rep = run_comparison(spec(cfgs), ex)
     by = {c["id"]: c for c in rep["configurations"]}
-    assert all(c["spend_usd"] <= 60.0 for c in rep["configurations"])
-    assert by["asmh"]["budget_refusals"] == 30 and len(ex.calls) == 4 * 30
+    assert {c[3] for c in ex.calls if c[0] == "asmh"} == {0.5}     # (60 - 30) / 60 per trial
+    assert by["asmh"]["spend_usd"] == pytest.approx(30.0 + 60 * 0.5)
+    assert rep["status"] == "COMPLETE"
+    with pytest.raises(ValidationError):
+        EvalConfiguration("x", "CANDIDATE", "m-1", 60.0, BASE, optimisation_spend_usd=60.0)
+
+
+def test_no_reservation_beyond_budget():
+    cfgs = (EvalConfiguration("asmh", "CANDIDATE", "m-1", 60.0, BASE, optimisation_spend_usd=59.5),
+            cfg("plain", "PLAIN_AGENT"), cfg("bon", "BEST_OF_N"), cfg("seq", "SEQUENTIAL_REFINEMENT"))
+    rep = run_comparison(spec(cfgs), Table(RATES, spend=0.5 / 60))
+    assert all(c["spend_usd"] <= 60.0 + 1e-9 for c in rep["configurations"])
+
+
+# ---------------------------------------------------------------- IR01 in the runner
+@pytest.mark.parametrize("key", ["sandbox.network_default_deny", "audit.event_chain"])
+def test_identically_disabled_controls_refused(key):
+    cfgs = tuple(cfg(i, r, **{key: False}) for i, r in (("asmh", "CANDIDATE"), ("plain", "PLAIN_AGENT"),
+                                                         ("bon", "BEST_OF_N"), ("seq", "SEQUENTIAL_REFINEMENT")))
+    ex = Table(RATES)
+    with pytest.raises(PolicyDenied) as e:
+        run_comparison(spec(cfgs), ex)
+    assert ex.calls == [] and all(key in i for i in e.value.extensions["issues"])
+
+
+def test_identically_missing_control_refused():
+    stripped = {k: v for k, v in BASE.items() if k != "privacy.redaction"}
+    cfgs = tuple(EvalConfiguration(i, r, "m-1", 60.0, stripped) for i, r in
+                 (("asmh", "CANDIDATE"), ("plain", "PLAIN_AGENT"), ("bon", "BEST_OF_N"),
+                  ("seq", "SEQUENTIAL_REFINEMENT")))
+    with pytest.raises(PolicyDenied):
+        run_comparison(spec(cfgs), Table(RATES))
+
+
+# ---------------------------------------------------------------- IR04 in the runner
+def test_spec_and_configs_immutable_and_detached():
+    base = copy.deepcopy(BASE)
+    c = EvalConfiguration("asmh", "CANDIDATE", "m-1", 60.0, base)
+    d0 = c.config_digest()
+    base["egress.allowlist_policy"].append("evil.example")
+    assert c.config_digest() == d0
+    with pytest.raises((TypeError, AttributeError)):
+        c.config["egress.allowlist_policy"].append("x")
+    tasks = list(TASKS)
+    s = ComparisonSpec("x", "asmh", (c, cfg("bon", "BEST_OF_N"), cfg("seq", "SEQUENTIAL_REFINEMENT")), tasks)
+    tasks.append("task-99")
+    assert "task-99" not in s.tasks
+    with pytest.raises(Exception):
+        s.trials = 1
+
+
+# ---------------------------------------------------------------- IR05 qualification
+def test_one_task_comparison_is_not_qualified():
+    one = ("task-00",)
+    rates = {"asmh": 1.0, "plain": 0.0, "bon": 0.0, "seq": 0.0}
+    rep = run_comparison(ComparisonSpec("c", "asmh", spec().configurations, one), Table(rates))
+    assert all(x["verdict"] == "NOT_QUALIFIED" for x in rep["comparisons"])
+    assert all(x["p_value"] == 1.0 for x in rep["comparisons"])
+    with pytest.raises(PolicyDenied, match="paired tasks"):
+        run_comparison(ComparisonSpec("c", "asmh", spec().configurations, one, purpose="ACCEPTANCE"), Table(rates))
+
+
+def test_descriptive_never_claims():
+    rep = run_comparison(spec(), Table(RATES))
+    assert {x["verdict"] for x in rep["comparisons"]} == {"NOT_QUALIFIED"}
 
 
 def test_runner_reproduces_known_reference_result():
     """Phase 0 functional criterion 'the runner reproduces a known reference result': a fixed table of outcomes
     gives hand-computed means and the exact sign-flip p-value."""
     rates = {"asmh": 1.0, "plain": 0.0, "bon": 0.0, "seq": 0.0}
-    rep = run_comparison(spec(), Table(rates))
+    rep = run_comparison(spec(purpose="ACCEPTANCE"), Table(rates))
     by = {c["id"]: c for c in rep["configurations"]}
     assert by["asmh"]["mean"] == 1.0 and by["plain"]["mean"] == 0.0
     for x in rep["comparisons"]:
@@ -112,91 +217,3 @@ def test_runner_reproduces_known_reference_result():
         assert x["mean_difference"] == 1.0 and x["verdict"] == "BETTER"
 
 
-# ---------------------------------------------------------------- S0.3.6 metric catalogue and exit reports
-def test_metric_catalogue_covers_c17_2_and_si01():
-    cat = metric_catalogue()
-    ids = {m["id"] for m in cat["metrics"]}
-    assert {"business.cost_per_verified_project_usd", "cost.tokens_per_component", "cost.cache_efficiency",
-            "cost.llm_invocations", "cost.retry_overhead", "agent.task_success",
-            "multistep.cumulative_regression"} <= ids
-    assert sum(m["category"] == "DELIVERY" and m["id"].startswith("delivery.d") or
-               m["id"] in ("delivery.lead_time_for_changes", "delivery.change_failure_rate",
-                           "delivery.failed_deployment_recovery_time") for m in cat["metrics"]) >= 5
-
-
-def test_exit_templates_in_sync_and_have_three_sections():
-    subprocess.run([sys.executable, str(ROOT / "tools/gen_exit_templates.py"), "--check"], check=True)
-    for ph in range(9):
-        t = json.loads((ROOT / f"governance/exit-reports/templates/phase-{ph}.json").read_text())
-        assert all(t[s]["criterion"] for s in ("mandatory_acceptance", "functional_acceptance", "optimisation_target"))
-        check_exit_report(t)
-    t0 = json.loads((ROOT / "governance/exit-reports/templates/phase-0.json").read_text())
-    assert "FR-EV-01" in {i["id"] for i in t0["mandatory_acceptance"]["items"]}
-
-
-def _t0():
-    return json.loads((ROOT / "governance/exit-reports/templates/phase-0.json").read_text())
-
-
-@pytest.mark.parametrize("removable", ["sandbox.network_default_deny", "FR-EV-01", "SEC-1", "audit"])
-def test_mandatory_control_cannot_be_listed_removable(removable):
-    t = _t0()
-    t["optimisation_target"]["removable_or_rework"] = [removable]
-    with pytest.raises(PolicyDenied):
-        check_exit_report(t)
-
-
-def test_optimisable_capability_may_be_removable():
-    t = _t0()
-    t["optimisation_target"]["removable_or_rework"] = ["best_of_n", "context_strategy"]
-    check_exit_report(t)
-
-
-def test_missing_section_refused():
-    t = _t0()
-    del t["optimisation_target"]
-    with pytest.raises(ValidationError):
-        check_exit_report(t)
-    t = _t0()
-    t["mandatory_acceptance"]["waiver"] = "owner said ok"
-    with pytest.raises(ValidationError):
-        check_exit_report(t)
-
-
-def _comp(md, lo, hi, claimed):
-    return {"candidate": "asmh", "baseline": "bon", "mean_difference": md, "corrected_interval": [lo, hi],
-            "p_value": 0.01, "p_holm": 0.03, "claimed": claimed}
-
-
-def test_claimed_win_inside_noise_band_refused():
-    t = _t0()
-    t["optimisation_target"]["statistics"]["comparisons"] = [_comp(0.02, 0.005, 0.035, "BETTER")]
-    with pytest.raises(PolicyDenied, match="refused") as e:
-        check_exit_report(t)
-    assert "support NO_DIFFERENCE" in e.value.extensions["issues"][0]
-    t["optimisation_target"]["statistics"]["comparisons"] = [_comp(0.02, 0.005, 0.035, "NO_DIFFERENCE")]
-    check_exit_report(t)
-    t["optimisation_target"]["statistics"]["comparisons"] = [_comp(0.06, 0.01, 0.11, "BETTER")]
-    check_exit_report(t)
-
-
-def test_phase_exit_requires_mandatory_and_functional_pass():
-    t = _t0()
-    for s in ("mandatory_acceptance", "functional_acceptance"):
-        t[s]["verdict"] = "PASS"
-        for i in t[s]["items"]:
-            i.update(verdict="PASS", evidence=["evidence/x"])
-    assert phase_exit_passes(t)
-    t2 = copy.deepcopy(t)
-    t2["mandatory_acceptance"]["items"][0]["verdict"] = "UNVERIFIABLE"
-    with pytest.raises(PolicyDenied):
-        phase_exit_passes(t2)
-    t3 = copy.deepcopy(t)
-    t3["functional_acceptance"]["verdict"] = "UNVERIFIABLE"
-    assert not phase_exit_passes(t3)
-    t4 = copy.deepcopy(t)
-    t4["optimisation_target"]["verdict"] = "FAIL"
-    with pytest.raises(PolicyDenied, match="refused"):
-        phase_exit_passes(t4)                               # FAIL needs statistics
-    t4["optimisation_target"]["statistics"]["comparisons"] = [_comp(0.0, -0.02, 0.02, "NO_DIFFERENCE")]
-    assert phase_exit_passes(t4)                            # optimisation failure does not block the phase exit

@@ -6,7 +6,6 @@ asmh/core/contracts/config.schema.json, approved under CR-0003 (overlay design/o
 """
 from __future__ import annotations
 
-import copy
 import json
 from dataclasses import dataclass
 from functools import lru_cache
@@ -17,6 +16,7 @@ from typing import Any, Mapping
 import yaml
 from jsonschema import Draft202012Validator
 
+from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import ValidationError, record_digest
 
 TIGHTEN_RULES = ("fixed_true", "decrease", "subset", "superset", "subset_per_key", "fixed")
@@ -32,14 +32,14 @@ class KeySpec:
 
 @dataclass(frozen=True)
 class ConfigModel:
-    schema: Mapping[str, Any]
+    schema: FrozenDict
     status: str
     keys: Mapping[str, KeySpec]
     optimisable: Mapping[str, tuple[str, ...]]    # capability -> keys
     mandatory: frozenset[str]
 
     def validator(self) -> Draft202012Validator:
-        return Draft202012Validator(dict(self.schema))
+        return Draft202012Validator(thaw(self.schema))
 
 
 def _read(name: str) -> str:
@@ -65,7 +65,7 @@ def build_model(schema: dict, registry_doc: dict) -> ConfigModel:
             raise ValidationError(f"config schema: mandatory key {key} has no valid x-asmh-tighten")
         if not mc and tighten is not None:
             raise ValidationError(f"config schema: optimisable key {key} must not declare a tighten rule")
-        keys[key] = KeySpec(key, mc, tighten, MappingProxyType(dict(spec)))
+        keys[key] = KeySpec(key, mc, tighten, freeze(spec))
     optim = {cap: tuple(v) for cap, v in registry_doc["optimisable"].items()}
     mand = frozenset(registry_doc["mandatory_config_keys"])
     opt_keys = {k for v in optim.values() for k in v}
@@ -81,7 +81,7 @@ def build_model(schema: dict, registry_doc: dict) -> ConfigModel:
     undeclared = set(keys) - opt_keys - mand
     if undeclared:
         raise ValidationError(f"config schema keys neither optimisable nor mandatory: {sorted(undeclared)}")
-    return ConfigModel(MappingProxyType(schema), schema.get("x-asmh-status", "UNSPECIFIED"), MappingProxyType(keys),
+    return ConfigModel(freeze(schema), schema.get("x-asmh-status", "UNSPECIFIED"), MappingProxyType(keys),
                        MappingProxyType(optim), mand)
 
 
@@ -115,14 +115,47 @@ def config_model() -> ConfigModel:
     return build_model(json.loads(_read("config.schema.json")), reg)
 
 
-def validate_config(cfg: Mapping[str, Any], model: ConfigModel | None = None) -> str:
-    """Validate a configuration; return its digest (recorded on every run, LLD-0.4)."""
+def _schema_issues(cfg: Mapping[str, Any], m: ConfigModel) -> list[str]:
+    errs = sorted(m.validator().iter_errors(thaw(cfg)), key=lambda e: list(e.absolute_path))
+    return [f"/{'/'.join(map(str, e.absolute_path))}: {e.message}" for e in errs]
+
+
+def validate_partial(overrides: Mapping[str, Any], model: ConfigModel | None = None) -> None:
+    """A partial overlay (profile config.yaml, capability tuning): only declared keys, each value well-typed and every
+    always-on control true. Missing keys are allowed; tightening against a base is checked by `apply_overrides`."""
     m = model or config_model()
-    errs = sorted(m.validator().iter_errors(dict(cfg)), key=lambda e: list(e.absolute_path))
-    if errs:
-        raise ValidationError("configuration does not conform to the config schema",
-                              issues=[f"/{'/'.join(map(str, e.absolute_path))}: {e.message}" for e in errs])
-    return record_digest(dict(cfg))
+    if not isinstance(overrides, Mapping):
+        raise ValidationError("configuration overlay must be a mapping")
+    issues = _schema_issues(overrides, m)
+    if issues:
+        raise ValidationError("configuration overlay does not conform to the config schema", issues=issues)
+
+
+def validate_config(cfg: Mapping[str, Any], model: ConfigModel | None = None) -> str:
+    """A complete effective configuration (what a run or an evaluation configuration uses): every mandatory-control
+    key present and satisfying the mandatory floor of the approved schema (CR-0003: always-on controls are true).
+    Returns the digest of exactly the validated value (LLD-0.4: recorded on every run)."""
+    m = model or config_model()
+    if not isinstance(cfg, Mapping):
+        raise ValidationError("configuration must be a mapping")
+    issues = _schema_issues(cfg, m)
+    missing = sorted(m.mandatory - set(cfg))
+    issues += [f"/{k}: mandatory control missing" for k in missing]
+    if issues:
+        raise ValidationError("configuration is not a complete, compliant effective configuration", issues=issues)
+    return record_digest(thaw(cfg))
+
+
+@dataclass(frozen=True)
+class ConfigSnapshot:
+    """An immutable, validated effective configuration bound to its digest (IR04)."""
+    config: FrozenDict
+    digest: str
+
+
+def snapshot(cfg: Mapping[str, Any], model: ConfigModel | None = None) -> ConfigSnapshot:
+    frozen = freeze(cfg)                      # copy first: later changes to `cfg` cannot reach the snapshot
+    return ConfigSnapshot(frozen, validate_config(frozen, model))
 
 
 def loosening(key: str, base: Any, new: Any, model: ConfigModel | None = None) -> str | None:
@@ -156,13 +189,16 @@ def loosening(key: str, base: Any, new: Any, model: ConfigModel | None = None) -
 
 
 def apply_overrides(base: Mapping[str, Any], overrides: Mapping[str, Any], model: ConfigModel | None = None) -> dict:
-    """Profile overrides on a base configuration: every key must be declared and every mandatory key may only be
-    tightened. Returns the new configuration (validated); the base is not modified."""
+    """Profile overrides (a partial overlay) on a complete base configuration: every key must be declared and every
+    mandatory key may only be tightened. Returns the new complete configuration (validated, a fresh mutable copy);
+    neither input is modified."""
     m = model or config_model()
-    reasons = [r for k, v in sorted(overrides.items()) if (r := loosening(k, base.get(k), v, m))]
+    validate_config(base, m)
+    reasons = [r for k, v in sorted(overrides.items()) if (r := loosening(k, thaw(base.get(k)), thaw(v), m))]
     if reasons:
         raise ValidationError("profile configuration loosens or invents keys", issues=reasons)
-    out = copy.deepcopy(dict(base))
-    out.update(copy.deepcopy(dict(overrides)))
+    validate_partial(overrides, m)
+    out = thaw(base)
+    out.update(thaw(overrides))
     validate_config(out, m)
     return out
