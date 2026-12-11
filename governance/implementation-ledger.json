@@ -1680,8 +1680,8 @@
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
    "note": "CR-0003 approved 2026-12-11; no conditional parts; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
@@ -1695,8 +1695,8 @@
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
    "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
@@ -1725,8 +1725,8 @@
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
@@ -1745,8 +1745,8 @@
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
@@ -1770,8 +1770,8 @@
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
-    "ci_run": "PENDING",
-    "ci_sha": "PENDING"
+    "ci_run": "48737843416",
+    "ci_sha": "a6deee1"
    },
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
