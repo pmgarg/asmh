@@ -222,6 +222,60 @@ def test_holdout_author_cannot_attest_its_own_package(env):
         env["ing"].admissions(env["cred"], z6, [entry], {"synth-alpha": self_review})
 
 
+def test_credentials_end_to_end_author_package_and_signed_relevance(tmp_path):
+    """Review 04 integration, synthetic keys only: a HELDOUT_TASK_AUTHOR credential signs the package, Z6 trusts
+    author keys from the register, an owner-confirmed RELEVANCE_REVIEWER record admits the task as
+    ACCEPTANCE_ELIGIBLE; a revoked reviewer or a record for a changed admitted set is refused."""
+    from asmh.evals.reviewers import (HELDOUT_TASK_AUTHOR, RELEVANCE_REVIEWER, ReviewerRegister, ReviewerTrust,
+                                      confirmation_phrase, load_credential, prepare_record, provision, sign_record)
+    from asmh.evals.validity import task_digest
+    keys = tmp_path / "owner-account"
+    keys.mkdir()
+    ea = provision(keys / "author.cred", "synthetic-holdout-author", HELDOUT_TASK_AUTHOR)
+    er = provision(keys / "relevance.cred", "synthetic-relevance-signer", RELEVANCE_REVIEWER)
+    author, reviewer = load_credential(keys / "author.cred"), load_credential(keys / "relevance.cred")
+    register = ReviewerRegister([ea, er])
+    trust = ReviewerTrust(register, [author, reviewer])
+    auth = HmacAuthenticator(KEY)
+    cred = auth.issue(EVALUATION_SERVICE)
+    store = tmp_path / "z6-store"
+    store.mkdir()
+    ing = Z6Ingestor(store, AccessLog(tmp_path / "log.jsonl"), auth, SetRegistry(tmp_path / "s.sqlite", auth),
+                     trust.author_keys(), ROOT / "evals/corpus")
+    src = tmp_path / "authoring"
+    synthetic_task(src, "synth-gamma", "g3")
+    ing.ingest(cred, build_package(author.holdout_author(), SET, "synthetic-pkg-3", src))
+    tests = ["step-1/test_v.py::test_v"]
+    digest = task_digest(ing.load(cred, SET, "synth-gamma"))
+    reg = {"tasks": [{"task_id": "synth-gamma", "task_digest": digest, "admitted_tests": tests}]}
+    rec = prepare_record(reg, "synth-gamma", verdict="RELEVANT_ALL", review_author="ChatGPT (independent technical "
+                         "reviewer)", review_ref="sha256:" + "e" * 64, signer_identity=reviewer.identity,
+                         signer_key_id=reviewer.key_id)
+    signed = sign_record(rec, reviewer, lambda s: confirmation_phrase(rec))
+    zkey = b"z" * 32
+    ver = AdmissionVerifier({"asmh-eval-runner": (zkey, "Z6")}, trust)
+    z6 = AdmissionAuthority("asmh-eval-runner", zkey, "Z6", ver)
+    man = {"task_id": "synth-gamma", "set": "SEALED", "steps": [{"step": 1, "fail_to_pass": tests,
+                                                                 "pass_to_pass": []}]}
+    entry = {"task_id": "synth-gamma", "set_id": SET, "validity_status": "VALID", "admitted_tests": tests,
+             "manifest": man}
+    [sa] = ing.admissions(cred, z6, [entry], records={"synth-gamma": signed}, trust=trust)
+    a = ver.verify(sa)
+    assert a.admission == "ACCEPTANCE_ELIGIBLE" and a.reviewer == reviewer.identity and a.set_id == SET
+    with pytest.raises(PolicyDenied, match="ReviewerTrust"):
+        ing.admissions(cred, z6, [entry], records={"synth-gamma": signed})
+    changed = {**entry, "admitted_tests": tests + ["step-1/test_v.py::test_extra"],
+               "manifest": {**man, "steps": [{"step": 1, "fail_to_pass": tests + ["step-1/test_v.py::test_extra"],
+                                              "pass_to_pass": []}]}}
+    with pytest.raises(PolicyDenied, match="changed since review"):
+        ing.admissions(cred, z6, [changed], records={"synth-gamma": signed}, trust=trust)
+    revoked = ReviewerTrust(register.revoke(reviewer.key_id, "test"), [author, reviewer])
+    with pytest.raises(PolicyDenied, match="revoked"):
+        ing.admissions(cred, z6, [entry], records={"synth-gamma": signed}, trust=revoked)
+    with pytest.raises(PolicyDenied, match="without a registered reviewer"):
+        AdmissionVerifier({"asmh-eval-runner": (zkey, "Z6")}, revoked).verify(sa)
+
+
 def test_no_public_ci_job_fetches_private_material():
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "z6" not in ci.lower() and "sealed" not in ci.lower()

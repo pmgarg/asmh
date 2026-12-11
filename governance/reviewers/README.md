@@ -27,3 +27,17 @@ Owner procedure, on the separate evaluation account (the builder never runs thes
 
 Keys are never passed on a command line or in an environment variable value, and are never committed. HMAC-SHA256 is
 accepted for the isolated Phase 0 environment; see `ed25519-migration.md`.
+
+## Integration (review 04 follow-up)
+
+* Public corpus: put a signed record at `evals/corpus/<task>/relevance-record.json` (excluded from the task
+  digest). The public registry build has no keys, so it reports `SIGNED_UNVERIFIED` (descriptive only).
+  `relevance_review(task, trust=ReviewerTrust(...), admitted=...)` on the owner's evaluation account verifies it:
+  CONFIRMED for RELEVANT_ALL, REJECTED for other verdicts, INVALID if the task, admitted tests, signer or record
+  changed. An unsigned `relevance-review.json` can never confirm (status UNSIGNED); its NOT_RELEVANT verdicts still
+  reject.
+* Sealed tasks (Z6): `Z6Ingestor(author_keys=trust.author_keys(), ...)` trusts only ACTIVE HELDOUT_TASK_AUTHOR keys;
+  `Z6Ingestor.admissions(..., records={task_id: signed_record}, trust=trust)` verifies each record against the task
+  as loaded from the Z6 store and the admitted tests of the Z6 validity run, then issues ACCEPTANCE_ELIGIBLE
+  admissions; `AdmissionVerifier(issuers, trust)` re-checks revocation when the runner verifies admissions.
+* PUBLIC_DEV and TRAINING tasks never become acceptance-eligible, whatever the record says.

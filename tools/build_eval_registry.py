@@ -66,10 +66,12 @@ def build(cache: Path) -> tuple[dict, list[str]]:
     for t in tasks:
         v = check_validity(t, cache)
         problems += [f"{t.id}: {p}" for p in v.problems if "flaky tests removed" not in p]
-        rr = relevance_review(t)
+        adm = admitted_tests(t, v)
+        # review 04: signed relevance records are verified only where the reviewer keys are (owner's evaluation
+        # account); the public build has no keys, so a signed record shows as SIGNED_UNVERIFIED (descriptive only)
+        rr = relevance_review(t, trust=None, admitted=adm)
         if rr["status"] in ("INVALID", "REJECTED"):
             problems += [f"{t.id}: relevance review {rr['status']}: {x}" for x in rr["problems"]]
-        adm = admitted_tests(t, v)
         entries.append({
             "task_id": t.id, "title": t.title, "set": t.set, "brownfield": t.brownfield, "steps": t.steps,
             "scenario_tags": list(t.scenario_tags), "task_digest": v.task_digest, "start": thaw(t.start),
