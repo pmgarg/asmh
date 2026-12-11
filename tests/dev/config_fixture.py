@@ -15,9 +15,9 @@ TRUST = policy("dev-trust-fixture", TRUST_DOC)
 ADMISSION = policy("dev-admission-fixture", ADMISSION_DOC)
 DEV_POLICIES = (
     {"key": "provenance.trust_policy", "policy_id": TRUST["policy_id"], "digest": TRUST["digest"],
-     "approved_by": "test-fixture", "decision_ref": "none"},
+     "approved_by": "test-fixture", "decision_ref": "none", "status": "ACTIVE"},
     {"key": "dependencies.admission_policy", "policy_id": ADMISSION["policy_id"], "digest": ADMISSION["digest"],
-     "approved_by": "test-fixture", "decision_ref": "none"},
+     "approved_by": "test-fixture", "decision_ref": "none", "status": "ACTIVE"},
 )
 ROUTES = {"SOURCE_CODE": ["p1", "p2"], "SPEC": ["p1", "p2"], "PROMPT_TRACE": ["p1"], "PROJECT_MEMORY": ["p1"],
           "TEST_DATA": ["p1"], "SECRET": [], "CUSTOMER_DATA": [], "EVIDENCE_AUDIT": ["p1"]}

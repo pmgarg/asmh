@@ -1,5 +1,5 @@
 {
-    "description": "Owner-approved policy documents for provenance.trust_policy and dependencies.admission_policy (CR-0004). Entries: {key, policy_id, digest, approved_by, decision_ref, document_path}. A configuration value must be {policy_id, digest, document} whose document hashes to a registered digest for that key; anything else fails closed.",
+    "description": "Owner-approved policy documents for provenance.trust_policy and dependencies.admission_policy (CR-0004). Entries: {key, policy_id, digest, approved_by, decision_ref, document_path, status ACTIVE|SUPERSEDED, superseded_by}. Only the ACTIVE entry of a key is accepted; SUPERSEDED entries stay for audit (no downgrade). A configuration value must be {policy_id, digest, document} whose document hashes to a registered digest for that key; anything else fails closed.",
     "policies": [
         {
             "key": "provenance.trust_policy",
@@ -7,7 +7,10 @@
             "digest": "sha256:ed7d56ca21d4e1ebbc67f1614f8b1193fe17a67a658e67fa0b6a7b09ff76a578",
             "approved_by": "Prateek (owner)",
             "decision_ref": "Prateek, decision card 2026-12-11T14:35:09Z (thread 'Implement ASMH starting with phase 0', card cmsg_01RAYRSGvrV4ukAaEnMc8nv5UNkheFeLZtKGLQqQRosjAT, option 'Approve both'); no C14 signed owner record exists yet",
-            "document_path": "governance/policies/asmh-trust-policy-v1.json"
+            "document_path": "governance/policies/asmh-trust-policy-v1.json",
+            "status": "SUPERSEDED",
+            "superseded_by": "asmh-trust-policy-v3",
+            "superseded_at": "2026-12-11T15:54:32Z"
         },
         {
             "key": "dependencies.admission_policy",
@@ -15,7 +18,34 @@
             "digest": "sha256:d79abe8b53aed11bbcc87332865ea405c213d2bec1663af85803ec28220184a8",
             "approved_by": "Prateek (owner)",
             "decision_ref": "Prateek, decision card 2026-12-11T14:35:09Z (thread 'Implement ASMH starting with phase 0', card cmsg_01RAYRSGvrV4ukAaEnMc8nv5UNkheFeLZtKGLQqQRosjAT, option 'Approve both'); no C14 signed owner record exists yet",
-            "document_path": "governance/policies/asmh-dependency-admission-v1.json"
+            "document_path": "governance/policies/asmh-dependency-admission-v1.json",
+            "status": "SUPERSEDED",
+            "superseded_by": "asmh-dependency-admission-v3",
+            "superseded_at": "2026-12-11T15:54:32Z"
+        },
+        {
+            "key": "provenance.trust_policy",
+            "policy_id": "asmh-trust-policy-v3",
+            "digest": "sha256:aab8c6b61d18039357c8264d160ad1ae26d9b92d435c0a23a6b4c73b2e6d2675",
+            "approved_by": "Prateek (owner)",
+            "decision_ref": "Prateek (owner), thread message 2026-12-11T15:54:32Z 'Owner approval - ASMH Policy v3' (cmsg_01RAYRSGvrV4ukAaEnMc8nv56PuKJVBdv1gzRKqkCYgw9S), after independent review by ChatGPT (trust 9.7/10, dependency 9.6/10); approved for Phase 0 development and configuration validation; production enforcement needs an authenticated (C14) owner approval over the active digest",
+            "document_path": "governance/policies/asmh-trust-policy-v3.json",
+            "status": "ACTIVE",
+            "scope": "PHASE0_DEVELOPMENT"
+        },
+        {
+            "key": "dependencies.admission_policy",
+            "policy_id": "asmh-dependency-admission-v3",
+            "digest": "sha256:b6b74c388ffb32e33fd679e943a750cf05d58ab9c801e52fd2466dac38c22ca5",
+            "approved_by": "Prateek (owner)",
+            "decision_ref": "Prateek (owner), thread message 2026-12-11T15:54:32Z 'Owner approval - ASMH Policy v3' (cmsg_01RAYRSGvrV4ukAaEnMc8nv56PuKJVBdv1gzRKqkCYgw9S), after independent review by ChatGPT (trust 9.7/10, dependency 9.6/10); approved for Phase 0 development and configuration validation; production enforcement needs an authenticated (C14) owner approval over the active digest",
+            "document_path": "governance/policies/asmh-dependency-admission-v3.json",
+            "status": "ACTIVE",
+            "scope": "PHASE0_DEVELOPMENT",
+            "implementation_acceptance_conditions": [
+                "Evaluate SPDX WITH exceptions and custom licence conditions according to their actual terms; unknown exceptions must not yield automatic ALLOW; Commons Clause restrictions must not be bypassed through base-licence recognition.",
+                "Vulnerability facts may be established from approved registry and external advisory sources; missing advisory data in one registry must not prevent checking other approved sources; unresolved facts remain UNKNOWN and block installation."
+            ]
         }
     ]
 }

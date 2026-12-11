@@ -89,9 +89,32 @@ DERIVATIONS: dict[str, Callable[[], frozenset[str]]] = {
 
 
 # ------------------------------------------------------------------ approved policies
+POLICY_STATUSES = ("ACTIVE", "SUPERSEDED")
+
+
+def check_policy_register(policies) -> list[str]:
+    """Register invariants: every entry has a status, at most one ACTIVE version per key, and every SUPERSEDED
+    entry names the version that superseded it, which must itself be registered for the same key."""
+    out, active = [], {}
+    for p in policies:
+        if p.get("status") not in POLICY_STATUSES:
+            out.append(f"{p.get('policy_id')}: status must be one of {POLICY_STATUSES}")
+        elif p["status"] == "ACTIVE":
+            if p.get("key") in active:
+                out.append(f"{p.get('key')}: two ACTIVE policies ({active[p['key']]}, {p.get('policy_id')})")
+            active[p.get("key")] = p.get("policy_id")
+        elif not any(q.get("key") == p.get("key") and q.get("policy_id") == p.get("superseded_by") for q in policies):
+            out.append(f"{p.get('policy_id')}: SUPERSEDED without a registered superseded_by for the same key")
+    return out
+
+
 def approved_policies() -> tuple[Mapping[str, Any], ...]:
-    """The owner-approved policy register (asmh/core/contracts/approved-policies.json)."""
-    return tuple(json.loads(_read("approved-policies.json"))["policies"])
+    """The owner-approved policy register (asmh/core/contracts/approved-policies.json); refuses a malformed one."""
+    pol = tuple(json.loads(_read("approved-policies.json"))["policies"])
+    problems = check_policy_register(pol)
+    if problems:
+        raise ValidationError("approved-policy register is malformed: " + "; ".join(problems))
+    return pol
 
 
 # ------------------------------------------------------------------ floor model
@@ -180,9 +203,13 @@ def _check(key: str, rule: Mapping[str, Any], v: Any, derived: Mapping[str, froz
             return ["digest must be sha256:<64 hex>"]
         if record_digest(v["document"]) != v["digest"]:
             return ["policy document does not match its digest (tampered)"]
-        if not any(p.get("key") == key and p.get("policy_id") == v["policy_id"] and p.get("digest") == v["digest"]
-                   for p in policies):
+        hit = [p for p in policies
+               if p.get("key") == key and p.get("policy_id") == v["policy_id"] and p.get("digest") == v["digest"]]
+        if not hit:
             return [f"policy {v['policy_id']} {v['digest'][:19]}... is not in the approved-policy register"]
+        if hit[0].get("status") != "ACTIVE":
+            return [f"policy {v['policy_id']} is {hit[0].get('status') or 'without status'} in the approved-policy "
+                    "register; only the ACTIVE version is accepted (no downgrade)"]
         return []
     raise ValidationError(f"CR-0004: unknown floor rule {r} for {key}")
 

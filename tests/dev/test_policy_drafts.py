@@ -1,4 +1,4 @@
-"""Review 04: the v2 policy drafts are derived from the frozen contracts (K3 sections 10 and 12, trust zones) and
+"""Review 04: the v3 policy documents are derived from the frozen contracts (K3 sections 10 and 12, trust zones) and
 contain the required DENY/ASK rules. Drafts are NOT in the approved-policy register until the owner approves them.
 Builder tests."""
 import json
@@ -11,8 +11,8 @@ from asmh.core.interfaces import record_digest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 K3 = (ROOT / "design/baseline/05-contracts/K3-evidence-provenance-feedback-contract.md").read_text()
-TRUST = json.loads((ROOT / "governance/policies/asmh-trust-policy-v2.json").read_text())
-DEPS = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v2.json").read_text())
+TRUST = json.loads((ROOT / "governance/policies/asmh-trust-policy-v3.json").read_text())
+DEPS = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v3.json").read_text())
 NAMES = {"Build service": "asmh-build-service", "Verification controller": "asmh-verification-controller",
          "Lifecycle manager": "asmh-lifecycle-manager", "lifecycle manager": "asmh-lifecycle-manager"}
 
@@ -61,7 +61,7 @@ def test_trust_v2_slsa_stages_waivers_and_production_approval():
 
 def test_dependency_v2_required_rules():
     deny = {d["id"] for d in DEPS["deny"]}
-    assert {"NONEXISTENT", "UNAPPROVED_SOURCE", "PROHIBITED_LICENCE", "UNPINNED", "NO_INTEGRITY",
+    assert {"NONEXISTENT", "UNAPPROVED_SOURCE", "LICENCE_NOT_PERMITTED", "UNPINNED", "NO_INTEGRITY",
             "INTEGRITY_MISMATCH", "UNAUTHORISED_INSTALL_SCRIPT", "UNMODELLED_UNVERIFIED", "MALICIOUS",
             "VULNERABLE"} <= deny
     assert "UNKNOWN_FACT" in {a["id"] for a in DEPS["ask"]}
@@ -70,8 +70,11 @@ def test_dependency_v2_required_rules():
     assert DEPS["decision_order"] == "DENY > ASK > ALLOW"
 
 
-def test_drafts_are_not_registered_until_the_owner_approves():
+def test_v3_registered_exactly_and_v2_drafts_never():
     reg = json.loads((ROOT / "asmh/core/contracts/approved-policies.json").read_text())["policies"]
-    for doc in (TRUST, DEPS):
+    active = {p["policy_id"]: p["digest"] for p in reg if p["status"] == "ACTIVE"}
+    assert active == {TRUST["policy_id"]: record_digest(TRUST), DEPS["policy_id"]: record_digest(DEPS)}
+    for name in ("asmh-trust-policy-v2.json", "asmh-dependency-admission-v2.json"):
+        doc = json.loads((ROOT / "governance/policies" / name).read_text())
         assert doc["policy_id"] not in {p["policy_id"] for p in reg}
         assert record_digest(doc) not in {p["digest"] for p in reg}
