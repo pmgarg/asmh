@@ -1,0 +1,40 @@
+[[test]]
+id = "step-1/test_rgb.py::test_fore_back_rgb"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation[high]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation[negative]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation[float]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation[bool]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_rgb_validation[str]"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_rgb.py::test_strip_removes_truecolor"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_named_kept.py::test_named_attributes_unchanged"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]

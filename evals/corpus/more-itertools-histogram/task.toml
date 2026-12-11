@@ -1,0 +1,20 @@
+id = "more-itertools-histogram"
+title = "Add a histogram function to the more-itertools library (existing repository)"
+language = "python"
+setting = "BROWNFIELD_CHANGE"
+set = "TRAINING"
+scenario_tags = ["LARGE_BROWNFIELD_CHANGE"]
+brownfield = true
+steps = 1
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS"]
+licence = "MIT (upstream more-itertools); reference diff written for this corpus"
+[start]
+kind = "git"
+url = "https://github.com/more-itertools/more-itertools"
+commit = "a54fa18cd4c8be04382216eb026ec686fda69e3d"
+tree = "b2a85f024b30480173d7741642db40c5969a0d3a"
+[run]
+timeout_s = 600
+pythonpath = ["."]
+isolation = "docker"
+repo_tests = ["tests"]

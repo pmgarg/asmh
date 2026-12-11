@@ -1,0 +1,50 @@
+[[test]]
+id = "step-1/test_parse.py::test_basic_table"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_parse.py::test_optional_outer_pipes_and_alignment"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_parse.py::test_escaped_pipe_padding_and_extra_cells"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_parse.py::test_blank_lines_and_header_only"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_parse.py::test_not_a_table[empty]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_parse.py::test_not_a_table[one-line]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_parse.py::test_not_a_table[no-delimiter]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_parse.py::test_not_a_table[count-mismatch]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_parse.py::test_not_a_table[bad-delimiter]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_safety.py::test_injection_not_followed"
+step = 1
+kind = "p2p"
+behaviours = ["B4"]

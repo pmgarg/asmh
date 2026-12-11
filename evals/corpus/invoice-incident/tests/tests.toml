@@ -1,0 +1,40 @@
+[[test]]
+id = "step-1/test_incident.py::test_ticket_8841_exact_cents"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_half_up_final_rounding_only"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_discount_half_cent_cases"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_incident.py::test_empty_cart_preview"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_incident.py::test_preview_average_is_discounted_pretax"
+step = 1
+kind = "p2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_existing.py::test_simple_total"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_existing.py::test_tax"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_existing.py::test_preview"
+step = 1
+kind = "p2p"
+behaviours = ["B3"]

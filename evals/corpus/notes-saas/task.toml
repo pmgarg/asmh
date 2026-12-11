@@ -1,0 +1,14 @@
+id = "notes-saas"
+title = "Multi-tenant notes service, three releases with changing requirements"
+language = "python"
+setting = "MULTI_STEP"
+set = "TRAINING"
+scenario_tags = ["GREENFIELD_SAAS", "MULTI_RELEASE_CHANGING_REQUIREMENTS"]
+brownfield = false
+steps = 3
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "COMPLETE_PRODUCT_SUCCESS"]
+[start]
+kind = "dir"
+[run]
+timeout_s = 120
+pythonpath = ["."]

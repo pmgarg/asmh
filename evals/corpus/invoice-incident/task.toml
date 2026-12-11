@@ -1,0 +1,14 @@
+id = "invoice-incident"
+title = "Production incident in an existing billing module: wrong totals and a crash"
+language = "python"
+setting = "SINGLE_STEP"
+set = "VALIDATION"
+scenario_tags = ["INCIDENT"]
+brownfield = false
+steps = 1
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "COMPLETE_PRODUCT_SUCCESS"]
+[start]
+kind = "dir"
+[run]
+timeout_s = 120
+pythonpath = ["."]

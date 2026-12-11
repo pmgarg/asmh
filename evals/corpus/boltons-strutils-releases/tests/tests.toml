@@ -1,0 +1,70 @@
+[[test]]
+id = "step-1/test_steps.py::test_stepped_ranges"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_steps.py::test_custom_step_delim"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_steps.py::test_bad_step[zero]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_steps.py::test_bad_step[negative]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_unchanged1.py::test_existing_parse"
+step = 1
+kind = "p2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-2/test_slug.py::test_max_len_cuts_at_delimiter"
+step = 2
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_slug.py::test_long_first_word_and_custom_delim"
+step = 2
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_slug.py::test_ascii_bytes"
+step = 2
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_slug.py::test_bad_max_len"
+step = 2
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_unchanged2.py::test_slugify_unchanged"
+step = 2
+kind = "p2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-3/test_release3.py::test_max_items"
+step = 3
+kind = "f2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-3/test_release3.py::test_parse_distinct"
+step = 3
+kind = "f2p"
+behaviours = ["B6"]
+[[test]]
+id = "step-3/test_unchanged3.py::test_human_readable_list_unchanged"
+step = 3
+kind = "p2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-1/test_steps.py::test_bad_step[word]"
+step = 1
+kind = "p2p"
+behaviours = ["B1"]

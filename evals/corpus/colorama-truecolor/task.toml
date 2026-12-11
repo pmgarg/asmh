@@ -1,0 +1,20 @@
+id = "colorama-truecolor"
+title = "Add 24-bit colour helpers to colorama (existing repository)"
+language = "python"
+setting = "BROWNFIELD_CHANGE"
+set = "SEALED"
+scenario_tags = ["LARGE_BROWNFIELD_CHANGE"]
+brownfield = true
+steps = 1
+project_metrics = ["BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS"]
+licence = "BSD-3-Clause (upstream colorama); reference diff written for this corpus"
+[start]
+kind = "git"
+url = "https://github.com/tartley/colorama"
+commit = "841634ed2a0da5d5ac2d867db533da8131266cb2"
+tree = "240c7b42f74cb3c373dfcd12ac1b5e8b916e639f"
+[run]
+timeout_s = 600
+pythonpath = ["."]
+isolation = "docker"
+repo_tests = ["colorama/tests"]

@@ -1,0 +1,45 @@
+[[test]]
+id = "step-1/test_histogram.py::test_basic_bins"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_histogram.py::test_outside_counts"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2"]
+[[test]]
+id = "step-1/test_histogram.py::test_bad_edges[one]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_histogram.py::test_bad_edges[none]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_histogram.py::test_bad_edges[equal]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_histogram.py::test_bad_edges[decreasing]"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_histogram.py::test_generator_consumed_once_and_floats"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-1/test_histogram.py::test_public_export"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_existing_api.py::test_existing_functions_unchanged"
+step = 1
+kind = "p2p"
+behaviours = ["B4"]

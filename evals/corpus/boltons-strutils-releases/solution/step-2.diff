@@ -1,0 +1,50 @@
+diff --git a/boltons/strutils.py b/boltons/strutils.py
+index 8e90d64..12853fc 100644
+--- a/boltons/strutils.py
++++ b/boltons/strutils.py
+@@ -86,7 +86,7 @@ def under2camel(under_string):
+     return ''.join(w.capitalize() or '_' for w in under_string.split('_'))
+ 
+ 
+-def slugify(text, delim='_', lower=True, ascii=False):
++def slugify(text, delim='_', lower=True, ascii=False, max_len=None):
+     """
+     A basic function that turns text full of scary characters
+     (i.e., punctuation and whitespace), into a relatively safe
+@@ -96,6 +96,10 @@ def slugify(text, delim='_', lower=True, ascii=False):
+     The *ascii* convenience flag will :func:`asciify` the slug if
+     you require ascii-only slugs.
+ 
++    With *max_len*, the slug is shortened to at most *max_len* characters,
++    cutting at a delimiter so that no partial word or trailing delimiter
++    remains (a first word longer than *max_len* is cut).
++
+     >>> slugify('First post! Hi!!!!~1    ')
+     'first_post_hi_1'
+ 
+@@ -109,9 +113,25 @@ def slugify(text, delim='_', lower=True, ascii=False):
+         ret = asciify(ret)
+     if lower:
+         ret = ret.lower()
++    if max_len is not None:
++        if max_len < 1:
++            raise ValueError('max_len must be a positive integer')
++        ret = _shorten_slug(ret, delim if not ascii else delim.encode('ascii'), max_len)
+     return ret
+ 
+ 
++def _shorten_slug(slug, delim, max_len):
++    """Cut *slug* to at most *max_len* characters at a delimiter boundary;
++    a first word longer than *max_len* is cut hard."""
++    if len(slug) <= max_len:
++        return slug
++    cut = slug[:max_len + len(delim)]
++    pos = cut.rfind(delim)
++    if pos <= 0:
++        return slug[:max_len]
++    return slug[:pos]
++
++
+ def split_punct_ws(text):
+     """While :meth:`str.split` will split on whitespace,
+     :func:`split_punct_ws` will split on punctuation and

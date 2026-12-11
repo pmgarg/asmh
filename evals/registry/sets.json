@@ -1,0 +1,39 @@
+{
+ "sets": [
+  {
+   "id": "TRAINING-1",
+   "kind": "TRAINING",
+   "state": "AVAILABLE",
+   "tasks": [
+    "boltons-strutils-releases",
+    "md-table-injection",
+    "more-itertools-histogram",
+    "notes-saas"
+   ],
+   "used_by": null
+  },
+  {
+   "id": "VALIDATION-1",
+   "kind": "VALIDATION",
+   "state": "AVAILABLE",
+   "tasks": [
+    "invoice-incident",
+    "isodate-stdlib-tz",
+    "itsdangerous-key-rotation",
+    "rate-limiter"
+   ],
+   "used_by": null
+  },
+  {
+   "id": "SEALED-1",
+   "kind": "SEALED",
+   "state": "AVAILABLE",
+   "tasks": [
+    "colorama-truecolor",
+    "expense-approval",
+    "tenacity-backoff-incident"
+   ],
+   "used_by": null
+  }
+ ]
+}

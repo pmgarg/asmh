@@ -1,0 +1,60 @@
+[[test]]
+id = "step-1/test_bucket.py::test_bad_parameters[zero]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_bucket.py::test_bad_parameters[neg]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_bucket.py::test_bad_parameters[float]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_bucket.py::test_bad_parameters[negrate]"
+step = 1
+kind = "f2p"
+behaviours = ["B1"]
+[[test]]
+id = "step-1/test_bucket.py::test_starts_full_and_consumes"
+step = 1
+kind = "f2p"
+behaviours = ["B1", "B2", "B3"]
+[[test]]
+id = "step-1/test_bucket.py::test_cost_rules"
+step = 1
+kind = "f2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-1/test_bucket.py::test_refusal_takes_nothing"
+step = 1
+kind = "f2p"
+behaviours = ["B2", "B3"]
+[[test]]
+id = "step-1/test_bucket.py::test_refill_capped"
+step = 1
+kind = "f2p"
+behaviours = ["B3"]
+[[test]]
+id = "step-2/test_bucket_kept.py::test_bucket_unchanged"
+step = 2
+kind = "p2p"
+behaviours = ["B2"]
+[[test]]
+id = "step-2/test_keyed.py::test_independent_keys"
+step = 2
+kind = "f2p"
+behaviours = ["B4"]
+[[test]]
+id = "step-2/test_keyed.py::test_lru_eviction"
+step = 2
+kind = "f2p"
+behaviours = ["B5"]
+[[test]]
+id = "step-2/test_keyed.py::test_retry_after"
+step = 2
+kind = "f2p"
+behaviours = ["B6"]

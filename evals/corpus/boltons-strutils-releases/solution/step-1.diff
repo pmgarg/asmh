@@ -1,0 +1,44 @@
+diff --git a/boltons/strutils.py b/boltons/strutils.py
+index 39ef449..8e90d64 100644
+--- a/boltons/strutils.py
++++ b/boltons/strutils.py
+@@ -883,7 +883,7 @@ def args2cmd(args, sep=' '):
+     return ''.join(result)
+ 
+ 
+-def parse_int_list(range_string, delim=',', range_delim='-'):
++def parse_int_list(range_string, delim=',', range_delim='-', step_delim=':'):
+     """Returns a sorted list of positive integers based on
+     *range_string*. Reverse of :func:`format_int_list`.
+ 
+@@ -895,9 +895,14 @@ def parse_int_list(range_string, delim=',', range_delim='-'):
+             contiguous ranges of integers.
+         range_delim (char): Defaults to '-'. Indicates a contiguous
+             range of integers.
++        step_delim (char): Defaults to ':'. A range may end with
++            *step_delim* and a positive step, e.g. '1-9:2'; the range then
++            holds every step-th integer starting from its lower limit.
+ 
+     >>> parse_int_list('1,3,5-8,10-11,15')
+     [1, 3, 5, 6, 7, 8, 10, 11, 15]
++    >>> parse_int_list('1-9:4,20')
++    [1, 5, 9, 20]
+ 
+     """
+     output = []
+@@ -906,8 +911,14 @@ def parse_int_list(range_string, delim=',', range_delim='-'):
+ 
+         # Range
+         if range_delim in x:
++            step = 1
++            if step_delim and step_delim in x:
++                x, step_text = x.split(step_delim, 1)
++                step = int(step_text)
++                if step < 1:
++                    raise ValueError(f'step must be a positive integer: {step_text!r}')
+             range_limits = list(map(int, x.split(range_delim)))
+-            output += list(range(min(range_limits), max(range_limits)+1))
++            output += list(range(min(range_limits), max(range_limits)+1, step))
+ 
+         # Empty String
+         elif not x:
