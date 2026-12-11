@@ -1,0 +1,127 @@
+{
+ "phase": 0,
+ "name": "Contracts and evals",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Schemas, policy bundle skeleton and trust boundaries validate in CI; tier-separation and sealed-set access controls pass their tests; the minimal compliant benchmark environment (S0.3.7) passes its isolation tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-AD-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-CP-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-02",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-05",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-07",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "Eval corpus registered with validity records (separate fail-to-pass and pass-to-pass results), multi-step tasks and project-level metrics; the runner reproduces a known reference result; the cross-contract validator (CHK-00 to CHK-12 and all negative tests) is green in CI.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-AD-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-AD-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-03",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-04",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-09",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-10",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-12",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-17",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-SM-13",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-VR-30",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-MT-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "NFR-SE-07",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Baselines 1 to 3 measured with variance on 10 to 20 eval projects (at least half brownfield) inside the minimal compliant benchmark environment, identical for every configuration; re-measured under the full phase 1 controls at phase 1 exit (S1.15.2).",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

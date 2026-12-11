@@ -1294,10 +1294,13 @@
    "independent_review": null
   },
   "FR-EV-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/runner.py (preflight, run_comparison)"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "runner refuses model/budget/mandatory-control mismatch; real trial executors arrive with S0.3.5 (blocked)"
   },
   "FR-EV-02": {
    "status": "NOT_STARTED",
@@ -1306,16 +1309,24 @@
    "independent_review": null
   },
   "FR-EV-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/runner.py",
+    "asmh/evals/stats.py"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "n, means and 95% bootstrap intervals in every report; >=5 trials enforced"
   },
   "FR-EV-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/contracts/metric-catalogue.yaml",
+    "asmh/evals/exit_report.py"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "catalogue defined; 'fully populated for the phase 0 baselines' needs S0.3.5 measurements (blocked)"
   },
   "FR-EV-05": {
    "status": "NOT_STARTED",
@@ -1330,10 +1341,16 @@
    "independent_review": null
   },
   "FR-EV-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/exit_report.py",
+    "asmh/evals/contracts/phase-exit-report.schema.json",
+    "tools/gen_exit_templates.py",
+    "governance/exit-reports/templates/"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "three-section templates for phases 0-8; removable list restricted to optimisable capabilities; CHK-06 part verified by the baseline validator"
   },
   "FR-EV-08": {
    "status": "NOT_STARTED",
@@ -1371,10 +1388,15 @@
    "independent_review": null
   },
   "FR-EV-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/evals/stats.py",
+    "asmh/evals/runner.py",
+    "asmh/evals/exit_report.py"
+   ],
    "evidence": [],
-   "independent_review": null
+   "independent_review": null,
+   "note": "matched-budget baselines required by the runner; MMI + corrected intervals + Holm p in reports; noise-band wins refused"
   },
   "FR-EV-14": {
    "status": "NOT_STARTED",
@@ -1692,9 +1714,15 @@
    "independent_review": null
   },
   "S0.3.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-03/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-03",
+    "handoff": "governance/handoffs/batch-03.md"
+   }
   },
   "S0.3.5": {
    "status": "NOT_STARTED",
@@ -1702,9 +1730,15 @@
    "independent_review": null
   },
   "S0.3.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-03/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-03",
+    "handoff": "governance/handoffs/batch-03.md"
+   }
   },
   "S0.3.7": {
    "status": "NOT_STARTED",
@@ -1717,9 +1751,15 @@
    "independent_review": null
   },
   "S0.3.9": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/batch-03/"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase0/batch-03",
+    "handoff": "governance/handoffs/batch-03.md"
+   }
   },
   "S0.4.1": {
    "status": "CANDIDATE_READY",

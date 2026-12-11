@@ -1,0 +1,31 @@
+{
+ "phase": 7,
+ "name": "Advanced enterprise scale (only if offered to many teams)",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Isolation tests pass at scale.",
+  "verdict": "PENDING",
+  "items": []
+ },
+ "functional_acceptance": {
+  "criterion": "Multi-project scheduling, quotas, high availability and isolation at scale pass their functional acceptance tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "NFR-MT-03",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Scale and failover tests pass.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

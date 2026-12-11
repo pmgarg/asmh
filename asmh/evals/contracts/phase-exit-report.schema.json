@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/implementation/phase-exit-report.schema.json",
+  "title": "Phase exit report (FR-EV-07, FR-EV-13; S0.3.6, S0.3.9)",
+  "description": "Builder-defined (not K5). Three separate exit checks; the optimisation section may list only optimisable capabilities as removable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "phase",
+    "name",
+    "baseline_version",
+    "mandatory_acceptance",
+    "functional_acceptance",
+    "optimisation_target"
+  ],
+  "properties": {
+    "phase": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8
+    },
+    "name": {
+      "type": "string"
+    },
+    "baseline_version": {
+      "type": "string"
+    },
+    "mandatory_acceptance": {
+      "$ref": "#/$defs/check",
+      "unevaluatedProperties": false
+    },
+    "functional_acceptance": {
+      "$ref": "#/$defs/check",
+      "unevaluatedProperties": false
+    },
+    "optimisation_target": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/check"
+        }
+      ],
+      "properties": {
+        "criterion": true,
+        "verdict": true,
+        "items": true,
+        "statistics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mmi",
+            "comparisons"
+          ],
+          "properties": {
+            "mmi": {
+              "type": "number",
+              "minimum": 0
+            },
+            "evaluation_report": {
+              "type": "string"
+            },
+            "comparisons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "candidate",
+                  "baseline",
+                  "mean_difference",
+                  "corrected_interval",
+                  "p_value",
+                  "p_holm",
+                  "claimed"
+                ],
+                "properties": {
+                  "candidate": {
+                    "type": "string"
+                  },
+                  "baseline": {
+                    "type": "string"
+                  },
+                  "mean_difference": {
+                    "type": "number"
+                  },
+                  "corrected_interval": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "p_value": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "p_holm": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "claimed": {
+                    "enum": [
+                      "BETTER",
+                      "WORSE",
+                      "NO_DIFFERENCE"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "removable_or_rework": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": [
+        "criterion",
+        "verdict",
+        "items"
+      ],
+      "properties": {
+        "criterion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "verdict": {
+          "enum": [
+            "PENDING",
+            "PASS",
+            "FAIL",
+            "UNVERIFIABLE"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "verdict"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "verdict": {
+                "enum": [
+                  "PENDING",
+                  "PASS",
+                  "FAIL",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

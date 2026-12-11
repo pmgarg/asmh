@@ -1,0 +1,36 @@
+{
+ "phase": 8,
+ "name": "Harness optimisation",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "Optimiser rejects every candidate touching a mandatory control.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-EV-08",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-EV-14",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "The optimiser produces manifests, abstains on non-harness root causes, and the promotion pipeline enforces sealed, transfer and behavioural security checks.",
+  "verdict": "PENDING",
+  "items": []
+ },
+ "optimisation_target": {
+  "criterion": "Beats matched-budget sampling on sealed held-out projects.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

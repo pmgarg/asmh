@@ -1,0 +1,47 @@
+{
+ "phase": 6,
+ "name": "Operations",
+ "baseline_version": "1.0.0-draft.6",
+ "mandatory_acceptance": {
+  "criterion": "No production change bypasses policy, verification and approval.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-OP-01",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-OP-06",
+    "verdict": "PENDING",
+    "evidence": []
+   },
+   {
+    "id": "FR-OP-07",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "functional_acceptance": {
+  "criterion": "Incident deduplication and prioritised repair, maintenance items from SBOM matching, and a retirement drill pass their functional acceptance tests.",
+  "verdict": "PENDING",
+  "items": [
+   {
+    "id": "FR-OP-03",
+    "verdict": "PENDING",
+    "evidence": []
+   }
+  ]
+ },
+ "optimisation_target": {
+  "criterion": "Incidents fixed within policy without unsafe production changes.",
+  "verdict": "PENDING",
+  "items": [],
+  "statistics": {
+   "mmi": 0.03,
+   "comparisons": []
+  },
+  "removable_or_rework": []
+ }
+}

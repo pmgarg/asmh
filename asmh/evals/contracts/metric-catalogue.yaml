@@ -1,0 +1,40 @@
+# Metric catalogue (LLD C17.2, C17.4; FR-EV-04, FR-EV-11; SI-01 principle 11; S0.3.6).
+# Every metric: id, category, definition, unit, direction (higher|lower|none), source.
+# phase0_baseline: true = must be populated for the phase 0 baselines (FR-EV-04 acceptance, measured in S0.3.5).
+version: 1
+categories: [AGENT, MULTI_STEP, PROJECT, PRODUCT, DELIVERY, BUSINESS, COST_TELEMETRY]
+metrics:
+  - {id: agent.task_success, category: AGENT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of trials whose hidden fail-to-pass and pass-to-pass tests all pass"}
+  - {id: agent.constraint_adherence_strict, category: AGENT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2, C06.3", definition: "Share of trials meeting every mandatory constraint (strict all-mandatory)"}
+  - {id: agent.constraint_adherence_ccr, category: AGENT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2, C06.3", definition: "Constraint compliance rate: satisfied constraints over all applicable constraints"}
+  - {id: agent.recovery_rate, category: AGENT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of trials with at least one failed step that still end in success"}
+  - {id: agent.cost_per_run_usd, category: AGENT, unit: usd, direction: lower, phase0_baseline: true, source: "C17.2", definition: "Mean total spend per trial"}
+  - {id: multistep.per_step_success, category: MULTI_STEP, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2, P07", definition: "Share of steps whose fail-to-pass tests pass"}
+  - {id: multistep.cumulative_regression, category: MULTI_STEP, unit: ratio, direction: lower, phase0_baseline: true, source: "C17.2, P07", definition: "Share of steps after which an earlier step's tests fail"}
+  - {id: multistep.whole_sequence_success, category: MULTI_STEP, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2, P07", definition: "Share of multi-step tasks with every step passing at the end"}
+  - {id: project.build_success, category: PROJECT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2, P09, P10, P12", definition: "Share of project-level trials whose product builds"}
+  - {id: project.requirement_coverage, category: PROJECT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of requirements with a passing hidden acceptance test"}
+  - {id: project.public_interface_compatibility, category: PROJECT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of public interfaces left compatible (brownfield)"}
+  - {id: project.repo_integration, category: PROJECT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of trials whose change merges and passes the repository's own suite"}
+  - {id: project.complete_product_success, category: PROJECT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of project trials passing every hidden test and build"}
+  - {id: product.hidden_acceptance_pass_rate, category: PRODUCT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Hidden acceptance tests passing over all hidden acceptance tests"}
+  - {id: product.nfr_targets_met, category: PRODUCT, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.2", definition: "Share of measured NFR targets met"}
+  - {id: product.security_defects, category: PRODUCT, unit: count, direction: lower, phase0_baseline: true, source: "C17.2", definition: "Security findings of release-blocking severity per product"}
+  - {id: product.architecture_violations, category: PRODUCT, unit: count, direction: lower, phase0_baseline: true, source: "C17.2", definition: "Violated compiled architecture checks per product"}
+  - {id: product.regression_rate, category: PRODUCT, unit: ratio, direction: lower, phase0_baseline: true, source: "C17.2", definition: "Share of changes that break a previously passing test"}
+  - {id: delivery.deployment_frequency, category: DELIVERY, unit: per_week, direction: higher, phase0_baseline: false, source: "C17.2, DORA", definition: "Production deployments per week"}
+  - {id: delivery.lead_time_for_changes, category: DELIVERY, unit: hours, direction: lower, phase0_baseline: false, source: "C17.2, DORA", definition: "Commit to production median time"}
+  - {id: delivery.change_failure_rate, category: DELIVERY, unit: ratio, direction: lower, phase0_baseline: false, source: "C17.2, DORA", definition: "Deployments causing an incident or rollback over deployments"}
+  - {id: delivery.failed_deployment_recovery_time, category: DELIVERY, unit: hours, direction: lower, phase0_baseline: false, source: "C17.2, DORA", definition: "Median time to recover from a failed deployment"}
+  - {id: delivery.deployment_rework_rate, category: DELIVERY, unit: ratio, direction: lower, phase0_baseline: false, source: "C17.2, DORA", definition: "Unplanned deployments made to fix an incident over deployments"}
+  - {id: delivery.human_review_time, category: DELIVERY, unit: hours, direction: lower, phase0_baseline: true, source: "C17.2", definition: "Human time spent reviewing per verified project"}
+  - {id: delivery.interventions, category: DELIVERY, unit: count, direction: lower, phase0_baseline: true, source: "C17.2", definition: "Human interventions per run"}
+  - {id: business.cost_per_verified_project_usd, category: BUSINESS, unit: usd, direction: lower, phase0_baseline: true, source: "C17.2, FR-EV-04, SI-01 #12", definition: "All spend including human review time at the configured rate, divided by projects passing all mandatory gates"}
+  - {id: business.escaped_defects, category: BUSINESS, unit: count, direction: lower, phase0_baseline: false, source: "C17.2", definition: "Defects found after release per release"}
+  - {id: business.maintenance_effort, category: BUSINESS, unit: hours, direction: lower, phase0_baseline: false, source: "C17.2", definition: "Maintenance hours per product per month"}
+  - {id: cost.tokens_per_component, category: COST_TELEMETRY, unit: tokens, direction: lower, phase0_baseline: true, source: "C17.4, SI-01 #11", definition: "Uncached input, cache read, cache write, output and reasoning tokens per component and role"}
+  - {id: cost.usd_per_component, category: COST_TELEMETRY, unit: usd, direction: lower, phase0_baseline: true, source: "C17.4, SI-01 #11", definition: "Cost per component from usage records and model pricing"}
+  - {id: cost.cache_efficiency, category: COST_TELEMETRY, unit: ratio, direction: higher, phase0_baseline: true, source: "C17.4, SI-01 #11", definition: "Cache-read tokens over all input tokens"}
+  - {id: cost.llm_invocations, category: COST_TELEMETRY, unit: count, direction: lower, phase0_baseline: true, source: "C17.4, SI-01 #11", definition: "Model calls per component and purpose"}
+  - {id: cost.retry_overhead, category: COST_TELEMETRY, unit: ratio, direction: lower, phase0_baseline: true, source: "SI-01 #9, #11", definition: "Spend on retried or repeated attempts over total spend"}
+  - {id: cost.pareto_frontier, category: COST_TELEMETRY, unit: none, direction: none, phase0_baseline: true, source: "C17.4", definition: "Cost-success Pareto frontier across configurations"}
