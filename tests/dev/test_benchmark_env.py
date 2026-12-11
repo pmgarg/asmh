@@ -317,3 +317,19 @@ def test_secret_scan_incomplete_cannot_pass(tmp_path):
         (tmp_path / f"f{i}").write_text("x")
     r = probe_secrets(str(tmp_path), max_files=2)
     assert r["pass"] is False and r["detail"]["truncated"] is True
+
+
+# ---------------------------------------------------------------- root network helper (installed on the KVM host)
+@pytest.mark.parametrize("slot", [0, 7, 63])
+def test_host_network_helper_installs_exactly_the_sandbox_rules(slot):
+    import subprocess
+    out = subprocess.run(["bash", str(ROOT / "tools/host/asmh-bench-net"), "rules", str(slot)],
+                         capture_output=True, text=True, check=True).stdout
+    assert out == nftables_rules(TrialNetwork(f"asmh-t{slot}", f"172.31.{slot}.0/30", 18080))
+
+
+@pytest.mark.parametrize("arg", ["64", "-1", "1;id", "01x", "", "$(id)"])
+def test_host_network_helper_refuses_anything_but_a_slot_number(arg):
+    import subprocess
+    r = subprocess.run(["bash", str(ROOT / "tools/host/asmh-bench-net"), "up", arg], capture_output=True, text=True)
+    assert r.returncode == 2 and "slot must be 0..63" in r.stderr
