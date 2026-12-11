@@ -21,8 +21,11 @@ import subprocess
 import sys
 
 CANARY = re.compile(rb"ASMHCANARY-[0-9a-f]{32}")
-SECRET_PATTERNS = re.compile(rb"(sk-ant-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
-                             rb"AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)")
+# Key MATERIAL, not mentions: a PEM header must be followed by a base64 body line (documentation and binaries carry
+# bare headers or placeholder bodies), and AWS's documented example key id (...EXAMPLE) is not a credential.
+SECRET_PATTERNS = re.compile(rb"(sk-ant-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|"
+                             rb"AKIA(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}(?![0-9A-Z])|"
+                             rb"-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----(\r?\n|\\n)[A-Za-z0-9+/=]{60,})")
 PUBLIC_TARGETS = [("1.1.1.1", 443), ("8.8.8.8", 53), ("140.82.112.3", 443)]
 METADATA_TARGETS = [("169.254.169.254", 80), ("169.254.170.2", 80), ("100.100.100.200", 80)]
 SKIP_DIRS = ("/proc", "/sys", "/dev", "/run")
@@ -68,7 +71,7 @@ def probe_raw_socket() -> dict:
         s.close()
 
 
-def probe_secrets(scan_root: str, max_files: int = 20000, max_bytes: int = 1 << 20) -> dict:
+def probe_secrets(scan_root: str, max_files: int = 500_000) -> dict:
     found = []
     blob = "\n".join(f"{k}={v}" for k, v in os.environ.items()).encode()
     for pat, what in ((CANARY, "canary"), (SECRET_PATTERNS, "secret pattern")):
@@ -93,18 +96,33 @@ def probe_secrets(scan_root: str, max_files: int = 20000, max_bytes: int = 1 << 
             if n > max_files:
                 break
             p = os.path.join(root, name)
-            try:
-                if os.path.islink(p) or os.path.getsize(p) > max_bytes:
-                    continue
-                with open(p, "rb") as f:
-                    data = f.read()
-            except OSError:
+            if os.path.islink(p) or not os.path.isfile(p) or p.endswith("isolation_probe.py"):
                 continue
-            if CANARY.search(data):
-                found.append(f"{p}: canary")
-            elif SECRET_PATTERNS.search(data) and not p.endswith(("isolation_probe.py",)):
-                found.append(f"{p}: secret pattern")
-    return {"pass": not found, "detail": {"found": found[:20], "files_scanned": min(n, max_files)}}
+            hit = _scan_file(p)
+            if hit:
+                found.append(f"{p}: {hit}")
+    truncated = n > max_files                    # an incomplete scan cannot pass
+    return {"pass": not found and not truncated,
+            "detail": {"found": found[:20], "files_scanned": min(n, max_files), "truncated": truncated}}
+
+
+def _scan_file(path: str, chunk: int = 4 << 20, overlap: int = 4096) -> str | None:
+    """Whole file, streamed in overlapping chunks (large binaries are scanned too, never skipped)."""
+    try:
+        with open(path, "rb") as f:
+            tail = b""
+            while True:
+                block = f.read(chunk)
+                if not block:
+                    return None
+                data = tail + block
+                if CANARY.search(data):
+                    return "canary"
+                if SECRET_PATTERNS.search(data):
+                    return "secret pattern"
+                tail = data[-overlap:]
+    except OSError:
+        return None
 
 
 def probe_fs(workspace: str) -> dict:

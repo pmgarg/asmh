@@ -272,3 +272,29 @@ def test_gateway_http_server_end_to_end():
         assert r.status == 200 and json.loads(r.read())["usage"]["output_tokens"] == 50
     finally:
         srv.shutdown()
+
+
+# ---------------------------------------------------------------- first KVM boot (2026-12-11): secret-scan precision
+def test_secret_scan_flags_key_material_not_mentions(tmp_path):
+    from asmh.security.probes.isolation_probe import SECRET_PATTERNS, probe_secrets
+    body = b"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + b"A" * 20       # synthetic, not a key
+    flagged = [b"-----BEGIN PRIVATE KEY-----\n" + body, b"-----BEGIN RSA PRIVATE KEY-----\\n" + body,
+               b"AKIAZ3MHALF7QWERTY12", b"ghp_" + b"a" * 36, b"sk-ant-api03-" + b"x" * 30]
+    mentions = [b'key="-----BEGIN PRIVATE KEY-----\\nXXXX\\nXXXX\\n-----END PRIVATE KEY-----"',
+                b"\x00-----BEGIN RSA PRIVATE KEY-----\x00", b"AKIAIOSFODNN7EXAMPLE"]
+    assert all(SECRET_PATTERNS.search(x) for x in flagged)
+    assert not any(SECRET_PATTERNS.search(x) for x in mentions)
+    (tmp_path / "doc.md").write_bytes(b"\n".join(mentions))
+    assert probe_secrets(str(tmp_path))["pass"] is True
+    big = tmp_path / "big.bin"                                    # past the first chunk, never skipped for size
+    big.write_bytes(b"\0" * (5 << 20) + b"ghp_" + b"b" * 36)
+    r = probe_secrets(str(tmp_path))
+    assert r["pass"] is False and r["detail"]["found"] == [f"{big}: secret pattern"]
+
+
+def test_secret_scan_incomplete_cannot_pass(tmp_path):
+    from asmh.security.probes.isolation_probe import probe_secrets
+    for i in range(3):
+        (tmp_path / f"f{i}").write_text("x")
+    r = probe_secrets(str(tmp_path), max_files=2)
+    assert r["pass"] is False and r["detail"]["truncated"] is True
