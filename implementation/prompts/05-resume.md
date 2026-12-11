@@ -1,0 +1,3 @@
+# Prompt 5 — Resume in a new AI session
+
+Follow AGENTS.md. Start from the actual Git commit, frozen design digest, approved change requests, ledger, last independent acceptance report and current phase plan. Reconcile them against the inventory. Do not trust prior conversational memory or an agent-generated summary without evidence. Confirm that the accepted checkpoint still exists and that prior evidence is applicable to the current tree. Identify the next ready story by prerequisites and risk treatments. If prior work is incomplete, resume or repair it; do not create a second implementation or skip ahead. Then apply Prompt 2 to the next authorized batch. Return a brief reconciliation and execute the next batch within the approved budget.

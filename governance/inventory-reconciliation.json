@@ -1,0 +1,50 @@
+{
+ "requirements": {
+  "rtm": 259,
+  "inventory": 259,
+  "missing_in_inv": [],
+  "extra_in_inv": [],
+  "mc_rtm": 128,
+  "mc_inv": 128,
+  "field_mismatches": [],
+  "n_field_mismatches": 0,
+  "srs_ids_not_in_rtm": []
+ },
+ "stories": {
+  "backlog": 213,
+  "inventory": 213,
+  "missing_in_inv": [],
+  "extra_in_inv": [],
+  "title_mismatch": []
+ },
+ "acceptance": {
+  "catalogue_ids": 259,
+  "rtm_test_ids": 259,
+  "rtm_ids_missing_in_catalogue": [],
+  "n_missing": 0
+ },
+ "research_cards": {
+  "source": 216,
+  "inventory": 216,
+  "missing": [],
+  "extra": [],
+  "verdicts": {
+   "PRESERVED": 126,
+   "ADAPTED": 43,
+   "IMPROVED": 40,
+   "EXTENSION": 7
+  },
+  "verdict_mismatch": []
+ },
+ "risks": {
+  "register": 31,
+  "inventory": 31,
+  "missing": [],
+  "extra": [],
+  "row_mismatch": [],
+  "register_status": {
+   "OPEN": 31
+  }
+ },
+ "phase_exit_checks": 9
+}
