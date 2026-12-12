@@ -2660,9 +2660,32 @@
    ]
   },
   "S1.5.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_model_routes.py",
+    "governance/handoffs/phase1-ws-b-batch-05b.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05b.md"
+   },
+   "requirements": [
+    "NFR-SE-05",
+    "NFR-PR-06",
+    "FR-MR-01"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
+    "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
+    "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
+    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
+    "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap"
+   ],
+   "code_refs": [
+    "asmh/security/model_routes.py",
+    "asmh/security/gateway.py"
+   ]
   },
   "S1.5.5": {
    "status": "CANDIDATE_READY",
