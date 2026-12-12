@@ -3949,7 +3949,8 @@
     "tests/dev/test_capability_register.py::test_p07_needs_a_granted_review_of_the_current_manual_design_record",
     "tests/dev/test_capability_register.py::test_trace_discovery_and_nversion_work_is_refused_not_silently_passed",
     "tests/dev/test_capability_register.py::test_reference_kernel_variant_agrees",
-    "tests/dev/test_api_cli.py::test_unwired_components_fail_closed"
+    "tests/dev/test_api_cli.py::test_unwired_components_fail_closed",
+    "tests/dev/test_capability_register.py::test_design_binds_provider_binds_the_current_record_content"
    ]
   },
   "S1.16.9": {
