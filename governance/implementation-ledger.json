@@ -2080,7 +2080,7 @@
     "governance/handoffs/phase1-ws-a-batch-03.md"
    ],
    "independent_review": null,
-   "note": "control-plane placement audit done; the sandbox manager (C19, workstream B) must refuse mounts that reach the state directory (is_under_any)",
+   "note": "control-plane placement audit done (WS-A); sandbox mount refusal done by WS-B on phase1/ws-b-policy 1be2a19 (asmh/security/sandbox.py check_firecracker_config, tests/dev/test_sandbox_state_mounts.py); becomes CANDIDATE_READY once both are on one branch",
    "candidate": {
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-03.md"
