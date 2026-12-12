@@ -144,8 +144,8 @@ def test_first_call_estimate_bigger_than_the_run_budget_is_refused(store):
 
 def _gate(w):
     g = new_id("art")
-    w.eng.put_record("gate_status", g, {"gates": {"BUILD": "PASS"}}, project_id=PRJ, actor={"id": "x", "kind": "service"},
-                     idempotency_key="g")
+    w.eng.put_record("gate_status", g, {"gates": {"BUILD": "PASS"}}, project_id=PRJ,
+                     actor={"id": "x", "kind": "service"}, idempotency_key="g")
     return g
 
 
