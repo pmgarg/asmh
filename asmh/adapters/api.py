@@ -1,6 +1,14 @@
-"""Public interface of C11 (LLD-C11).
+"""Public interface of C11 (LLD-C11): the K1 adapter SDK (control-plane side), the agent-side shim, the B2 run
+endpoints and the adapter manager (S1.6.1, S1.6.6). Other modules import C11 only through this file (LLD-0.1)."""
+from asmh.adapters.sdk import (K1_OPERATIONS, OPS, RUN_ENDPOINTS, SHIM_HEADER, AdapterBase, CancelDeadlineMissed,
+                               K1Op, LaunchRefused, ResumeImpossible, message_issues, resume_idempotency_key,
+                               start_idempotency_key, validate_message)
+from asmh.adapters.endpoints import PermissionDecider, Reply, RunDirectory, RunEndpoints, RunSink, RunView
+from asmh.adapters.shim import DeliveryFailed, RunRevoked, Shim, ShimConfig, ToolOutcome
+from asmh.adapters.manager import EFFECTS, STALE_DROP, AdapterManager, ManagedRuns, SandboxPort
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
-"""
-__all__: list[str] = []
+__all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
+           "LaunchRefused", "ResumeImpossible", "message_issues", "resume_idempotency_key", "start_idempotency_key",
+           "validate_message", "PermissionDecider", "Reply", "RunDirectory", "RunEndpoints", "RunSink", "RunView",
+           "DeliveryFailed", "RunRevoked", "Shim", "ShimConfig", "ToolOutcome", "EFFECTS", "STALE_DROP",
+           "AdapterManager", "ManagedRuns", "SandboxPort"]

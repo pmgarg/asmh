@@ -429,10 +429,18 @@
    "independent_review": null
   },
   "FR-RT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py",
+    "asmh/adapters/manager.py"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "K1 SDK and manager done (S1.6.1); 'passes for the first adapter' needs the Pi adapter (S1.6.2)"
   },
   "FR-RT-02": {
    "status": "NOT_STARTED",
@@ -447,40 +455,87 @@
    "independent_review": null
   },
   "FR-RT-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (AdapterBase.start)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "start-request schema-validated, any missing field refused, bundle digest verified (S1.6.1)"
   },
   "FR-RT-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (resume)",
+    "asmh/adapters/manager.py (_resume)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "both resume outcomes and RESTART start done; R08/R10 restart-run creation is the core transition function (WS-A)"
   },
   "FR-RT-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (cancel)",
+    "asmh/adapters/manager.py (_cancel)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "cancel with deadline, process-group kill, forced destroy on deadline miss; microVM destroy wiring with C19 (WS-B)"
   },
   "FR-RT-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/endpoints.py (result)",
+    "asmh/adapters/shim.py (submit_result)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "run-result schema validation and artifact digests done"
   },
   "FR-RT-08": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/endpoints.py",
+    "asmh/adapters/manager.py (_invalid)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "malformed results rejected and recorded OUTPUT_INVALID, fuzz-tested; never repaired"
   },
   "FR-RT-09": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/endpoints.py (events)",
+    "asmh/adapters/shim.py (emit)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "telemetry endpoint with required span attributes; OTel pipeline and trace completeness are S1.14.2"
   },
   "FR-RT-10": {
    "status": "NOT_STARTED",
@@ -507,10 +562,17 @@
    "independent_review": null
   },
   "FR-RT-14": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (K1_OPERATIONS)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py"
+   ],
+   "independent_review": null,
+   "note": "op table = k1-operations.yaml = B2 = OpenAPI run paths; header required; CHK-01/CHK-03 green (S1.6.6)"
   },
   "FR-RT-15": {
    "status": "NOT_STARTED",
@@ -2224,9 +2286,18 @@
    "independent_review": null
   },
   "S1.6.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "governance/handoffs/phase1-ws-c-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-adapters",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-01.md"
+   }
   },
   "S1.6.2": {
    "status": "NOT_STARTED",
@@ -2249,9 +2320,18 @@
    "independent_review": null
   },
   "S1.6.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "governance/handoffs/phase1-ws-c-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-adapters",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-01.md"
+   }
   },
   "S1.6.7": {
    "status": "NOT_STARTED",
