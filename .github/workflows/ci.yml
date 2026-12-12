@@ -57,6 +57,8 @@ jobs:
       - name: Grader isolation probes and positive control (review 05 IR18; may not be skipped here)
         env: { ASMH_REQUIRE_GRADER: "1" }
         run: uv run --frozen python -m pytest -q tests/dev/test_grader_isolation.py
+      - name: Z6 private ingestion demonstration with synthetic fixtures (review 05 IR21)
+        run: uv run --frozen python -I tools/z6_demonstration.py
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
   formal:

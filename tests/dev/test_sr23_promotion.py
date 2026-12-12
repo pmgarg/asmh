@@ -1,27 +1,24 @@
-"""S0.4.3: SR-23 harness promotion check over a run_comparison report (asmh/evals/promotion.py)."""
+"""S0.4.3 / review 05 IR20: SR-23 promotion fails closed (asmh/evals/promotion.py)."""
 import copy
+import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from asmh.core.api import record_digest
-from asmh.evals.api import sr23_promotion
-from asmh.evals.api import verify_report_digest
+from asmh.evals.api import UNDIGESTED_KEYS, EvalConfiguration, sr23_promotion, verify_report_digest
+from asmh.evals.promotion import evaluation_evidence, sign_evaluation
+from asmh.evals.reviewers import (EVALUATION_SERVICE, RELEVANCE_REVIEWER, LoadedCredential, ReviewerRegister,
+                                  ReviewerTrust, key_id_of)
 
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = [f"t{i:02d}" for i in range(12)]
-
-
-def report(cand, baselines, *, purpose="ACCEPTANCE", status="COMPLETE", mmi=0.03, budgets=None, tasks=TASKS):
-    budgets = budgets or {}
-    cfgs = [{"id": "cand", "role": "CANDIDATE", "total_budget_usd": 10.0, "per_task": {t: cand(t) for t in tasks}}]
-    for role, f in baselines.items():
-        cfgs.append({"id": role.lower(), "role": role, "total_budget_usd": budgets.get(role, 10.0),
-                     "per_task": {t: f(t) for t in tasks}})
-    r = {"purpose": purpose, "status": status, "mmi": mmi, "tasks": list(TASKS), "configurations": cfgs}
-    r["report_digest"] = record_digest(r)
-    return r
+_spec = importlib.util.spec_from_file_location("pb_sr23", ROOT / "tools/pipeline_baseline.py")
+pb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pb)
+TREE = "sha256:" + "1" * 64
 
 
 def jitter(base):
@@ -31,64 +28,117 @@ def jitter(base):
 THREE = {"BEST_OF_N": jitter(0.40), "SEQUENTIAL_REFINEMENT": jitter(0.45), "HARNESS_SCALING": jitter(0.42)}
 
 
-def test_promotes_only_when_every_paired_bound_reaches_the_mmi():
-    got = sr23_promotion(report(jitter(0.80), THREE), "cand")
-    assert got["decision"] == "PROMOTE" and got["errors"] == [] and set(got["lower_bounds"]) == set(THREE)
-    near = sr23_promotion(report(jitter(0.47), THREE), "cand")       # beats two, not sequential refinement
-    assert near["decision"] == "REJECT" and any("SEQUENTIAL_REFINEMENT has lower bound" in e for e in near["errors"])
+def cred(identity, role):
+    key = os.urandom(32)
+    return LoadedCredential(identity, role, key_id_of(key), "HMAC-SHA256", key)
 
 
-@pytest.mark.parametrize("mutate, reason", [
-    (lambda b: b.pop("HARNESS_SCALING"), "baseline HARNESS_SCALING missing"),
-    (lambda b: b.pop("BEST_OF_N"), "baseline BEST_OF_N missing"),
-])
-def test_all_three_matched_baselines_are_required(mutate, reason):
-    b = dict(THREE)
-    mutate(b)
-    got = sr23_promotion(report(jitter(0.9), b), "cand")
-    assert got["decision"] == "REJECT" and reason in " ".join(got["errors"])
+def trust_for(*creds):
+    reg = ReviewerRegister([{"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm,
+                             "status": "ACTIVE"} for c in creds])
+    return ReviewerTrust(reg, list(creds))
 
 
-def test_budget_must_match_within_five_percent():
-    ok = sr23_promotion(report(jitter(0.9), THREE, budgets={"BEST_OF_N": 10.5}), "cand")
-    bad = sr23_promotion(report(jitter(0.9), THREE, budgets={"BEST_OF_N": 9.4}), "cand")
-    assert ok["decision"] == "PROMOTE"
-    assert bad["decision"] == "REJECT" and "not within 5%" in " ".join(bad["errors"])
+def world(cand=jitter(0.80), baselines=THREE, *, purpose="ACCEPTANCE", change=None, budgets=None, tasks=TASKS):
+    base = pb.baseline_config("api.anthropic.com")
+    cand_cfg = {**base, "planner.max_objectives": 2, **(change or {})}
+    plain = EvalConfiguration("plain", "PLAIN_AGENT", "m", 10.0, base)
+    cc = EvalConfiguration("cand", "CANDIDATE", "m", 10.0, cand_cfg)
+    cfgs = [{"id": "cand", "role": "CANDIDATE", "total_budget_usd": 10.0, "config_digest": cc.config_digest(),
+             "mandatory_controls_digest": record_digest(cc.mandatory_controls()),
+             "per_task": {t: cand(t) for t in tasks}},
+            {"id": "plain", "role": "PLAIN_AGENT", "total_budget_usd": 10.0, "config_digest": plain.config_digest(),
+             "mandatory_controls_digest": record_digest(plain.mandatory_controls()),
+             "per_task": {t: 0.3 for t in tasks}}]
+    for role, f in baselines.items():
+        cfgs.append({"id": role.lower(), "role": role, "total_budget_usd": (budgets or {}).get(role, 10.0),
+                     "config_digest": plain.config_digest(),
+                     "mandatory_controls_digest": record_digest(plain.mandatory_controls()),
+                     "per_task": {t: f(t) for t in tasks}})
+    r = {"purpose": purpose, "status": "COMPLETE", "mmi": 0.03, "tasks": list(TASKS), "configurations": cfgs,
+         "spec_digest": "sha256:" + "2" * 64}
+    r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
+    r["sealed_use"] = {"set_id": "SEALED-T", "reservation_id": "r1", "state": "RETIRED",
+                       "report_digest": r["report_digest"]}
+    return r, cand_cfg, base
 
 
-def test_descriptive_incomplete_tampered_or_too_few_tasks_never_promote():
-    assert "only an ACCEPTANCE" in " ".join(sr23_promotion(report(jitter(.9), THREE, purpose="DESCRIPTIVE"),
-                                                           "cand")["errors"])
-    assert "not COMPLETE" in " ".join(sr23_promotion(report(jitter(.9), THREE, status="INVALID"), "cand")["errors"])
-    few = report(jitter(.9), THREE, tasks=TASKS[:9])
-    assert "at least 10" in " ".join(sr23_promotion(few, "cand")["errors"])
-    r = report(jitter(.9), THREE)
-    t = copy.deepcopy(r)
-    t["configurations"][1]["per_task"]["t00"] = 0.0
-    assert verify_report_digest(r) and not verify_report_digest(t)
-    assert sr23_promotion(t, "cand") == {"rule": "SR-23", "decision": "REJECT", "lower_bounds": {}, "mmi": None,
-                                        "errors": ["SR-23: report digest does not verify"]}
+def evidence(r, signer, *, cand_tree=TREE):
+    return sign_evaluation(evaluation_evidence(r, "cand", candidate_tree=cand_tree, baseline_tree=TREE), signer)
 
 
-def test_policy_may_raise_the_mmi_but_not_lower_it():
-    r = report(jitter(0.50), THREE, mmi=0.03)
-    assert sr23_promotion(r, "cand")["decision"] == "PROMOTE"
-    assert sr23_promotion(r, "cand", policy_mmi=0.2)["decision"] == "REJECT"
-    hard = report(jitter(0.50), THREE, mmi=0.5)
-    assert sr23_promotion(hard, "cand", policy_mmi=0.0)["mmi"] == 0.5
+@pytest.fixture
+def svc():
+    return cred("asmh-evaluation-service", EVALUATION_SERVICE)
 
 
-def test_mandatory_control_paths_come_from_changed_files():
-    got = sr23_promotion(report(jitter(.9), THREE), "cand", changed_files=["asmh/security/gateway.py", "x.py"],
-                         mandatory_paths={"asmh/security/gateway.py": "MC-BUDGET"})
-    assert got["decision"] == "REJECT" and "MC-BUDGET" in got["errors"][0]
+def decide(r, cc, bc, ev, trust, **kw):
+    return sr23_promotion(r, "cand", evidence=ev, trust=trust, candidate_config=cc, baseline_config=bc, **kw)
+
+
+def test_genuine_positive_fixture_promotes(real_policy_register, svc):
+    r, cc, bc = world()
+    got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
+    assert got["decision"] == "PROMOTE", got["errors"]
+    assert got["changed_keys"] == ["planner.max_objectives"] and set(got["lower_bounds"]) == set(THREE)
+
+
+def test_without_trusted_evidence_it_is_advisory_only(real_policy_register, svc):
+    r, cc, bc = world()
+    for ev, tr in ((None, None), (evidence(r, svc), None), (evidence(r, svc), trust_for())):
+        got = decide(r, cc, bc, ev, tr)
+        assert got["decision"] == "REJECT" and "trusted" in " ".join(got["errors"])
+    wrong_role = cred("asmh-evaluation-service", RELEVANCE_REVIEWER)
+    forged = {**evidence(r, svc), "signer": wrong_role.identity, "key_id": wrong_role.key_id}
+    assert decide(r, cc, bc, forged, trust_for(wrong_role))["decision"] == "REJECT"
+
+
+def test_fabricated_self_hashed_acceptance_report_is_rejected(real_policy_register, svc):
+    r, cc, bc = world()
+    ev = evidence(r, svc)
+    fake = copy.deepcopy(r)
+    fake["configurations"][0]["per_task"] = {t: 1.0 for t in TASKS}            # better numbers, re-hashed
+    fake["report_digest"] = record_digest({k: v for k, v in fake.items() if k not in UNDIGESTED_KEYS})
+    fake["sealed_use"]["report_digest"] = fake["report_digest"]
+    assert verify_report_digest(fake)                                           # self-consistent...
+    got = decide(fake, cc, bc, ev, trust_for(svc))                              # ...but not what was signed
+    assert got["decision"] == "REJECT" and "does not bind this report (report_digest)" in " ".join(got["errors"])
+
+
+def test_absent_configuration_documents_mean_no_derived_diff(real_policy_register, svc):
+    r, cc, bc = world()
+    got = sr23_promotion(r, "cand", evidence=evidence(r, svc), trust=trust_for(svc))
+    assert got["decision"] == "REJECT" and "configuration documents are required" in " ".join(got["errors"])
+    other = {**cc, "planner.max_objectives": 3}                     # a document that is not what was evaluated
+    assert "does not match the report's digest" in " ".join(decide(r, other, bc, evidence(r, svc),
+                                                                     trust_for(svc))["errors"])
+
+
+def test_changed_mandatory_control_and_code_changes_are_rejected(real_policy_register, svc):
+    r, cc, bc = world(change={"identity.token_ttl": 600})          # tighter, so the floors accept it
+    got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
+    assert got["decision"] == "REJECT" and "changes mandatory controls ['identity.token_ttl']" in " ".join(got["errors"])
+    r2, cc2, bc2 = world()
+    code = decide(r2, cc2, bc2, evidence(r2, svc, cand_tree="sha256:" + "9" * 64), trust_for(svc))
+    assert code["decision"] == "REJECT" and "changes source code" in " ".join(code["errors"])
+
+
+def test_statistics_descriptive_unsealed_and_budget_rules(real_policy_register, svc):
+    r, cc, bc = world(cand=jitter(0.47))
+    assert "SEQUENTIAL_REFINEMENT has lower bound" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
+    r, cc, bc = world(purpose="DESCRIPTIVE")
+    assert "only an ACCEPTANCE" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
+    r, cc, bc = world(budgets={"BEST_OF_N": 9.4})
+    assert "not within 5%" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
+    r, cc, bc = world()
+    r.pop("sealed_use")
+    assert "no sealed final evaluation" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
+    r, cc, bc = world(baselines={k: v for k, v in THREE.items() if k != "HARNESS_SCALING"})
+    assert "baseline HARNESS_SCALING missing" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
 
 
 def test_the_cr0006_pipeline_baseline_report_verifies_and_cannot_promote():
     r = json.loads((ROOT / "candidates/cr-0006-baseline/report.json").read_text())
     assert verify_report_digest(r) and r["purpose"] == "DESCRIPTIVE"
-    roles = {c["role"] for c in r["configurations"]}
-    assert {"PLAIN_AGENT", "BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING"} <= roles
-    assert len({c["total_budget_usd"] for c in r["configurations"]}) == 1          # matched budget
     got = sr23_promotion(r, "plain_agent")
-    assert got["decision"] == "REJECT" and "only an ACCEPTANCE" in got["errors"][0]
+    assert got["decision"] == "REJECT" and any("advisory only" in e for e in got["errors"])

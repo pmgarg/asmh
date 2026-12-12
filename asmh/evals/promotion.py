@@ -1,42 +1,147 @@
-"""SR-23 harness promotion check (S0.4.3; LLD C17.3; semantic rule SR-23; FR-EV-15).
+"""SR-23 harness promotion check (S0.4.3; LLD C17.3; semantic rule SR-23; FR-EV-15). Fail closed (review 05 IR20).
 
-PROMOTE needs, in one COMPLETE, ACCEPTANCE-purpose comparison report whose digest verifies:
-  * the three matched-budget baselines: parallel sampling (BEST_OF_N), SEQUENTIAL_REFINEMENT and HARNESS_SCALING,
-    each with a total budget within 5% of the candidate's;
-  * paired per-task results on the same pre-registered tasks, at least ACCEPTANCE_MIN_TASKS of them;
-  * against EACH baseline, the Bonferroni-corrected (three comparisons) 95% lower bound of the mean paired difference
-    (`paired_lower_bound_t`) at or above the minimum meaningful improvement. A policy may raise the pre-registered
-    MMI, never lower it;
-  * no changed file on a mandatory-control implementation path (computed from the changed files, never a flag).
-Anything else is REJECT with the reasons. A DESCRIPTIVE report (for example the CR-0006 pipeline baseline) never
-promotes. This module decides; it does not install anything (the optimiser, C17.6, acts on the decision)."""
+PROMOTE only when ALL of these hold; anything missing or failing is REJECT with the reasons:
+
+1. Trusted evaluation evidence: a record signed by an ACTIVE EVALUATION_SERVICE credential of the reviewer register
+   (verified with ReviewerTrust, never on the caller's word), binding the report digest and spec digest (both
+   recomputed here), the candidate id and configuration digest, the sealed-set use (state RETIRED, bound to this
+   report digest, identical to the report's own sealed_use) and the candidate and baseline source trees.
+2. The report: COMPLETE, ACCEPTANCE purpose, digest verifies.
+3. Control changes derived here, not supplied: the candidate's and the plain baseline's configuration documents
+   must reproduce the configuration digests in the report (validate_config, which also enforces the mandatory
+   floors and ACTIVE policies); the changed keys are computed from the two documents and must all be optimisable
+   keys of the registry contract (asmh/core/contracts/optimisable-capabilities.yaml), never mandatory keys. The
+   mandatory-controls digests in the report must be equal. A candidate whose source tree differs from the
+   baseline's is REJECTED in phase 0: code-level changes need the mandatory-control path map of the harness
+   optimiser (C17.6, a later phase), so they cannot be shown free of mandatory controls here.
+4. The statistical rule: the three matched-budget baselines (BEST_OF_N, SEQUENTIAL_REFINEMENT, HARNESS_SCALING)
+   within 5% of the candidate's budget; at least 10 paired tasks; against each, the Bonferroni-corrected 95% lower
+   bound of the mean paired difference >= the minimum meaningful improvement (a policy may raise it, never lower).
+
+This module decides; it installs nothing. CR-0006's baseline is DESCRIPTIVE and never promotes."""
 from __future__ import annotations
 
-from typing import Iterable, Mapping
+import hmac
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Mapping
 
+import yaml
+
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, validate_config
+from asmh.evals.admission import _mac
+from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
 from asmh.evals.runner import verify_report_digest
 from asmh.evals.stats import ACCEPTANCE_MIN_TASKS, paired_lower_bound_t
 
 SR23_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
 BUDGET_TOLERANCE = 0.05
+EVIDENCE_FIELDS = ("report_digest", "spec_digest", "candidate", "candidate_config_digest", "sealed_use",
+                   "candidate_tree", "baseline_tree")
+_REGISTRY = Path(__file__).resolve().parents[1] / "core" / "contracts" / "optimisable-capabilities.yaml"
 
 
-def sr23_promotion(report: Mapping, candidate: str, *, changed_files: Iterable[str] = (),
-                   mandatory_paths: Mapping[str, str] | None = None, policy_mmi: float | None = None) -> dict:
+@lru_cache(maxsize=1)
+def _registry() -> tuple[frozenset[str], frozenset[str]]:
+    doc = yaml.safe_load(_REGISTRY.read_text())
+    opt = frozenset(k for keys in doc["optimisable"].values() for k in keys)
+    return opt, frozenset(doc["mandatory_config_keys"])
+
+
+def evaluation_evidence(report: Mapping, candidate: str, *, candidate_tree: str, baseline_tree: str) -> dict:
+    """The body the evaluation service signs for one report (what the signature binds)."""
+    cfg = {c["id"]: c for c in report["configurations"]}[candidate]
+    return {"report_digest": report["report_digest"], "spec_digest": report["spec_digest"], "candidate": candidate,
+            "candidate_config_digest": cfg["config_digest"], "sealed_use": report.get("sealed_use"),
+            "candidate_tree": candidate_tree, "baseline_tree": baseline_tree}
+
+
+def sign_evaluation(body: Mapping[str, Any], credential: LoadedCredential) -> dict:
+    """Run by the evaluation service with its own credential (never by the builder)."""
+    if credential.role != EVALUATION_SERVICE:
+        raise PolicyDenied(f"a {credential.role} credential cannot sign evaluation evidence")
+    return {"body": dict(body), "signer": credential.identity, "key_id": credential.key_id,
+            "signature": _mac(credential._key, dict(body))}
+
+
+def _verify_evidence(evidence: Mapping | None, trust: ReviewerTrust | None) -> tuple[dict | None, str | None]:
+    if not evidence or trust is None:
+        return None, "no trusted evaluation evidence (signed by an EVALUATION_SERVICE credential): advisory only"
+    body = evidence.get("body")
+    if not isinstance(body, Mapping) or set(body) != set(EVIDENCE_FIELDS):
+        return None, "evaluation evidence is malformed"
+    try:
+        key = trust.key_for(evidence.get("signer"), EVALUATION_SERVICE, evidence.get("key_id"))
+    except PolicyDenied as e:
+        return None, f"evaluation evidence not trusted: {e}"
+    if not hmac.compare_digest(str(evidence.get("signature")), _mac(key, dict(body))):
+        return None, "evaluation evidence signature does not verify"
+    return dict(body), None
+
+
+def _config_changes(report: Mapping, candidate: str, candidate_config: Mapping | None,
+                    baseline_config: Mapping | None) -> tuple[list[str], list[str]]:
     errors: list[str] = []
-    hit = sorted({(mandatory_paths or {})[f] for f in changed_files if f in (mandatory_paths or {})})
-    if hit:
-        errors.append(f"SR-23: candidate changes mandatory-control implementation {hit}; mandatory controls are never optimised")
+    if candidate_config is None or baseline_config is None:
+        return [], ["SR-23: candidate and baseline configuration documents are required to derive the changes"]
+    cfgs = {c["id"]: c for c in report["configurations"]}
+    plain = [c for c in cfgs.values() if c["role"] == "PLAIN_AGENT"]
+    if len(plain) != 1:
+        return [], ["SR-23: the report needs exactly one PLAIN_AGENT configuration to derive the changes from"]
+    try:
+        if validate_config(candidate_config) != cfgs[candidate]["config_digest"]:
+            errors.append("SR-23: the candidate configuration document does not match the report's digest")
+        if validate_config(baseline_config) != plain[0]["config_digest"]:
+            errors.append("SR-23: the baseline configuration document does not match the report's digest")
+    except (ValidationError, PolicyDenied) as e:
+        errors.append(f"SR-23: configuration rejected by the mandatory floors: {e}")
+    if len({c["mandatory_controls_digest"] for c in cfgs.values()}) != 1:
+        errors.append("SR-23: mandatory controls differ between configurations")
+    keys = set(candidate_config) | set(baseline_config)
+    changed = sorted(k for k in keys if record_digest({"v": candidate_config.get(k)}) !=
+                     record_digest({"v": baseline_config.get(k)}))
+    opt, mandatory = _registry()
+    bad_m = [k for k in changed if k in mandatory]
+    bad_o = [k for k in changed if k not in opt and k not in mandatory]
+    if bad_m:
+        errors.append(f"SR-23: candidate changes mandatory controls {bad_m}; mandatory controls are never optimised")
+    if bad_o:
+        errors.append(f"SR-23: candidate changes keys outside the optimisable registry {bad_o}")
+    return changed, errors
+
+
+def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None = None,
+                   trust: ReviewerTrust | None = None, candidate_config: Mapping | None = None,
+                   baseline_config: Mapping | None = None, policy_mmi: float | None = None) -> dict:
+    errors: list[str] = []
     if not verify_report_digest(report):
-        return _out("REJECT", errors + ["SR-23: report digest does not verify"], {})
-    if report.get("status") != "COMPLETE":
-        errors.append(f"SR-23: report status {report.get('status')!r}, not COMPLETE")
-    if report.get("purpose") != "ACCEPTANCE":
-        errors.append(f"SR-23: report purpose {report.get('purpose')!r}; only an ACCEPTANCE comparison can promote")
+        return _out("REJECT", ["SR-23: report digest does not verify"], {})
+    body, why = _verify_evidence(evidence, trust)
+    if why:
+        errors.append(f"SR-23: {why}")
     cfgs = {c["id"]: c for c in report.get("configurations", [])}
     cand = cfgs.get(candidate)
     if cand is None:
         return _out("REJECT", errors + [f"SR-23: candidate {candidate!r} not in the report"], {})
+    if body is not None:
+        want = {"report_digest": report["report_digest"], "spec_digest": report.get("spec_digest"),
+                "candidate": candidate, "candidate_config_digest": cand["config_digest"],
+                "sealed_use": report.get("sealed_use")}
+        for k, v in want.items():
+            if body.get(k) != v:
+                errors.append(f"SR-23: evaluation evidence does not bind this report ({k})")
+        su = body.get("sealed_use") or {}
+        if su.get("state") != "RETIRED" or su.get("report_digest") != report["report_digest"]:
+            errors.append("SR-23: no sealed final evaluation bound to this report (sealed set RETIRED for it)")
+        if body.get("candidate_tree") != body.get("baseline_tree"):
+            errors.append("SR-23: the candidate changes source code; code-level changes need the mandatory-control "
+                          "path map of the harness optimiser (C17.6), not available in phase 0")
+    if report.get("status") != "COMPLETE":
+        errors.append(f"SR-23: report status {report.get('status')!r}, not COMPLETE")
+    if report.get("purpose") != "ACCEPTANCE":
+        errors.append(f"SR-23: report purpose {report.get('purpose')!r}; only an ACCEPTANCE comparison can promote")
+    changed, cerr = _config_changes(report, candidate, candidate_config, baseline_config)
+    errors += cerr
     by_role: dict[str, list[dict]] = {}
     for c in cfgs.values():
         if c["id"] != candidate:
@@ -66,7 +171,9 @@ def sr23_promotion(report: Mapping, candidate: str, *, changed_files: Iterable[s
         if not lo >= mmi:
             errors.append(f"SR-23: paired difference vs {role} has lower bound {lo:.4f}, below the minimum "
                           f"meaningful improvement {mmi}")
-    return _out("REJECT" if errors else "PROMOTE", errors, bounds, mmi)
+    out = _out("REJECT" if errors else "PROMOTE", errors, bounds, mmi)
+    out["changed_keys"] = changed
+    return out
 
 
 def _out(decision: str, errors: list[str], bounds: dict, mmi: float | None = None) -> dict:

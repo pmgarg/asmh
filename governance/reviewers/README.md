@@ -10,6 +10,12 @@ Roles (separate credentials, never the same identity):
 |---|---|---|
 | RELEVANCE_REVIEWER | owner-confirmed relevance review records (`ReviewAttestation`) | `AdmissionAuthority.issue` (ACCEPTANCE_ELIGIBLE) |
 | HELDOUT_TASK_AUTHOR | held-out task package manifests | `Z6Ingestor` (`ReviewerTrust.author_keys()`) |
+| EVALUATION_SERVICE | SR-23 evaluation evidence (report digest, candidate, config digests) | `promotion.sr23_promotion` (review 05 IR20) |
+| INDEPENDENT_VERIFIER | owner-confirmed phase exit evidence bound to `git:<commit>:<tree>` | `SignedEvidenceResolver` / `phase_exit_decision` (review 05 IR21) |
+
+Separation enforced by `ReviewerRegister`: an identity may not hold RELEVANCE_REVIEWER and HELDOUT_TASK_AUTHOR, nor
+INDEPENDENT_VERIFIER together with HELDOUT_TASK_AUTHOR or EVALUATION_SERVICE; the builder identities listed in `BUILDER_IDENTITIES`
+are refused for every role (a register name check, not proof of who holds a key: that rests on the owner provisioning keys on the separate account).
 
 The technical review author (ChatGPT) is named in each record as `review_author`; the signer is the owner-controlled
 credential. A held-out task author cannot attest relevance of its own package.
@@ -41,3 +47,24 @@ accepted for the isolated Phase 0 environment; see `ed25519-migration.md`.
   as loaded from the Z6 store and the admitted tests of the Z6 validity run, then issues ACCEPTANCE_ELIGIBLE
   admissions; `AdmissionVerifier(issuers, trust)` re-checks revocation when the runner verifies admissions.
 * PUBLIC_DEV and TRAINING tasks never become acceptance-eligible, whatever the record says.
+
+## Phase exit verification (review 05 IR21)
+
+Run on the owner's evaluation account after the owner merges the candidate PR, against the exact merged commit:
+
+1. Provision an INDEPENDENT_VERIFIER key (and an EVALUATION_SERVICE key, for SR-23 later) with a different identity
+   from any task author; add the public entries to `register.json` by PR.
+2. `python3 -I tools/phase0_evidence.py observe --commit <merged sha> --runner-run <id> ... --out obs.json` records
+   the commit's tree and every CI check run at that exact commit (nothing judged). The builder may run this too; its
+   copy is only a convenience.
+3. For each mandatory and functional exit obligation in the Phase 0 exit report, the independent reviewer states the
+   outcome; `phase0_evidence.py prepare --obligation <id> --outcome PASS|FAIL --observations obs.json --signer <id>
+   --key-id <kid> --rationale <reviewer's text ref> --out rec.json` writes the unsigned record.
+4. `phase0_evidence.py sign --credential-file <private path> --record rec.json --out signed/<id>.json`: the owner
+   reads the summary and types `SIGN <first 16 hex of the record digest>`. Only owner-confirmed records are signed.
+5. `phase0_evidence.py decide --exit-report <report> --observations obs.json --register register.json
+   --credential-file <path> --evidence-dir signed/` prints `CRITERIA_MET`, `CRITERIA_NOT_MET` or `UNVERIFIABLE`.
+   Evidence for another commit or tree, an unregistered or revoked key, a builder identity or a missing record
+   never counts. The result is an input to the owner's acceptance, not the acceptance.
+6. `python3 -I tools/z6_demonstration.py` reproduces the Z6 ingestion controls with synthetic fixtures and fresh
+   random keys (exit 0 only if every control holds); CI runs it on every push.
