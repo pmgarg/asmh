@@ -468,7 +468,8 @@
   "implementation/",
   "tools/check_phase_plan.py",
   "tools/check_protected_paths.py",
-  "asmh/core/contracts/approved-policies.json"
+  "asmh/core/contracts/approved-policies.json",
+  "governance/budget/"
  ],
  "protected_note": "Review item 4: ownership plan, phase authorisation, CI enforcement, acceptance records, policies and risk decisions are never changed on a workstream branch; changes go on a governance/* branch reviewed and merged by the owner.",
  "branch_patterns": {

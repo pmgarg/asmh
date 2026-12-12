@@ -28,6 +28,8 @@ jobs:
         run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
       - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
         run: python3 -I tools/check_phase_plan.py
+      - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
+        run: python3 -I tools/model_budget.py lint
       - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
         if: github.event_name == 'pull_request'
         env:
