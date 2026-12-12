@@ -2614,9 +2614,40 @@
    "independent_review": null
   },
   "S1.9.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-05.md",
+    "tests/dev/test_verify_service.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-01",
+    "FR-VR-05",
+    "FR-VR-07",
+    "FR-VR-14",
+    "FR-VR-15"
+   ],
+   "code_refs": [
+    "asmh/verify/service.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_service.py::test_freeze_is_exact_commit_read_only_and_tamper_evident",
+    "tests/dev/test_verify_service.py::test_separation",
+    "tests/dev/test_verify_service.py::test_level_selection_follows_c13_4",
+    "tests/dev/test_verify_service.py::test_regression_selection",
+    "tests/dev/test_verify_service.py::test_correct_candidate_passes_levels_1_and_2",
+    "tests/dev/test_verify_service.py::test_defect_fails_its_criterion_only",
+    "tests/dev/test_verify_service.py::test_syntax_error_fails_clean_rebuild",
+    "tests/dev/test_verify_service.py::test_hang_is_timeout_fail",
+    "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
+    "tests/dev/test_verify_service.py::test_builder_cannot_verify_own_run",
+    "tests/dev/test_verify_service.py::test_every_protected_exposure_is_logged"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-05",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-05.md"
+   },
+   "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)"
   },
   "S1.9.2": {
    "status": "IMPLEMENTED",
