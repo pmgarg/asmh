@@ -3,6 +3,8 @@
 S1.4.1: policy enforcement point, OPA decision point client, decision pipeline with deny floor and decision log.
 S1.4.2: signed, versioned policy bundle registry with embedded tests and decision examples.
 S1.4.3: approval and waiver service (guards and effects for the transition engine; ASK flow in the PEP).
+S1.4.5: per-operation API authorization from the K4 OpenAPI x-asmh-permission.
+S1.4.6: autonomy policy matrix per profile (tighten-only), compiled into the signed bundle.
 Implementation status is tracked per story in governance/implementation-ledger.json.
 """
 from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, LoadedBundle, PolicyBundleRegistry,  # noqa: F401
@@ -15,13 +17,20 @@ from asmh.policy.pep import (ASK_SUBJECT, ApprovalRequired, Deferred, PolicyEnfo
 from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
                                    k5_view, make_effects, non_waivable)
+from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
+                               RunToken, openapi, operations)
+from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
+                                  load_matrix)
 from pathlib import Path as _Path
 
 BASE_BUNDLE = _Path(__file__).resolve().parent / "bundles" / "base"
+PROFILES = _Path(__file__).resolve().parent / "profiles"
 
 __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "LoadedBundle", "PolicyBundleRegistry", "PolicyTrust", "SignerEntry",
            "bundle_digest", "read_bundle_files", "sign_bundle", "PolicyEngine", "redact", "worst_of", "deny_floor",
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
            "ASK_SUBJECT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
-           "dispatch_by_machine", "find_grant", "k5_view", "make_effects", "non_waivable"]
+           "dispatch_by_machine", "find_grant", "k5_view", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
+           "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "AutonomyMatrix",
+           "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]

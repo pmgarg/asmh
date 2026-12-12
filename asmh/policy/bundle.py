@@ -288,6 +288,10 @@ class PolicyBundleRegistry:
                 return cur, None
             if meta["serial"] <= cur.serial:
                 raise BundleRefused(f"serial {meta['serial']} does not exceed the active serial {cur.serial}")
+        from asmh.policy.autonomy import bundle_problems
+        loosening = bundle_problems(_json(files, "data.json") or {})
+        if loosening:
+            raise BundleRefused(f"autonomy matrix refused (tighten-only, FR-POL-11): {loosening}")
         dropped = sorted(self._mandatory - set(meta["mandatory"]))
         if dropped:
             raise BundleRefused(f"bundle removes or unmarks mandatory packages {dropped} (K6 section 6)")
