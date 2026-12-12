@@ -189,9 +189,13 @@ def test_correct_candidate_passes_levels_1_and_2(tmp_path):
     assert {x.obligation_id: x.outcome for x in r.results if x.level == 2} == {"TO-ADD": "PASS", "TO-MUL": "PASS"}
     assert r.regression.scope == "FULL_SUITE" and r.executor["flags"][:3] == ["--rm", "--network", "none"]
     obs = r.observations({"TO-ADD": "evd_01J00000000000000000000001", "TO-MUL": "evd_01J00000000000000000000002"})
-    exp = [{"id": o, "kind": "CRITERION", "ref": c, "mandatory": True, "requires_controller_observation": True}
+    assert {o["channel"] for o in obs} == {"CANDIDATE_REPORTED"} and {o["candidate"] for o in obs} == {r.candidate.commit}
+    exp = [{"id": o, "kind": "CRITERION", "ref": c, "mandatory": True, "requires_controller_observation": False}
            for o, c in (("TO-ADD", C1), ("TO-MUL", C2))]
     assert verification_outcome(exp, obs, "IMPLEMENTATION").outcome == "PASS"
+    # LLD C13.3: in-process (candidate-reported) results never satisfy an obligation needing controller observation
+    tier2 = [dict(e, requires_controller_observation=True) for e in exp]
+    assert verification_outcome(tier2, obs, "IMPLEMENTATION").outcome == "FAIL"
     assert snapshot_problems(r.candidate) == []
 
 

@@ -31,6 +31,7 @@ import jsonschema
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
+from asmh.req.api import spec_binding
 
 STRIDE = ("SPOOFING", "TAMPERING", "REPUDIATION", "INFORMATION_DISCLOSURE", "DENIAL_OF_SERVICE", "ELEVATION_OF_PRIVILEGE")
 REVIEW_ROLES = frozenset({"security", "architect", "qa", "owner"})
@@ -208,9 +209,18 @@ class ThreatModelRegistry:
     def __post_init__(self):
         if self.engine is not None:
             with self.engine.store.read() as u:
-                rows = [thaw(p.data) for p in u.projections.list("record:threat_model")]
-            for d in sorted((r for r in rows if r.get("project_id") == self.project_id), key=lambda r: r["seq"]):
-                self._log.append(ThreatModelRecord(d["id"], d["seq"], d["model"], d["digest"], d["author"], d.get("reviewed_by")))
+                self._load([thaw(p.data) for p in u.projections.list("record:threat_model")])
+
+    def _load(self, rows: Iterable[Mapping]) -> None:
+        for d in sorted((r for r in rows if r.get("project_id") == self.project_id), key=lambda r: r["seq"]):
+            self._log.append(ThreatModelRecord(d["id"], d["seq"], d["model"], d["digest"], d["author"], d.get("reviewed_by")))
+
+    @classmethod
+    def from_view(cls, view, project_id: str) -> "ThreatModelRegistry":
+        """Read-only registry over the records visible in a transaction's ReadView (binds providers, guards)."""
+        reg = cls(project_id, lambda: "")
+        reg._load([thaw(p.data) for p in view.projections("record:threat_model")])
+        return reg
 
     def _human(self, principal) -> tuple[str, set[str]]:
         if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not principal.get("id"):
@@ -292,6 +302,36 @@ def spec_binds(reg: ThreatModelRegistry, requirements_digest: str, *, profiles: 
     if r is None:
         raise PolicyDenied(f"SPEC approval needs a current reviewed threat model (FR-VR-28): {why}")
     return {"artifact_digests": [r.digest]}        # B's canonical binds form (asmh.policy.api.canonical_binds)
+
+
+def requirements_digest(view, project_id: str) -> str:
+    """The digest a threat model binds (`requirements_digest`): every live requirement of the project (not SUPERSEDED or
+    WITHDRAWN) by id, version and SPEC content binding (asmh.req spec_binding). Any requirement change makes it differ,
+    so the threat model goes stale and SPEC approvals refuse until a new one is reviewed."""
+    rows = []
+    for p in view.projections("requirement"):
+        d = thaw(p.data)
+        if d.get("project_id") != project_id or p.state in ("SUPERSEDED", "WITHDRAWN"):
+            continue
+        rows.append({"id": p.entity_id, "version": d.get("version"), "binding": spec_binding({**d, "id": p.entity_id})})
+    return record_digest(sorted(rows, key=lambda r: r["id"]))
+
+
+def spec_binds_provider(profiles_of: Callable[[str], Iterable[str]],
+                        extra_checks_of: Callable[[str], Iterable[str]] = lambda _pid: ()) -> Callable:
+    """B's `compose_binds` part for subject type `requirement` (SPEC): (view, requirement id) -> the threat-model binds
+    of the requirement's project; None when the requirement is unknown (binding unknown, approvals refuse); raises
+    PolicyDenied when the active profile needs a threat model and there is no current reviewed one."""
+    def provider(view, requirement_id: str):
+        p = view.projection("requirement", requirement_id)
+        if p is None:
+            return None
+        pid = p.data.get("project_id")
+        if not isinstance(pid, str):
+            return None
+        return spec_binds(ThreatModelRegistry.from_view(view, pid), requirements_digest(view, pid),
+                          profiles=profiles_of(pid), extra_checks=extra_checks_of(pid))
+    return provider
 
 
 SPEC_GUARDS = {"threat_model_current": spec_threat_model_ready}

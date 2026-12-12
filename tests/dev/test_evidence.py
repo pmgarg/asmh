@@ -16,8 +16,8 @@ from hypothesis import given, settings, strategies as st
 from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, canonical_json
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningService, sign_envelope
 from asmh.thread.api import (ArtifactStore, CurrentVersions, EvidenceProducer, EvidenceRejected, EvidenceStore,
-                             EvidenceVerifier, evidence_statement, evidence_status, satisfies_gate, sign_revocation,
-                             stale_reasons)
+                             EvidenceVerifier, evidence_statement, evidence_status, gate_use_problems, satisfies_gate,
+                             sign_revocation, stale_reasons)
 from tests.dev import jcs_reference
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,7 +52,7 @@ CURRENT = CurrentVersions(requirements={REQ: 2}, source_commit=COMMIT, artifact_
 
 @pytest.fixture(scope="module")
 def signer(identity_keys):
-    return SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    return SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +85,7 @@ def test_signer_refuses_and_logs_other_identities(signer, identity_keys):
     assert [e.result for e in refused] == ["REFUSED"] * 4 and all(e.payload_digest.startswith("sha256:")
                                                                   for e in refused)
     with pytest.raises(ValidationError):
-        SigningService({"run-identity": identity_keys["run-identity"]})       # cannot even be configured
+        SigningService({"run-identity": identity_keys["run-identity"]}, trust_policy=TRUST)       # cannot even be configured
     with pytest.raises(ValidationError):                                      # nor registered for verification
         SignerKeyRegister.from_records([{"keyid": identity_keys["run-identity"].keyid, "identity": "run-identity",
                                          "public_key_pem": identity_keys["run-identity"].public_key_pem}])
@@ -101,8 +101,10 @@ def test_producer_refuses_invalid_record(producer):
 
 
 def _forge(signer, identity, statement, *, canonical=True):
+    """Signs directly with the identity's key, bypassing the signing service's own checks: a rogue or compromised key
+    holder. The verifier must still reject what the service would have refused (defence in depth)."""
     payload = canonical_json(statement) if canonical else json.dumps(statement, indent=2).encode()
-    return signer.sign(identity, payload, IN_TOTO_PAYLOAD_TYPE)
+    return sign_envelope(payload, IN_TOTO_PAYLOAD_TYPE, [signer._keys[identity]])
 
 
 @pytest.mark.parametrize("case", ["build_service_signs_evidence", "lifecycle_signs_evidence", "non_canonical",
@@ -214,9 +216,24 @@ def test_evidence_payload_is_canonical_and_round_trips(producer):
 
 
 # ------------------------------------------------------------------------------------------- S1.10.2 revocation, status
+USE = {"project_id": PRJ, "required_artifacts": ART}
+
+
+def test_gate_use_needs_this_project_and_every_required_artifact():
+    """Owner review A11 / K3 section 5: evidence covering only some of the gate's artifacts, or another project's
+    evidence, does not satisfy the gate even when CURRENT and PASS."""
+    rec = record()
+    assert gate_use_problems(rec, CURRENT, [], **USE) == []
+    partial = record(subject={**rec["subject"], "artifact_digests": ART[:1]})
+    assert "does not cover required artifacts" in gate_use_problems(partial, CURRENT, [], **USE)[0]
+    assert not satisfies_gate(partial, CURRENT, [], **USE)
+    assert satisfies_gate(partial, CURRENT, [], project_id=PRJ, required_artifacts=ART[:1])
+    other = "prj_01J00000000000000000000099"
+    assert gate_use_problems(rec, CURRENT, [], project_id=other, required_artifacts=ART) == ["evidence of another project"]
+    assert gate_use_problems(rec, CURRENT, [], project_id=PRJ, required_artifacts=[])[0].startswith("the gate names")
 def test_status_current_stale_revoked_and_gate(producer, verifier, signer):
     rec = record()
-    assert evidence_status(rec, CURRENT, []) == "CURRENT" and satisfies_gate(rec, CURRENT, [])
+    assert evidence_status(rec, CURRENT, []) == "CURRENT" and satisfies_gate(rec, CURRENT, [], **USE)
     for field, cur in {"requirement_version": CurrentVersions(**{**CURRENT.__dict__, "requirements": {REQ: 3}}),
                        "source_commit": CurrentVersions(**{**CURRENT.__dict__, "source_commit": "c" * 40}),
                        "artifact_digests": CurrentVersions(**{**CURRENT.__dict__, "artifact_digests": frozenset(ART[:1])}),
@@ -224,11 +241,11 @@ def test_status_current_stale_revoked_and_gate(producer, verifier, signer):
                        "environment": CurrentVersions(**{**CURRENT.__dict__, "environment_digest": SUITE}),
                        "policy_bundle": CurrentVersions(**{**CURRENT.__dict__, "policy_bundle_digest": None})}.items():
         assert stale_reasons(rec, cur) == [field]
-        assert evidence_status(rec, cur, []) == "STALE" and not satisfies_gate(rec, cur, [])
+        assert evidence_status(rec, cur, []) == "STALE" and not satisfies_gate(rec, cur, [], **USE)
     for outcome in ("FAIL", "ERROR", "UNVERIFIABLE"):
         r = record(result={**rec["result"], "outcome": outcome})
-        assert not satisfies_gate(r, CURRENT, [])
-    assert evidence_status(rec, CURRENT, [rec["id"]]) == "REVOKED" and not satisfies_gate(rec, CURRENT, [rec["id"]])
+        assert not satisfies_gate(r, CURRENT, [], **USE)
+    assert evidence_status(rec, CURRENT, [rec["id"]]) == "REVOKED" and not satisfies_gate(rec, CURRENT, [rec["id"]], **USE)
 
 
 def test_revocation_signers(signer, verifier):
@@ -239,13 +256,33 @@ def test_revocation_signers(signer, verifier):
                             {"id": APPROVER, "kind": "human"})
     assert verifier.verify_revocation(human).signer_identity == "asmh-lifecycle-manager"
     for who, by in (("asmh-lifecycle-manager", {"id": "someone", "kind": "human"}),
-                    ("asmh-lifecycle-manager", {"id": APPROVER, "kind": "service"}),
-                    ("asmh-build-service", {"id": APPROVER, "kind": "human"})):
+                    ("asmh-lifecycle-manager", {"id": APPROVER, "kind": "service"})):
         env = sign_revocation(signer, who, "evd_01J00000000000000000000001", "OTHER", by)
         with pytest.raises(EvidenceRejected):
             verifier.verify_revocation(env)
+    with pytest.raises(PolicyDenied, match="does not let it sign"):          # the signer refuses first (A11)
+        sign_revocation(signer, "asmh-build-service", "evd_01J00000000000000000000001", "OTHER",
+                        {"id": APPROVER, "kind": "human"})
     with pytest.raises(ValidationError):
         sign_revocation(signer, "asmh-verification-controller", "evd_x", "BECAUSE", {"id": "x", "kind": "human"})
+
+
+def test_signer_authorises_each_request_by_record_type(signer):
+    """Owner review A11: only the identities the trust policy lists for a predicate type get it signed; anything that
+    is not an in-toto statement is refused; every refusal is logged."""
+    st_ = canonical_json(evidence_statement(record()))
+    assert signer.sign("asmh-verification-controller", st_, IN_TOTO_PAYLOAD_TYPE)
+    for who in ("asmh-build-service", "asmh-lifecycle-manager"):
+        with pytest.raises(PolicyDenied, match="does not let it sign urn:asmh:predicate:verification-evidence:v1"):
+            signer.sign(who, st_, IN_TOTO_PAYLOAD_TYPE)
+    for payload, ptype in ((b"raw bytes", IN_TOTO_PAYLOAD_TYPE), (st_, "application/octet-stream"),
+                           (canonical_json({"_type": "x", "predicateType": "urn:asmh:predicate:verification-evidence:v1"}),
+                            IN_TOTO_PAYLOAD_TYPE)):
+        with pytest.raises(PolicyDenied, match="non in-toto"):
+            signer.sign("asmh-verification-controller", payload, ptype)
+    assert signer.log[-1].reason == "predicate_not_authorised"
+    with pytest.raises(PolicyDenied):
+        SigningService({}, trust_policy={**TRUST, "record_signers": {}})        # an edited policy is not the approved one
 
 
 # ------------------------------------------------------------------------------------------- S1.12.2 stores
@@ -271,7 +308,7 @@ def test_artifact_store_write_once(tmp_path):
 
 def test_evidence_store_append_only(tmp_path, producer, verifier, signer):
     db = tmp_path / "ev.db"
-    store = EvidenceStore(db, verifier)
+    store = EvidenceStore(db, verifier, project_id=PRJ)
     env = producer.produce(record())
     eid = store.append_evidence(env)
     assert store.append_evidence(env) == eid                       # identical repeat: no-op
@@ -281,7 +318,8 @@ def test_evidence_store_append_only(tmp_path, producer, verifier, signer):
     assert store.get(eid)["result"]["outcome"] == "PASS"
     assert [r["id"] for r in store.by_subject(record())] == [eid]
     with pytest.raises(EvidenceRejected):
-        store.append_evidence(_forge(signer, "asmh-build-service", evidence_statement(record(id="evd_01J00000000000000000000002"))))
+        store.append_evidence(_forge(signer, "asmh-build-service",
+                                     evidence_statement(record(id="evd_01J00000000000000000000002"))))
     raw = sqlite3.connect(db, isolation_level=None)
     for sql in ("UPDATE evidence SET outcome = 'FAIL'", "DELETE FROM evidence"):
         with pytest.raises(sqlite3.DatabaseError, match="append-only"):
@@ -307,3 +345,31 @@ def test_evidence_store_append_only(tmp_path, producer, verifier, signer):
     with pytest.raises(EvidenceRejected):
         store.get(eid)
     store.close()
+
+
+def test_evidence_store_is_project_scoped_and_announces_revocations(tmp_path, producer, verifier, signer):
+    """Owner review A11: one store per project (other projects' evidence refused on append and invisible on read,
+    even in a shared file); a new signed revocation is announced once to every listener."""
+    other = "prj_01J00000000000000000000099"
+    db = tmp_path / "shared.db"
+    mine, theirs = EvidenceStore(db, verifier, project_id=PRJ), EvidenceStore(db, verifier, project_id=other)
+    eid = mine.append_evidence(producer.produce(record()))
+    with pytest.raises(PolicyDenied):
+        theirs.append_evidence(producer.produce(record(id="evd_01J00000000000000000000005")))
+    with pytest.raises(NotFound):
+        theirs.get(eid)
+    like = {k: v for k, v in record().items() if k in ("scope", "subject")}
+    assert theirs.by_subject(like) == [] and [r["id"] for r in mine.by_subject(like)] == [eid]
+    with pytest.raises(PolicyDenied):
+        mine.by_subject(record(project_id=other))
+    with pytest.raises(ValidationError):
+        EvidenceStore(tmp_path / "x.db", verifier, project_id="")
+    heard = []
+    mine.on_revocation(heard.append)
+    rev = sign_revocation(signer, "asmh-verification-controller", eid, "VERIFIER_DEFECT",
+                          {"id": "asmh-verification-controller", "kind": "service"})
+    with pytest.raises(NotFound):
+        theirs.append_revocation(rev)                     # cannot revoke another project's evidence through its store
+    mine.append_revocation(rev)
+    mine.append_revocation(rev)                           # byte-identical repeat: stored once, announced once
+    assert heard == [eid] and mine.revoked_ids() == {eid}

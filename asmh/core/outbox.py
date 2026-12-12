@@ -16,8 +16,9 @@ import random
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from asmh.core.enablement import RUNTIME_PHASE, subject_refusal
 from asmh.core.frozen import thaw
-from asmh.core.interfaces import Conflict, ValidationError
+from asmh.core.interfaces import Conflict, PolicyDenied, ValidationError
 from asmh.core.statemachines import K2Model, k2
 from asmh.core.store import OUTBOX_PARKED, OutboxItem, StateStore
 
@@ -35,8 +36,10 @@ class DispatchReport:
 class OutboxDispatcher:
     def __init__(self, store: StateStore, *, model: K2Model | None = None,
                  clock: Callable[[], float] | None = None, base_delay: float = 1.0, max_delay: float = 300.0,
-                 alert: Callable[[OutboxItem], None] | None = None, rng: random.Random | None = None):
+                 alert: Callable[[OutboxItem], None] | None = None, rng: random.Random | None = None,
+                 enabled_phase: int = RUNTIME_PHASE):
         self.store, self.k2 = store, model or k2()
+        self.enabled_phase = enabled_phase
         self._handlers: dict[str, tuple[str, Handler]] = {}
         self._clock = clock or (lambda: store._clock().timestamp())
         self.base_delay, self.max_delay = base_delay, max_delay
@@ -75,6 +78,9 @@ class OutboxDispatcher:
                 unowned += 1
                 continue
             try:
+                why = self._refused(item)
+                if why:                       # review A07: re-checked at dispatch, never performed while refused
+                    raise PolicyDenied(f"{effect}: {why}")
                 entry[1](item)
             except Exception as exc:  # noqa: BLE001 - any handler failure is retried, then parked
                 with self.store.transaction() as u:
@@ -94,6 +100,21 @@ class OutboxDispatcher:
                     u.outbox.mark_done(item.event_id, item.effect)
             done += 1
         return DispatchReport(done, failed, parked, unowned)
+
+    def _refused(self, item: OutboxItem) -> str | None:
+        """Runtime enablement of the item's subject as it is NOW: the entity named in the args (machine/entity_id,
+        or intent_id for intent.execute), else the subject of the event that recorded the item."""
+        args = thaw(item.args) or {}
+        with self.store.read() as u:
+            if isinstance(args.get("machine"), str) and isinstance(args.get("entity_id"), str):
+                machine, eid = args["machine"], args["entity_id"]
+            elif isinstance(args.get("intent_id"), str):
+                machine, eid = "side_effect_intent", args["intent_id"]
+            else:
+                ev = u.events.get(item.event_id)
+                machine, eid = (ev.envelope["subject"]["type"], ev.subject_id) if ev is not None else (None, None)
+            entity = u.projections.get(machine, eid) if machine and eid else None
+        return subject_refusal(machine, entity, self.enabled_phase)
 
     def drain(self, max_rounds: int = 100) -> int:
         """Dispatch until nothing due is handled (tests and recovery step 6). Returns the rows completed."""

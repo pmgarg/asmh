@@ -221,3 +221,54 @@ def test_blocked_input_then_stale_binding_keeps_the_k2_edge_rules(g):
     ev, moves = g.svc.record(REL, "ARCHITECTURE")
     st = g.svc.status(REL)["gates"]["ARCHITECTURE"]
     assert ev.state == "STALE" and moves == () and st["state"] == "BLOCKED" and st["evaluated_state"] == "STALE"
+
+
+# ------------------------------------------------------------------ FR-GT-05: STALE in the version-change transaction
+def test_gate_status_records_what_it_binds(g):
+    g.add("ARC-1")
+    g.add("ARC-2")
+    g.add("ARC-3")
+    g.svc.record(REL, "ARCHITECTURE")
+    binds = {(b["type"], b["id"]) for b in g.svc.status(REL)["gates"]["ARCHITECTURE"]["binds"]}
+    assert {("COMMIT", COMMIT), ("TEST", "arch-checks"), ("POLICY", POL)} <= binds
+
+
+def test_stale_mark_runs_in_the_same_transaction_as_the_version_change(signing, tmp_path):
+    """The replanner's mark, on a real in-transaction effect (K2 Q05 -> invalidation.fan_out): a gate bound to the
+    withdrawn requirement is STALE (G07) in the transaction that withdrew it; a gate bound to something else stays."""
+    from asmh.core.api import TransitionEngine, Command, k2
+    from asmh.gates.api import stale_mark
+    producer, verifier = signing
+    store = InMemoryStateStore()
+    marked = []
+    effects = {e: (lambda ctx: None) for e, v in k2().effect_registry.items() if v.get("timing") == "in_txn"}
+    effects["invalidation.fan_out"] = lambda ctx: marked.extend(stale_mark(ctx, [
+        {"type": "REQUIREMENT", "id": ctx.entity_id, "version": "1"}]))
+    preds = {p.split("(")[0].strip() for t in k2().transitions.values() for p in t.pre}
+    eng = TransitionEngine(store, guards={p: (lambda ctx: True) for p in preds}, effects=effects)
+    req, other = new_id("req"), new_id("req")
+    for r in (req, other):
+        eng.create("requirement", r, project_id=PRJ, actor=SVC, idempotency_key="c")
+    ev_store = EvidenceStore(tmp_path / "e2.db", verifier)
+    inputs = {}
+    svc = GateService(eng, CAT, PRJ, inputs=lambda sid: inputs[sid], evidence=StoreEvidence(ev_store, evidence_status),
+                      current_binds=lambda view, subj: None, clock=lambda: World(InMemoryStateStore()).clock())
+    s1, s2 = new_id("art"), new_id("art")
+    inputs[s1] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, binds=({"type": "REQUIREMENT", "id": req},))
+    inputs[s2] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, binds=({"type": "REQUIREMENT", "id": other},))
+    for item in ("ARC-1", "ARC-2", "ARC-3"):
+        ev_store.append_evidence(producer.produce(evidence(item)))
+    assert svc.record(s1, "ARCHITECTURE")[0].state == "PASS" and svc.record(s2, "ARCHITECTURE")[0].state == "PASS"
+    with store.read() as u:
+        v = u.projections.get("requirement", req).version
+    res = eng.transition(Command("requirement", req, "Q05", v, H("olivia"), "withdraw", PRJ))
+    assert marked == [(s1, "ARCHITECTURE")]
+    st1, st2 = svc.status(s1)["gates"]["ARCHITECTURE"], svc.status(s2)["gates"]["ARCHITECTURE"]
+    assert st1["state"] == "STALE" and st1["transitions"] == ["G07"] and st2["state"] == "PASS"
+    with store.read() as u:          # the mark's event is caused by the withdrawal event (same transaction)
+        evs = [e for e in u.events.since(0) if e.subject_id == s1]
+        assert evs[-1].envelope.get("causation_id") in res.response["events"]
+    # re-evaluation after new evidence: STALE -> PASS by G04
+    ev, moves = svc.record(s1, "ARCHITECTURE")
+    assert moves == ("G04",) and svc.status(s1)["gates"]["ARCHITECTURE"]["state"] == "PASS"
+    ev_store.close()

@@ -201,3 +201,36 @@ def test_spec_binds_compose_with_the_shared_canonical_binds():
     reviewed(reg, m2)
     b2 = dict(req, **TM.spec_binds(reg, REQS, profiles=WEB))
     assert binds_digest(b1) != binds_digest(b2)
+
+
+def test_spec_binds_provider_computes_the_project_requirements_digest_from_the_view():
+    """Checkpoint 4 seam with B: compose_binds(requirement_binds, provider). The provider derives the requirement-set
+    digest itself from the transaction's view; a Web/SaaS project without a current reviewed threat model refuses, a
+    requirement change makes the model stale, a project without the profile adds nothing."""
+    from asmh.core.api import InMemoryStateStore, ReadView, new_id
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    rid = new_id("req")
+    svc = {"id": "asmh-control-plane", "kind": "service"}
+    eng.create("requirement", rid, project_id=PID, actor=svc, idempotency_key="c",
+               data={"id": rid, "version": 1, "statement": "an employee submits an expense claim", "criteria": []})
+    web = TM.spec_binds_provider(lambda pid: WEB)
+    plain = TM.spec_binds_provider(lambda pid: ())
+
+    def view_call(fn, sid=rid):
+        with eng.store.read() as u:
+            return fn(ReadView(u), sid)
+    with eng.store.read() as u:
+        digest = TM.requirements_digest(ReadView(u), PID)
+    with pytest.raises(PolicyDenied):
+        view_call(web)                                         # no threat model yet
+    assert view_call(plain) == {} and view_call(web, new_id("req")) is None
+    reg = registry(eng)
+    r = reviewed(reg, model(requirements_digest=digest))
+    assert view_call(web) == {"artifact_digests": [r.digest]}
+    p = None
+    with eng.store.read() as u:
+        p = u.projections.get("requirement", rid)
+    eng.record_data("requirement", rid, {"statement": "an employee submits and edits a claim"}, expected_version=p.version,
+                    project_id=PID, actor=svc, note="changed")
+    with pytest.raises(PolicyDenied, match="stale"):
+        view_call(web)
