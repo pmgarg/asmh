@@ -62,8 +62,9 @@ E_TEST, E_SHOT, E_CODE = ("evd_test", D("1")), ("evd_shot", D("2")), ("src/app.p
 
 def held(test_outcome="PASS", signed=True, current=True, candidate=CAND):
     h = RB.HeldEvidence()
-    h.add(RB.EvidenceFact(E_TEST[0], "OBSERVED", E_TEST[1], current, signed, test_outcome, "tsk_v", candidate, (CRIT,)))
-    h.add(RB.EvidenceFact(E_SHOT[0], "OBSERVED", E_SHOT[1], True, True, "PASS", "tsk_v", CAND, ()))
+    h.add(RB.EvidenceFact(E_TEST[0], "OBSERVED", E_TEST[1], current, signed, test_outcome, "tsk_v", candidate, (CRIT,),
+                          etype="TEST_RESULT"))
+    h.add(RB.EvidenceFact(E_SHOT[0], "OBSERVED", E_SHOT[1], True, True, "PASS", "tsk_v", CAND, (), etype="SCREENSHOT"))
     return h
 
 
@@ -255,8 +256,9 @@ def test_unsupported_citations_reset_the_item(name, items, evidence):
 
 def _other_subject():
     h = RB.HeldEvidence()
-    h.add(RB.EvidenceFact(E_TEST[0], "OBSERVED", E_TEST[1], True, True, "PASS", "tsk_other", "cand-2", ()))
-    h.add(RB.EvidenceFact(E_SHOT[0], "OBSERVED", E_SHOT[1], True, True, "PASS", "tsk_v", CAND, ()))
+    h.add(RB.EvidenceFact(E_TEST[0], "OBSERVED", E_TEST[1], True, True, "PASS", "tsk_other", "cand-2", (),
+                          etype="TEST_RESULT"))
+    h.add(RB.EvidenceFact(E_SHOT[0], "OBSERVED", E_SHOT[1], True, True, "PASS", "tsk_v", CAND, (), etype="SCREENSHOT"))
     return h
 
 
@@ -379,3 +381,97 @@ def test_fail_unverifiable_and_unscored_optional_items_stay_in_the_denominator()
     assert missing.record["weighted_score"] == 0.75
     reset = submit(S, [GOOD_ITEMS()[0], item("RB-UX", 8, [ev("SCREENSHOT", ("evd_forged", D("2")))]), GOOD_ITEMS()[2]])
     assert reset.record["weighted_score"] == 0.0 and reset.record["verdict"] == "FAIL"   # unsupported PASS counts 0 of 4
+
+
+# ------------------------------------------------------------------ review A09 / A05 negative tests
+def test_wrong_candidate_evidence_sharing_the_criterion_is_not_citable():
+    """Evidence about the same criterion but another candidate never supports this job's item (review A09)."""
+    h = held(candidate="cand-2")                                    # same CRIT, other candidate
+    r = submit(scorer(evidence=h))
+    assert r.record["items"][0]["verdict"] == "UNVERIFIABLE" and "candidate" in r.resets[0]
+    assert r.record["verdict"] == "FAIL"
+
+
+def test_evidence_of_another_criterion_or_outside_the_item_criterion_is_not_citable():
+    h = held()
+    h.add(RB.EvidenceFact(E_TEST[0], "OBSERVED", E_TEST[1], True, True, "PASS", "tsk_v", CAND, (f"{REQ}.AC2",),
+                          etype="TEST_RESULT"))
+    r = submit(scorer(evidence=h), j=job(criteria=(CRIT, f"{REQ}.AC2")))
+    assert r.record["items"][0]["verdict"] == "UNVERIFIABLE" and "criterion" in r.resets[0]
+
+
+@pytest.mark.parametrize("etype", ["METRIC", "LOG", "SCREENSHOT", None])
+def test_evidence_type_substitution_is_refused(etype):
+    """A record of another type (or of no recorded type) cited as TEST_RESULT is unsupported (review A09)."""
+    h = held()
+    f = h.lookup(E_TEST[0])
+    h.add(RB.EvidenceFact(**{**f.__dict__, "etype": etype}))
+    r = submit(scorer(evidence=h))
+    assert r.record["items"][0]["verdict"] == "UNVERIFIABLE" and "cited as TEST_RESULT" in r.resets[0]
+
+
+def test_failing_evidence_check_uses_the_rubric_pass_band_not_a_constant():
+    """RB-UX passes above 7 (7 ties PARTIAL); a 5 on failing evidence is not a passing claim, an 8 is (the band decides, review A09)."""
+    h = held()
+    h.add(RB.EvidenceFact(E_SHOT[0], "OBSERVED", E_SHOT[1], True, True, "FAIL", "tsk_v", CAND, (), etype="SCREENSHOT"))
+    S = scorer(evidence=h)
+    low = submit(S, [GOOD_ITEMS()[0], item("RB-UX", 5, [ev("SCREENSHOT", E_SHOT)]), GOOD_ITEMS()[2]])
+    assert not [x for x in low.resets if x.startswith("RB-UX")] and low.record["items"][1]["verdict"] == "FAIL"
+    high = submit(S, [GOOD_ITEMS()[0], item("RB-UX", 8, [ev("SCREENSHOT", E_SHOT)]), GOOD_ITEMS()[2]])
+    assert [x for x in high.resets if x.startswith("RB-UX: passing score")]
+
+
+def test_revocation_between_scoring_and_approval_refuses_the_human_pass_and_the_use():
+    """Evidence revoked after scoring: the human PASS is refused (revalidated, not the cached derivation) and a stored PASS
+    no longer yields PASS at use (review A09)."""
+    h = held()
+    S = scorer(judges=TJ.registry(phase=1), evidence=h)
+    r = submit(S)
+    assert r.would_pass
+    h.retire(E_TEST[0])                                            # revoked / superseded after scoring
+    with pytest.raises(PolicyDenied, match="no longer supports PASS"):
+        S.human_decide(r.id, "PASS", QA, job(), rubric())
+    h2 = held()
+    S2 = scorer(judges=TJ.registry(phase=1), evidence=h2)
+    r2 = submit(S2)
+    assert S2.human_decide(r2.id, "PASS", QA, job(), rubric()).status == "HUMAN_DECIDED" and S2.outcome(r2.id) == "PASS"
+    h2.retire(E_TEST[0])                                           # revoked after the human decision
+    assert S2.outcome(r2.id) == "UNVERIFIABLE"
+
+
+def test_human_decision_binds_the_job_and_rubric_the_score_was_derived_under():
+    S = scorer(judges=TJ.registry(phase=1))
+    r = submit(S)
+    with pytest.raises(ValidationError):
+        S.human_decide(r.id, "PASS", QA, job(candidate="cand-2"))
+    with pytest.raises(ValidationError):
+        S.human_decide(r.id, "PASS", QA, job(), rubric(pass_threshold=0.9))
+
+
+def test_judge_revocation_invalidates_stored_judge_derived_scores():
+    """A revoked calibration invalidates later uses of scores it derived (review A05)."""
+    R = qualified_registry()
+    S = scorer(judges=R)
+    r = submit(S)
+    assert r.status == "DERIVED" and S.outcome(r.id) == "PASS"
+    R.revoke(R.latest(FAMILY, TJ.JUDGE).id, "regression found by sampling", QA)
+    assert S.outcome(r.id) == "UNVERIFIABLE"
+
+
+def test_threshold_is_compared_with_the_unrounded_weighted_score():
+    """2 of 3 equal optional weights PASS: 0.6666666...; reported 0.666667; a threshold of 0.6666668 must FAIL even though the
+    rounded value is above it (review A09)."""
+    r0 = rubric(pass_threshold=0.6666668)
+    r0["items"] = [r0["items"][0]] + [
+        {"id": f"RB-O{i}", "text": "opt", "mandatory": False, "weight": 1, "evidence_required": ["SCREENSHOT"],
+         "bands": bands(4, 7)} for i in range(3)]
+    its = [item("RB-SAFE", 8, [ev("TEST_RESULT", E_TEST)], r=r0), item("RB-O0", 8, [ev("SCREENSHOT", E_SHOT)], r=r0),
+           item("RB-O1", 8, [ev("SCREENSHOT", E_SHOT)], r=r0), item("RB-O2", 2, [ev("SCREENSHOT", E_SHOT)], r=r0)]
+    out = scorer().submit(job(), r0, score(its, r0), rubric_family=FAMILY, judge=TJ.JUDGE)
+    assert out.record["weighted_score"] == 0.666667 and out.record["weighted_score"] >= 0.6666668
+    assert out.record["verdict"] == "FAIL"
+    r1 = rubric(pass_threshold=2 / 3)
+    r1["items"] = r0["items"]
+    its1 = [dict(i) for i in its]
+    out1 = scorer().submit(job(), r1, score(its1, r1), rubric_family=FAMILY, judge=TJ.JUDGE)
+    assert out1.record["verdict"] == "PASS"                         # exactly at the threshold passes

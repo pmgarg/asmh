@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, OutboxDispatcher, ValidationError, new_id
+from asmh.core.api import InMemoryStateStore, OutboxDispatcher, ValidationError, new_id, thaw
 from asmh.gates.api import ApplicabilityContext, GateInputs, GateService, StoreEvidence, core_catalogue
 from asmh.gates.service import CLOCK, EVALUATOR, RECORD
 from asmh.sched.api import MaintenanceJobs
@@ -48,7 +48,7 @@ CURRENT = CurrentVersions(source_commit=COMMIT, artifact_digests=frozenset(ART),
 
 @pytest.fixture(scope="module")
 def signing(identity_keys):
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return EvidenceProducer(signer), EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys()),
                                                       security_approvers=[APPROVER])
 
@@ -58,8 +58,8 @@ def g(signing, tmp_path):
     producer, verifier = signing
     w = World(InMemoryStateStore(), waivers_enabled=True)
     w.binds["release"][REL] = {"evidence_ids": [new_id("evd")]}
-    ev_store = EvidenceStore(tmp_path / "evidence.db", verifier)
-    inputs = {"state": GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT)}
+    ev_store = EvidenceStore(tmp_path / "evidence.db", verifier, project_id=PRJ)
+    inputs = {"state": GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, required_artifacts=tuple(ART))}
     svc = GateService(w.engine, CAT, PRJ, inputs=lambda sid: inputs["state"],
                       evidence=StoreEvidence(ev_store, evidence_status), current_binds=w.g.current_digest,
                       clock=w.clock)
@@ -215,9 +215,9 @@ def test_fail_closed_inputs(g):
 
 
 def test_blocked_input_then_stale_binding_keeps_the_k2_edge_rules(g):
-    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, blocked_inputs=("REQUIREMENTS gate FAIL",))
+    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, required_artifacts=tuple(ART), blocked_inputs=("REQUIREMENTS gate FAIL",))
     assert g.svc.record(REL, "ARCHITECTURE")[1] == ("G02",)
-    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, stale_bindings=("requirement version",))
+    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, required_artifacts=tuple(ART), stale_bindings=("requirement version",))
     ev, moves = g.svc.record(REL, "ARCHITECTURE")
     st = g.svc.status(REL)["gates"]["ARCHITECTURE"]
     assert ev.state == "STALE" and moves == () and st["state"] == "BLOCKED" and st["evaluated_state"] == "STALE"
@@ -249,13 +249,13 @@ def test_stale_mark_runs_in_the_same_transaction_as_the_version_change(signing, 
     req, other = new_id("req"), new_id("req")
     for r in (req, other):
         eng.create("requirement", r, project_id=PRJ, actor=SVC, idempotency_key="c")
-    ev_store = EvidenceStore(tmp_path / "e2.db", verifier)
+    ev_store = EvidenceStore(tmp_path / "e2.db", verifier, project_id=PRJ)
     inputs = {}
     svc = GateService(eng, CAT, PRJ, inputs=lambda sid: inputs[sid], evidence=StoreEvidence(ev_store, evidence_status),
                       current_binds=lambda view, subj: None, clock=lambda: World(InMemoryStateStore()).clock())
     s1, s2 = new_id("art"), new_id("art")
-    inputs[s1] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, binds=({"type": "REQUIREMENT", "id": req},))
-    inputs[s2] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, binds=({"type": "REQUIREMENT", "id": other},))
+    inputs[s1] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, required_artifacts=tuple(ART), binds=({"type": "REQUIREMENT", "id": req},))
+    inputs[s2] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, required_artifacts=tuple(ART), binds=({"type": "REQUIREMENT", "id": other},))
     for item in ("ARC-1", "ARC-2", "ARC-3"):
         ev_store.append_evidence(producer.produce(evidence(item)))
     assert svc.record(s1, "ARCHITECTURE")[0].state == "PASS" and svc.record(s2, "ARCHITECTURE")[0].state == "PASS"
@@ -272,3 +272,80 @@ def test_stale_mark_runs_in_the_same_transaction_as_the_version_change(signing, 
     ev, moves = svc.record(s1, "ARCHITECTURE")
     assert moves == ("G04",) and svc.status(s1)["gates"]["ARCHITECTURE"]["state"] == "PASS"
     ev_store.close()
+
+
+# ------------------------------------------------------------------ review A04 / A11
+CTRL = {"id": "asmh-verification-controller", "kind": "service"}
+
+
+def test_each_gate_state_change_is_logged_with_gate_state_changed_semantics(g):
+    for i in ("ARC-1", "ARC-2", "ARC-3"):
+        g.add(i)
+    g.svc.record(REL, "ARCHITECTURE")
+    evs = events_of(g, REL)
+    payload = thaw(evs[-1].envelope["payload"]["projection"]["data"]["state_changes"])
+    assert payload == [{"type": "gate.state_changed", "subject": REL, "gate": "ARCHITECTURE", "from": None, "to": "PASS",
+                        "transitions": ["G04"], "trigger": "gate.evaluate"}]
+    g.add("ARC-1", suite="sha256:" + "9" * 64)
+    g.svc.record(REL, "ARCHITECTURE")
+    last = events_of(g, REL)[-1].envelope["payload"]["projection"]["data"]["state_changes"]
+    assert [(c["from"], c["to"], list(c["transitions"])) for c in last] == [("PASS", "STALE", ["G07"])]
+
+
+def test_one_evaluation_reads_inputs_and_evidence_once(g):
+    for i in ("ARC-1", "ARC-2", "ARC-3"):
+        g.add(i)
+    calls = {"inputs": 0, "store": 0}
+    base_inputs, base_snapshot = g.svc.inputs, g.svc.evidence.snapshot
+
+    def inputs(sid):
+        calls["inputs"] += 1
+        return base_inputs(sid)
+
+    def snapshot(*a, **kw):
+        calls["store"] += 1
+        return base_snapshot(*a, **kw)
+    g.svc.inputs, g.svc.evidence.snapshot = inputs, snapshot
+    ev, _ = g.svc.record(REL, "ARCHITECTURE")
+    assert ev.state == "PASS" and calls == {"inputs": 1, "store": 1}
+    st = g.svc.status(REL)["gates"]["ARCHITECTURE"]
+    assert {"type": "TEST", "id": "arch-checks"} in st["binds"]        # binds come from the same records
+
+
+def test_a_signed_evidence_revocation_turns_the_gate_stale_and_is_logged(g):
+    g.svc.connect_revocations(g.store)
+    g.add("ARC-1")
+    bad = g.add("ARC-2")
+    g.add("ARC-3")
+    assert g.svc.record(REL, "ARCHITECTURE")[0].state == "PASS"
+    g.store.append_revocation(g.producer.revoke(bad, "VERIFIER_DEFECT", CTRL))      # B's listener fires
+    st = g.svc.status(REL)["gates"]["ARCHITECTURE"]
+    assert st["state"] == "STALE" and st["transitions"] == ["G07"] and st["trigger"] == "evidence.revoked"
+    last = events_of(g, REL)[-1].envelope["payload"]["projection"]["data"]["state_changes"]
+    assert [(c["from"], c["to"], c["trigger"]) for c in last] == [("PASS", "STALE", "evidence.revoked")]
+    # the persisted STALE is not the authority either: the current state is recomputed (a revoked record fails it)
+    assert g.svc.current(REL, "ARCHITECTURE").state == "FAIL"
+    with pytest.raises(ValidationError):
+        g.svc.connect_revocations(object())                                     # no listener: fail closed
+
+
+def test_the_persisted_state_is_never_taken_on_trust(g):
+    for i in ("ARC-1", "ARC-2", "ARC-3"):
+        g.add(i)
+    assert g.svc.record(REL, "ARCHITECTURE")[0].state == "PASS"
+    g.add("ARC-2", "FAIL")                                     # newer evidence, no event reached the gate service
+    assert g.svc.status(REL)["gates"]["ARCHITECTURE"]["state"] == "PASS"     # history says PASS ...
+    assert g.svc.current(REL, "ARCHITECTURE").state == "FAIL"                # ... the use recomputes
+    assert g.svc.status(REL)["gates"]["ARCHITECTURE"]["state"] == "FAIL"     # and the change is recorded
+
+
+def test_gate_use_needs_the_required_artifacts(g):
+    for i in ("ARC-1", "ARC-2", "ARC-3"):
+        g.add(i)
+    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT)                       # none named: fail closed
+    assert g.svc.evaluate(REL, "ARCHITECTURE").state == "PENDING"
+    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT,
+                                   required_artifacts=(*ART, "sha256:" + "7" * 64))           # not covered
+    assert g.svc.evaluate(REL, "ARCHITECTURE").state == "PENDING"
+    g.inputs["state"] = GateInputs("PRE_STAGING_CHECKS", CTX, CURRENT, required_artifacts=(ART[0],))
+    assert g.svc.evaluate(REL, "ARCHITECTURE").state == "PASS"

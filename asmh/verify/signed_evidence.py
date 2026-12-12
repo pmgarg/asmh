@@ -111,7 +111,15 @@ class StoreHeldEvidence:
         status = self.status(rec, self.current(), revoked)
         return EvidenceFact(rec["id"], "OBSERVED", self.digest_of(rec), current=status == "CURRENT", signed=True,
                             outcome=rec["result"]["outcome"], candidate=rec["subject"]["source_commit"],
-                            criteria=(req["criterion_id"],) if req.get("criterion_id") else ())
+                            criteria=(req["criterion_id"],) if req.get("criterion_id") else (), etype=self.etype_of(rec))
+
+    @staticmethod
+    def etype_of(rec: Mapping[str, Any]) -> str | None:
+        """The exact evidence type a verification-evidence record is: a test-suite run is TEST_RESULT; rubric scores, replays
+        and trace reports are not observations a rubric item can cite as such (None: never matches a citation)."""
+        if rec.get("test_suite") and not any(rec.get(k) for k in ("rubric_score", "replay_record", "trace_report")):
+            return "TEST_RESULT"
+        return None
 
     def lookup(self, ref) -> EvidenceFact | None:
         if not isinstance(ref, str):

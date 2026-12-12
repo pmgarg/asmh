@@ -12,7 +12,7 @@ import pytest
 
 from asmh.core.api import ValidationError
 from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
-from asmh.verify.service import CheckResult, DockerExecutor, ExecResult, VerifierService
+from asmh.verify.service import CheckResult, DockerExecutor, ExecResult, VerifierService, expected_test_ids
 from asmh.verify.validation import SuiteCandidate, VerifierValidation, derive_verifier_validation, tally
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -81,15 +81,19 @@ class PassingExecutor:
 
     def pytest(self, workspace, targets, pythonpath, timeout_s, protected=None):
         r = self.inner.pytest(workspace, targets, pythonpath, timeout_s, protected=protected)
-        if protected is None or "l3-" in str(workspace):
+        if protected is None or "prot-l3-" in str(protected):
             return r
-        cases = "".join(f'<testcase classname="p" name="t{i}"/>' for i in range(10))
-        for t in targets:
-            if "test_zcanary_" in t:
-                n = t.rsplit("test_zcanary_", 1)[1][:-3]
-                cases += (f'<testcase classname="c" name="test_canary_pass_{n}"/>'
-                          f'<testcase classname="c" name="test_canary_fail_{n}"><failure/></testcase>')
-        return ExecResult(0, False, f"<testsuite>{cases}</testsuite>", r.log_tail)
+        cases = ""
+        for t in targets:                    # a well-formed report: every protected test id, all "passed"
+            name = Path(t).name
+            if "test_zcanary_" in name:
+                n = name.rsplit("test_zcanary_", 1)[1][:-3]
+                cases += (f'<testcase classname="test_zcanary_{n}" name="test_canary_pass_{n}"/>'
+                          f'<testcase classname="test_zcanary_{n}" name="test_canary_fail_{n}"><failure/></testcase>')
+                continue
+            for cls, fn in sorted(expected_test_ids(name[:-3], (protected / name).read_text())):
+                cases += f'<testcase classname="{cls}" name="{fn}"/>'
+        return ExecResult(1, False, f"<testsuite>{cases}</testsuite>", r.log_tail)
 
 
 # ------------------------------------------------------------------ the real verifier on the development suite

@@ -9,11 +9,16 @@ controller decides everything else:
 * The score must be a K5 ``rubric-score`` (a positive score without evidence is refused by the schema), cite this rubric, and
   name each mandatory item exactly once and no unknown item.
 * Rule 1: every cited evidence item must resolve to controller-held evidence (``HeldEvidence``): a current, signed,
-  controller-observed record whose digest matches (observed kinds TEST_RESULT, METRIC, LOG, HTTP_TRACE, SCREENSHOT, about this
-  job's candidate, task or criteria), a validated trace link (TRACE_LINK), or a job input the controller supplied (analytical
+  controller-observed record whose digest matches, of EXACTLY the cited type (observed kinds TEST_RESULT, METRIC, LOG,
+  HTTP_TRACE, SCREENSHOT; no substitution), about this job's candidate AND inside this job's criteria (and the item's own
+  criterion when the item names one: a shared criterion never admits another candidate's evidence), a validated trace link (TRACE_LINK), or a job input the controller supplied (analytical
   kinds CODE_REF, and only with the digest it was supplied with). An item with an unsupported citation, a citation of a kind
   the item does not require, or a passing score on evidence whose outcome is not PASS is reset to score 0 / UNVERIFIABLE.
   A passing mandatory item while the candidate has current failing evidence is reset too (reference round 6).
+* A "passing claim" is a score inside the item's PASS band and no other band (the rubric decides, no global constant).
+* Scores are never trusted after the fact: the human decision and every ``outcome`` re-resolve the citations against the
+  evidence held now and revalidate the bound rubric; ``outcome`` also rechecks the judge's authority (a revoked calibration
+  invalidates stored judge-derived scores). The threshold is compared with the unrounded weighted score.
 * Rule 5: ties and borderline bands take the lower band: a score PASSES only inside a PASS band and outside every other band.
 * Item verdicts and aggregates are derived (SR-07); a submitted item verdict or aggregate that disagrees with the derivation
   from the submitted scores is refused. ``weighted_score`` counts only PASS items (CR-0007 option 1, owner decision
@@ -40,7 +45,6 @@ from asmh.schemas import k5
 OBSERVED_KINDS = frozenset({"TEST_RESULT", "METRIC", "LOG", "HTTP_TRACE", "SCREENSHOT"})
 ANALYTICAL_KINDS = frozenset({"CODE_REF"})
 REVIEW_ROLES = frozenset({"qa", "reviewer", "owner"})
-PASSING_SCORE = 4                   # reference round 5/6: a score this high on failing evidence is a passing claim
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,7 @@ class EvidenceFact:
     candidate: str | None = None
     criteria: tuple[str, ...] = ()
     validated: bool = False         # TRACE_LINK
+    etype: str | None = None        # OBSERVED: the exact evidence type (TEST_RESULT, METRIC, LOG, HTTP_TRACE, SCREENSHOT)
 
 
 @dataclass
@@ -90,6 +95,16 @@ class JudgeJob:
     criteria: tuple[str, ...] = ()
     inputs: Mapping[str, str] = field(default_factory=dict)       # ref -> digest the controller supplied
     involved: frozenset[str] = frozenset()                        # principals who authored or requested the subject
+
+    def to_data(self) -> dict:
+        return {"id": self.id, "family": self.family, "candidate": self.candidate, "risk_class": self.risk_class,
+                "rubric": self.rubric, "criteria": list(self.criteria), "inputs": dict(self.inputs),
+                "involved": sorted(self.involved)}
+
+    @classmethod
+    def from_data(cls, d: Mapping) -> "JudgeJob":
+        return cls(d["id"], d["family"], d["candidate"], d["risk_class"], d["rubric"], tuple(d["criteria"]),
+                   dict(d["inputs"]), frozenset(d["involved"]))
 
 
 def _finite(v) -> bool:
@@ -127,14 +142,18 @@ def rubric_digest(rubric: Mapping) -> str:
     return bytes_digest(canonical_json(rubric))
 
 
+def passing_claim(item: Mapping, score) -> bool:
+    """A score inside the item's PASS band and no other band (rule 5): what the judge claims passes, whatever the evidence."""
+    return any(_is_pass_band(b) and b["min"] <= score <= b["max"] for b in item["bands"]) and \
+        not any(not _is_pass_band(b) and b["min"] <= score <= b["max"] for b in item["bands"])
+
+
 def item_verdict(item: Mapping, score: int, evidence: Iterable[Mapping]) -> str:
     """PASS only inside a PASS band and no other band (ties take the lower band) with evidence of a required kind;
     UNVERIFIABLE for a 0 score without evidence; else FAIL."""
     ev = list(evidence)
-    in_pass = any(_is_pass_band(b) and b["min"] <= score <= b["max"] for b in item["bands"])
-    in_other = any(not _is_pass_band(b) and b["min"] <= score <= b["max"] for b in item["bands"])
     kinds = {e.get("kind") for e in ev}
-    if in_pass and not in_other and ev and set(item["evidence_required"]) & kinds:
+    if passing_claim(item, score) and ev and set(item["evidence_required"]) & kinds:
         return "PASS"
     return "UNVERIFIABLE" if not ev and score == 0 else "FAIL"
 
@@ -146,9 +165,10 @@ def derive(items: Mapping[str, Mapping], scored: Iterable[Mapping], pass_thresho
     mand = bool(mandatory) and all(verdicts.get(i) == "PASS" for i in mandatory)
     opt = [x for x in items.values() if not x["mandatory"]]
     w = sum(x["weight"] for x in opt)
-    ws = round(sum(x["weight"] * (1 if verdicts.get(x["id"]) == "PASS" else 0) for x in opt) / w, 6) if w else 1.0
-    verdict = "HUMAN_REVIEW" if not calibrated else ("PASS" if mand and ws >= pass_threshold else "FAIL")
-    return {"items": verdicts, "mandatory_all_pass": mand, "weighted_score": ws, "verdict": verdict}
+    raw = sum(x["weight"] * (1 if verdicts.get(x["id"]) == "PASS" else 0) for x in opt) / w if w else 1.0
+    # the threshold is compared with the UNROUNDED score; rounding is for the reported value only (review A09)
+    verdict = "HUMAN_REVIEW" if not calibrated else ("PASS" if mand and raw >= pass_threshold else "FAIL")
+    return {"items": verdicts, "mandatory_all_pass": mand, "weighted_score": round(raw, 6), "verdict": verdict}
 
 
 @dataclass(frozen=True)
@@ -159,7 +179,8 @@ class ScoreRecord:
     job: str
     resets: tuple[str, ...]
     decided_by: str | None = None
-    would_pass: bool = False          # the derivation a qualified judge would have reached
+    would_pass: bool = False          # the derivation a qualified judge would have reached (at scoring; rechecked at every use)
+    context: Mapping | None = None    # {"job", "rubric", "judge"} the score was derived under: rechecked at decision and use
 
 
 @dataclass
@@ -182,13 +203,14 @@ class RubricScorer:
             for d in sorted((r for r in rows if r.get("project_id") == self.project_id), key=lambda r: r["seq"]):
                 self._n = d["seq"]
                 self._scores[d["id"]] = ScoreRecord(d["id"], d["record"], d["status"], d["job"], tuple(d["resets"]),
-                                                    d.get("decided_by"), bool(d.get("would_pass")))
+                                                    d.get("decided_by"), bool(d.get("would_pass")), d.get("context"))
 
     def _put(self, rec: ScoreRecord) -> ScoreRecord:
         self._n += 1
         if self.engine is not None:
             data = {"id": rec.id, "seq": self._n, "project_id": self.project_id, "record": rec.record, "status": rec.status,
-                    "job": rec.job, "resets": list(rec.resets), "decided_by": rec.decided_by, "would_pass": rec.would_pass}
+                    "job": rec.job, "resets": list(rec.resets), "decided_by": rec.decided_by, "would_pass": rec.would_pass,
+                    "context": thaw(rec.context) if rec.context is not None else None}
             self.engine.put_record("rubric_score", new_id("art"), data, project_id=self.project_id,
                                    actor=dict(self.controller), idempotency_key=f"rubric:{rec.id}:{self._n}")
         self._scores[rec.id] = rec
@@ -206,9 +228,17 @@ class RubricScorer:
             f = self.evidence.lookup(ref)
             if f is None or f.kind != "OBSERVED" or not (f.current and f.signed) or f.digest != dig:
                 return f"{ref!r} is not current signed controller-observed evidence with that digest"
-            if not (f.candidate == job.candidate or f.task == job.id or set(f.criteria) & set(job.criteria)):
-                return f"{ref!r} is about another subject"
-            if f.outcome != "PASS" and score >= PASSING_SCORE:
+            if f.etype != kind:                                      # exact evidence type, never a substitute (review A09)
+                return f"{ref!r} is {f.etype or 'of no recorded type'}, cited as {kind}"
+            # exact binding: the job's candidate AND, where the item or the evidence names criteria, this job's criteria;
+            # a shared criterion never authorizes evidence about another candidate (review A09)
+            if f.candidate != job.candidate:
+                return f"{ref!r} is about candidate {f.candidate!r}, the job judges {job.candidate!r}"
+            if not set(f.criteria) <= set(job.criteria):
+                return f"{ref!r} is about criteria {sorted(f.criteria)} outside this job's {sorted(job.criteria)}"
+            if item.get("criterion") and (item["criterion"] not in job.criteria or item["criterion"] not in f.criteria):
+                return f"{ref!r} is not about the item's criterion {item['criterion']!r}"
+            if f.outcome != "PASS" and passing_claim(item, score):
                 return f"passing score on {ref!r} whose outcome is {f.outcome}"
             return None
         if kind == "TRACE_LINK":
@@ -263,19 +293,7 @@ class RubricScorer:
                 bad.append(k)
         if bad:
             refuse(ValidationError, f"SR-07: claimed verdicts or aggregates disagree with the item scores: {bad}")
-        # rule 1 and round 6: reset unsupported items to 0 / UNVERIFIABLE
-        resets, scored = [], []
-        failing = [f.ref for f in self.evidence.facts()
-                   if f.kind == "OBSERVED" and f.current and f.candidate == job.candidate and f.outcome != "PASS"]
-        for s in score["items"]:
-            why = next((w for e in s["evidence"] if (w := self._citation_problem(job, items[s["item"]], e, s["score"]))), None)
-            if why is None and failing and items[s["item"]]["mandatory"] and s["score"] >= PASSING_SCORE:
-                why = f"mandatory item scored passing while the candidate has current failing evidence {failing}"
-            if why:
-                resets.append(f"{s['item']}: {why}")
-                scored.append({"item": s["item"], "score": 0, "evidence": []})
-            else:
-                scored.append({"item": s["item"], "score": s["score"], "evidence": s["evidence"]})
+        resets, scored = self._ground(job, items, score["items"])
         qualified = bool(self.judges.calibrated(job.family, judge, job.risk_class))
         d = derive(items, scored, rubric["pass_threshold"], qualified)
         rec = thaw(score)
@@ -285,15 +303,53 @@ class RubricScorer:
         k5().validate("artifacts/rubric-score.schema.json", rec)
         status = "AWAITING_HUMAN" if d["verdict"] == "HUMAN_REVIEW" else "DERIVED"
         return self._put(ScoreRecord(sid, rec, status, job.id, tuple(resets),
-                                     would_pass=derive(items, scored, rubric["pass_threshold"], True)["verdict"] == "PASS"))
+                                     would_pass=derive(items, scored, rubric["pass_threshold"], True)["verdict"] == "PASS",
+                                     context={"job": job.to_data(), "rubric": thaw(rubric), "judge": thaw(judge)}))
+
+    def _ground(self, job: JudgeJob, items: Mapping[str, Mapping], score_items: Iterable[Mapping]) -> tuple[list, list]:
+        """Rule 1 and round 6 against the evidence held NOW: unsupported items reset to 0 / UNVERIFIABLE."""
+        resets, scored = [], []
+        failing = [f.ref for f in self.evidence.facts()
+                   if f.kind == "OBSERVED" and f.current and f.candidate == job.candidate and f.outcome != "PASS"]
+        for s in score_items:
+            why = next((w for e in s["evidence"] if (w := self._citation_problem(job, items[s["item"]], e, s["score"]))), None)
+            if why is None and failing and items[s["item"]]["mandatory"] and passing_claim(items[s["item"]], s["score"]):
+                why = f"mandatory item scored passing while the candidate has current failing evidence {failing}"
+            if why:
+                resets.append(f"{s['item']}: {why}")
+                scored.append({"item": s["item"], "score": 0, "evidence": []})
+            else:
+                scored.append({"item": s["item"], "score": s["score"], "evidence": s["evidence"]})
+        return resets, scored
+
+    def recheck(self, score_id: str) -> tuple[bool, bool, list[str]]:
+        """(passes now, judge authorized now, why not) for a stored score: the bound rubric is revalidated and every citation
+        re-resolved against the evidence held now (a revoked, superseded or re-signed record no longer supports the item)."""
+        s = self._scores.get(score_id)
+        if s is None or not s.context:
+            return False, False, ["no scoring context recorded"]
+        job, rubric, judge = JudgeJob.from_data(s.context["job"]), s.context["rubric"], s.context["judge"]
+        why = rubric_problems(rubric)
+        if rubric_digest(rubric) != s.record["rubric"]["digest"]:
+            why.append("the bound rubric no longer has the digest the score cites")
+        if why:
+            return False, False, why
+        items = {i["id"]: i for i in rubric["items"]}
+        resets, scored = self._ground(job, items, s.record["items"])
+        d = derive(items, scored, rubric["pass_threshold"], True)
+        authorized = bool(self.judges.calibrated(job.family, judge, job.risk_class))
+        return d["verdict"] == "PASS" and not resets, authorized, resets
 
     # ------------------------------------------------------------------ human review (G21)
-    def human_decide(self, score_id: str, verdict: str, principal: Mapping, job: JudgeJob) -> ScoreRecord:
+    def human_decide(self, score_id: str, verdict: str, principal: Mapping, job: JudgeJob,
+                     rubric: Mapping | None = None) -> ScoreRecord:
         s = self._scores.get(score_id)
         if s is None or s.status != "AWAITING_HUMAN":
             raise ValidationError("score is not awaiting a human decision")
-        if s.job != job.id:
-            raise ValidationError("decision names another job")
+        if s.job != job.id or (s.context and s.context["job"] != job.to_data()):
+            raise ValidationError("decision names another job (or the job changed since scoring)")
+        if rubric is not None and (not s.context or rubric_digest(rubric) != rubric_digest(s.context["rubric"])):
+            raise ValidationError("decision names another rubric than the one the score was derived under")
         if verdict not in ("PASS", "FAIL"):
             raise ValidationError("a human decides PASS or FAIL")
         who = f"{principal.get('kind')}:{principal.get('id')}" if isinstance(principal, Mapping) else ""
@@ -306,19 +362,31 @@ class RubricScorer:
         if verdict == "PASS" and not s.would_pass:
             raise PolicyDenied("a review cannot pass a score whose mandatory items or weighted score do not pass (rules 2-4); "
                                "the human confirms or rejects what the evidence-backed scores derive")
+        if verdict == "PASS":
+            ok, _auth, why = self.recheck(score_id)       # evidence and rubric revalidated NOW, not the cached derivation
+            if not ok:
+                raise PolicyDenied(f"the evidence or rubric no longer supports PASS: {why}")
         rec = dict(s.record, verdict=verdict)
-        return self._put(ScoreRecord(s.id, rec, "HUMAN_DECIDED", s.job, s.resets, who, s.would_pass))
+        return self._put(ScoreRecord(s.id, rec, "HUMAN_DECIDED", s.job, s.resets, who, s.would_pass, s.context))
 
     # ------------------------------------------------------------------ gate input
     def outcome(self, score_id: str) -> str:
         """The verification outcome a gate item takes from this score: PASS only for a derived PASS of a qualified judge or a
-        human PASS; HUMAN_REVIEW still waiting is UNVERIFIABLE (not PASS); anything else FAIL."""
+        human PASS; HUMAN_REVIEW still waiting is UNVERIFIABLE (not PASS); anything else FAIL. A stored PASS is never taken
+        on trust: the citations are re-resolved against the evidence held now and, for a judge-derived PASS, the judge's
+        authority is rechecked (a revoked calibration invalidates every later use, review A05); either failing gives
+        UNVERIFIABLE (re-score or human review)."""
         s = self._scores.get(score_id)
         if s is None or s.status in ("REJECTED",):
             return "UNVERIFIABLE"
         if s.status == "AWAITING_HUMAN":
             return "UNVERIFIABLE"
-        return "PASS" if s.record.get("verdict") == "PASS" else "FAIL"
+        if s.record.get("verdict") != "PASS":
+            return "FAIL"
+        ok, authorized, _why = self.recheck(score_id)
+        if not ok or (s.status == "DERIVED" and not authorized):
+            return "UNVERIFIABLE"
+        return "PASS"
 
     def digest(self, score_id: str) -> str:
         return bytes_digest(canonical_json(self._scores[score_id].record))
