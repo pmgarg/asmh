@@ -1,0 +1,165 @@
+"""Scheduler-owned in-transaction effects of the task and run machines (S1.2.1, S1.3.5 resume rule; LLD C03.2,
+C03.4, C03.5; K2 effect registry owners C03.scheduler).
+
+Each handler runs inside the transition's transaction (EffectContext), so its writes commit or roll back with the
+transition and become events that `rebuild` reproduces. Field names follow K5 (task.schema.json: `attempt`,
+`max_attempts`, `rejected_runtimes`; execution-run.schema.json: `task_ref`, `mode`, `restart_of`). The run also
+carries `task_id` and `fencing_token` (the task's lease token when the run was issued): C's EngineRuns and the API
+authoriser read them (checkpoint 1 rule: the task holds the lease token, the run copies it).
+
+* run.create_or_resume (T03): the task's current run is resumed when it is SUSPENDED and resumable (R06 couples in
+  the same transaction and moves it to RESUMING); otherwise a new REQUESTED run is created (mode START, or RESTART
+  with `restart_of` when a suspended run could not be resumed: R08 then supersedes the old run in the same
+  transaction). The outbox effect runtime.negotiate follows from R01, never from here.
+* run.create_restart (R10): a new REQUESTED run (mode RESTART) under the SAME lease token, from the superseded one.
+* attempt.increment (T14) / attempt.reset (T17): the repair-attempt counter; a reopened task (T17, owner decision)
+  also gets a fresh lease-expiry budget (as asmh_ref eff_attempt_reset).
+* dependants.block (T10, T15, T18, T19, T21): direct and transitive PENDING/READY dependants become BLOCKED in the
+  same transaction (FR-SM-06); the scheduler's T01 unblocks them only when their dependencies succeed, so a reopened
+  task (T17) that later succeeds releases them.
+* runtime.exclude_if_rejected (T05): when the run was REJECTED in negotiation (R02 couples T05), its runtime is
+  recorded in `rejected_runtimes` so the next negotiation excludes it.
+
+Guards (run machine): resume_supported / resume_not_supported (R06 / R08) follow the LLD guard text: the adapter
+declared resume=session AND the checkpoint has an adapter_resume_token. Anything else is not resumable (fail safe:
+the run restarts from its checkpoint instead of resuming without a token).
+"""
+from __future__ import annotations
+
+from typing import Callable
+
+from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, thaw
+
+RUN_TERMINAL = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})
+BLOCKABLE = ("PENDING", "READY")
+
+
+def resumable(run_data) -> bool:
+    d = thaw(run_data)
+    return d.get("resume") == "session" and isinstance(d.get("adapter_resume_token"), str) \
+        and bool(d["adapter_resume_token"])
+
+
+class TaskRunEffects:
+    """Owner of the C03.scheduler in-transaction effects and the run resume guards."""
+
+    def effects(self) -> dict[str, Callable[[EffectContext], None]]:
+        return {"run.create_or_resume": self.create_or_resume, "run.create_restart": self.create_restart,
+                "attempt.increment": self.attempt_increment, "attempt.reset": self.attempt_reset,
+                "dependants.block": self.dependants_block,
+                "runtime.exclude_if_rejected": self.exclude_if_rejected}
+
+    def guards(self) -> dict[str, Callable[[GuardContext], object]]:
+        return {"resume_supported": self.resume_supported, "resume_not_supported": self.resume_not_supported}
+
+    # ------------------------------------------------------------------------------------------------ runs
+    @staticmethod
+    def _task(ctx: EffectContext):
+        if ctx.machine != "task":
+            raise Conflict(f"{ctx.effect} applies to a task, not a {ctx.machine}")
+        return ctx.view.projection("task", ctx.entity_id)
+
+    @staticmethod
+    def _new_run(ctx: EffectContext, task, *, token, mode: str, restart_of: str | None) -> str:
+        d = thaw(task.data)
+        run_id = new_id("run")
+        data = {"task_id": task.entity_id, "task_ref": {"id": task.entity_id, "version": task.version},
+                "project_id": d.get("project_id") or ctx.command.project_id, "mode": mode,
+                "fencing_token": token, "created_by_transition": ctx.command.transition_id,
+                "created_by_event": ctx.event_id}
+        if restart_of:
+            data["restart_of"] = restart_of
+        ctx.put_entity("execution_run", run_id, "REQUESTED", data, 0)
+        return run_id
+
+    def create_or_resume(self, ctx: EffectContext) -> None:
+        task = self._task(ctx)
+        d = thaw(task.data)
+        token = d.get("lease_token")
+        if not isinstance(token, int) or isinstance(token, bool):
+            raise Conflict("run.create_or_resume needs the lease granted in the same transaction (lease.grant first)")
+        cur_id = d.get("current_run_id")
+        cur = ctx.view.projection("execution_run", cur_id) if isinstance(cur_id, str) else None
+        if cur is not None and cur.state not in RUN_TERMINAL and cur.state != "SUSPENDED":
+            raise Conflict(f"task {task.entity_id} still has a live run {cur_id} ({cur.state})")
+        if cur is not None and cur.state == "SUSPENDED" and resumable(cur.data):
+            ctx.put_entity("execution_run", cur.entity_id, cur.state,
+                           {**thaw(cur.data), "fencing_token": token, "mode": "RESUME"}, cur.version)
+            return                                       # R06 couples and moves it to RESUMING in this transaction
+        restart_of = cur.entity_id if cur is not None and cur.state == "SUSPENDED" else None
+        run_id = self._new_run(ctx, task, token=token, mode="RESTART" if restart_of else "START",
+                               restart_of=restart_of)
+        ctx.patch(current_run_id=run_id)
+
+    def create_restart(self, ctx: EffectContext) -> None:
+        if ctx.machine != "execution_run":
+            raise Conflict(f"run.create_restart applies to a run, not a {ctx.machine}")
+        old = ctx.view.projection("execution_run", ctx.entity_id)
+        task_id = old.data.get("task_id")
+        task = ctx.view.projection("task", task_id) if isinstance(task_id, str) else None
+        if task is None or task.data.get("current_run_id") != old.entity_id:
+            raise Conflict(f"run {old.entity_id} is not its task's current run: no restart")
+        run_id = self._new_run(ctx, task, token=task.data.get("lease_token"), mode="RESTART",
+                               restart_of=old.entity_id)
+        ctx.put_entity("task", task.entity_id, task.state, {**thaw(task.data), "current_run_id": run_id},
+                       task.version)
+
+    # ------------------------------------------------------------------------------------------------ attempts
+    def attempt_increment(self, ctx: EffectContext) -> None:
+        d = thaw(self._task(ctx).data)
+        ctx.patch(attempt=int(d.get("attempt", 0)) + 1)
+
+    def attempt_reset(self, ctx: EffectContext) -> None:
+        self._task(ctx)
+        ctx.patch(attempt=0, lease_expiries=0)
+
+    # ------------------------------------------------------------------------------------------------ dependants
+    def dependants_block(self, ctx: EffectContext) -> None:
+        task = self._task(ctx)
+        pid = task.data.get("project_id") or ctx.command.project_id
+        tasks = [t for t in ctx.view.projections("task") if t.data.get("project_id") == pid]
+        by_dep: dict[str, list] = {}
+        for t in tasks:
+            for dep in t.data.get("depends_on") or ():
+                by_dep.setdefault(dep, []).append(t)
+        seen, frontier = {task.entity_id}, [task.entity_id]
+        while frontier:
+            nxt = []
+            for dep in frontier:
+                for t in sorted(by_dep.get(dep, ()), key=lambda x: x.entity_id):
+                    if t.entity_id in seen:
+                        continue
+                    seen.add(t.entity_id)
+                    nxt.append(t.entity_id)
+                    if t.state in BLOCKABLE:
+                        cur = ctx.view.projection("task", t.entity_id)
+                        blocked = sorted(set(cur.data.get("blocked_by") or ()) | {task.entity_id})
+                        ctx.put_entity("task", t.entity_id, "BLOCKED", {**thaw(cur.data), "blocked_by": blocked},
+                                       cur.version)
+            frontier = nxt
+
+    # ------------------------------------------------------------------------------------------------ runtimes
+    def exclude_if_rejected(self, ctx: EffectContext) -> None:
+        d = thaw(self._task(ctx).data)
+        run_id = d.get("current_run_id")
+        run = ctx.view.projection("execution_run", run_id) if isinstance(run_id, str) else None
+        if run is None or run.state != "REJECTED":
+            return                                       # T05 for a lease that expired before negotiation ended
+        name = (thaw(run.data).get("runtime") or {}).get("name")
+        if not isinstance(name, str) or not name:
+            raise Conflict(f"rejected run {run_id} names no runtime: cannot exclude it (fail closed)")
+        rejected = list(d.get("rejected_runtimes") or [])
+        if name not in rejected:
+            ctx.patch(rejected_runtimes=rejected + [name])
+
+    # ------------------------------------------------------------------------------------------------ guards
+    @staticmethod
+    def resume_supported(ctx: GuardContext):
+        return resumable(ctx.entity.data), "runtime cannot resume (needs resume=session and an adapter_resume_token)"
+
+    @staticmethod
+    def resume_not_supported(ctx: GuardContext):
+        return (not resumable(ctx.entity.data)), "runtime can resume"
+
+
+__all__ = ["BLOCKABLE", "RUN_TERMINAL", "TaskRunEffects", "resumable"]

@@ -2215,9 +2215,29 @@
    ]
   },
   "S1.2.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_task_run_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-10.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-01",
+    "FR-SM-02",
+    "FR-SM-04",
+    "FR-SM-06"
+   ],
+   "code_refs": [
+    "asmh/sched/task_effects.py",
+    "asmh/core/transitions.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_task_run_machines.py::test_all_144_task_state_pairs",
+    "tests/dev/test_task_run_machines.py::test_run_machine_table_and_illegal_run_transitions",
+    "tests/dev/test_task_run_machines.py::test_attempt_limit_guard_decides_retry_versus_terminal",
+    "tests/dev/test_task_run_machines.py::test_every_terminal_cause_escalates_and_blocks_dependants"
+   ],
+   "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS); backoff timing of T14 (min(2^attempt*30 s, 15 min), full jitter) is the scheduler's next step"
   },
   "S1.2.2": {
    "status": "CANDIDATE_READY",
@@ -2420,9 +2440,23 @@
    "independent_review": null
   },
   "S1.3.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_task_run_machines.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-11"
+   ],
+   "code_refs": [
+    "asmh/sched/task_effects.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_task_run_machines.py::test_resumable_suspended_run_is_resumed_under_the_new_token",
+    "tests/dev/test_task_run_machines.py::test_unresumable_suspended_run_is_superseded_by_a_restart",
+    "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease"
+   ],
+   "note": "resume vs restart decision and restart runs done; restart FROM a checkpoint needs S1.3.1 checkpoints"
   },
   "S1.4.1": {
    "status": "NOT_STARTED",
