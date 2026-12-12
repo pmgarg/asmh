@@ -35,6 +35,7 @@ from asmh.sched.integration.githost import MergeAdapter
 from asmh.sched.leases import lease_of
 from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -57,9 +58,9 @@ MAX_ATTEMPTS = 3
 FLOW_STANDINS = frozenset({
     "adrs_accepted", "arch_checks_registered", "architecture_selected", "budget_reserved",
     "checkpoint_current", "defect_cap_not_reached", "design_coverage_complete",
-    "evidence_current_signed", "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
+    "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
-    "capability_register.update"})
+    "new_version_approved", "evidence.mark_stale"})
 USED_STANDINS: set[str] = set()
 
 
@@ -99,22 +100,61 @@ _PROBE = ControlPlane(InMemoryStateStore(), DIRECTORY, Clock())          # what 
 UNOWNED_GUARDS, UNOWNED_EFFECTS = _PROBE.unowned_predicates, _PROBE.unowned_effects
 
 
-class Jobs:                            # D's review-job port is not on a branch yet (S1.9.1): records the orders
+class Jobs:                            # records review orders (D's ReviewJobService is composed in its own test)
     def __init__(self):
         self.ordered = []
 
-    def order_review(self, subject, *, rubric_family):
+    def order_review(self, subject, *, rubric_family, project_id=None):
         self.ordered.append((thaw(subject), rubric_family))
         return new_id("tsk")
 
 
+ART = "sha256:" + "1" * 64
+SUITE, ENV, POL = "sha256:" + "3" * 64, "sha256:" + "4" * 64, "sha256:" + "5" * 64
+
+
+class Evidence:
+    """B's signed evidence store for one platform: records produced by the controller's signing identity (synthetic
+    keys from the identity_keys fixture), re-verified on every read; the versions in force are the test's."""
+
+    def __init__(self, producer, verifier, path):
+        from asmh.thread.api import EvidenceStore
+        self.producer, self.store = producer, EvidenceStore(path, verifier)
+        self.current: dict = {}
+
+    def versions(self, pid, task_data):
+        from asmh.thread.api import CurrentVersions
+        c = self.current.get(pid) or {}
+        return CurrentVersions(requirements=dict(c.get("requirements", {})), source_commit=c.get("commit"),
+                               artifact_digests=frozenset([ART]), suites={"protected-ac1": SUITE},
+                               environment_digest=ENV, policy_bundle_digest=POL)
+
+    def append(self, pid, rid, commit, outcome, channel):
+        eid = new_id("evd")
+        rec = {"id": eid, "version": 1, "project_id": pid, "data_class": "EVIDENCE_AUDIT",
+               "created_at": "2026-12-12T09:00:00.000Z", "created_by": dict(VERIFIER), "scope": "CRITERION",
+               "subject": {"requirement": {"id": rid, "version": 1, "criterion_id": f"{rid}.AC1"},
+                           "source_commit": commit, "artifact_digests": [ART]},
+               "test_suite": {"tier": 2, "suite_id": "protected-ac1", "digest": SUITE}, "environment_digest": ENV,
+               "policy_bundle": {"version": "1.0.0-phase1.1", "digest": POL},
+               "verifier": {"kind": "service", "identity": VERIFIER["id"], "version": "0.1.0"},
+               "execution_profile": "candidate_blackbox", "level": 3,
+               "result": {"outcome": outcome, "details": "1/1", "logs_digest": "sha256:" + "6" * 64, "gaps": []},
+               "observation": {"channel": channel, "integrity": "NONE"}}
+        self.store.append_evidence(self.producer.produce(rec))
+        return eid
+
+
 class Platform:
-    def __init__(self, store, clock=None):
+    def __init__(self, store, clock=None, evidence=None, **cp_kw):
         self.store, self.clock = store, clock or Clock()
         self.jobs = Jobs()
+        self.evidence = evidence
+        if evidence is not None:
+            cp_kw.update(evidence_store_of=lambda pid: evidence.store, current_versions_of=evidence.versions)
         self.cp = ControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
-                               standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
+                               standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
@@ -350,18 +390,35 @@ def test_lease_fencing_refuses_the_old_holder_after_expiry_and_release(store):
                                                               "remove_task_ids": []}, idempotency_key="z")
 
 
-def verify(p, tid, outcome, channel=CONTROLLER_OBSERVED, candidate="c1"):
+def failed_guards(exc):
+    return sorted({f.split(":")[0].split("(")[0] for f in exc.value.extensions["failed"]})
+
+
+C1, C2 = "c1" * 20, "c2" * 20                                                  # candidate commits (40 hex)
+
+
+def verify(p, tid, outcome, channel=CONTROLLER_OBSERVED, candidate=C1, signed=True):
+    """The verification controller's record: signed evidence first (B's store), then the obligation set naming it."""
     rid = thaw(p.proj("task", tid).data["requirement_refs"])[0]["id"]
+    p.evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": candidate}
+    eid = p.evidence.append(p.prj, rid, candidate, outcome, channel) if signed else new_id("evd")
     expected = [{"id": "OB-1", "kind": "CRITERION", "ref": f"{rid}.AC1", "mandatory": True,
                  "requires_controller_observation": True}]
-    observed = [{"obligation_id": "OB-1", "evidence_id": new_id("evd"), "outcome": outcome, "current": True,
+    observed = [{"obligation_id": "OB-1", "evidence_id": eid, "outcome": outcome, "current": True,
                  "channel": channel, "candidate": candidate}]
     p.controller_record(tid, obligation_set={"by": VERIFIER["id"], "expected": expected, "observed": observed,
                                              "candidate": candidate})
 
 
-def test_failure_recovery_and_independent_verification(store):
-    p = Platform(store)
+@pytest.fixture
+def evidence(producer, verifier, tmp_path):  # noqa: F811
+    e = Evidence(producer, verifier, tmp_path / "evidence.sqlite")
+    yield e
+    e.store.close()
+
+
+def test_failure_recovery_and_independent_verification(store, evidence):
+    p = Platform(store, evidence=evidence)
     _, impl = to_implementation(p)
     p.tick()
     tok = run_task(p, impl)
@@ -370,34 +427,61 @@ def test_failure_recovery_and_independent_verification(store):
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T12", VERIFIER)                                   # D: mandatory obligation failed
     p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})   # -> FAILED_RETRYABLE
-    p.controller_record(impl, last_failure={"attempt": 1, "candidate": "c1", "observed": ["TEST_FAILED"]})
+    p.controller_record(impl, last_failure={"attempt": 1, "candidate": C1, "observed": ["TEST_FAILED"]})
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T14", SVC)                                        # undiagnosed: no retry
-    facts = FailureFacts(impl, 1, "c1", ("TEST_FAILED",))
+    facts = FailureFacts(impl, 1, C1, ("TEST_FAILED",))
     d = p.book.record(facts)
     assert route(d, attempts=1, max_attempts=MAX_ATTEMPTS).transition == "T14"
     p.fire("task", impl, "T14", SVC)                                            # diagnosed REPAIR -> READY
     p.tick()
     tok = run_task(p, impl)
     p.fire("task", impl, "T06", RUNTIME, token=tok)
-    verify(p, impl, "PASS", channel="CANDIDATE_REPORTED", candidate="c2")
+    verify(p, impl, "PASS", channel="CANDIDATE_REPORTED", candidate=C2, signed=False)   # a self-report: unsigned
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T12", VERIFIER)                                   # self-report never satisfies tier 2
-    verify(p, impl, "PASS", candidate="c2")
+    verify(p, impl, "PASS", candidate=C2, signed=False)
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("task", impl, "T12", VERIFIER)                                   # B: claimed, but no signed record
+    assert failed_guards(exc) == ["evidence_current_signed"]
+    verify(p, impl, "PASS", candidate=C2)
+    evidence.current[p.prj]["commit"] = C1                                      # the versions in force moved on
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("task", impl, "T12", VERIFIER)                                   # B: the signed record is STALE
+    assert failed_guards(exc) == ["evidence_current_signed"] and "STALE" in str(exc.value.extensions["failed"])
+    evidence.current[p.prj]["commit"] = C2
     p.fire("task", impl, "T12", VERIFIER)
     assert p.state("task", impl) == "SUCCEEDED"
 
 
-def test_policy_failure_escalates_instead_of_retrying(store):
-    p = Platform(store)
+def test_verification_without_an_evidence_store_fails_closed(store):
+    p = Platform(store)                                                         # no store composed
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+    p.controller_record(impl, obligation_set={
+        "by": VERIFIER["id"], "candidate": C1,
+        "expected": [{"id": "OB-1", "kind": "CRITERION", "ref": f"{rid}.AC1", "mandatory": True,
+                      "requires_controller_observation": True}],
+        "observed": [{"obligation_id": "OB-1", "evidence_id": new_id("evd"), "outcome": "PASS", "current": True,
+                      "channel": CONTROLLER_OBSERVED, "candidate": C1}]})
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("task", impl, "T12", VERIFIER)
+    assert failed_guards(exc) == ["evidence_current_signed"]
+
+
+def test_policy_failure_escalates_instead_of_retrying(store, evidence):
+    p = Platform(store, evidence=evidence)
     _, impl = to_implementation(p)
     p.tick()
     tok = run_task(p, impl)
     p.fire("task", impl, "T06", RUNTIME, token=tok)
     verify(p, impl, "FAIL")
     p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
-    p.controller_record(impl, last_failure={"attempt": 1, "candidate": "c1", "observed": ["POLICY_DENIED"]})
-    p.book.record(FailureFacts(impl, 1, "c1", ("POLICY_DENIED",)))
+    p.controller_record(impl, last_failure={"attempt": 1, "candidate": C1, "observed": ["POLICY_DENIED"]})
+    p.book.record(FailureFacts(impl, 1, C1, ("POLICY_DENIED",)))
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T14", SVC)
     p.fire("task", impl, "T15", SVC)                                            # ESCALATE -> FAILED_TERMINAL
@@ -534,6 +618,72 @@ def test_api_runs_on_the_same_composition(store):
     rel = new_id("rel")
     assert app.handle("GET", f"/v1/projects/{p.prj}/releases/{rel}",
                       headers={"Authorization": "Bearer t-owner"}).status in (403, 503)   # never a handler
+
+
+# ------------------------------------------------------------------------------------------------ checkpoint 5 wiring
+
+
+def test_retry_waits_for_the_backoff_then_the_scheduler_retries_and_leases(store, evidence):
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    verify(p, impl, "FAIL")
+    p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
+    p.controller_record(impl, last_failure={"attempt": 1, "candidate": C1, "observed": ["TEST_FAILED"]})
+    p.book.record(FailureFacts(impl, 1, C1, ("TEST_FAILED",)))                 # D: REPAIR allows a retry
+    sched = p.cp.scheduler(p.prj)                                               # the platform clock
+    assert sched.tick()["T14"] == [] and p.state("task", impl) == "FAILED_RETRYABLE"
+    wait = thaw(p.proj("task", impl).data["retry_backoff"])
+    assert 0 <= wait["delay_s"] <= 30 and wait["not_before"] == pytest.approx(p.clock.ts() + wait["delay_s"])
+    p.clock.advance(seconds=wait["delay_s"] + 0.01)
+    moved = sched.tick()
+    assert moved["T14"] == [impl] and moved["T03"] == [impl]                    # retried, then leased again
+    assert p.proj("task", impl).data["attempt"] == 1
+
+
+def test_requirement_supersession_invalidates_the_build_in_one_transaction(store):
+    p = Platform(store)
+    rid, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    planning_before = len(p.tasks("PLANNING"))
+    res = p.fire("requirement", rid, "Q04", OWNER)                              # A's replanner owns the fan-out
+    assert p.state("requirement", rid) == "SUPERSEDED"
+    t = p.proj("task", impl)
+    assert t.state == "INVALIDATED" and p.state("execution_run", run) == "CANCELLING"   # R09 coupled
+    assert lease_of(t.data).token != tok or lease_of(t.data).lease_id is None   # lease.revoke
+    with pytest.raises(Conflict):
+        p.leases.lease_live(impl, tok)                                          # the old holder lost authority
+    assert len(p.tasks("PLANNING")) == planning_before + 1                      # one PLANNING task for the change
+    with store.read() as u:
+        caused = {e.envelope.get("causation_id") for e in u.events.since(0)
+                  if e.envelope["subject"]["id"] == impl and e.envelope.get("transition_id") == "T20"}
+    assert caused <= set(res.event_ids)                                         # same transaction as the change
+
+
+def test_non_converging_project_is_held_with_an_escalation(store):
+    passed = {}
+    p = Platform(store, criterion_results=lambda view, pid, crit: {c: passed[c] for c in crit if c in passed})
+    rid, impl = to_implementation(p)
+    caps = p.cp.capabilities
+    caps.define(p.prj, [{"id": "CAP-1", "name": "approve expense", "requirement_refs": [{"id": rid, "version": 1}]}],
+                actor=SVC, idempotency_key="caps")
+    for i in range(3):                                                          # three cycles, nothing verified
+        reg = caps.close_cycle(p.prj, objectives=["CAP-1"], open_defects=2, spend_usd=0.01,
+                               idempotency_key=f"cycle-{i}")
+    assert reg["convergence"]["state"] == "STALLED"
+    prj = p.proj("project", p.prj)
+    assert prj.data["on_hold"] is True and prj.data["hold_reason"] == "CONVERGENCE_STALLED"
+    esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"
+           and a.data["subject"] == {"type": "project", "id": p.prj}]
+    assert len(esc) == 1 and esc[0].state == "REQUESTED"                        # B's approval for the owner
+    assert p.tick()["T03"] == []                                                # nothing is leased on hold
+    passed[f"{rid}.AC1"] = ("PASS", [new_id("evd")])
+    caps.on_evidence(p.prj, idempotency_key="ev-1")                             # evidence events still derive
+    assert caps.register(p.prj)["capabilities"][0]["status"] == "VERIFIED"
 
 
 def test_flow_relies_only_on_the_declared_standins(store):
