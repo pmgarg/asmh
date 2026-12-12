@@ -63,7 +63,7 @@ def test_review_job_project_from_the_subject_or_refused():
 # ------------------------------------------------------------------ T12 producer (B owns the evidence_current_signed guard)
 @pytest.fixture(scope="module")
 def signing(identity_keys):
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return EvidenceProducer(signer), EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys()),
                                                       security_approvers=[APPROVER])
 
@@ -72,7 +72,7 @@ class Flow:
     def __init__(self, tmp_path, signing):
         producer, verifier = signing
         self.e = engine()
-        self.store = EvidenceStore(tmp_path / "ev.db", verifier)
+        self.store = EvidenceStore(tmp_path / "ev.db", verifier, project_id=PRJ)
         pub = EvidencePublisher(producer, self.store, PRJ, NOW, POLICY, "0.1.0")
         (tmp_path / "work").mkdir()
         self.vc = VerificationController(self.e, VerifierService(DockerExecutor(), TVS.store(), tmp_path / "work"),

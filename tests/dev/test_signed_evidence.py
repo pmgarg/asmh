@@ -34,7 +34,7 @@ SHOT = ("screenshot:flow-1", "sha256:" + "2" * 64)     # a controller-held captu
 
 @pytest.fixture(scope="module")
 def signing(identity_keys):
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return EvidenceProducer(signer), EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys()),
                                                       security_approvers=[APPROVER])
 
@@ -42,7 +42,7 @@ def signing(identity_keys):
 @pytest.fixture
 def pub(signing, tmp_path):
     producer, verifier = signing
-    store = EvidenceStore(tmp_path / "ev.db", verifier)
+    store = EvidenceStore(tmp_path / "ev.db", verifier, project_id=PRJ)
     yield EvidencePublisher(producer, store, PRJ, lambda: "2026-12-12T12:00:00.000Z", POLICY, "0.1.0")
     store.close()
 
