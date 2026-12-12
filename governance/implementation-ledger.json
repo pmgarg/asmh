@@ -478,58 +478,132 @@
    "independent_review": null
   },
   "FR-RT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py",
+    "asmh/adapters/manager.py",
+    "asmh/adapters/wiring.py"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "K1 SDK and manager done (S1.6.1); 'passes for the first adapter' needs the Pi adapter (S1.6.2)"
   },
   "FR-RT-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/conformance.py (negotiate)",
+    "asmh/adapters/manager.py (_negotiate)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "probe-filtered negotiation, each missing capability rejected and logged (S1.6.3); T21 NO_COMPLIANT_RUNTIME across runtimes is the scheduler (WS-A)"
   },
   "FR-RT-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/conformance.py (run_suite, probes)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "real probes for egress_control, secret_isolation, fs_confinement, subprocess_containment, cancel; other capabilities have no probe yet and count as absent; weekly scheduling not yet wired"
   },
   "FR-RT-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (AdapterBase.start)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "start-request schema-validated, any missing field refused, bundle digest verified (S1.6.1)"
   },
   "FR-RT-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (resume)",
+    "asmh/adapters/manager.py (_resume)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "both resume outcomes and RESTART start done; R08/R10 restart-run creation is the core transition function (WS-A)"
   },
   "FR-RT-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (cancel)",
+    "asmh/adapters/manager.py (_cancel)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "cancel with deadline, process-group kill, forced destroy on deadline miss; microVM destroy wiring with C19 (WS-B)"
   },
   "FR-RT-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/endpoints.py (result)",
+    "asmh/adapters/shim.py (submit_result)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "run-result schema validation and artifact digests done"
   },
   "FR-RT-08": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/endpoints.py",
+    "asmh/adapters/manager.py (_invalid)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "malformed results rejected and recorded OUTPUT_INVALID, fuzz-tested; never repaired"
   },
   "FR-RT-09": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/endpoints.py (events)",
+    "asmh/adapters/shim.py (emit)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "telemetry endpoint with required span attributes; OTel pipeline and trace completeness are S1.14.2"
   },
   "FR-RT-10": {
    "status": "NOT_STARTED",
@@ -550,16 +624,29 @@
    "independent_review": null
   },
   "FR-RT-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/conformance.py"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "subagent_inheritance has no probe yet, so it is always absent and tasks requiring it are rejected (fail closed); probe needs a runtime with subagents (S1.6.2)"
   },
   "FR-RT-14": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/sdk.py (K1_OPERATIONS)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
+   ],
+   "independent_review": null,
+   "note": "op table = k1-operations.yaml = B2 = OpenAPI run paths; header required; CHK-01/CHK-03 green (S1.6.6)"
   },
   "FR-RT-15": {
    "status": "NOT_STARTED",
@@ -574,10 +661,15 @@
    "independent_review": null
   },
   "FR-MR-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/router/routing.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "route() pins exact model version per task type; recording on ExecutionRun is WS-A run creation"
   },
   "FR-MR-02": {
    "status": "NOT_STARTED",
@@ -586,16 +678,27 @@
    "independent_review": null
   },
   "FR-MR-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/router/routing.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "routing change needs a verified COMPLETE eval report (>=5 trials); reviewed-change approval is WS-B"
   },
   "FR-MR-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/router/profiles.py",
+    "asmh/adapters/conformance.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "profiles + profile-aware negotiation; A-P26-3 judge family diversity recorded"
   },
   "FR-MR-05": {
    "status": "NOT_STARTED",
@@ -604,23 +707,36 @@
    "independent_review": null
   },
   "FR-RQ-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/linter.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-03": {
    "status": "IN_PROGRESS",
    "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py",
     "asmh/sched/scheduler.py"
    ],
    "evidence": [
+    "tests/dev/test_requirements.py",
     "tests/dev/test_scheduler.py"
    ],
    "independent_review": null,
@@ -639,21 +755,36 @@
    "independent_review": null
   },
   "FR-RQ-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/intake.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/review.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-08": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-09": {
@@ -663,15 +794,25 @@
    "independent_review": null
   },
   "FR-RQ-10": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/intake.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-11": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-12": {
@@ -681,9 +822,14 @@
    "independent_review": null
   },
   "FR-RQ-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/review.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-14": {
@@ -891,22 +1037,39 @@
    "independent_review": null
   },
   "FR-CX-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/bundle.py"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py"
+   ],
+   "independent_review": null,
+   "note": "builder done (S1.8.1); gateway data-class policy is a port (S1.5.4, WS-B)"
   },
   "FR-CX-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/strategy.py",
+    "asmh/adapters/shim.py (offload)"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "tests/dev/test_k1_shim.py"
+   ],
+   "independent_review": null,
+   "note": "selection, guard, staged/reactive compaction, archive, handoff done; wiring into the runtime loop with S1.6.2"
   },
   "FR-CX-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/loop.py"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py"
+   ],
+   "independent_review": null,
+   "note": "detector done; turning SUSPEND into T07/R05 happens in the run loop (S1.6.2)"
   },
   "FR-CX-04": {
    "status": "NOT_STARTED",
@@ -915,10 +1078,15 @@
    "independent_review": null
   },
   "FR-CX-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/warmstart.py"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py"
+   ],
+   "independent_review": null,
+   "note": "phase 1 warm-start done; separate measurement of continuation is phase 7"
   },
   "FR-VR-01": {
    "status": "NOT_STARTED",
@@ -1489,10 +1657,15 @@
    "note": "registry + switch/tune done (S0.2.2; CR-0002 and CR-0003 approved); A-P02-2 promotion path belongs to C17.3 later"
   },
   "FR-EV-11": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/api/usage.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "usage records, ledger reconcile, cost report, Pareto; emission per call at the gateway (WS-B)"
   },
   "FR-EV-12": {
    "status": "NOT_STARTED",
@@ -1703,10 +1876,15 @@
    "independent_review": null
   },
   "NFR-PT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/container/"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "second runtime adapter runs through the unchanged control plane (S1.6.4); model provider, repo host and deploy target parts belong to later stories"
   },
   "NFR-MT-01": {
    "status": "IN_PROGRESS",
@@ -2722,9 +2900,19 @@
    ]
   },
   "S1.6.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py",
+    "governance/handoffs/phase1-ws-c-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-adapters",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-01.md"
+   }
   },
   "S1.6.2": {
    "status": "NOT_STARTED",
@@ -2732,24 +2920,52 @@
    "independent_review": null
   },
   "S1.6.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_k1_conformance.py",
+    "governance/handoffs/phase1-ws-c-batch-02.md"
+   ],
+   "independent_review": null,
+   "note": "backlog acceptance (false egress claim rejected) met; FR-RT-13 subagent probe (AT-FR-RT-13, MC) not yet: needs a runtime that supports subagents"
   },
   "S1.6.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_k1_conformance.py",
+    "governance/handoffs/phase1-ws-c-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-conformance",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-02.md"
+   }
   },
   "S1.6.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_router.py",
+    "governance/handoffs/phase1-ws-c-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-router",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-04.md"
+   }
   },
   "S1.6.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_k1_contract.py",
+    "tests/dev/test_k1_shim.py",
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py",
+    "governance/handoffs/phase1-ws-c-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-adapters",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-01.md"
+   }
   },
   "S1.6.7": {
    "status": "NOT_STARTED",
@@ -2757,49 +2973,114 @@
    "independent_review": null
   },
   "S1.6.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_router.py",
+    "governance/handoffs/phase1-ws-c-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-router",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-04.md"
+   }
   },
   "S1.7.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "note": "build-task block is WS-A AUTH-2; end-to-end test after the aligned scheduler is in the base",
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "note": "approval_current(DISCOVERY) is WS-B; end-to-end test with the real approvals guard pending",
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.8.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.8.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.8.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.9.1": {
    "status": "NOT_STARTED",
@@ -3002,9 +3283,16 @@
    "independent_review": null
   },
   "S1.14.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_router.py",
+    "governance/handoffs/phase1-ws-c-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-router",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-04.md"
+   }
   },
   "S1.15.1": {
    "status": "NOT_STARTED",
@@ -3057,9 +3345,16 @@
    "independent_review": null
   },
   "S1.16.9": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.17.1": {
    "status": "NOT_STARTED",
@@ -3092,14 +3387,28 @@
    "independent_review": null
   },
   "S1.17.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.17.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.17.9": {
    "status": "NOT_STARTED",

@@ -1,0 +1,262 @@
+"""C12 context manager: S1.8.1 (FR-CX-01, AT-FR-CX-01), S1.8.2 (FR-CX-02, AT-FR-CX-02), S1.8.3 (FR-CX-03,
+AT-FR-CX-03), S1.17.8 (FR-CX-05, AT-FR-CX-05)."""
+import json
+
+import pytest
+from hypothesis import given, settings, strategies as st
+
+from asmh.adapters.api import AdapterBase
+from asmh.context.api import (BundleStore, CandidateItem, ContextGuard, LoopDetector, Message, VerifiedBaseline,
+                              build_bundle, compact, handoff_summary, select_strategy, start_increment)
+from asmh.core.interfaces import PreconditionFailed, ValidationError, bytes_digest
+from tests.dev.k1_support import Clock, ProcessAdapter, start_request
+
+MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"}
+PROFILE = {**MODEL, "data_class_permissions": ["SOURCE_CODE", "SPEC", "PROJECT_MEMORY", "EVIDENCE_AUDIT",
+                                               "TEST_DATA"]}
+ALLOW = lambda dc: True    # noqa: E731 - gateway policy stand-in (C19.3 is workstream B)
+
+
+def base_items():
+    return [CandidateItem("OBJECTIVE", "req/obj", "Add GET /health returning 200", "SPEC", pinned=True),
+            CandidateItem("ACCEPTANCE_CRITERIA", "req/ac", "AC-1: GET /health -> 200 {status: ok}", "SPEC", pinned=True),
+            CandidateItem("CODE_EXCERPT", "src/app.py", "def app(): ...", "SOURCE_CODE"),
+            CandidateItem("PROJECT_RULES", "rules", "Python 3.12, no new deps", "SPEC", pinned=True)]
+
+
+def build(items, role="builder", **kw):
+    return build_bundle(role=role, task_kind="IMPLEMENTATION", model=MODEL, model_profile=PROFILE, items=items,
+                        gateway_allows=kw.pop("gateway_allows", ALLOW), **kw)
+
+
+# --------------------------------------------------------------------------------------------- S1.8.1 bundle
+
+def test_bundle_is_ordered_digest_addressed_and_schema_valid():
+    b = build(base_items())
+    kinds = [i["kind"] for i in b.manifest["items"]]
+    assert kinds == ["PROJECT_RULES", "OBJECTIVE", "ACCEPTANCE_CRITERIA", "CODE_EXCERPT"]
+    assert b.digest == bytes_digest(b.blob)
+    body = json.loads(b.blob)
+    assert body["contents"]["req/ac"].startswith("AC-1") and "digest" not in body["manifest"]
+    assert build(base_items(), bundle_id=b.manifest["bundle_id"]).digest == b.digest      # deterministic
+
+
+@pytest.mark.parametrize("item,reason", [
+    (CandidateItem("CODE_EXCERPT", "t/hidden", "def test_x(): ...", "TEST_DATA", test_tier=2), "TEST_TIER_2"),
+    (CandidateItem("CODE_EXCERPT", "t/adv", "def test_y(): ...", "TEST_DATA", test_tier=3), "TEST_TIER_3"),
+    (CandidateItem("CODE_EXCERPT", "t/prot", "expected = 42", "TEST_DATA", protected=True), "PROTECTED_SUITE_CONTENT"),
+    (CandidateItem("CODE_EXCERPT", "env", "API_KEY=...", "SECRET"), "DATA_CLASS_SECRET"),
+    (CandidateItem("CODE_EXCERPT", "cfg", "key = 'sk-ant-api03-" + "a" * 40 + "'", "SOURCE_CODE"), "SECRET_MATERIAL"),
+    (CandidateItem("CODE_EXCERPT", "pem", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc", "SOURCE_CODE"),
+     "SECRET_MATERIAL"),
+    (CandidateItem("CODE_EXCERPT", "aws", "AKIAABCDEFGHIJKLMNOP", "SOURCE_CODE"), "SECRET_MATERIAL"),
+    (CandidateItem("EVIDENCE_SUMMARY", "cust", "customer rows", "CUSTOMER_DATA"),
+     "DATA_CLASS_NOT_PERMITTED_FOR_MODEL:CUSTOMER_DATA"),
+    (CandidateItem("EVIDENCE_SUMMARY", "trace", "prompt trace", "PROMPT_TRACE"),
+     "DATA_CLASS_NOT_PERMITTED_FOR_MODEL:PROMPT_TRACE"),
+])
+@pytest.mark.parametrize("role", ["builder", "planner", "research"])
+def test_builder_role_bundles_never_carry_tier2_3_secrets_or_disallowed_classes(item, reason, role):
+    b = build(base_items() + [item], role=role)
+    refs = {i["ref"] for i in b.manifest["items"]}
+    assert item.ref not in refs and item.text not in b.blob.decode()
+    assert [(e.ref, e.reason) for e in b.excluded] == [(item.ref, reason)]
+
+
+def test_verifier_may_see_tier2_but_never_secrets():
+    tier2 = CandidateItem("CODE_EXCERPT", "t/hidden", "def test_x(): ...", "TEST_DATA", test_tier=2)
+    sec = CandidateItem("CODE_EXCERPT", "env", "ghp_" + "A" * 36, "SOURCE_CODE")
+    b = build(base_items() + [tier2, sec], role="verifier")
+    refs = {i["ref"] for i in b.manifest["items"]}
+    assert "t/hidden" in refs and "env" not in refs
+
+
+def test_gateway_refusal_and_registered_canary_exclude_items():
+    canary = "asmh-canary-7f3e"
+    items = base_items() + [CandidateItem("CODE_EXCERPT", "mem", "notes", "PROJECT_MEMORY"),
+                            CandidateItem("CODE_EXCERPT", "leak", f"token={canary}", "SOURCE_CODE")]
+    b = build(items, gateway_allows=lambda dc: dc != "PROJECT_MEMORY", canaries=[canary])
+    assert {(e.ref, e.reason) for e in b.excluded} == {("mem", "DATA_CLASS_REFUSED_BY_GATEWAY:PROJECT_MEMORY"),
+                                                       ("leak", "CANARY")}
+
+
+def test_default_gateway_policy_refuses_everything():
+    with pytest.raises(ValidationError):
+        build_bundle(role="builder", task_kind="IMPLEMENTATION", model=MODEL, model_profile=PROFILE,
+                     items=base_items())
+
+
+def test_excluded_pinned_item_fails_the_build():
+    items = base_items()
+    items[1] = CandidateItem("ACCEPTANCE_CRITERIA", "req/ac", "see hidden test", "TEST_DATA", pinned=True, test_tier=2)
+    with pytest.raises(ValidationError, match="pinned"):
+        build(items)
+
+
+def test_profile_must_describe_the_routed_model():
+    with pytest.raises(ValidationError):
+        build_bundle(role="builder", task_kind="IMPLEMENTATION", model={**MODEL, "model_version": "x"},
+                     model_profile=PROFILE, items=base_items(), gateway_allows=ALLOW)
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.lists(st.tuples(st.sampled_from(["SOURCE_CODE", "SPEC", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
+                                           "PROMPT_TRACE", "PROJECT_MEMORY", "EVIDENCE_AUDIT"]),
+                          st.sampled_from([None, 1, 2, 3]), st.booleans()), max_size=12))
+def test_property_no_forbidden_material_in_builder_bundles(spec):
+    items = base_items() + [CandidateItem("CODE_EXCERPT", f"x/{n}", f"content {n}", dc, test_tier=tier, protected=prot)
+                            for n, (dc, tier, prot) in enumerate(spec)]
+    b = build(items)
+    by_ref = {i.ref: i for i in items}
+    for e in b.manifest["items"]:
+        it = by_ref[e["ref"]]
+        assert it.data_class in PROFILE["data_class_permissions"] and it.data_class != "SECRET"
+        assert not it.protected and (it.test_tier is None or it.test_tier < 2)
+
+
+def test_bundle_store_feeds_the_k1_start_digest_check():
+    clock = Clock()
+    b = build(base_items())
+    store = BundleStore()
+    ref = store.put(b)
+    assert store.put(b) == ref
+    a = ProcessAdapter(clock=clock, bundles={ref: store.resolve(ref)})
+    try:
+        req = start_request("run_01JF0000000000000000000001", "tsk_01JF0000000000000000000001", clock=clock)
+        req["context_bundle"] = {"ref": ref, "digest": b.digest}
+        assert a.start(req)["status"] == "STARTED"
+    finally:
+        a.kill_all()
+    assert isinstance(a, AdapterBase)
+
+
+# ------------------------------------------------------------------------------------- S1.8.2 strategies
+
+def test_strategy_comes_from_configuration_and_is_recorded():
+    cfg = {"context.strategy": {"default": "continue", "per_task_kind": {"REPAIR": "reset"},
+                                "per_model": {"claude-haiku-5-5": "compact"}}}
+    a = select_strategy(cfg, model_id="claude-haiku-5-5", task_kind="REPAIR")
+    b = select_strategy(cfg, model_id="other", task_kind="REPAIR")
+    c = select_strategy(cfg, model_id="other", task_kind="IMPLEMENTATION")
+    assert (a["strategy"], b["strategy"], c["strategy"]) == ("compact", "reset", "continue")
+    assert a["source"] == "per_model:claude-haiku-5-5" and a["digest"].startswith("sha256:")
+    with pytest.raises(ValidationError):
+        select_strategy({"context.strategy": "summarise-everything"}, model_id="m", task_kind="REPAIR")
+
+
+def test_guard_uses_provider_counts_first_and_fires_staged_and_reactive_compaction():
+    g = ContextGuard(window_tokens=1000)
+    assert g.observe(provider_prompt_tokens=500, local_estimate_tokens=990) is None and g.last_source == "provider"
+    assert g.observe(provider_prompt_tokens=720) == 1
+    assert g.observe(provider_prompt_tokens=730) is None
+    assert g.observe(provider_prompt_tokens=950) == 3
+    assert g.observe(provider_prompt_tokens=None, local_estimate_tokens=995) == 4 and g.last_source == "local_estimate"
+    assert g.observe(provider_prompt_tokens=None, overflow_error=True) == 5
+
+
+def _history():
+    h = [Message("system", "You are the builder.", verbatim=True),
+         Message("user", "SPEC: AC-1 GET /health -> 200", verbatim=True)]
+    for n in range(10):
+        h += [Message("assistant", f"step {n}"), Message("tool", f"output {n}\n" + "x" * 2000, touched=(f"f{n}.py",))]
+    h += [Message("user", "please also log requests")]
+    return h
+
+
+def test_staged_compaction_collapses_old_observations_and_keeps_verbatim_items():
+    c = compact(_history(), stage=1, full_stage=5)
+    texts = [m.text for m in c.messages]
+    assert "SPEC: AC-1 GET /health -> 200" in texts and "please also log requests" in texts
+    collapsed = [t for t in texts if t.startswith("[observation collapsed")]
+    assert len(collapsed) == 5 and c.after_chars < c.before_chars * 0.55     # the 5 latest stay whole
+    assert c.archived_to is None
+
+
+def test_full_compaction_archives_history_and_records_touched_artifacts(tmp_path):
+    c = compact(_history(), stage=5, full_stage=5, workspace=tmp_path, archive_n=3)
+    assert c.archived_to == ".asmh/history/3.jsonl"
+    lines = (tmp_path / c.archived_to).read_text().splitlines()
+    assert len(lines) == len(_history())
+    assert c.artifacts_touched == tuple(sorted(f"f{n}.py" for n in range(10)))
+    assert any(m.text.startswith("[context compacted") for m in c.messages)
+    assert c.messages[1].text == "SPEC: AC-1 GET /health -> 200"
+
+
+def test_reset_handoff_uses_the_fixed_template():
+    s = handoff_summary(objective="Add /health", criteria=["AC-1"], constraints=["no deps"], done=["route added"],
+                        touched=["app.py"], open_problems=[], next_step="write test")
+    assert s.splitlines()[0] == "# Handoff (context reset)" and "- AC-1" in s and "## Open problems\n- none" in s
+    with pytest.raises(ValidationError):
+        handoff_summary(objective="", criteria=[], constraints=[], done=[], touched=[], open_problems=[], next_step="")
+
+
+# ------------------------------------------------------------------------------------- S1.8.3 loop detector
+
+def test_seeded_loop_warns_on_the_third_repeat_and_suspends_on_the_fourth():
+    d = LoopDetector()
+    acts = [d.observe_tool_call("shell", {"cmd": "pytest -q"}).action for _ in range(4)]
+    assert acts == ["CONTINUE", "CONTINUE", "WARN", "SUSPEND"]
+    assert d.suspended.reason == "LOOP_DETECTED"
+
+
+def test_warning_is_delivered_once_at_the_start_of_the_next_turn():
+    d = LoopDetector()
+    for _ in range(3):
+        d.observe_tool_call("search", {"q": "foo"})
+    pre = d.turn_preamble()
+    assert len(pre) == 1 and pre[0].startswith("[asmh reminder]")
+    assert d.turn_preamble() == []
+
+
+def test_varied_calls_and_calls_outside_the_window_do_not_trigger():
+    d = LoopDetector(window=20)
+    for n in range(3):
+        d.observe_tool_call("shell", {"cmd": "ls"})
+        for k in range(20):
+            assert d.observe_tool_call("read_file", {"path": f"f{n}-{k}"}).action == "CONTINUE"
+    assert d.suspended is None
+    assert d.observe_tool_call("shell", {"cmd": "ls", "x": 1}).action == "CONTINUE"
+
+
+def test_malformed_response_and_wall_clock_caps():
+    d = LoopDetector()
+    for ok in (False, False, True, False, False):
+        d.observe_model_response(well_formed=ok)
+    assert d.suspended is None
+    assert d.observe_model_response(well_formed=False).reason == "MALFORMED_RESPONSES"
+    t = [0.0]
+    w = LoopDetector(wall_clock_cap_s=10, clock=lambda: t[0])
+    t[0] = 11
+    assert w.observe_tool_call("shell", {}).reason == "WALL_CLOCK_CAP"
+
+
+def test_argument_order_does_not_hide_a_loop():
+    d = LoopDetector()
+    for args in ({"a": 1, "b": 2}, {"b": 2, "a": 1}, {"a": 1, "b": 2}, {"b": 2, "a": 1}):
+        v = d.observe_tool_call("edit_file", args)
+    assert v.action == "SUSPEND"
+
+
+# ------------------------------------------------------------------------------------ S1.17.8 warm-start
+
+BASE = VerifiedBaseline(project_id="prj_01JF0000000000000000000000", commit="a" * 40,
+                        config_digest="sha256:" + "1" * 64, build_artifacts={"wheel": "sha256:" + "2" * 64},
+                        evidence=("sha256:" + "3" * 64,), capability_register_digest="sha256:" + "4" * 64)
+
+
+def test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation():
+    s = start_increment(BASE, verify_evidence=lambda d: True)
+    assert s.workspace_commit == "a" * 40 and s.conversation == () and s.continuation == "NONE"
+    assert s.baseline_digest == BASE.digest() and BASE.digest() in s.context_items[0].text
+    b = build(base_items() + list(s.context_items))
+    assert any(i["kind"] == "EVIDENCE_SUMMARY" for i in b.manifest["items"])
+
+
+def test_unverified_or_evidence_free_baseline_is_refused():
+    with pytest.raises(PreconditionFailed):
+        start_increment(BASE, verify_evidence=lambda d: False)
+    import dataclasses
+    with pytest.raises(PreconditionFailed):
+        start_increment(dataclasses.replace(BASE, evidence=()), verify_evidence=lambda d: True)
+    with pytest.raises(ValidationError):
+        start_increment(dataclasses.replace(BASE, commit="HEAD"), verify_evidence=lambda d: True)

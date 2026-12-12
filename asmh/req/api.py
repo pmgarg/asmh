@@ -1,6 +1,27 @@
 """Public interface of C06 (LLD-C06).
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
+Implemented: criterion linter and IDs (C06.2), requirement drafting with sourcing and assumption checks (C06.5),
+derivation with SR-14 and the independent scope review (C10.1, FR-RQ-11), SPEC binding and grant checks, automated
+review rounds (FR-RQ-07), consultation (C06.4), the minimal discovery report (C07 minimal path), the independent
+29148 review and stakeholder map (C06.7), the C06 guard predicates, and RequirementsService over the transition
+engine. Constraints and trajectory constraints (C06.3, C06.6) and the product validation plan (C06.8) are other
+stories. Status per story in governance/implementation-ledger.json.
 """
-__all__: list[str] = []
+from asmh.req.intake import answer_consultation, consultation_record, discovery_problems, discovery_submission
+from asmh.req.linter import criterion_ids, lint_criteria, lint_criterion
+from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open, check_proposer, clarification,
+                              entity_problems, entity_view, new_version, record_scope_review, report_assumptions,
+                              requirement_derive, requirement_draft, spec_approval_request, spec_binding,
+                              spec_grant_problems, spec_submit_problems, unvalidated_assumptions)
+from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
+                             quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems)
+from asmh.req.service import ApprovalPort, JobPort, RequirementsService
+
+__all__ = ["answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
+           "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
+           "blocking_open", "check_proposer", "clarification", "entity_problems", "entity_view", "new_version",
+           "record_scope_review", "report_assumptions", "requirement_derive", "requirement_draft",
+           "spec_approval_request", "spec_binding", "spec_grant_problems", "spec_submit_problems",
+           "unvalidated_assumptions", "CHARACTERISTICS_29148", "STAKEHOLDER_CLASSES", "apply_quality_review",
+           "check_set", "quality_items", "review_rounds", "stakeholder_map_digest", "stakeholder_map_problems",
+           "ApprovalPort", "JobPort", "RequirementsService"]
