@@ -280,6 +280,17 @@ class TransitionEngine:
                 return [f"{cmd.transition_id} is not enabled from {cur.state}"]
             return self._failed_guards(u, cmd, cmd.machine, cur, t)
 
+    @staticmethod
+    def _current_lease_token(u, machine: str, cur):
+        """LLD C02.2 `leases.current(cmd.subject).token`: the lease belongs to the task. A task carries its own
+        `lease_token`; any other subject (an execution run) is fenced by the CURRENT lease of the task it names in
+        `task_id`, so a run of a superseded lease cannot move. No task, no token: refused (fail closed)."""
+        if machine == "task":
+            return cur.data.get("lease_token")
+        task_id = cur.data.get("task_id")
+        task = u.projections.get("task", task_id) if isinstance(task_id, str) else None
+        return None if task is None else task.data.get("lease_token")
+
     def transition(self, cmd: Command) -> TransitionResult:
         try:
             return self._transition(cmd)
@@ -323,7 +334,7 @@ class TransitionEngine:
                 if failed:
                     raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
                 if primary and cmd.fencing_token is not None:
-                    token = cur.data.get("lease_token")
+                    token = self._current_lease_token(u, machine, cur)
                     if token is None or isinstance(cmd.fencing_token, bool) or token != cmd.fencing_token:
                         raise Conflict("stale fencing token", transition_id=tid)
                 partners = {}
