@@ -987,22 +987,37 @@
    "independent_review": null
   },
   "FR-VR-21": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/diagnosis.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_diagnosis.py"
+   ],
+   "independent_review": null,
+   "note": "LLM classifier calibration is C13.9 (S1.17.13); rule and human labels work now"
   },
   "FR-VR-22": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/verify/jobs.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "note": "job ordering, proposal refusal and mount-plan check done; the sandbox manager (C19, WS-B) must call check_mount_plan before starting a job"
   },
   "FR-VR-23": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/obligations.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "note": "T12 guard wiring (obligations_complete, mandatory_obligations_pass) is WS-A S1.16.1 calling verification_outcome"
   },
   "FR-VR-24": {
    "status": "NOT_STARTED",
@@ -2375,9 +2390,12 @@
    "independent_review": null
   },
   "S1.9.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/change-requests/CR-0007.md"
+   ],
+   "independent_review": null,
+   "note": "held: LLD C13.7 rule 4 and SR-07/reference kernel disagree on the weighted score (CR-0007 PROPOSED, owner decision card posted 2026-12-12)"
   },
   "S1.9.9": {
    "status": "NOT_STARTED",
@@ -2385,9 +2403,16 @@
    "independent_review": null
   },
   "S1.9.10": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_verify_diagnosis.py",
+    "governance/handoffs/phase1-ws-d-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md"
+   }
   },
   "S1.10.1": {
    "status": "NOT_STARTED",
@@ -2517,14 +2542,28 @@
    "independent_review": null
   },
   "S1.16.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py",
+    "governance/handoffs/phase1-ws-d-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md"
+   }
   },
   "S1.16.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py",
+    "governance/handoffs/phase1-ws-d-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md"
+   }
   },
   "S1.16.5": {
    "status": "NOT_STARTED",

@@ -88,3 +88,7 @@ and `asmh/ops` disabled until phases 4 and 6).
 applicability rules and pure evaluator, S1.11.2 non-waivable enforcement and waiver expiry, S1.11.3 version-bound
 approvals and staging/production readiness, in `asmh/gates`. CANDIDATE_READY, not accepted. Handoff
 `governance/handoffs/phase1-ws-d-batch-01.md`.
+
+**2026-12-12, workstream D batch 2** (branch `phase1/ws-d-batch-02`, stacked on batch 1): S1.16.4 obligation sets,
+S1.16.3 verification jobs and the TEST_AUTHORING profile, S1.9.10 diagnosis mapping, in `asmh/verify`.
+CANDIDATE_READY, not accepted. S1.9.8 held on CR-0007 (PROPOSED). Handoff `governance/handoffs/phase1-ws-d-batch-02.md`.
