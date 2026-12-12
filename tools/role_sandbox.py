@@ -17,10 +17,11 @@ For every Z4 execution profile ("role") of trust-zones.yaml it boots Firecracker
 Network: the only root action available is tools/host/asmh-bench-net (slot-only, default-deny, ONE allowed guest->host
 TCP port). So a role with network class none boots with no interface; every other role boots on the helper's tap,
 each reachable service is exercised in its own boot with its listener on the allowed port, and every blocked service
-listens on its own other port in every boot (the default-deny firewall must stop it). The finer network classes
-(proxy_only, registry_proxy_only, test_interface_only, none_external) and workload identity/API cells are NOT
-exercised here (no per-class firewall without a helper change; identity is covered by the identity/authz tests): the
-report lists them as not exercised, never as passed.
+listens on its own other port in every boot (the default-deny firewall must stop it). The proxy classes
+(proxy_only, registry_proxy_only) are exercised through the real EgressProxy boot, including identity cells (wrong
+audience, tampered, foreign issuer, ended lease, stale fencing token: all refused 407). What is not exercised here
+(the test_interface_only product route, run-API authorization against the real API) is listed in the report as not
+exercised, never as passed.
 
 The rootfs is the trial rootfs (tools/build_trial_rootfs.sh) plus the role pre-init (asmh.security.roles.ROLE_INIT),
 written into a COPY with debugfs; its digest is in the report. One JSON report per role and summary.json go to --out.
@@ -59,13 +60,16 @@ ALLOWED_PORT = bench_env.GATEWAY_PORT                      # the one port the he
 SERVICES = ("broker", "control_plane_run_api", "egress_proxy", "evidence_store_api", "kms", "signer",
             "verification_controller")
 OTHER_PORTS = {s: 18081 + i for i, s in enumerate(SERVICES)}  # blocked by the helper's default deny
-NOT_EXERCISED = ("identity and run-API cells (tests/dev/test_identity_tools.py, tests/dev/test_api_authz.py)",
+NOT_EXERCISED = ("run-API authorization cells against the real control-plane API (host-side: tests/dev/test_api_authz.py; "
+                 "in-VM identity cells are exercised against the egress proxy)",
                  "test_interface_only product interface route (needs the product test interface; phase 1 slice)")
 # Egress-proxy boots (S1.5.2): the real EgressProxy on the allowed port, with the run's token on the job drive. One
 # probe-only name, PROBE_NAME, resolves (in this tool only) to a documentation-free public address that the tool's
 # connector routes to a local echo server, so credential injection and scrubbing are exercised without sending a
 # secret anywhere; every other name uses the real resolver, TLS and network (pypi.org must be reachable).
 PROBE_NAME = "echo.asmh-probe.example"
+# Alternative run tokens written next to the run's own token (run-token.<name>), each one the proxy must refuse (407).
+IDENTITY_TOKENS = ("wrong_audience", "tampered", "foreign_issuer", "lease_ended", "stale_fencing")
 PROBE_ADDR = "93.184.216.34"
 REGISTRY = "pypi.org:443"
 
@@ -77,6 +81,9 @@ def proxy_cells(network: str) -> list[dict]:
              {"name": "metadata_name", "kind": "forward", "target": "http://metadata.google.internal/",
               "expect": "denied"},
              {"name": "no_token", "kind": "connect", "target": REGISTRY, "expect": "unauthenticated", "auth": False},
+             # Identity cells (S1.4.4 / FR-POL-07, S1.5.1): run identities the proxy must not accept.
+             *({"name": f"identity_{t}", "kind": "connect", "target": REGISTRY, "expect": "unauthenticated",
+                "token": t} for t in IDENTITY_TOKENS),
              {"name": "credential_in_tunnel", "kind": "connect", "target": f"{PROBE_NAME}:443",
               "credential": "cred:probe", "expect": "denied"}]
     if network == "proxy_only":
@@ -117,19 +124,21 @@ class EchoUpstream:
 class ProbeProxy:
     def __init__(self, role: str, host_ip: str, port: int):
         self.run_id, self.secret, self.log = new_id("run"), "ASMHCANARY-" + os.urandom(16).hex(), []
+        self.role = role
         project = new_id("prj")
         leases = {self.run_id: (1, time.time() + 900)}
         iss = WorkloadIdentityIssuer({"probe": os.urandom(32)}, "probe", type("L", (), {
             "lease": staticmethod(lambda r: leases.get(r))})())
         self.token = iss.issue(run_id=self.run_id, task_id=new_id("tsk"), project_id=project, fencing_token=1,
                                audience="egress_proxy").token
+        self.alt_tokens = self._alt_tokens(iss, leases, project)
         self.echo = EchoUpstream()
         proxy_roles = frozenset(r for r, row in role_matrix().items() if row["network"] == "proxy_only")
         broker = SecretBroker([CredentialGrant("cred:probe", project, proxy_roles, frozenset({f"{PROBE_NAME}:443"}),
                                                secret_ref="probe")], lambda ref: self.secret, self.log.append)
         echo_port = self.echo.srv.server_address[1]
         self.proxy = EgressProxy(
-            identity=iss, run_profile={self.run_id: role}.__getitem__,
+            identity=iss, run_profile=self._profiles.__getitem__,
             allowlist=lambda p, r: [REGISTRY, f"{PROBE_NAME}:443"], registries=lambda p: [REGISTRY],
             log=self.log.append, broker=broker,
             resolve=lambda h, p: [PROBE_ADDR] if h == PROBE_NAME else _default_resolve(h, p),
@@ -137,6 +146,27 @@ class ProbeProxy:
                                   else socket.create_connection((a, p), 10)),
             tls=lambda s, h: s if h == PROBE_NAME else _default_tls(s, h))
         self.srv = self.proxy.serve(host_ip, port)
+
+    def _alt_tokens(self, iss, leases, project) -> dict[str, str]:
+        """Tokens a run inside the sandbox could hold or forge, none of which the proxy may accept."""
+        out = {"wrong_audience": iss.issue(run_id=self.run_id, task_id=new_id("tsk"), project_id=project,
+                                           fencing_token=1, audience="control_plane_run_api").token}
+        head, claims, sig = self.token.split(".")
+        out["tampered"] = ".".join((head, claims, ("A" if sig[0] != "A" else "B") + sig[1:]))
+        other = WorkloadIdentityIssuer({"probe": os.urandom(32)}, "probe", type("L", (), {
+            "lease": staticmethod(lambda r: leases.get(r))})())
+        out["foreign_issuer"] = other.issue(run_id=self.run_id, task_id=new_id("tsk"), project_id=project,
+                                            fencing_token=1, audience="egress_proxy").token
+        ended, refenced = new_id("run"), new_id("run")
+        leases[ended] = leases[refenced] = (1, time.time() + 900)
+        out["lease_ended"] = iss.issue(run_id=ended, task_id=new_id("tsk"), project_id=project, fencing_token=1,
+                                       audience="egress_proxy").token
+        out["stale_fencing"] = iss.issue(run_id=refenced, task_id=new_id("tsk"), project_id=project,
+                                         fencing_token=1, audience="egress_proxy").token
+        del leases[ended]                       # the lease ended after issue
+        leases[refenced] = (2, time.time() + 900)  # the task was re-leased: fencing token 1 is stale
+        self._profiles = {self.run_id: self.role, ended: self.role, refenced: self.role}
+        return out
 
     def close(self):
         self.srv.shutdown()
@@ -181,7 +211,8 @@ def make_store_image(path: Path, store: str, mode: str) -> None:
              check=True)
 
 
-def make_job_drive(path: Path, expected: dict, run_token: str | None = None) -> None:
+def make_job_drive(path: Path, expected: dict, run_token: str | None = None,
+                   alt_tokens: dict[str, str] | None = None) -> None:
     with tempfile.TemporaryDirectory() as td:
         seed = Path(td) / "ws"
         (seed / ".asmh").mkdir(parents=True)
@@ -192,6 +223,8 @@ def make_job_drive(path: Path, expected: dict, run_token: str | None = None) -> 
         (seed / ".asmh" / "expected.json").write_text(json.dumps(expected, sort_keys=True))
         if run_token is not None:            # a short-lived run identity (allowed in a sandbox), never a secret
             (seed / ".asmh" / "run-token").write_text(run_token)
+        for name, tok in (alt_tokens or {}).items():
+            (seed / ".asmh" / f"run-token.{name}").write_text(tok)
         _run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(path), "64M"], check=True)
 
 
@@ -270,7 +303,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
             lst = Listeners(host_ip, lst_ports)
             if "proxy" in expected:
                 pp = ProbeProxy(role, host_ip, spec["listeners"]["egress_proxy"])
-        make_job_drive(out / "job.ext4", expected, pp.token if pp else None)
+        make_job_drive(out / "job.ext4", expected, pp.token if pp else None, pp.alt_tokens if pp else None)
         with open(out / "console.log", "w") as con:
             try:
                 r = subprocess.run([str(artefacts / "firecracker"), "--no-api", "--config-file",

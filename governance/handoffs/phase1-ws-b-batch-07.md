@@ -60,3 +60,16 @@ green). Branch phase1/ws-b-policy. No self-acceptance.
 ## Checks
 
 * tests/dev/test_ai_governance.py (5), tests/dev/test_risk_supplier_baseline.py (14), tests/dev/test_signer_endpoint.py (7); full regression before push.
+
+## S1.5.1 role sandbox: identity cells (S1.4.4 stays IN_PROGRESS)
+
+* tools/role_sandbox.py egress-proxy boots now also carry five alternative run tokens on the job drive
+  (run-token.<name>): wrong audience, tampered signature, foreign issuer key, lease ended after issue, stale fencing
+  token after re-lease. From inside each proxy-class role microVM every one must get 407 from the real EgressProxy
+  (host-side check of the same cells: test_probe_proxy_cells_against_the_real_proxy_without_a_vm; each refusal is for
+  its own reason: audience mismatch, signature invalid, lease mismatch).
+* With the bypass suite (raw sockets, DNS, no_new_privs, non-root, read-only writes), per-role mounts and limits, and
+  the KVM runs, S1.5.1 (escape and bypass suite blocked) is IMPLEMENTED; the next KVM run on this push records the
+  identity cells.
+* S1.4.4 (every matrix cell) stays IN_PROGRESS: the test_interface_only product route (candidate_blackbox,
+  semantic_judge) needs D's product test interface in a VM, and run-API authorization runs host-side only.

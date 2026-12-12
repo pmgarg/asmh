@@ -2623,12 +2623,47 @@
    ]
   },
   "S1.5.1": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
-    "tests/dev/test_role_sandbox.py"
+    "tests/dev/test_role_sandbox.py",
+    "governance/handoffs/phase1-ws-b-batch-07.md",
+    "https://github.com/pmgarg/asmh/actions/runs/48968116586"
    ],
-   "independent_review": null
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+   },
+   "requirements": [
+    "NFR-SE-01",
+    "FR-RT-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_role_sandbox.py::test_role_vm_config_matches_plan",
+    "tests/dev/test_role_sandbox.py::test_check_role_vm_config_catches_tampering",
+    "tests/dev/test_role_sandbox.py::test_probe_boots_exercise_every_service_cell",
+    "tests/dev/test_role_sandbox.py::test_expected_probe_in_vm_adds_devices_egress_and_interfaces",
+    "tests/dev/test_role_sandbox.py::test_role_probe_checks_device_flags_and_interfaces",
+    "tests/dev/test_role_sandbox.py::test_role_init_mounts_exactly_the_named_drives",
+    "tests/dev/test_role_sandbox.py::test_tool_plan_lists_every_z4_role",
+    "tests/dev/test_role_sandbox.py::test_tool_builds_role_rootfs_store_and_job_images",
+    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm",
+    "tests/dev/test_role_sandbox.py::test_proxy_cells_cover_both_proxy_classes",
+    "tests/dev/test_role_sandbox.py::test_bypass_suite_cells_cover_at_fr_rt_10",
+    "tests/dev/test_roles.py::test_matrix_is_derived_from_trust_zones_and_complete",
+    "tests/dev/test_roles.py::test_every_untrusted_role_cell_respects_isolation",
+    "tests/dev/test_roles.py::test_builder_research_and_verifier_rows",
+    "tests/dev/test_roles.py::test_plan_vm_refuses_outside_the_profile",
+    "tests/dev/test_roles.py::test_verification_roles_need_the_mount_plan_check",
+    "tests/dev/test_roles.py::test_role_probe_checks_cells"
+   ],
+   "code_refs": [
+    "asmh/security/roles.py",
+    "asmh/security/sandbox.py",
+    "asmh/security/probes/role_probe.py",
+    "tools/role_sandbox.py"
+   ]
   },
   "S1.5.2": {
    "status": "IMPLEMENTED",

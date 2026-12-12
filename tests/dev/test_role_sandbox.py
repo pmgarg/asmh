@@ -200,6 +200,8 @@ def test_probe_proxy_cells_against_the_real_proxy_without_a_vm(role, tmp_path):
     try:
         tok = tmp_path / "run-token"
         tok.write_text(pp.token)
+        for name, t in pp.alt_tokens.items():
+            (tmp_path / f"run-token.{name}").write_text(t)
         cells = [c for c in tool.proxy_cells(MATRIX[role]["network"]) if c["name"] != "registry_connect"]
         expected = {"role": role, "proxy": {"addr": f"127.0.0.1:{pp.srv.server_address[1]}", "token_file": str(tok),
                                             "redaction_marker": tool.REDACTED.decode(), "cells": cells}}

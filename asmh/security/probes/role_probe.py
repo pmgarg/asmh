@@ -82,7 +82,7 @@ def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
     scrubbed (200 and the proxy's redaction marker in place of the injected credential)."""
     headers = []
     if c.get("auth", True):
-        with open(proxy["token_file"]) as f:
+        with open(proxy["token_file"] + (f".{c['token']}" if c.get("token") else "")) as f:
             headers.append(f"Proxy-Authorization: Bearer {f.read().strip()}")
     if c.get("credential"):
         headers.append(f"X-ASMH-Credential: {c['credential']}")
