@@ -2080,7 +2080,7 @@
    "note": "editions re-checked 2026-12-11 (governance/standards/edition-check-2026-12-11.md); review 02 corrections IR16 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S1.1.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_state_store.py",
     "tests/dev/test_event_log_integrity.py",
@@ -2089,7 +2089,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-01.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-01.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-CP-02",
@@ -2110,7 +2112,7 @@
    ]
   },
   "S1.1.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_transitions.py",
     "governance/handoffs/phase1-ws-a-batch-02.md"
@@ -2118,7 +2120,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-02.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-02.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-CP-01",
@@ -2134,11 +2138,13 @@
     "tests/dev/test_transitions.py::test_coupled_transitions_commit_together",
     "tests/dev/test_transitions.py::test_coupling_that_would_break_inv_01_06_aborts_everything",
     "tests/dev/test_transitions.py::test_failed_guard_blocks_and_unregistered_guard_fails_closed",
-    "tests/dev/test_transitions.py::test_random_walk_keeps_inv_01_06_and_rebuild_equals_live"
+    "tests/dev/test_transitions.py::test_random_walk_keeps_inv_01_06_and_rebuild_equals_live",
+    "tests/dev/test_transitions.py::test_a_run_is_fenced_by_the_current_lease_of_its_task",
+    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events"
    ]
   },
   "S1.1.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_state_store.py",
     "tests/dev/test_event_log_integrity.py",
@@ -2147,7 +2153,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-01.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-01.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-CP-10"
@@ -2179,7 +2187,7 @@
    }
   },
   "S1.1.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_side_effects.py",
     "governance/handoffs/phase1-ws-a-batch-03.md"
@@ -2187,7 +2195,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-03.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-03.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-CP-11"
@@ -2210,7 +2220,7 @@
    "independent_review": null
   },
   "S1.2.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_leases.py",
     "governance/handoffs/phase1-ws-a-batch-04.md"
@@ -2218,7 +2228,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-04.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-04.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-SM-08",
@@ -2236,7 +2248,7 @@
    ]
   },
   "S1.2.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_scheduler.py",
     "governance/handoffs/phase1-ws-a-batch-05.md"
@@ -2244,7 +2256,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-RQ-03",
@@ -2263,7 +2277,7 @@
    ]
   },
   "S1.2.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_planner_admission.py",
     "governance/handoffs/phase1-ws-a-batch-07.md"
@@ -2271,7 +2285,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-TG-01",
@@ -2299,7 +2315,7 @@
    "independent_review": null
   },
   "S1.2.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_scheduler.py",
     "tests/dev/test_planner_admission.py",
@@ -2309,7 +2325,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-TG-07"
@@ -2325,7 +2343,7 @@
    ]
   },
   "S1.2.8": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_project_lifecycle.py",
     "tests/dev/test_scheduler.py",
@@ -2334,7 +2352,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-06.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-CP-12"
@@ -2370,7 +2390,7 @@
    "independent_review": null
   },
   "S1.3.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_side_effects.py",
     "governance/handoffs/phase1-ws-a-batch-04.md",
@@ -2379,7 +2399,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-04.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-04.md",
+    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "requirements": [
     "FR-CP-06"
