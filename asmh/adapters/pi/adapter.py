@@ -7,7 +7,10 @@ A ContainerAdapter whose container runs Pi under the in-sandbox shim (asmh/adapt
   bundle are the only data mounts; the asmh source is mounted read-only so the shim, tools and Pi extension that run
   are exactly the files hashed into the adapter digest;
 * two per-run Unix sockets are the only channels out: control.sock serves the B2 run endpoints (`RunEndpoints`) and
-  model.sock relays to the model gateway, which applies mw.budget and books usage;
+  model.sock serves the run's model gateway, built by the control plane for the run (`model_gateway_for`, normally
+  B's RoutedGateway with run_budget=BudgetControl): every model call is reserved against the run and project budget
+  before it is forwarded, refused with 429 and the task suspended when the budget is exhausted, and settled from the
+  reported usage (asmh/adapters/pi/model_channel.py). There is no other model path;
 * the run token for B2 is written to a per-run config file readable only through the run directory mount;
 * Pi gets only the five harness tools; the middleware manifest named in the start request must pass SR-22 or the
   start is refused (MIDDLEWARE_MANIFEST_REJECTED).
@@ -26,7 +29,8 @@ from asmh.adapters import middleware
 from asmh.adapters.container import compat
 from asmh.adapters.container.adapter import ContainerAdapter
 from asmh.adapters.endpoints import RunEndpoints
-from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, forward_unix_to_tcp, serve_json
+from asmh.adapters.pi.model_channel import serve_model_channel
+from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, serve_json
 from asmh.adapters.sdk import LaunchRefused
 from asmh.adapters.tools import TOOLS
 from asmh.core.interfaces import record_digest
@@ -63,15 +67,18 @@ class PiAdapter(ContainerAdapter):
     def __init__(self, *, workspace_root: Path, model_profiles: Sequence[str], bundle_resolver: Callable[[str], bytes],
                  endpoints: RunEndpoints, token_for: Callable[[str], str],
                  manifest_resolver: Callable[[Mapping[str, str]], Mapping[str, Any] | None],
-                 model_upstream: tuple, model_id_of: Callable[[Mapping[str, Any]], str] | None = None,
+                 model_gateway_for: Callable[[Mapping[str, Any]], Any] | None = None, model_id_of: Callable[[Mapping[str, Any]], str] | None = None,
                  prompt_of: Callable[[Mapping[str, Any], bytes], str] = default_prompt,
                  image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800, **kw: Any):
+        if not callable(model_gateway_for):
+            raise ValueError("PiAdapter needs model_gateway_for: the run's model gateway (budget reservation per call, "
+                             "FR-CP-07) is the only model path")
         super().__init__(image=image, runtime_argv=["python3", "-m", "asmh.adapters.pi.runtime",
                                                     "/asmh/run/config.json"],
                          workspace_root=workspace_root, model_profiles=model_profiles,
                          bundle_resolver=bundle_resolver, network="none", tools=TOOLS, **kw)
         self.endpoints, self.token_for, self.manifests = endpoints, token_for, manifest_resolver
-        self.upstream, self.prompt_of, self.canaries = model_upstream, prompt_of, list(canaries)
+        self.gateway_for, self.prompt_of, self.canaries = model_gateway_for, prompt_of, list(canaries)
         self.model_id_of = model_id_of or (lambda m: m["model_id"])
         self.run_timeout_s = run_timeout_s
         self._runs: dict[str, dict[str, Any]] = {}
@@ -116,13 +123,16 @@ class PiAdapter(ContainerAdapter):
         sock.mkdir(parents=True, exist_ok=True)
         sock.chmod(0o777)
         srv, _ = serve_json(sock / "control.sock", self._control)
-        if self.upstream[0] == "unix":                # the gateway already listens on a Unix socket
-            stop = None
-            upstream_mount = ["-v", f"{self.upstream[1]}:/asmh/sock-model/model.sock"]
-            model_sock = "/asmh/sock-model/model.sock"
-        else:                                         # ("tcp", host, port): relay model.sock to the gateway
-            stop = forward_unix_to_tcp(sock / "model.sock", self.upstream[1], int(self.upstream[2]))
-            upstream_mount, model_sock = [], "/asmh/sock/model.sock"
+        try:                                          # the only model path: the run's gateway (reserve, forward, settle)
+            gw = self.gateway_for(request)
+            if not callable(getattr(gw, "handle", None)):
+                raise LaunchRefused("the control plane built no model gateway for this run (fail closed)")
+            gate = serve_model_channel(sock / "model.sock", gw.handle)
+        except BaseException:
+            srv.shutdown()
+            srv.server_close()
+            raise
+        model_sock = "/asmh/sock/model.sock"
         lim = request["limits"]
         cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
                "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
@@ -135,10 +145,9 @@ class PiAdapter(ContainerAdapter):
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
-            self._runs[rid] = {"server": srv, "stop": stop, "dir": run_dir}
+            self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
         return ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1",
-                "-v", f"{sock}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro",
-                *upstream_mount]
+                "-v", f"{sock}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro"]
 
     def _cleanup(self, run_id: str) -> None:
         with self._runs_lock:
@@ -146,8 +155,8 @@ class PiAdapter(ContainerAdapter):
         if r:
             r["server"].shutdown()
             r["server"].server_close()
-            if r["stop"] is not None:
-                r["stop"].set()
+            r["gate"].shutdown()
+            r["gate"].server_close()
             shutil.rmtree(r["dir"], ignore_errors=True)
 
     def finished(self, run_id: str) -> None:
