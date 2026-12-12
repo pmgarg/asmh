@@ -21,8 +21,9 @@ Rules
   A08): a second registration is refused, even from the same workstream.
 * A predicate or in-transaction effect that no owner implements is LEFT OUT: the engine then refuses every
   transition that needs it (fail closed). This production composition takes NO stand-ins (review A08): it has no
-  parameter for them, `standins` is always empty, and waivers are never enabled from here (review A06: W01 stays
-  refused until trusted C14 records exist). The integration checkpoint's stand-in composition is a test-only
+  parameter for them, `standins` is always empty, and there is no waiver switch (review A06): W01 counts only
+  through B's WaiverAuthority (a signed owner authorization re-checked against trusted C14 records at every W01);
+  none is composed unless the owner provides one. The integration checkpoint's stand-in composition is a test-only
   subclass in tests/dev/checkpoint_composition.py (not packaged); tests/dev/test_integration_flow.py checks that no
   module under asmh/ subclasses ControlPlane or overrides its stand-in hook.
 * Gate state is evaluated only by GateService (C14.evaluator); the composition never writes gate records itself.
@@ -38,7 +39,7 @@ from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.core.api import (OutboxDispatcher, ReadView, StateStore, TransitionEngine, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
-from asmh.gates.api import GateService, StoreEvidence, core_catalogue
+from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
 from asmh.adapters.api import AdapterManager, EngineRuns, register_runtime_effects
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
@@ -50,8 +51,8 @@ from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
-from asmh.sched.task_effects import TaskRunEffects
-from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status
+from asmh.sched.task_effects import TaskRunEffects, task_binds
+from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (RECOVERY_GUARDS, DiagnosisBook, FailureFacts, ReviewJobService, VerificationController,
                              threat_model, verification_outcome)
 
@@ -82,13 +83,6 @@ def project_binds(view, project_id):
     d = view.projection("project", project_id)
     digest = None if d is None else d.data.get("discovery_report_digest")
     return {"artifact_digests": [digest]} if digest else None
-
-
-def task_binds(view, task_id):
-    """Binds of a task-scoped approval (ESCALATION, ASK): the task's identity. Not its version: the effects of the
-    escalating transition itself (lease.revoke after escalation.create) change the version in the same transaction."""
-    t = view.projection("task", task_id)
-    return None if t is None else {"artifact_digests": [record_digest({"task": task_id})]}
 
 
 class _NoReviewJobs:
@@ -126,7 +120,9 @@ class ControlPlane:
     current_versions_of: Callable[[str, Mapping], Any] | None = None   # (project, task data) -> CurrentVersions
     criterion_results: Callable | None = None                      # capability register evidence per criterion
     profiles_of: Callable[[str], Any] = lambda _pid: ()            # project -> active profiles (threat model rule)
-    trace_impact: Callable | None = None                           # replanner: (view, project, node) -> nodes
+    trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
+    revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
+    waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -139,10 +135,12 @@ class ControlPlane:
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for)
-        self.replanner = Replanner(impact=self.trace_impact)
+        self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results,
                                                 hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
-        self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt)
+        self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
+                                              waiver_authority=self.waiver_authority,
+                                              revoked_evidence=self.revoked_evidence)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
@@ -167,7 +165,7 @@ class ControlPlane:
                 self.owners[name], guards[name] = owner, fn
         effects: dict[str, Callable] = {}
         for part in (self.leases.effects(), self.lifecycle.effects(), self.task_effects.effects(),
-                     self.replanner.effects(), self.capabilities.effects(),
+                     self.replanner.effects(), self.capabilities.effects(), thread_effects(),
                      make_effects(self.subject_binds, clock=self.clock.dt)):
             for name, fn in part.items():
                 if name in effects:
@@ -208,7 +206,10 @@ class ControlPlane:
     def _verification_guards(self) -> dict[str, Callable]:
         def verified(key):
             def guard(ctx):
-                obs = thaw(ctx.entity.data).get("obligation_set")
+                d = thaw(ctx.entity.data)
+                obs, stop = d.get("obligation_set"), d.get("verification_stop")
+                if isinstance(stop, Mapping) and stop.get("run_id") == d.get("current_run_id"):
+                    return False, "the verification job of this run was stopped: a late result never counts (A02)"
                 if obs is None or obs.get("by") != VERIFICATION_CONTROLLER:
                     return False, "no obligation set recorded by the verification controller"
                 out = verification_outcome(obs["expected"], obs["observed"], ctx.entity.data.get("kind"),

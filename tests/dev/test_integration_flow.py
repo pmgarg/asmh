@@ -62,7 +62,7 @@ FLOW_STANDINS = frozenset({
     "checkpoint_current", "defect_cap_not_reached", "design_coverage_complete",
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
-    "new_version_approved", "evidence.mark_stale"})
+    "new_version_approved"})
 
 
 class Clock:
@@ -103,10 +103,24 @@ class Evidence:
     """B's signed evidence store for one platform: records produced by the controller's signing identity (synthetic
     keys from the identity_keys fixture), re-verified on every read; the versions in force are the test's."""
 
-    def __init__(self, producer, verifier, path):
-        from asmh.thread.api import EvidenceStore
-        self.producer, self.store = producer, EvidenceStore(path, verifier)
+    def __init__(self, producer, verifier, root):
+        self.producer, self.verifier, self.root = producer, verifier, root
+        self.stores: dict = {}
         self.current: dict = {}
+
+    def store(self, pid):
+        """One store per project (B's project-scoped EvidenceStore, review A11)."""
+        from asmh.thread.api import EvidenceStore
+        if pid not in self.stores:
+            self.stores[pid] = EvidenceStore(self.root / f"{pid}.sqlite", self.verifier, project_id=pid)
+        return self.stores[pid]
+
+    def revoked(self):
+        return set().union(*(s.revoked_ids() for s in self.stores.values()))
+
+    def close(self):
+        for s in self.stores.values():
+            s.close()
 
     def versions(self, pid, task_data):
         from asmh.thread.api import CurrentVersions
@@ -127,7 +141,7 @@ class Evidence:
                "execution_profile": "candidate_blackbox", "level": 3,
                "result": {"outcome": outcome, "details": "1/1", "logs_digest": "sha256:" + "6" * 64, "gaps": []},
                "observation": {"channel": channel, "integrity": "NONE"}}
-        self.store.append_evidence(self.producer.produce(rec))
+        self.store(pid).append_evidence(self.producer.produce(rec))
         return eid
 
 
@@ -137,7 +151,8 @@ class Platform:
         self.jobs = Jobs()
         self.evidence = evidence
         if evidence is not None:
-            cp_kw.update(evidence_store_of=lambda pid: evidence.store, current_versions_of=evidence.versions)
+            cp_kw.update(evidence_store_of=evidence.store, current_versions_of=evidence.versions,
+                         revoked_evidence=evidence.revoked)
         self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
@@ -398,9 +413,9 @@ def verify(p, tid, outcome, channel=CONTROLLER_OBSERVED, candidate=C1, signed=Tr
 
 @pytest.fixture
 def evidence(producer, verifier, tmp_path):  # noqa: F811
-    e = Evidence(producer, verifier, tmp_path / "evidence.sqlite")
+    e = Evidence(producer, verifier, tmp_path)
     yield e
-    e.store.close()
+    e.close()
 
 
 def test_failure_recovery_and_independent_verification(store, evidence):
@@ -473,6 +488,62 @@ def test_policy_failure_escalates_instead_of_retrying(store, evidence):
     p.fire("task", impl, "T15", SVC)                                            # ESCALATE -> FAILED_TERMINAL
     assert p.state("task", impl) == "FAILED_TERMINAL"
     assert any(a.data.get("kind") == "ESCALATION" for a in p.listing("approval"))
+
+
+def _fail_to_escalation(p, impl, candidate):
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    verify(p, impl, "FAIL", candidate=candidate)
+    p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
+    attempt = int(p.proj("task", impl).data.get("attempt", 0)) + 1
+    p.controller_record(impl, last_failure={"attempt": attempt, "candidate": candidate, "observed": ["POLICY_DENIED"]})
+    p.book.record(FailureFacts(impl, attempt, candidate, ("POLICY_DENIED",)))
+    p.fire("task", impl, "T15", SVC)
+    return [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"
+            and a.data.get("subject", {}).get("id") == impl and a.state == "REQUESTED"]
+
+
+def test_owner_reopen_counts_only_for_the_escalation_it_answers(store, evidence):
+    """Review A03 end to end (A engine generation + A task_binds + B approval guards): the grant of the first
+    escalation reopens the task once; after the next failure the same grant no longer counts."""
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    (first,) = _fail_to_escalation(p, impl, C1)
+    with pytest.raises(PreconditionFailed):
+        p.fire("task", impl, "T17", OWNER)                                      # requested, not granted
+    p.grant(first.entity_id, OWNER)
+    p.fire("task", impl, "T17", OWNER)                                          # owner reopened: READY
+    assert p.state("task", impl) == "READY" and p.proj("task", impl).data["attempt"] == 0
+    (second,) = _fail_to_escalation(p, impl, C1)                               # the very same failure again
+    assert second.entity_id != first.entity_id and p.approvals.record(first.entity_id)["state"] == "GRANTED"
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("task", impl, "T17", OWNER)                                      # the old grant is for generation 1
+    assert failed_guards(exc) == ["approval_current"]
+    p.grant(second.entity_id, OWNER)
+    p.fire("task", impl, "T17", OWNER)
+    assert p.state("task", impl) == "READY"
+
+
+def test_stopped_verification_refuses_late_results_and_cancels_the_task(store, evidence):
+    """Review A02 end to end: the controller stops this run's verification job; a result recorded afterwards never
+    satisfies T12, and T19 cancels the task with the COMPLETED run kept."""
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    run = p.proj("task", impl).data["current_run_id"]
+    with pytest.raises(PreconditionFailed):
+        p.fire("task", impl, "T19", SVC)                                        # nothing stopped yet
+    p.controller_record(impl, verification_stop={"by": VERIFIER["id"], "run_id": run,
+                                                 "stopped_at": "2026-12-12T09:30:00Z"})
+    verify(p, impl, "PASS")                                                     # a late, otherwise valid result
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("task", impl, "T12", VERIFIER)
+    assert "late result" in str(exc.value.extensions["failed"])
+    p.fire("task", impl, "T19", SVC)
+    assert p.state("task", impl) == "CANCELLED" and p.state("execution_run", run) == "COMPLETED"
 
 
 def test_budget_exhaustion_suspends_the_run_and_escalates(store):
