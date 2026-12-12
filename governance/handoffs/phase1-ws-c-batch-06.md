@@ -59,3 +59,9 @@ control is mocked. A run with a real model needs the self-hosted runner (the key
 
 * `pytest tests/dev/test_pi_adapter.py`: 15 passed (about 19 s with the image built). K1 and context suites after
   the container adapter change: 189 passed. Full regression `tools/run_tests.py` on the branch head (C stack + `governance/phase1-controls` + `phase1/ws-a-core` 3332230): 5,117 passed, 0 failed, 0 skipped (6 min 54 s). After checkpoint 1, the K1 wiring fixtures give the task the lease token and the run copies it (LLD C02.2).
+
+## Candidate record
+
+Candidate commit `786e71598863dbe520a0a14540b1f4a18a6d8870` (phase1/ws-c-pi); CI run
+https://github.com/pmgarg/asmh/actions/runs/48965896914 all jobs green (python job builds the Pi image and runs the
+Pi tests; contract-validator-full 8/8). S1.6.2, S1.6.7 and S1.16.7 are CANDIDATE_READY.

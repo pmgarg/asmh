@@ -2827,7 +2827,7 @@
    ]
   },
   "S1.6.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
@@ -2835,7 +2835,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
+    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
    },
    "requirements": [
     "FR-AD-03",
@@ -2969,7 +2971,7 @@
    ]
   },
   "S1.6.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
@@ -2977,7 +2979,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
+    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
    },
    "requirements": [
     "FR-RT-15"
@@ -3566,7 +3570,7 @@
    "independent_review": null
   },
   "S1.16.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
@@ -3574,7 +3578,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
+    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
    },
    "requirements": [
     "FR-RT-16"
