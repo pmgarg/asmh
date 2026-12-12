@@ -28,6 +28,8 @@ jobs:
         run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
       - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
         run: python3 -I tools/check_phase_plan.py
+      - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
+        run: python3 -I tools/model_budget.py lint
       - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
         if: github.event_name == 'pull_request'
         env:
@@ -114,7 +116,10 @@ jobs:
         if: always()
         with: { name: contract-validator, path: "validator.*" }
   contract-validator-full:
-    if: github.event_name != 'pull_request'
+    # Review 2026-12-12 item 2: a PR into main runs the full validator on GitHub's merge ref (the exact merge result of
+    # the PR head with current main); stacked PRs between workstream branches keep the fast checks. Branch protection
+    # "require branches to be up to date" keeps that merge result current at promotion.
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
