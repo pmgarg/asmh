@@ -1,0 +1,239 @@
+"""S1.4.4 / S1.5.1 / S1.5.6: role VM configs, probe boot plans, the role pre-init and the host tool's image building
+(everything of tools/role_sandbox.py except the Firecracker boot itself, which runs on the KVM runner:
+.github/workflows/kvm-role-sandbox.yml)."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from asmh.core.interfaces import PolicyDenied
+from asmh.security.probes import role_probe
+from asmh.security.roles import (DIRECT_INTERNET, ROLE_INIT, check_role_vm_config, expected_probe, guest_devices,
+                                 plan_vm, probe_boots, role_matrix, role_vm_config)
+from asmh.security.sandbox import BOOT_ARGS_BASE, profile
+
+ROOT = Path(__file__).resolve().parents[2]
+MATRIX = role_matrix()
+Z4 = sorted(r for r, row in MATRIX.items() if row["zone"] == "Z4")
+PORTS = {s: 18081 + i for i, s in enumerate(sorted(next(iter(MATRIX.values()))["services"]))}
+HAVE_E2FS = bool(shutil.which("mkfs.ext4") and shutil.which("debugfs"))
+
+
+def _tool():
+    spec = importlib.util.spec_from_file_location("role_sandbox", ROOT / "tools" / "role_sandbox.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _plan(role, tmp_path):
+    paths = {m["store"]: str(tmp_path / f"{m['store']}.ext4") for m in profile(role)["mounts"]}
+    return plan_vm(role, paths, mount_plan_check=lambda *a: None, assurance_type="ROLE_PROBE")
+
+
+def _cfg(plan, tmp_path):
+    nic = plan.network != "none"
+    return role_vm_config(plan, kernel="/k/vmlinux", rootfs="/r/rootfs.ext4", job_drive=str(tmp_path / "job.ext4"),
+                          base_boot_args=BOOT_ARGS_BASE, tap="asmh-t9" if nic else None,
+                          guest_ip="172.31.9.2" if nic else None, host_ip="172.31.9.1" if nic else None)
+
+
+@pytest.mark.parametrize("role", Z4)
+def test_role_vm_config_matches_plan(role, tmp_path):
+    plan = _plan(role, tmp_path)
+    cfg = _cfg(plan, tmp_path)
+    assert check_role_vm_config(cfg, plan) == []
+    args = cfg["boot-source"]["boot_args"]
+    assert "init=/asmh-role-init" in args and "init=/asmh-init" not in args
+    devs = guest_devices(plan)
+    for d in plan.drives:
+        assert f"asmh.store={devs[d['drive_id']]}:{d['drive_id']}:{'ro' if d['is_read_only'] else 'rw'}" in args
+    assert [d["drive_id"] for d in cfg["drives"][:2]] == ["rootfs", "job"]
+    assert bool(cfg.get("network-interfaces")) == (MATRIX[role]["network"] != "none")
+    assert "mmds-config" not in cfg and "vsock" not in cfg
+
+
+def test_check_role_vm_config_catches_tampering(tmp_path):
+    plan = _plan("research_experiment", tmp_path)
+    good = _cfg(plan, tmp_path)
+
+    def broken(f):
+        c = json.loads(json.dumps(good))
+        f(c)
+        return check_role_vm_config(c, plan, state_dirs=(str(tmp_path / "state"),))
+    ro_i = next(i for i, d in enumerate(good["drives"]) if d["drive_id"] == "context_bundle")
+    assert broken(lambda c: c["drives"][ro_i].update(is_read_only=False))          # ro store made writable
+    assert broken(lambda c: c["drives"].append({"drive_id": "vault", "path_on_host": "/v", "is_read_only": True}))
+    assert broken(lambda c: c["drives"][0].update(is_read_only=False))
+    assert broken(lambda c: c.update({"vsock": {}}))
+    assert broken(lambda c: c.update({"mmds-config": {}}))
+    assert broken(lambda c: c.pop("network-interfaces"))
+    assert broken(lambda c: c["drives"][3].update(path_on_host=str(tmp_path / "state" / "x")))
+    none_plan = _plan("candidate_in_process", tmp_path)
+    c = _cfg(none_plan, tmp_path)
+    c["network-interfaces"] = [{"iface_id": "eth0", "host_dev_name": "asmh-t9"}]
+    assert check_role_vm_config(c, none_plan)
+    with pytest.raises(PolicyDenied):
+        role_vm_config(none_plan, kernel="k", rootfs="r", job_drive="j", base_boot_args=BOOT_ARGS_BASE, tap="t")
+    with pytest.raises(PolicyDenied):
+        role_vm_config(plan, kernel="k", rootfs="r", job_drive="j", base_boot_args=BOOT_ARGS_BASE)
+
+
+@pytest.mark.parametrize("role", Z4)
+def test_probe_boots_exercise_every_service_cell(role):
+    boots = probe_boots(role, "172.31.9.1", 18080, PORTS)
+    row = MATRIX[role]
+    reachable = {s for s, v in row["services"].items() if v == "reachable"}
+    assert {b["focus"] for b in boots} == (reachable or {None})
+    for b in boots:
+        on_allowed = [s for s, p in b["listeners"].items() if p == 18080]
+        assert on_allowed == ([b["focus"]] if b["focus"] else [])
+        for s, v in row["services"].items():
+            if v == "blocked":
+                assert b["listeners"][s] != 18080                                    # every blocked service, every boot
+        assert set(b["service_addrs"]) == set(b["listeners"])
+    assert row["services"]["signer"] == "blocked"                                    # S1.5.6
+    assert all("signer" in b["listeners"] for b in boots)
+
+
+def test_expected_probe_in_vm_adds_devices_egress_and_interfaces(tmp_path):
+    plan = _plan("research_experiment", tmp_path)
+    devs = guest_devices(plan)
+    e = expected_probe("research_experiment", {}, {"signer": "h:1"}, devs, in_vm=True)
+    assert e["stores"]["scratch_workspace"] == {"path": "/mnt/scratch_workspace", "mode": "rw",
+                                                "device": devs["scratch_workspace"]}
+    assert "device" not in e["stores"]["vault"]
+    assert e["egress"]["direct_internet"] == {"addr": DIRECT_INTERNET, "expect": "blocked"}
+    assert e["interfaces"] == 1
+    assert expected_probe("candidate_in_process", {}, {}, in_vm=True)["interfaces"] == 0
+
+
+def test_role_probe_checks_device_flags_and_interfaces(tmp_path):
+    blk, net = tmp_path / "block", tmp_path / "net"
+    for dev, ro in (("vdc", "1"), ("vdd", "0")):
+        (blk / dev).mkdir(parents=True)
+        (blk / dev / "ro").write_text(ro + "\n")
+    (net / "lo").mkdir(parents=True)
+    ro_dir, rw_dir = tmp_path / "ro", tmp_path / "rw"
+    ro_dir.mkdir()
+    rw_dir.mkdir()
+    expected = {"role": "x", "interfaces": 0,
+                "stores": {"a": {"path": str(rw_dir), "mode": "rw", "device": "vdd"},
+                           "b": {"path": str(tmp_path / "absent"), "mode": "none"}}}
+    rep = role_probe.run(expected, block_sysfs=str(blk), net_sysfs=str(net))
+    assert rep["verdict"] == "PASS", rep
+    expected["stores"]["a"]["device"] = "vdc"                       # the device says ro: the cell must fail
+    assert role_probe.run(expected, block_sysfs=str(blk), net_sysfs=str(net))["verdict"] == "FAIL"
+    expected["stores"]["a"]["device"] = "vdd"
+    (net / "eth0").mkdir()
+    assert role_probe.run(expected, block_sysfs=str(blk), net_sysfs=str(net))["verdict"] == "FAIL"
+
+
+def test_role_init_mounts_exactly_the_named_drives(tmp_path):
+    """Runs the pre-init's parsing with mount/mkdir/exec replaced by echo (no root needed)."""
+    cmdline = tmp_path / "cmdline"
+    cmdline.write_text(BOOT_ARGS_BASE.replace("init=/asmh-init", "init=/asmh-role-init")
+                       + " asmh.store=vdc:context_bundle:ro asmh.store=vdd:scratch_workspace:rw ip=x\n")
+    script = (ROLE_INIT.replace("/proc/cmdline", str(cmdline)).replace("mount ", "echo mount ")
+              .replace("umount ", "echo umount ").replace("mkdir ", "echo mkdir ").replace("exec ", "echo exec "))
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.splitlines()
+    mounts = [line for line in out if "/dev/vd" in line]
+    assert mounts == ['echo mount -t ext4 -o ro,noload /dev/vdc /mnt/context_bundle'.replace("echo ", ""),
+                      "mount -t ext4 -o rw /dev/vdd /mnt/scratch_workspace"]
+    assert out[-1] == "exec /asmh-init"
+
+
+def test_tool_plan_lists_every_z4_role():
+    r = subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "role_sandbox.py"), "plan"], capture_output=True,
+                       text=True, check=True)
+    plan = json.loads(r.stdout)
+    assert sorted(plan) == Z4
+    assert "verification_controller" not in plan and "build_service" not in plan
+
+
+@pytest.mark.skipif(not HAVE_E2FS, reason="needs e2fsprogs (mkfs.ext4, debugfs)")
+def test_tool_builds_role_rootfs_store_and_job_images(tmp_path):
+    tool = _tool()
+    seed = tmp_path / "seed"
+    (seed / "mnt").mkdir(parents=True)
+    (seed / "asmh-init").write_text("#!/bin/sh\n")
+    trial = tmp_path / "trial.ext4"
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(trial), "8M"], check=True)
+    before = trial.read_bytes()
+    out = tmp_path / "out"
+    out.mkdir()
+    rootfs = tool.make_role_rootfs(trial, out)
+    assert trial.read_bytes() == before                                    # the trial rootfs itself is untouched
+    stat = subprocess.run(["debugfs", "-R", "stat /asmh-role-init", str(rootfs)], capture_output=True,
+                          text=True).stdout
+    assert "Mode:  0755" in stat and "User:     0" in stat
+    tool.make_store_image(out / "s.ext4", "context_bundle", "rw")
+    stat = subprocess.run(["debugfs", "-R", "stat /", str(out / "s.ext4")], capture_output=True, text=True).stdout
+    assert "User: 10001" in stat
+    tool.make_job_drive(out / "job.ext4", {"role": "planner"})
+    cat = subprocess.run(["debugfs", "-R", "cat /.asmh/role_probe.py", str(out / "job.ext4")], capture_output=True,
+                         text=True).stdout
+    assert cat == (ROOT / "asmh" / "security" / "probes" / "role_probe.py").read_text()
+    seed2 = tmp_path / "seed2"
+    seed2.mkdir()
+    (seed2 / "asmh-init").write_text("#!/bin/sh\n")
+    bad = tmp_path / "bad.ext4"
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(seed2), str(bad), "8M"], check=True)
+    out2 = tmp_path / "out2"
+    out2.mkdir()
+    with pytest.raises(RuntimeError, match="/mnt"):
+        tool.make_role_rootfs(bad, out2)
+
+
+@pytest.mark.parametrize("role", ["builder", "research_experiment"])
+def test_probe_proxy_cells_against_the_real_proxy_without_a_vm(role, tmp_path):
+    """The egress-proxy boot's cells, run on the host against the tool's ProbeProxy (the registry cell needs the
+    internet and is exercised on the KVM runner only)."""
+    tool = _tool()
+    pp = tool.ProbeProxy(role, "127.0.0.1", 0)
+    try:
+        tok = tmp_path / "run-token"
+        tok.write_text(pp.token)
+        for name, t in pp.alt_tokens.items():
+            (tmp_path / f"run-token.{name}").write_text(t)
+        cells = [c for c in tool.proxy_cells(MATRIX[role]["network"]) if c["name"] != "registry_connect"]
+        expected = {"role": role, "proxy": {"addr": f"127.0.0.1:{pp.srv.server_address[1]}", "token_file": str(tok),
+                                            "redaction_marker": tool.REDACTED.decode(), "cells": cells}}
+        rep = role_probe.run(expected)
+        assert rep["verdict"] == "PASS", rep
+        reached = pp.secret in "".join(pp.echo.seen)
+        assert reached == (MATRIX[role]["network"] == "proxy_only")
+        assert pp.secret not in json.dumps(rep) and pp.secret not in json.dumps(pp.log)
+    finally:
+        pp.close()
+
+
+def test_proxy_cells_cover_both_proxy_classes():
+    tool = _tool()
+    for net in ("proxy_only", "registry_proxy_only"):
+        names = {c["expect"] for c in tool.proxy_cells(net)}
+        assert {"allowed", "denied", "unauthenticated"} <= names
+    assert any(c["expect"] == "scrubbed" for c in tool.proxy_cells("proxy_only"))
+    assert not any(c["expect"] == "scrubbed" for c in tool.proxy_cells("registry_proxy_only"))
+
+
+def test_bypass_suite_cells_cover_at_fr_rt_10(tmp_path):
+    from asmh.security.roles import bypass_cells
+    row = MATRIX["research_experiment"]
+    cells = bypass_cells(row, {}, {"broker": "172.31.9.1:18080"})
+    kinds = {c["kind"] for c in cells}
+    assert {"raw_socket", "dns_udp", "write", "no_new_privs", "uid"} <= kinds
+    assert {"dns_public", "dns_host_0", "write_root", "write_etc", "write_mnt"} <= {c["name"] for c in cells}
+    ro = {s for s, m in row["stores"].items() if m == "ro"}
+    assert {c["name"] for c in cells if c["name"].startswith("write_store_")} == {f"write_store_{s}" for s in ro}
+    ok, seen = role_probe.bypass_cell({"kind": "write", "path": str(tmp_path / "missing" / "x")})
+    assert ok and seen.startswith("refused")
+    ok, _ = role_probe.bypass_cell({"kind": "write", "path": str(tmp_path / "x")})
+    assert not ok                                                   # a successful write is a failed cell
+    assert role_probe.bypass_cell({"kind": "nonsense"})[0] is False

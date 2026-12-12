@@ -1,0 +1,4 @@
+{
+ "_doc": "Trust register for policy bundle signatures (S1.4.2; FR-POL-04; K6 section 6). Owner-provisioned: each entry is a public key with its principal, kind (human|service) and roles. A bundle loads only when signed by its human author and by a different human holding role security_approver. The builder never adds keys here and never holds a signing key. Empty until the owner's key ceremony.",
+ "signers": []
+}

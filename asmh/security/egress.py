@@ -179,3 +179,51 @@ class EgressPolicy:
             if r:
                 return Decision(False, f"resolved address {a} refused ({r})", d.host)
         return Decision(True, "allow-listed; every resolved address public", d.host)
+
+
+# Deny floor for cloud instance-metadata endpoints (FR-POL-09 amendment A-P26-4; reference kernel semantic.is_metadata_host,
+# review rounds 23 and 24): recognised by ADDRESS at every IPv4 embedding position of RFC 6052 and SIIT / IPv4-mapped
+# forms, by the whole link-local ranges, and by documented alias names (any name whose first label is "metadata").
+METADATA_FLOOR_NAMES = METADATA_NAMES | {"metadata.packet.net"}
+_METADATA_NETS = tuple(ipaddress.ip_network(n) for n in ("169.254.0.0/16", "100.100.100.200/32", "192.0.0.192/32",
+                                                          "fd00:ec2::254/128", "fe80::/10"))
+
+
+def _all_embedded_v4(ip: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
+    n = int(ip)
+    out = list(_embedded_v4(ip))
+    if ip.teredo:
+        out += [ip.teredo[0], ip.teredo[1]]
+    if (n >> 32) == 0 and n > 1:
+        out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+    if ip in ipaddress.ip_network("64:ff9b:1::/48"):
+        out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+
+    def bits(a: int, b: int) -> int:
+        return (n >> (128 - b)) & ((1 << (b - a)) - 1)
+    for parts in (((32, 64),), ((40, 64), (72, 80)), ((48, 64), (72, 88)), ((56, 64), (72, 96)), ((72, 104),),
+                  ((96, 128),)):
+        v = 0
+        for a, b in parts:
+            v = (v << (b - a)) | bits(a, b)
+        out.append(ipaddress.IPv4Address(v))
+    return out
+
+
+def is_metadata_host(host: str) -> bool:
+    """True for any address or alias of a cloud instance-metadata service. `host` should be canonical
+    (`canonical_host`); a value that cannot be canonicalised is still checked as text."""
+    try:
+        h = canonical_host(host)
+    except ValidationError:
+        h = (host or "").strip().lower().rstrip(".")
+    if not h:
+        return False
+    if h in METADATA_FLOOR_NAMES or h.split(".")[0] == "metadata":
+        return True
+    try:
+        ip = ipaddress.ip_address(h.strip("[]").split("%")[0])
+    except ValueError:
+        return False
+    cands = [ip] + (_all_embedded_v4(ip) if isinstance(ip, ipaddress.IPv6Address) else [])
+    return any(a in n for a in cands for n in _METADATA_NETS if a.version == n.version)

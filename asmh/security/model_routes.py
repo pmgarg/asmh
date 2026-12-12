@@ -1,0 +1,160 @@
+"""Model gateway routing per data class, private-model route, prompt redaction and aggregate budget binding
+(S1.5.4; NFR-SE-05, NFR-PR-06, FR-MR-01; LLD C19.2; owner review 2026-12-12 item 7).
+
+`RoutedGateway` sits in front of one `ModelGateway` per route. The control plane (never the agent) builds it for a
+run with the run's data classes, taken from the task's context bundle:
+
+* **Route choice.** A route lists the data classes it may receive, its residency and its terms (no training, retention
+  days, private/on-premises). The first route, in the configured order, whose allowed classes cover all of the run's
+  classes and whose terms satisfy the run's requirements is used; no route -> every request refused. SECRET is never
+  allowed on any route. CUSTOMER_DATA reaches only a route that names it, typically the private route (NFR-PR-06).
+* **Pinned models.** A route's price table is its pinned model list; a request for any other model id is refused.
+* **Redaction.** Secret-shaped strings and e-mail addresses in text blocks are replaced before forwarding, and the
+  cost is bounded on the redacted body.
+* **Budget.** The run's inner budget must be covered by an OPEN entry for this run in the aggregate ledger
+  (`governance/budget/model-spend.json`, the single authority across workstreams and runners): an entry with this run,
+  no recorded actual spend and `reserved_usd >= budget`. The cap arithmetic across entries is the ledger's own check
+  (tools/model_budget.py); the gateway refuses to start for a run the ledger does not cover.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.security.gateway import GatewayConfig, ModelGateway, Transport
+
+DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
+                "EVIDENCE_AUDIT")
+NEVER = frozenset({"SECRET"})
+_SECRETS = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
+                      r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+                      r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    name: str
+    gateway: GatewayConfig
+    data_classes: frozenset[str]
+    residency: str
+    no_training: bool
+    retention_days: int
+    private: bool = False
+
+    def __post_init__(self):
+        unknown = set(self.data_classes) - set(DATA_CLASSES)
+        if unknown:
+            raise ValidationError(f"route {self.name}: unknown data classes {sorted(unknown)}")
+        if self.data_classes & NEVER:
+            raise ValidationError(f"route {self.name}: SECRET may not be sent to any model")
+
+
+@dataclass(frozen=True)
+class RunRequirements:
+    data_classes: frozenset[str]
+    residency: frozenset[str] = frozenset()          # empty = any
+    require_no_training: bool = True
+    max_retention_days: int = 30
+
+
+def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRoute:
+    if req.data_classes & NEVER:
+        raise PolicyDenied("the run carries SECRET data: no model may receive it")
+    for r in routes:
+        if (req.data_classes <= r.data_classes and (not req.residency or r.residency in req.residency)
+                and (r.no_training or not req.require_no_training) and r.retention_days <= req.max_retention_days):
+            return r
+    raise PolicyDenied(f"no model route allows data classes {sorted(req.data_classes)} under the run's terms")
+
+
+def redact_text(s: str) -> tuple[str, int]:
+    n = 0
+
+    def sub(pattern: re.Pattern[str], label: str, text: str) -> str:
+        nonlocal n
+        out, k = pattern.subn(label, text)
+        n += k
+        return out
+    return sub(_EMAIL, "[REDACTED_EMAIL]", sub(_SECRETS, "[REDACTED_SECRET]", s)), n
+
+
+def redact_request(body: bytes) -> tuple[bytes, int]:
+    """Redact text in system, message content and tool results; anything unparseable is left for the gateway's own
+    checks to refuse."""
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return body, 0
+    if not isinstance(req, dict):
+        return body, 0
+    count = 0
+
+    def walk(v: Any) -> Any:
+        nonlocal count
+        if isinstance(v, str):
+            out, k = redact_text(v)
+            count += k
+            return out
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: (walk(x) if k in ("text", "content", "system", "input", "messages") else x) for k, x in v.items()}
+        return v
+    for key in ("system", "messages"):
+        if key in req:
+            req[key] = walk(req[key])
+    return (json.dumps(req).encode() if count else body), count
+
+
+def aggregate_cover(ledger: Mapping[str, Any], run: str, budget_usd: float) -> None:
+    """Refuse unless the aggregate ledger holds an OPEN reservation for this run that covers the inner budget."""
+    entries = [e for e in ledger.get("entries", []) if e.get("run") == run]
+    if len(entries) != 1:
+        raise PolicyDenied(f"the aggregate model budget has no single reservation for run {run}")
+    e = entries[0]
+    if e.get("usd") is not None:
+        raise PolicyDenied(f"the reservation for run {run} is already settled")
+    if not isinstance(e.get("reserved_usd"), (int, float)) or budget_usd > e["reserved_usd"] + 1e-9:
+        raise PolicyDenied(f"run budget {budget_usd} exceeds its aggregate reservation {e.get('reserved_usd')}")
+
+
+def load_ledger(path: str | Path) -> dict[str, Any]:
+    return json.loads(Path(path).read_text("utf-8"))
+
+
+@dataclass
+class RoutedGateway:
+    run: str
+    requirements: RunRequirements
+    routes: tuple[ModelRoute, ...]
+    ledger: Mapping[str, Any]
+    transports: Mapping[str, Transport] = field(default_factory=dict)
+    # S1.17.3 (FR-POL-12): when set, every request's model must be inventoried and QUALIFIED for this risk class at
+    # the version the provider currently serves (`observed_version(model)`, e.g. from the conformance probe).
+    inventory: Any = None
+    risk_class: str = "LOW"
+    observed_version: Any = None
+
+    def __post_init__(self):
+        self.route = choose_route(self.routes, self.requirements)
+        aggregate_cover(self.ledger, self.run, self.route.gateway.budget_usd)
+        self.gateway = ModelGateway(self.route.gateway, transport=self.transports.get(self.route.name))
+        self.redactions = 0
+
+    def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+        if self.inventory is not None:
+            from asmh.security.ai_governance import request_model
+            model = request_model(body)
+            if model is None:
+                raise PolicyDenied("request names no valid model")
+            self.inventory.require(provider=self.route.gateway.upstream_host, model_id=model,
+                                   observed_version=None if self.observed_version is None
+                                   else self.observed_version(model), risk_class=self.risk_class)
+        clean, n = redact_request(body)
+        self.redactions += n
+        return self.gateway.handle(path, headers, clean)

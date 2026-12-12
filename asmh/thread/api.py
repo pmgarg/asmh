@@ -1,6 +1,20 @@
 """Public interface of C18 (LLD-C18).
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
+S1.10.1 / S1.10.2: evidence producer (JCS, in-toto, DSSE through the signing service), verifier, revocation and
+derived status. S1.12.2: content-addressed artifact store and append-only evidence store. S1.12.1: typed,
+version-bound trace graph with backward and impact queries. S1.12.3: project memory (proposal-only, isolated). Implementation status is
+tracked per story in governance/implementation-ledger.json.
 """
-__all__: list[str] = []
+from asmh.thread.evidence import (CONTROLLER, EVIDENCE_PREDICATE, LIFECYCLE, REVOCATION_PREDICATE,  # noqa: F401
+                                  REVOCATION_REASONS, CurrentVersions, EvidenceProducer, EvidenceRejected,
+                                  EvidenceVerifier, VerifiedRecord, evidence_statement, evidence_status,
+                                  revocation_record, satisfies_gate, sign_revocation, stale_reasons)
+from asmh.thread.stores import ArtifactStore, EvidenceStore, subject_key  # noqa: F401
+from asmh.thread.memory import ProjectMemory  # noqa: F401
+from asmh.thread.trace import Node, TraceGraph, edge_rules, triple_allowed  # noqa: F401
+
+__all__ = ["CONTROLLER", "EVIDENCE_PREDICATE", "LIFECYCLE", "REVOCATION_PREDICATE", "REVOCATION_REASONS",
+           "CurrentVersions", "EvidenceProducer", "EvidenceRejected", "EvidenceVerifier", "VerifiedRecord",
+           "evidence_statement", "evidence_status", "revocation_record", "satisfies_gate", "sign_revocation",
+           "stale_reasons", "ArtifactStore", "EvidenceStore", "subject_key", "Node", "TraceGraph", "edge_rules",
+           "triple_allowed", "ProjectMemory"]

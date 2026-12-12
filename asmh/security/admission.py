@@ -1,0 +1,291 @@
+"""Dependency admission (S1.13.5; FR-RL-01; LLD C19.5; owner-approved policy asmh-dependency-admission-v4).
+
+Deterministic and pure over FACTS the controller fetched itself from approved sources (never from the agent's
+proposal). Decision order DENY > ASK > ALLOW; every rule id is the policy's (deny: NONEXISTENT, UNAPPROVED_SOURCE,
+MALICIOUS, UNPINNED, NO_INTEGRITY, INTEGRITY_MISMATCH, UNAUTHORISED_INSTALL_SCRIPT, VULNERABLE, MODULE_NAME_SUBSTITUTION,
+UNMODELLED_UNVERIFIED, LICENCE_NOT_PERMITTED; ask: UNKNOWN_FACT, KNOWN_HALLUCINATION_NOW_EXISTS, RISK_SIGNAL,
+LICENCE_ASSESSMENT). ASK never authorises installation. Every dependency of the resolved transitive closure is decided;
+the closure takes the worst decision.
+
+The policy document is accepted (`verified_policy`) only if it is the approved-policy register entry that is ACTIVE
+for `dependencies.admission_policy` and its digest matches (no downgrade, no edited copy). The licence profile is
+the project's (from its profile bundle); an agent cannot choose it.
+
+Facts: a fact value of None means UNKNOWN (-> ASK UNKNOWN_FACT, never ALLOW); the string "NOT_APPLICABLE" is allowed
+only where the policy's applicability rules allow it (publisher provenance, install scripts).
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from importlib import resources
+from typing import Any, Iterable, Mapping
+
+from asmh.core.api import PolicyDenied, ValidationError, record_digest
+
+POLICY_KEY = "dependencies.admission_policy"
+NA = "NOT_APPLICABLE"
+RANK = {"PERMITTED": 4, "ASSESSMENT_REQUIRED": 3, "UNKNOWN": 2, "PROHIBITED": 1, "NO_PERMISSION": 1}
+_EXACT = {"pypi": re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?$", re.I),
+          "npm": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")}
+_SPDX_TOKEN = re.compile(r"\(|\)|[A-Za-z0-9.+:-]+")
+
+
+def verified_policy(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Accept the admission policy document (from the project's configuration, `dependencies.admission_policy`)
+    only if it is the ACTIVE entry of the approved-policy register and its digest matches (no downgrade, no edit)."""
+    reg = json.loads(resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_text())
+    act = [p for p in reg["policies"] if p.get("key") == POLICY_KEY and p.get("status") == "ACTIVE"]
+    if len(act) != 1:
+        raise PolicyDenied(f"exactly one ACTIVE {POLICY_KEY} required in the approved-policy register")
+    entry = act[0]
+    if not isinstance(document, Mapping) or document.get("policy_id") != entry["policy_id"]:
+        raise PolicyDenied(f"admission policy must be the ACTIVE {entry['policy_id']}")
+    if record_digest(dict(document)) != entry["digest"]:
+        raise PolicyDenied("admission policy document does not match its approved digest")
+    return dict(document)
+
+
+def normalise(ecosystem: str, name: str) -> str:
+    n = str(name or "").strip()
+    return re.sub(r"[-_.]+", "-", n).lower() if ecosystem == "pypi" else n.lower()
+
+
+def _dist1(a: str, b: str) -> bool:
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        d = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(d) == 1 or (len(d) == 2 and d[1] == d[0] + 1 and a[d[0]] == b[d[1]] and a[d[1]] == b[d[0]])
+    s, lng = (a, b) if len(a) < len(b) else (b, a)
+    return any(lng[:i] + lng[i + 1:] == s for i in range(len(lng)))
+
+
+# ---- SPDX licence expressions (policy section licences) ------------------------------------------------------
+def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
+    L = doc["licences"]
+    if lic in profile.get("prohibited", ()):
+        return "PROHIBITED"
+    if lic in L["no_permission"]:
+        return "NO_PERMISSION"
+    if lic in profile.get("assessment_required", ()):
+        return "ASSESSMENT_REQUIRED"
+    if lic in L["permitted_everywhere"]:
+        return "PERMITTED"
+    if lic.startswith("LicenseRef-"):
+        return "ASSESSMENT_REQUIRED" if lic in profile.get("_recorded_texts", ()) else "UNKNOWN"
+    if re.fullmatch(r"[A-Za-z0-9.+-]+", lic):
+        return "ASSESSMENT_REQUIRED"                      # another known SPDX id: assessment, never automatic
+    return "UNKNOWN"
+
+
+def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[str, Any] | None = None) -> str:
+    """PERMITTED | ASSESSMENT_REQUIRED | UNKNOWN | PROHIBITED | NO_PERMISSION. WITH binds tightest, then AND, then OR;
+    OR takes the best operand, AND the worst; an unparsable expression is UNKNOWN."""
+    if doc is None:
+        raise ValidationError("licence evaluation needs the verified policy document")
+    if not isinstance(expr, str) or not expr.strip():
+        return "UNKNOWN"
+    toks = _SPDX_TOKEN.findall(expr)
+    if "".join(toks) != re.sub(r"\s+", "", expr):
+        return "UNKNOWN"
+    pos = 0
+    exc = doc["licences"]["exceptions"]
+
+    def peek():
+        return toks[pos] if pos < len(toks) else None
+
+    def take():
+        nonlocal pos
+        pos += 1
+        return toks[pos - 1]
+
+    def primary() -> str:
+        t = take() if peek() is not None else None
+        if t is None or t in ("AND", "OR", "WITH", ")"):
+            raise ValueError("syntax")
+        if t == "(":
+            v = disj()
+            if take() != ")":
+                raise ValueError("syntax")
+            return v
+        base = _term(t, profile, doc)
+        if peek() == "WITH":
+            take()
+            e = take()
+            if e in exc["permission_adding"]:
+                return base                               # adds permission only; never upgrades the base
+            if e in exc["restricting"]:
+                r = _term(e, profile, doc)
+                return min((base, r), key=lambda x: RANK[x])
+            return "UNKNOWN"
+        return base
+
+    def conj() -> str:
+        v = primary()
+        while peek() == "AND":
+            take()
+            v = min((v, primary()), key=lambda x: RANK[x])
+        return v
+
+    def disj() -> str:
+        v = conj()
+        while peek() == "OR":
+            take()
+            v = max((v, conj()), key=lambda x: RANK[x])
+        return v
+    try:
+        v = disj()
+        if pos != len(toks):
+            return "UNKNOWN"
+        return v
+    except (ValueError, IndexError):
+        return "UNKNOWN"
+
+
+# ---- admission --------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class OrgContext:
+    """Organisation and project inputs (not from the agent): approved sources per ecosystem, the project's licence
+    profile, the known-hallucination list, popular names, the approved stack, the module-to-distribution map, risk
+    thresholds, ecosystems without publisher attestation, scoped install-script approvals (name, version)."""
+    approved_registries: Mapping[str, frozenset[str]]
+    profile: str = "COMMERCIAL_SAAS"
+    known_hallucinated: frozenset[str] = frozenset()
+    popular: frozenset[str] = frozenset()
+    approved_stack: frozenset[str] = frozenset()
+    module_map: Mapping[str, str] = field(default_factory=dict)
+    min_age_days: int = 30
+    no_attestation_ecosystems: frozenset[str] = frozenset()
+    script_approvals: frozenset[tuple[str, str]] = frozenset()
+    # S1.17.5 (FR-POL-13): the project's supplier register (asmh.policy.api.SupplierRegister or any object with
+    # qualified(kind, identity)); the PACKAGE supplier of a dependency is "<ecosystem>:<registry>".
+    suppliers: Any = None
+    recorded_licence_texts: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Admission:
+    name: str
+    version: str
+    decision: str
+    rules: tuple[str, ...]
+    reasons: tuple[str, ...]
+    events: tuple[str, ...] = ()
+    licence: str | None = None
+
+
+def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgContext,
+          doc: Mapping[str, Any]) -> Admission:
+    """dep (from the resolved lockfile): {ecosystem, name, version, source: {kind, registry|url}, sha256,
+    modelled: bool}. facts (fetched by the controller; None = registry unreachable/unknown):
+    {exists, malicious (bool|None), versions: {v: {sha256, licence, vulns (list|None), install_scripts
+    (bool|NOT_APPLICABLE|None)}}, first_publish_age_days, publisher_verified (bool|NOT_APPLICABLE|None),
+    downloaded_sha256}."""
+    profiles = doc["licences"]["profiles"]
+    if org.profile not in profiles:
+        raise ValidationError(f"unknown licence profile {org.profile}")
+    profile = {**profiles[org.profile], "_recorded_texts": org.recorded_licence_texts}
+    eco = str(dep.get("ecosystem") or "")
+    n = normalise(eco, dep.get("name"))
+    ver = str(dep.get("version") or "")
+    deny: list[tuple[str, str]] = []
+    ask: list[tuple[str, str]] = []
+    events: list[str] = []
+
+    def result(lic=None):
+        dec = "DENY" if deny else "ASK" if ask else "ALLOW"
+        both = deny + ask
+        return Admission(n, ver, dec, tuple(r for r, _ in both), tuple(f"{r}: {m}" for r, m in both),
+                         tuple(events), lic)
+
+    src = dep.get("source") or {}
+    if src.get("kind") != "registry" or src.get("registry") not in org.approved_registries.get(eco, frozenset()):
+        deny.append(("UNAPPROVED_SOURCE", f"source {src!r} is not an approved registry or proxy for {eco}"))
+    elif org.suppliers is not None and not org.suppliers.qualified("PACKAGE", f"{eco}:{src.get('registry')}"):
+        deny.append(("UNQUALIFIED_SUPPLIER", f"package supplier {eco}:{src.get('registry')} is not qualified"))
+    if not dep.get("modelled", True):
+        if not (dep.get("sha256") and ver and src.get("kind") == "registry"):
+            deny.append(("UNMODELLED_UNVERIFIED", "unmodelled dependency without identity and integrity hash"))
+    exact = _EXACT.get(eco)
+    if not ver or (exact is not None and not exact.match(ver)) or re.search(r"[<>=~^*,| ]|\.x$", ver):
+        deny.append(("UNPINNED", f"version {ver!r} is not one exact resolved version"))
+    if not dep.get("sha256"):
+        deny.append(("NO_INTEGRITY", "no integrity hash recorded for the resolved artifact"))
+    if facts is None:
+        ask.append(("UNKNOWN_FACT", "registry facts could not be established"))
+        return result()
+    mm = {normalise(eco, k): v for k, v in org.module_map.items()}
+    if not facts.get("exists"):
+        if facts.get("exists") is None:
+            ask.append(("UNKNOWN_FACT", "existence unknown"))
+        elif n in mm:
+            deny.append(("MODULE_NAME_SUBSTITUTION", f"{n!r} is a module name; the distribution is {mm[n]!r}"))
+        else:
+            deny.append(("NONEXISTENT", f"package {n!r} does not exist in the approved registry"))
+            events.append("HALLUCINATED_PACKAGE")
+        return result()
+    if facts.get("malicious") is True:
+        deny.append(("MALICIOUS", "malicious-package record or security placeholder in the name's history"))
+    elif facts.get("malicious") is None:
+        ask.append(("UNKNOWN_FACT", "malware history unknown"))
+    if n in {normalise(eco, x) for x in org.known_hallucinated}:
+        ask.append(("KNOWN_HALLUCINATION_NOW_EXISTS", "name on the known-hallucination list now exists"))
+        events.append("HALLUCINATED_NAME_REGISTERED")
+    stack = {normalise(eco, x) for x in org.approved_stack}
+    if n not in stack and any(_dist1(n, normalise(eco, p)) for p in org.popular):
+        ask.append(("RISK_SIGNAL", "within edit distance 1 of a popular package (typosquat suspicion)"))
+    age = facts.get("first_publish_age_days")
+    if not isinstance(age, (int, float)) or isinstance(age, bool):
+        ask.append(("UNKNOWN_FACT", "package age unknown"))
+    elif age < org.min_age_days:
+        ask.append(("RISK_SIGNAL", f"first published {age} days ago (< {org.min_age_days})"))
+    pub = facts.get("publisher_verified")
+    if pub is None or (pub == NA and eco not in org.no_attestation_ecosystems):
+        ask.append(("UNKNOWN_FACT", "publisher identity or provenance not established"))
+    elif pub is False:
+        ask.append(("RISK_SIGNAL", "publisher identity or provenance could not be verified"))
+    v = (facts.get("versions") or {}).get(ver)
+    if v is None:
+        deny.append(("UNPINNED", f"version {ver!r} is not published"))
+        return result()
+    if dep.get("sha256") and v.get("sha256") and dep["sha256"] != v["sha256"]:
+        deny.append(("INTEGRITY_MISMATCH", "recorded hash differs from the registry's published hash"))
+    dl = facts.get("downloaded_sha256")
+    if dep.get("sha256") and dl is not None and dl != dep["sha256"]:
+        deny.append(("INTEGRITY_MISMATCH", "downloaded artifact hash differs from the recorded hash"))
+    if v.get("sha256") is None:
+        ask.append(("UNKNOWN_FACT", "registry hash unknown"))
+    vulns = v.get("vulns")
+    if vulns is None:
+        ask.append(("UNKNOWN_FACT", "vulnerability data not established from the approved advisory sources"))
+    elif any(x.get("severity") in ("HIGH", "CRITICAL") for x in vulns):
+        fixed = sorted({str(x["fixed_in"]) for x in vulns if x.get("fixed_in")})
+        deny.append(("VULNERABLE", "known HIGH/CRITICAL vulnerability" + (f"; pin a fixed version {fixed}" if fixed
+                                                                            else "; no fix: exceptions unauthorised")))
+    scripts = v.get("install_scripts")
+    if scripts is None:
+        ask.append(("UNKNOWN_FACT", "install-script fact unknown"))
+    elif scripts is True and (n, ver) not in org.script_approvals:
+        deny.append(("UNAUTHORISED_INSTALL_SCRIPT", "install-time scripts without a scoped approval"))
+    lic = licence_outcome(v.get("licence"), profile, doc)
+    if lic in ("PROHIBITED", "NO_PERMISSION"):
+        deny.append(("LICENCE_NOT_PERMITTED", f"licence {v.get('licence')!r} has no permitted path ({org.profile})"))
+    elif lic == "UNKNOWN":
+        ask.append(("UNKNOWN_FACT", f"licence {v.get('licence')!r} could not be evaluated"))
+    elif lic == "ASSESSMENT_REQUIRED":
+        ask.append(("LICENCE_ASSESSMENT", f"licence {v.get('licence')!r} needs an approved assessment"))
+    return result(lic)
+
+
+def admit_closure(resolved: Iterable[Mapping[str, Any]], facts_of, org: OrgContext,
+                  doc: Mapping[str, Any]) -> tuple[str, list[Admission]]:
+    """Every dependency of the resolved transitive closure (lockfile) is decided; the closure takes the worst.
+    `facts_of(dep)` fetches facts from the approved sources (None when unreachable)."""
+    out = [admit(d, facts_of(d), org, doc) for d in resolved]
+    if not out:
+        raise ValidationError("empty resolved closure")
+    worst = "DENY" if any(a.decision == "DENY" for a in out) else "ASK" if any(a.decision == "ASK" for a in out) \
+        else "ALLOW"
+    return worst, out
