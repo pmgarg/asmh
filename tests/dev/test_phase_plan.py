@@ -203,3 +203,33 @@ def test_integration_ledger_never_accepts_and_keeps_owners_entries():
     acc["stories"]["S1.9.1"] = {"status": "ACCEPTED", "independent_review": {"by": "me"}}
     errs = "\n".join(cpp.integration_ledger_errors(PLAN, base, acc, by_ref, {"A", "EXIT"}))
     assert "set ACCEPTED" in errs and "independent_review changed" in errs
+
+
+# ------------------------------------------------------------------------------- rule 8 (mid-phase review B13)
+
+def _scoped(sid="S1.1.1", **fields):
+    led = copy.deepcopy(LEDGER)
+    led["stories"][sid].update(fields)
+    return [e for e in cpp.check_plan(PLAN, led) if e.startswith(sid + ":")]
+
+
+def test_evidence_scope_values_and_integrated_needs_real_integrated_tests():
+    assert any("is not one of" in e for e in _scoped(evidence_scope="END_TO_END"))
+    assert any("without integrated_tests" in e for e in _scoped(evidence_scope="INTEGRATED"))
+    assert any("does not exist" in e for e in _scoped(evidence_scope="INTEGRATED",
+                                                      integrated_tests=["tests/dev/test_integration_flow.py::nope"]))
+    ok = "tests/dev/test_phase_plan.py::test_real_plan_passes_and_covers_every_phase1_story_once"
+    assert _scoped(evidence_scope="INTEGRATED", integrated_tests=[ok]) == []
+    assert any("open integration_pending" in e for e in _scoped(evidence_scope="INTEGRATED", integrated_tests=[ok],
+                                                                integration_pending=[{"item": "x"}]))
+    assert _scoped(evidence_scope="INTEGRATED", integrated_tests=[ok],
+                   integration_pending=[{"item": "x", "exercised": ok}]) == []
+    assert _scoped(evidence_scope="COMPONENT") == []
+
+
+def test_acceptance_needs_an_evidence_scope_and_component_scope_needs_a_rationale():
+    base = {"status": "ACCEPTED"}
+    assert any("ACCEPTED without an evidence_scope" in e for e in _scoped(**base))
+    assert any("component_scope_rationale" in e for e in _scoped(evidence_scope="COMPONENT", **base))
+    assert not any("evidence_scope" in e or "rationale" in e
+                   for e in _scoped(evidence_scope="COMPONENT", component_scope_rationale="pure function", **base))
