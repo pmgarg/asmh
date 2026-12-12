@@ -217,10 +217,16 @@ def test_non_relevant_verdict_is_signed_but_admits_nothing(env):
         AdmissionVerifier({}, env["trust"]).verify_attestation(att, DIGEST, tuple(TESTS))
 
 
-def test_repository_register_is_empty_and_holds_no_secrets():
+def test_repository_register_holds_only_public_owner_provisioned_entries():
+    """Entries are pasted by the owner from `reviewer_cli.py provision` run on the owner's own machine: public fields
+    only (no key material), no builder identity, and the register validates (roles separated, unique key ids)."""
     body = json.loads((ROOT / "governance/reviewers/register.json").read_text())
-    assert ReviewerRegister.load(ROOT / "governance/reviewers/register.json").entries == []
-    assert "key_b64" not in json.dumps(body)
+    entries = ReviewerRegister.load(ROOT / "governance/reviewers/register.json").entries
+    public = {"algorithm", "identity", "key_id", "provisioned_at", "role", "status", "registered_by", "public_key",
+              "revoked_at", "revocation_reason"}
+    assert all(set(e) <= public for e in entries)
+    assert "key_b64" not in json.dumps(body) and "PRIVATE KEY" not in json.dumps(body)
+    assert all(e.get("registered_by", "").startswith("owner") for e in entries)
 
 
 # ------------------------------------------------------------------ CLI
