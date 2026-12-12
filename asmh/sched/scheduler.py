@@ -13,9 +13,19 @@ Controller-owned inputs the guards read (all projections, never the command):
 * project projection state plus data on_hold, request_accepted;
 * requirement projection state APPROVED plus data version (content version), stale, criteria [criterion ids];
 * side_effect_intent data task_id (INV-11).
+
+Recovery routing (LLD C03.4/C03.5, FR-SM-04): a FAILED_RETRYABLE task leaves by T16 (`replan_class`) or T15
+(`attempts_exhausted`) as soon as the current diagnosis allows, and by T14 (trigger `backoff.elapsed`) only after its
+backoff: `min(2^attempt * 30 s, 15 min)` with full jitter, i.e. a delay drawn uniformly from [0, cap]. The first tick
+that sees the failure records `retry_backoff` {attempt, delay_s, not_before (epoch s)} on the task as an event, so the
+drawn delay survives restarts and replays; `attempt.increment` (T14) and `attempt.reset` (T17) clear it. The guards of
+T14-T16 (attempts_remaining, recovery_allows_retry, replan_class, attempts_exhausted) still decide; the scheduler only
+chooses when to ask.
 """
 from __future__ import annotations
 
+import random
+from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
 from typing import Callable, Iterable
@@ -24,11 +34,13 @@ import yaml
 
 from asmh.core.api import (RUNTIME_PHASE, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
                            TransitionEngine, refusal, thaw)
+from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
-VERIFICATION_CONTROLLER = "asmh-verification-controller"
 LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
 WRITER_STATES = ("LEASED", "RUNNING")
+BACKOFF_BASE_S = 30.0                  # LLD C03.5: min(2^attempt * 30 s, 15 min), full jitter
+BACKOFF_CAP_S = 900.0
 CANCELLABLE = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE", "FAILED_TERMINAL", "SUSPENDED")   # T18 from-states
 
 
@@ -224,16 +236,25 @@ def critical_path(tasks: dict[str, dict]) -> dict[str, int]:
     return {t: depth(t) for t in tasks}
 
 
+def backoff_cap(attempt: int, base: float = BACKOFF_BASE_S, cap: float = BACKOFF_CAP_S) -> float:
+    """Upper bound of the retry delay after `attempt` earlier retries (0 for the first failure)."""
+    a = max(0, int(attempt))
+    return cap if a >= 16 else min(cap, base * (2 ** a))
+
+
 class Scheduler:
-    def __init__(self, engine: TransitionEngine, project_id: str):
+    def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float] | None = None,
+                 rng: random.Random | None = None):
         self.engine, self.project_id = engine, project_id
+        self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+        self._rng = rng or random.SystemRandom()
 
     def _cmd(self, p, tid: str, key: str) -> Command:
         return Command("task", p.entity_id, tid, p.version, SCHEDULER, key, self.project_id)
 
     def tick(self) -> dict[str, list[str]]:
         """One scheduler pass (LLD C03.2). Returns the task ids moved per transition."""
-        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T18": []}
+        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T14": [], "T15": [], "T16": [], "T18": []}
         with self.engine.store.read() as u:
             project = u.projections.get("project", self.project_id)
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
@@ -245,6 +266,12 @@ class Scheduler:
         if project is None or project.data.get("on_hold"):
             return moved
         tasks = [t for t in tasks if not t.data.get("cancel_requested")]
+        for t in tasks:
+            if t.state == "FAILED_RETRYABLE":
+                self._recover(t, moved)
+        with self.engine.store.read() as u:
+            tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
+                     and not t.data.get("cancel_requested")]
         for t in tasks:
             if t.state not in ("PENDING", "BLOCKED", "READY"):
                 continue
@@ -269,6 +296,30 @@ class Scheduler:
             if not self.engine.check(lease):
                 self._fire(lease, moved)
         return moved
+
+    def _recover(self, t, moved: dict[str, list[str]]) -> None:
+        """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""
+        for tid in ("T16", "T15"):
+            cmd = self._cmd(t, tid, f"{tid}:{t.entity_id}:{t.version}")
+            if not self.engine.check(cmd):
+                self._fire(cmd, moved)
+                return
+        attempt = int(t.data.get("attempt", 0) or 0)
+        stamp = thaw(t.data.get("retry_backoff")) or {}
+        now = self._clock()
+        if stamp.get("attempt") != attempt or not isinstance(stamp.get("not_before"), (int, float)):
+            delay = self._rng.uniform(0.0, backoff_cap(attempt))
+            stamp = {"attempt": attempt, "delay_s": round(delay, 3), "not_before": now + delay}
+            try:
+                t = self.engine.record_data("task", t.entity_id, {"retry_backoff": stamp}, expected_version=t.version,
+                                            project_id=self.project_id, actor=SCHEDULER, note="retry backoff")
+            except Conflict:
+                return                                     # changed underneath us; the next tick re-evaluates
+        if now < stamp["not_before"]:
+            return
+        retry = self._cmd(t, "T14", f"T14:{t.entity_id}:{t.version}")
+        if not self.engine.check(retry):
+            self._fire(retry, moved)
 
     def _fire(self, cmd: Command, moved: dict[str, list[str]]) -> None:
         try:

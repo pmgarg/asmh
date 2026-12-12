@@ -409,7 +409,9 @@
    "asmh/__init__.py",
    "pyproject.toml",
    "uv.lock",
-   ".importlinter"
+   ".importlinter",
+   "tests/dev/test_integration_flow.py",
+   "candidates/integration/"
   ]
  },
  "path_owners": {
@@ -507,5 +509,7 @@
   "candidate.branch": "phase1/ws-<x>-* branch",
   "candidate.handoff": "handoff file"
  },
- "delivery_note": "Review item 10: 2026-12-31 is a delivery checkpoint, not a claim of production readiness. Phase 7 (multi-node, PostgreSQL, Temporal) is a designed extension; later-phase limitations and open risks (R31 and others) stay visible in PROGRESS.md."
+ "delivery_note": "Review item 10: 2026-12-31 is a delivery checkpoint, not a claim of production readiness. Phase 7 (multi-node, PostgreSQL, Temporal) is a designed extension; later-phase limitations and open risks (R31 and others) stay visible in PROGRESS.md.",
+ "integration_branch": "phase1/ws-exit-integration",
+ "integration_note": "The combined checkpoint PR comes from integration_branch (owner review 2026-12-12 items 2 and 6). It may carry other owners' files only exactly as they are on a branch of their owner (check_phase_plan.py rule 7); the integration owner's and EXIT's files are authored there."
 }

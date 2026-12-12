@@ -38,3 +38,6 @@ from asmh.policy.risk import (ConfigurationBaselines, RiskRegister, SupplierRegi
                               select_architecture)
 
 __all__ += ["ConfigurationBaselines", "RiskRegister", "SupplierRegister", "select_architecture"]
+from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
+
+__all__ += ["compose_binds", "merge_binds"]

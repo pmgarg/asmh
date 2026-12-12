@@ -119,8 +119,10 @@ GuardFn = Callable[[GuardContext], "bool | tuple[bool, str]"]
 
 
 class EffectContext:
-    """Handed to an in-transaction effect handler. It may change the transitioning entity's data (`patch`) and
-    create or update other entities (`put_entity`); both become events, so rebuild reproduces them."""
+    """Handed to an in-transaction effect handler. It may change the transitioning entity's data (`patch`), create or
+    update other entities (`put_entity`) and move other entities by their own K2 transitions (`transition`, e.g. the
+    replanner's fan-out: T20 on dependent tasks, A04 on stale approvals); all become events in the SAME transaction,
+    so rebuild reproduces them and a failure anywhere rolls everything back."""
 
     def __init__(self, engine: "TransitionEngine", uow, command: Command, machine: str, entity_id: str,
                  event_id: str, effect: str, arg: str | None):
@@ -144,8 +146,36 @@ class EffectContext:
         return self._e._write_entity(self._u, self.command, entity_type, entity_id, state, data, expected_version,
                                      causation_id=self.event_id, note=f"effect {self.effect}")[0]
 
+    def transition(self, machine: str, entity_id: str, transition_id: str, *,
+                   guard_inputs: Mapping[str, Any] | None = None, if_enabled: bool = False) -> bool:
+        """Apply `transition_id` to another entity inside this transaction, with its own guards, couples and effects
+        (the reference kernel's nested `fire`). The command keeps this one's actor and correlation; its guard inputs
+        are `guard_inputs`; its events are caused by this effect's event. With `if_enabled` a transition that is not
+        enabled (state or guard) is skipped and False is returned; otherwise it raises and the whole transaction
+        aborts (fail closed). Nesting is bounded (MAX_NESTING)."""
+        if self._e._nesting >= MAX_NESTING:
+            raise Conflict(f"{self.effect}: nested transitions deeper than {MAX_NESTING}")
+        tr = self._e.k2.transition(transition_id)
+        if tr.machine != machine:
+            raise Conflict(f"{transition_id} is a {tr.machine} transition, not {machine}")
+        cur = self._u.projections.get(machine, entity_id)
+        if cur is None:
+            raise NotFound(f"no {machine} {entity_id}")
+        cmd = Command(machine, entity_id, transition_id, cur.version, self.command.actor,
+                      f"{self.event_id}:{transition_id}", cur.data.get("project_id") or self.command.project_id,
+                      guard_inputs=freeze(dict(guard_inputs or {})), correlation_id=self.command.correlation_id)
+        if if_enabled and (cur.state not in tr.from_states or self._e._failed_guards(self._u, cmd, machine, cur, tr)):
+            return False
+        self._e._nesting += 1
+        try:
+            self._e._run(self._u, cmd, causation=self.event_id)
+        finally:
+            self._e._nesting -= 1
+        return True
+
 
 EffectFn = Callable[[EffectContext], None]
+MAX_NESTING = 8                       # effect -> transition -> effect ... (a fan-out is one level; bounded anyway)
 
 
 def pair_consistent(machine: str, entity: Projection, partner_machine: str, partner: Projection | None) -> bool:
@@ -185,6 +215,7 @@ class TransitionEngine:
         self.guards, self.effects = dict(guards), dict(effects)
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
         self.partner_resolvers = dict(partner_resolvers or {})
+        self._nesting = 0
         unknown = set(self.effects) - set(self.k2.effect_registry)
         if unknown:
             raise ValidationError(f"effect handlers for effects not in the K2 effect registry: {sorted(unknown)}")
@@ -237,11 +268,15 @@ class TransitionEngine:
         return TransitionResult(False, freeze(resp))
 
     def put_record(self, record_type: str, record_id: str, data: Mapping[str, Any], *, project_id: str,
-                   actor: Mapping[str, str], idempotency_key: str, expected_version: int = 0) -> Projection:
+                   actor: Mapping[str, str], idempotency_key: str, expected_version: int = 0,
+                   then: EffectFn | None = None) -> Projection:
         """A controller-owned record with no K2 lifecycle (merge requests, integration records, ...): one
         hash-chained event carrying the full after-state and a versioned projection under entity_type
         `record:<record_type>` in state RECORDED. Optimistic concurrency on `expected_version` (0 creates);
-        idempotent per (record_id, key); rebuilt by `rebuild` like any projection; `refusal` still applies."""
+        idempotent per (record_id, key); rebuilt by `rebuild` like any projection; `refusal` still applies.
+        `then` runs in the SAME transaction after the record event (an EffectContext on the record, effect name
+        `record.<record_type>`; it may put entities and fire transitions but not patch the record): a new version of a
+        dependency and its invalidation fan-out commit together (FR-GT-05)."""
         if not isinstance(record_type, str) or not record_type.replace("_", "").isalnum() or not record_type.islower():
             raise ValidationError("record_type is a lower-case identifier")
         if self.k2.machines and record_type in self.k2.machines:
@@ -259,6 +294,12 @@ class TransitionEngine:
             p, ev_id = self._write_entity(u, cmd, etype, record_id, "RECORDED", {**thaw(data), "project_id": project_id},
                                           expected_version, causation_id=None, note="record put",
                                           idempotency_key=idempotency_key)
+            if then is not None:
+                ctx = EffectContext(self, u, cmd, etype, record_id, ev_id, f"record.{record_type}", None)
+                then(ctx)
+                if ctx._patch:
+                    raise ValidationError("a record's `then` may not patch the record (put a new version instead)")
+                p = u.projections.get(etype, record_id)
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, {"events": [ev_id], "state": p.state, "version": p.version})
             return p
 
@@ -341,58 +382,63 @@ class TransitionEngine:
             prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
             if prior is not None:
                 return self._replay(prior, req)
-            events: list[str] = []
-            queue: list[tuple[str, str, str, bool]] = [(cmd.machine, cmd.subject_id, cmd.transition_id, True)]
-            touched = {(cmd.machine, cmd.subject_id)}
-            primary_event: str | None = None
-            while queue:
-                machine, eid, tid, primary = queue.pop(0)
-                tr = self.k2.transition(tid)
-                cur = u.projections.get(machine, eid)
-                if cur is None:
-                    raise NotFound(f"no {machine} {eid}")
-                if cur.state not in tr.from_states:
-                    raise Conflict(f"transition {tid} is not enabled from {machine}.{cur.state}", machine=machine,
-                                   state=cur.state, transition_id=tid)
-                if primary and cur.version != cmd.expected_version:
-                    raise Conflict("stale version", expected_version=cmd.expected_version, actual_version=cur.version)
-                failed = self._failed_guards(u, cmd, machine, cur, tr)
-                if failed:
-                    raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
-                if primary and cmd.fencing_token is not None:
-                    token = self._current_lease_token(u, machine, cur)
-                    if token is None or isinstance(cmd.fencing_token, bool) or token != cmd.fencing_token:
-                        raise Conflict("stale fencing token", transition_id=tid)
-                partners = {}
-                for c in tr.couples:
-                    pm = self.k2.transition(c).machine
-                    partners.setdefault(pm, []).append(c)
-                partner_ids = {pm: self._partner(u, machine, cur, pm) for pm in partners}
-                _, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
-                events.append(ev_id)
-                if primary:
-                    primary_event = ev_id
-                for pm, cands in partners.items():
-                    pid = partner_ids[pm]
-                    if pid is None or (pm, pid) in touched:
-                        continue
-                    pe = u.projections.get(pm, pid)
-                    if pe is None:
-                        continue
-                    match = [c for c in cands if pe.state in self.k2.transition(c).from_states]
-                    ok = [c for c in match if not self._failed_guards(u, cmd, pm, pe, self.k2.transition(c))]
-                    if ok:
-                        queue.append((pm, pid, ok[0], False))
-                        touched.add((pm, pid))
-                    elif not self._pair_ok_now(u, machine, cur.entity_id, pm):
-                        raise PreconditionFailed(
-                            f"{tid} leaves {pm} {pid} in {pe.state}, which violates INV-01..06, and no coupled "
-                            f"transition applies" + (f" (guards of {match} fail)" if match else ""),
-                            transition_id=tid, coupled=list(cands))
-            primary_after = u.projections.get(cmd.machine, cmd.subject_id)
-            resp = {"events": events, "state": primary_after.state, "version": primary_after.version}
+            resp = self._run(u, cmd)
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))
+
+    def _run(self, u, cmd: Command, *, causation: str | None = None) -> dict[str, Any]:
+        """Plan and apply `cmd` and its couples inside the open unit of work `u` (see the module docstring).
+        `causation` is set for a transition fired by an effect: its events are caused by that effect's event."""
+        events: list[str] = []
+        queue: list[tuple[str, str, str, bool]] = [(cmd.machine, cmd.subject_id, cmd.transition_id, True)]
+        touched = {(cmd.machine, cmd.subject_id)}
+        primary_event: str | None = causation
+        while queue:
+            machine, eid, tid, primary = queue.pop(0)
+            tr = self.k2.transition(tid)
+            cur = u.projections.get(machine, eid)
+            if cur is None:
+                raise NotFound(f"no {machine} {eid}")
+            if cur.state not in tr.from_states:
+                raise Conflict(f"transition {tid} is not enabled from {machine}.{cur.state}", machine=machine,
+                               state=cur.state, transition_id=tid)
+            if primary and cur.version != cmd.expected_version:
+                raise Conflict("stale version", expected_version=cmd.expected_version, actual_version=cur.version)
+            failed = self._failed_guards(u, cmd, machine, cur, tr)
+            if failed:
+                raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
+            if primary and cmd.fencing_token is not None:
+                token = self._current_lease_token(u, machine, cur)
+                if token is None or isinstance(cmd.fencing_token, bool) or token != cmd.fencing_token:
+                    raise Conflict("stale fencing token", transition_id=tid)
+            partners = {}
+            for c in tr.couples:
+                pm = self.k2.transition(c).machine
+                partners.setdefault(pm, []).append(c)
+            partner_ids = {pm: self._partner(u, machine, cur, pm) for pm in partners}
+            _, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
+            events.append(ev_id)
+            if primary and causation is None:
+                primary_event = ev_id
+            for pm, cands in partners.items():
+                pid = partner_ids[pm]
+                if pid is None or (pm, pid) in touched:
+                    continue
+                pe = u.projections.get(pm, pid)
+                if pe is None:
+                    continue
+                match = [c for c in cands if pe.state in self.k2.transition(c).from_states]
+                ok = [c for c in match if not self._failed_guards(u, cmd, pm, pe, self.k2.transition(c))]
+                if ok:
+                    queue.append((pm, pid, ok[0], False))
+                    touched.add((pm, pid))
+                elif not self._pair_ok_now(u, machine, cur.entity_id, pm):
+                    raise PreconditionFailed(
+                        f"{tid} leaves {pm} {pid} in {pe.state}, which violates INV-01..06, and no coupled "
+                        f"transition applies" + (f" (guards of {match} fail)" if match else ""),
+                        transition_id=tid, coupled=list(cands))
+        primary_after = u.projections.get(cmd.machine, cmd.subject_id)
+        return {"events": events, "state": primary_after.state, "version": primary_after.version}
 
     def _failed_guards(self, u, cmd: Command, machine: str, entity: Projection, tr: Transition) -> list[str]:
         failed = []
@@ -433,6 +479,13 @@ class TransitionEngine:
         data = thaw(cur.data)
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
+        if any(_split(call)[0] == "escalation.create" for call in tr.effects):
+            # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
+            # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier
+            # or later one (the subject's binds provider includes it).
+            prev = data.get("escalation") if isinstance(data.get("escalation"), Mapping) else {}
+            data["escalation"] = {"generation": int(prev.get("generation", 0)) + 1, "transition": tr.id,
+                                  "from": cur.state}
         why = refusal(machine, tr.to, data, cur.state, self.enabled_phase)
         if why:
             raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)

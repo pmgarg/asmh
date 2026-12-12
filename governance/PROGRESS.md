@@ -6,8 +6,6 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 * Baseline: 1.0.0-draft.6, tag `baseline/1.0.0-draft.6` (commit 74a12fa). Verified 2026-12-11.
 * Inventory reconciliation: `governance/inventory-reconciliation.json` (exact match on all counts; no mismatches).
 * Environment: `governance/environment.md`. Plan: `governance/plans/phase0-plan.md`. CRs: `governance/change-requests/`.
-* Phase: 0 closing (not accepted) and phase 1 started in parallel on the owner's decision of 2026-12-12 07:58 UTC
-  ("Start phase 1 now"). No story is ACCEPTED. No phase gate has run.
 * Phase 0: ACCEPTED by the owner 2026-12-12 17:26 UTC at `9d81885123b800d93592b9c1dd63251f06d7e61e` (tree
   `c75e10d8d67da186f3559c368640a20803fab371`). Exit decision CRITERIA_MET from 20 owner-signed evidence records
   (INDEPENDENT_VERIFIER `owner-independent-verifier`), re-verified by the builder against the public register; all 23
