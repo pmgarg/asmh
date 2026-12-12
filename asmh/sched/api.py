@@ -1,6 +1,17 @@
 """Public interface of C03 (LLD-C03).
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
+Implemented so far: the lease manager with fencing tokens, heartbeats and reaper (S1.2.2; LLD C03.3, C03.11) and the
+scheduler with dependency, approval, authorisation (AUTH-1..4), kind-per-project-state, hold, intent and one-writer
+guards (S1.2.3, S1.2.7; LLD C03.1, C03.2); the project lifecycle predicates, planning-task and cancel-all effects and
+the hold attribute (S1.2.8). Task graph, planner admission, invalidation fan-out and the
+capability register follow in E1.2.
+Implementation status is tracked per story in governance/implementation-ledger.json.
 """
-__all__: list[str] = []
+from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
+from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
+from asmh.sched.scheduler import (Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, allowed_task_kinds,
+                                  criterion_requirement, critical_path, task_kinds)
+
+__all__ = ["EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
+           "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
+           "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement"]
