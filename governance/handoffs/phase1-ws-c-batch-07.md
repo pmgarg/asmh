@@ -54,4 +54,5 @@ workstream A takes the branch into the combined checkpoint PR.
 ## Checks (local, 2026-12-12)
 
 * New and changed suites: test_api_cli 20, test_telemetry 11, test_capability_register 12, test_pi_adapter 16, K1
-  suites unchanged. Full regression: see below.
+  suites unchanged. Full regression `tools/run_tests.py` on this branch (C stack + controls + B policy): 5,726 passed,
+  0 failed, 0 skipped (7 min 41 s). lint-imports kept; pyflakes clean on the changed packages.
