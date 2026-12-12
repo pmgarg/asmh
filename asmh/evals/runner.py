@@ -366,6 +366,19 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
     return report
 
 
+# Keys a report carries outside its digest: the digest itself, the sealed-set binding written after the digest
+# (it names the digest), and the CR-0006 pipeline-baseline annotation added by tools/pipeline_baseline.py.
+UNDIGESTED_KEYS = ("report_digest", "sealed_use", "pipeline_baseline")
+
+
+def verify_report_digest(report) -> bool:
+    try:
+        return report.get("report_digest") == record_digest({k: v for k, v in report.items()
+                                                             if k not in UNDIGESTED_KEYS})
+    except Exception:                                   # a value JCS cannot represent never verifies
+        return False
+
+
 def render_markdown(report: dict) -> str:
     m = report["matched"]
     lines = [f"# Evaluation report {report['comparison_id']} ({report['purpose']}, {report['status']})", "",

@@ -1,0 +1,5 @@
+Owner's self-hosted KVM runner (DESKTOP-OTPPC3L), workflow kvm-bench-env.yml, branch phase0/cr-0006-baselines.
+calibration  https://github.com/pmgarg/asmh/actions/runs/48873889308  baseline_mode=calibrate, cap USD 0.50, spent 0.0628 (calibration-rows.jsonl)
+baseline     https://github.com/pmgarg/asmh/actions/runs/48878798478  baseline_mode=run, cap USD 5, 2026-12-11 21:24 to 2026-12-12 03:25 UTC
+report fetch https://github.com/pmgarg/asmh/actions/runs/48929247626  baseline_report_run=48878798478 (no spend); report.json recovered from the log, SHA-256 checked against the runner's
+Arguments: --model claude-haiku-5-5 --price 0.10 0.50 --long-price 0.50 2.50 100000 --trials 5 --tasks <all 11 public development tasks>

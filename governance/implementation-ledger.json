@@ -1768,10 +1768,22 @@
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: authenticated digest-bound task admission on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md); review 04: run_comparison reserves/completes/aborts the sealed set; register-backed reviewer verification (phase0/review-04-fixes)"
   },
   "S0.3.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/cr-0006-baseline/",
+    "governance/handoffs/cr-0006-baseline.md"
+   ],
    "independent_review": null,
-   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2"
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2",
+   "candidate": {
+    "branch": "phase0/cr-0006-baselines",
+    "handoff": "governance/handoffs/cr-0006-baseline.md",
+    "runner_runs": [
+     "48873889308",
+     "48878798478",
+     "48929247626"
+    ]
+   }
   },
   "S0.3.6": {
    "status": "CANDIDATE_READY",
@@ -1789,14 +1801,24 @@
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.7": {
-   "status": "IN_PROGRESS",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/s0.3.7-isolation.md",
     "https://github.com/pmgarg/asmh/actions/runs/48842217096 (kvm-bench-env: MICROVM_NO_NETWORK + MICROVM_GATEWAY_ONLY on the owner's KVM runner)",
-    "https://github.com/pmgarg/asmh/actions/runs/48859920265 (first real Pi trial through the gateway, USD 0.0047 of 5 cap)"
+    "https://github.com/pmgarg/asmh/actions/runs/48859920265 (first real Pi trial through the gateway, USD 0.0047 of 5 cap)",
+    "candidates/cr-0006-baseline/ (all 4 configurations, 220 trials, one environment digest sha256:712f4fe0...)",
+    "https://github.com/pmgarg/asmh/actions/runs/48871969401 (isolation stages on the final trial image)"
    ],
    "independent_review": null,
-   "open": "run_comparison with a real executor on this environment (same environment digest for every configuration); host-side hidden-test grading"
+   "candidate": {
+    "branch": "phase0/cr-0006-baselines",
+    "handoff": "governance/handoffs/cr-0006-baseline.md",
+    "runner_runs": [
+     "48873889308",
+     "48878798478",
+     "48929247626"
+    ]
+   }
   },
   "S0.3.8": {
    "status": "CANDIDATE_READY",
@@ -1856,10 +1878,22 @@
    }
   },
   "S0.4.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "candidates/cr-0006-baseline/",
+    "governance/handoffs/cr-0006-baseline.md"
+   ],
    "independent_review": null,
-   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2"
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; SR-23 promotion check asmh/evals/promotion.py",
+   "candidate": {
+    "branch": "phase0/cr-0006-baselines",
+    "handoff": "governance/handoffs/cr-0006-baseline.md",
+    "runner_runs": [
+     "48873889308",
+     "48878798478",
+     "48929247626"
+    ]
+   }
   },
   "S0.5.1": {
    "status": "CANDIDATE_READY",
