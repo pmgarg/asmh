@@ -2620,8 +2620,10 @@
   "S1.2.1": {
    "status": "IMPLEMENTED",
    "evidence": [
-    "tests/dev/test_task_run_machines.py",
-    "governance/handoffs/phase1-ws-a-batch-10.md"
+    "governance/handoffs/phase1-ws-a-batch-10.md",
+    "governance/handoffs/phase1-ws-a-batch-11.md",
+    "tests/dev/test_retry_backoff.py",
+    "tests/dev/test_task_run_machines.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -2631,20 +2633,26 @@
     "FR-SM-06"
    ],
    "code_refs": [
-    "asmh/sched/task_effects.py",
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/scheduler.py",
+    "asmh/sched/task_effects.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_task_run_machines.py::test_all_144_task_state_pairs",
     "tests/dev/test_task_run_machines.py::test_run_machine_table_and_illegal_run_transitions",
     "tests/dev/test_task_run_machines.py::test_attempt_limit_guard_decides_retry_versus_terminal",
     "tests/dev/test_task_run_machines.py::test_every_terminal_cause_escalates_and_blocks_dependants",
-    "tests/dev/test_task_run_machines.py::test_failure_class_guards_read_the_trigger_fact"
+    "tests/dev/test_task_run_machines.py::test_failure_class_guards_read_the_trigger_fact",
+    "tests/dev/test_retry_backoff.py::test_retry_waits_for_the_jittered_backoff_then_fires_t14",
+    "tests/dev/test_retry_backoff.py::test_jitter_is_full_and_bounded_by_the_cap",
+    "tests/dev/test_retry_backoff.py::test_replan_and_escalation_do_not_wait_for_the_backoff",
+    "tests/dev/test_retry_backoff.py::test_backoff_never_bypasses_the_retry_guards",
+    "tests/dev/test_retry_backoff.py::test_the_drawn_delay_survives_a_scheduler_restart"
    ],
-   "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS); backoff timing of T14 (min(2^attempt*30 s, 15 min), full jitter) is the scheduler's next step",
+   "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-10.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md"
    }
   },
   "S1.2.2": {
@@ -2702,7 +2710,8 @@
     "tests/dev/test_scheduler.py::test_stale_or_unapproved_requirements_block_and_unblock",
     "tests/dev/test_scheduler.py::test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path",
     "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent"
-   ]
+   ],
+   "note": "Batch 11 (S1.2.1) adds the FAILED_RETRYABLE recovery pass to tick(); the S1.2.3 acceptance tests still pass on it."
   },
   "S1.2.4": {
    "status": "CANDIDATE_READY",
@@ -2733,9 +2742,41 @@
    ]
   },
   "S1.2.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_invalidation_fanout.py",
+    "tests/dev/test_transitions.py",
+    "governance/handoffs/phase1-ws-a-batch-11.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-07"
+   ],
+   "code_refs": [
+    "asmh/sched/replanner.py",
+    "asmh/sched/project.py",
+    "asmh/core/transitions.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_invalidation_fanout.py::test_each_dependency_type_invalidates_exactly_its_linked_tasks",
+    "tests/dev/test_invalidation_fanout.py::test_dependants_of_an_invalidated_task_are_invalidated_transitively_and_only_they",
+    "tests/dev/test_invalidation_fanout.py::test_trace_graph_reach_invalidates_tasks_without_a_direct_reference",
+    "tests/dev/test_invalidation_fanout.py::test_approvals_and_waivers_go_stale_only_when_their_owner_guard_says_so",
+    "tests/dev/test_invalidation_fanout.py::test_any_failure_rolls_back_the_version_change_and_every_mark",
+    "tests/dev/test_invalidation_fanout.py::test_project_change_needed_fans_out_the_changed_requirements_and_fails_closed_without_one",
+    "tests/dev/test_transitions.py::test_effect_fired_transition_that_fails_its_guard_aborts_everything_unless_optional"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md"
+   },
+   "integration_pending": [
+    "B: evidence.mark_stale in-txn effect owner (T20 refuses to commit without it, fail closed)",
+    "B: TraceGraph.impact as the replanner's impact provider at the composition root",
+    "B: approval/waiver dependency_new_version branch exercised with real binds through the fan-out (checkpoint flow)",
+    "D: gate STALE mark as a replanner mark (gates are record:gate_status)"
+   ],
+   "note": "Engine gained EffectContext.transition (nested K2 transition in the same transaction) and put_record(then=) for the four non-machine dependency types."
   },
   "S1.2.6": {
    "status": "NOT_STARTED",

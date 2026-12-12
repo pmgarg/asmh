@@ -119,11 +119,11 @@ class TaskRunEffects:
     # ------------------------------------------------------------------------------------------------ attempts
     def attempt_increment(self, ctx: EffectContext) -> None:
         d = thaw(self._task(ctx).data)
-        ctx.patch(attempt=int(d.get("attempt", 0)) + 1)
+        ctx.patch(attempt=int(d.get("attempt", 0)) + 1, retry_backoff=None)     # the scheduler's backoff is spent
 
     def attempt_reset(self, ctx: EffectContext) -> None:
         self._task(ctx)
-        ctx.patch(attempt=0, lease_expiries=0)
+        ctx.patch(attempt=0, lease_expiries=0, retry_backoff=None)
 
     # ------------------------------------------------------------------------------------------------ dependants
     def dependants_block(self, ctx: EffectContext) -> None:

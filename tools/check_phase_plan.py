@@ -16,7 +16,13 @@ Fails (exit 1) when:
     workstream's stories, acceptance or independent-review fields, risks or phase reviews (no self-acceptance); a
     governance branch that changes product code;
  6. a CANDIDATE_READY or ACCEPTED story without full traceability: its backlog requirement ids, acceptance tests that
-    exist (path::test), code refs that exist, the candidate commit (full SHA) and the CI run of that commit.
+    exist (path::test), code refs that exist, the candidate commit (full SHA) and the CI run of that commit;
+ 7. (integration checkpoint, owner review 2026-12-12 items 2 and 4) the integration branch (plan `integration_branch`)
+    carries a file of another owner whose content is not exactly that file on a branch of its owner (a workstream's
+    phase1/ws-<x>-* tips; governance/* tips for protected paths), or a ledger entry that no owner branch holds (a story
+    entry must equal its owner's; a requirement may not be more advanced than on any branch, and is never ACCEPTED or
+    independently reviewed there; risks, phase reviews and baseline only as on main or a governance branch). Files of
+    the integration owner and of EXIT are authored on the integration branch itself.
 
 Usage: check_phase_plan.py [--plan governance/plans/phase1-workstreams.json] [--branch NAME --changed BASE HEAD]
 Standard library only; run with python3 -I.
@@ -182,6 +188,109 @@ def _owner_of(plan: dict, f: str) -> str | None:
     return None
 
 
+def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
+    """ref -> {path: blob} for every given ref (one ls-tree per ref)."""
+    out = {}
+    for ref in pattern_refs:
+        r = subprocess.run(["git", "ls-tree", "-r", "--full-tree", ref], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            out[ref] = {ln.split("\t", 1)[1]: ln.split()[2] for ln in r.stdout.splitlines() if "\t" in ln}
+    return out
+
+
+def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
+    r = subprocess.run(["git", "for-each-ref", "--format=%(refname:short)", *[f"refs/remotes/origin/{p}" for p in prefixes]],
+                       cwd=ROOT, capture_output=True, text=True)
+    return [x for x in r.stdout.split() if x]
+
+
+def file_owners(plan: dict, f: str) -> set[str]:
+    """{"GOV"} for protected paths; else every owner that may write the file (specific owner from handoff name,
+    path_owners or owned_files, the owners of story extra paths covering it, the package owner); empty for an unowned
+    shared path."""
+    if any(_under(f, p) for p in plan.get("protected_paths", [])):
+        return {"GOV"}
+    out = set()
+    o = _owner_of(plan, f)
+    if o:
+        out.add(o)
+    out |= {v["ws"] for v in plan["stories"].values() if any(_under(f, p) for p in v.get("extra_paths", []))}
+    out |= {o for o, spec in plan["workstreams"].items() if any(_under(f, p) for p in spec["packages"])}
+    return out
+
+
+def integration_errors(plan: dict, changes, base: str | None, head: str | None) -> list[str]:
+    ws_refs = [r for r in _origin_refs(("phase1/",)) if r != f"origin/{plan.get('integration_branch')}"]
+    gov_refs = _origin_refs(("governance/",))
+    if not ws_refs:
+        return ["integration: no workstream branch tips are available to compare with (fail closed; fetch them)"]
+    trees = _trees(ws_refs + gov_refs + ([head] if head else []))
+    here = trees.get(head, {}) if head else {}
+    authors = {plan.get("integration_owner", "A"), "EXIT"}
+
+    def refs_of(owners):
+        if owners == {"GOV"}:
+            return gov_refs
+        if not owners:
+            return ws_refs + gov_refs
+        return [r for r in ws_refs if any(re.match(rf"^origin/phase\d+/ws-{o.lower()}-", r) for o in owners)] + gov_refs
+
+    errors = []
+    for f, st in changes:
+        if f in ("governance/implementation-ledger.json", "governance/PROGRESS.md"):
+            continue                                       # ledger checked entry by entry; PROGRESS is a union
+        owners = file_owners(plan, f)
+        if owners and owners <= authors:
+            continue
+        blob = here.get(f)                                 # None: deleted here
+        if not any(trees.get(r, {}).get(f) == blob for r in refs_of(owners)):
+            who = "protected" if owners == {"GOV"} else f"workstream {'/'.join(sorted(owners)) or 'shared'}"
+            errors.append(f"integration: {f} ({who}) differs from every branch of its owner; change it there and "
+                          f"compose again")
+    if base and head and any(f == "governance/implementation-ledger.json" for f, _ in changes):
+        errors += integration_ledger_errors(plan, _git_json(base, LEDGER_PATH), _git_json(head, LEDGER_PATH),
+                                            {r: _git_json(r, LEDGER_PATH) for r in ws_refs + gov_refs}, authors)
+    return errors
+
+
+def integration_ledger_errors(plan, before, after, by_ref, authors) -> list[str]:
+    errs = []
+    gov = [v for r, v in by_ref.items() if r.startswith("origin/governance/")]
+    for group in ("risks", "phase_reviews", "baseline"):
+        if after.get(group) != before.get(group) and not any(v.get(group) == after.get(group) for v in gov):
+            errs.append(f"integration ledger: {group} as on no governance branch")
+    owner = {s: v["ws"] for s, v in plan["stories"].items()}
+    rank = {s: i for i, s in enumerate(("NOT_STARTED", "BLOCKED", "DEFERRED", "IN_PROGRESS", "IMPLEMENTED",
+                                        "CANDIDATE_READY", "ACCEPTED"))}
+    for group in ("stories", "requirements", "research_cards"):
+        b, a = before.get(group, {}), after.get(group, {})
+        for k in sorted(set(b) | set(a)):
+            if b.get(k) == a.get(k):
+                continue
+            new = a.get(k) or {}
+            if new.get("status") == "ACCEPTED" and (b.get(k) or {}).get("status") != "ACCEPTED":
+                errs.append(f"integration ledger: {k} set ACCEPTED (no acceptance on an integration branch)")
+            if new.get("independent_review") != (b.get(k) or {}).get("independent_review"):
+                errs.append(f"integration ledger: {k} independent_review changed")
+            if group == "requirements":
+                top = max((rank.get((v.get(group, {}).get(k) or {}).get("status"), 0) for v in by_ref.values()),
+                          default=0)
+                if rank.get(new.get("status"), 0) > top:
+                    errs.append(f"integration ledger: requirement {k} more advanced than on any branch")
+                continue
+            w = owner.get(k)
+            if group == "stories" and w in authors:
+                continue
+            refs = [r for r in by_ref if w is None or r.startswith("origin/governance/")
+                    or re.match(rf"^origin/phase\d+/ws-{(w or '').lower()}-", r)]
+            if not any((by_ref[r].get(group, {}).get(k)) == a.get(k) for r in refs):
+                errs.append(f"integration ledger: {group} {k} is not the entry of any branch of its owner {w}")
+    return errs
+
+
+LEDGER_PATH = "governance/implementation-ledger.json"
+
+
 def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None) -> list[str]:
     errors: list[str] = []
     phase = plan["phase"]
@@ -194,6 +303,8 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
             if _under(f, p) and phase < ph:
                 errors.append(f"{f}: disabled until phase {ph} ({plan.get('disabled_note', '')})")
     pats = plan.get("branch_patterns", {})
+    if plan.get("integration_branch") and branch == plan["integration_branch"]:
+        return errors + integration_errors(plan, changes, base, head)
     if pats and re.match(pats["governance"], branch):
         code = [f for f, _ in changes if f.startswith("asmh/") and not any(_under(f, p) for p in plan["protected_paths"])]
         return errors + [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
