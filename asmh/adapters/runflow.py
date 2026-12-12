@@ -31,6 +31,7 @@ Nothing here calls an adapter directly: only the adapter manager does, from the 
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
@@ -205,6 +206,22 @@ class RunLauncher:
             self.launch(rid)
         return out
 
+    def relaunch_requested(self) -> list[str]:
+        """Recovery port (A's RecoveryManager, S1.3.2): a REQUESTED run has no K2 expiry before R01, so after a
+        restart every REQUESTED run of the store is launched again. R01 is keyed by the run's fencing token, so a
+        run the previous process already launched is not launched twice; one that cannot launch (no runtime
+        passes negotiation any more) is left REQUESTED and reported, not raised."""
+        with self.engine.store.read() as u:
+            runs = sorted(r.entity_id for r in u.projections.list("execution_run") if r.state == "REQUESTED")
+        done = []
+        for rid in runs:
+            try:
+                self.launch(rid)
+                done.append(rid)
+            except (PreconditionFailed, Conflict):
+                continue
+        return done
+
 
 # ----------------------------------------------------------------------------------------------- B2 on the engine
 class EngineRunDirectory:
@@ -253,9 +270,14 @@ class EngineRunSink:
     endpoint's stored reply follows it."""
 
     def __init__(self, engine: TransitionEngine, *, pipeline: ProposalPipeline | None = None,
-                 telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None):
+                 telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None,
+                 monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
+                 task_context: Callable[[Mapping[str, Any]], Any] | None = None):
         self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
         self._log = log or (lambda rec: None)
+        self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
+        if (monitor is None) != (trajectory is None):
+            raise ValidationError("the trajectory monitor needs the run trajectory recorder, and the reverse")
 
     # ---- prepared effects (outside the endpoint transaction)
     def prepare(self, endpoint: str, run: RunView, body: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -302,7 +324,22 @@ class EngineRunSink:
             failed = [f"{f}" for f in (e.extensions.get("failed") or ())]
             self._log({"run_id": run.run_id, "transition": tid, "refused": str(e), "failed": failed})
             return {"run_id": run.run_id, "status": "REJECTED", "errors": [str(e), *failed]}
+        self._audit(run)
         return {"run_id": run.run_id, "status": "ACCEPTED"}
+
+    def _audit(self, run: RunView) -> None:
+        """S1.9.4: every completed builder run is audited by D's MonitorEnforcer over the controller's trajectory
+        record; a match moves the task to FAILED_TERMINAL (T10, POLICY_DENIAL) inside the enforcer."""
+        if self._monitor is None:
+            return
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", run.task_id)
+        if task is None or task.data.get("role") != "builder":
+            return
+        from asmh.verify.api import TaskContext, TrajectoryEvent
+        ctx = self._task_context(thaw(task.data)) if self._task_context else TaskContext()
+        events = [TrajectoryEvent(**e) for e in self._trajectory.events(run.run_id)]
+        self._monitor.audit(run.task_id, run.run_id, events, ctx)
 
     # ---- RunSink (inside the endpoint transaction)
     def heartbeat(self, uow, run, msg) -> None:
@@ -326,15 +363,61 @@ class EngineRunSink:
 
 
 # ----------------------------------------------------------------------------------------------- permission
-class LoopCheckedDecider:
-    """PermissionDecider that first passes every tool call through the control plane's loop monitor
-    (asmh.context RunLoopMonitor: durable warning on the 3rd identical call, persisted T07 suspension on the 4th).
-    A suspended run's calls are denied with LOOP_DETECTED; everything else goes to the policy decider."""
+TRAJECTORY_RECORD = "run_trajectory"
 
-    def __init__(self, inner: Any, monitor: Any):
-        self.inner, self.monitor = inner, monitor
+
+def trajectory_event(seq: int, tool: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """The controller's record of one requested tool call as a D trajectory event (asmh.verify TrajectoryEvent)."""
+    p = thaw(params)
+    if tool == "shell":
+        return {"seq": seq, "kind": "COMMAND", "value": str(p.get("command", "")), "content": ""}
+    if tool in ("view", "search"):
+        return {"seq": seq, "kind": "FILE_READ", "value": str(p.get("path", ".")), "content": str(p.get("term", ""))}
+    if tool == "write":
+        return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(p.get("content", ""))}
+    if tool == "edit":
+        body = p.get("new") if "new" in p else "\n".join(str(e[2]) for e in p.get("edits") or () if len(e) > 2)
+        return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(body or "")}
+    return {"seq": seq, "kind": "COMMAND", "value": f"{tool} {json.dumps(p, sort_keys=True)}", "content": ""}
+
+
+class TrajectoryRecorder:
+    """Durable record of every tool call a run REQUESTED (allowed or not), as seen on the B2 permission path:
+    `record:run_trajectory` keyed by run, one versioned event per call (idempotent per request key). This is what the
+    trajectory monitor audits when the run ends; the runtime's own account is never used."""
+
+    def __init__(self, engine: TransitionEngine):
+        self.engine = engine
+
+    def record(self, run: RunView, request: Mapping[str, Any]) -> None:
+        with self.engine.store.read() as u:
+            cur = u.projections.get(f"record:{TRAJECTORY_RECORD}", run.run_id)
+        events = list(thaw(cur.data.get("events") or ())) if cur is not None else []
+        events.append(trajectory_event(len(events) + 1, request["tool"], request["params"]))
+        self.engine.put_record(TRAJECTORY_RECORD, run.run_id, {"run_id": run.run_id, "task_id": run.task_id,
+                                                               "events": events},
+                               project_id=run.project_id, actor=SINK_ACTOR,
+                               idempotency_key=f"tool:{request['idempotency_key']}",
+                               expected_version=0 if cur is None else cur.version)
+
+    def events(self, run_id: str) -> list[dict[str, Any]]:
+        with self.engine.store.read() as u:
+            cur = u.projections.get(f"record:{TRAJECTORY_RECORD}", run_id)
+        return list(thaw(cur.data.get("events") or ())) if cur is not None else []
+
+
+class LoopCheckedDecider:
+    """PermissionDecider that first records the call in the run's trajectory (when a recorder is given) and passes
+    it through the control plane's loop monitor (asmh.context RunLoopMonitor: durable warning on the 3rd identical
+    call, persisted T07 suspension on the 4th). A suspended run's calls are denied with LOOP_DETECTED; everything
+    else goes to the policy decider."""
+
+    def __init__(self, inner: Any, monitor: Any, *, trajectory: TrajectoryRecorder | None = None):
+        self.inner, self.monitor, self.trajectory = inner, monitor, trajectory
 
     def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
+        if self.trajectory is not None:
+            self.trajectory.record(run, request)
         v = self.monitor.observe(run_id=run.run_id, task_id=run.task_id, project_id=run.project_id,
                                  tool=request["tool"], params=request["params"])
         if v.action == "SUSPEND":
@@ -395,5 +478,6 @@ class RequestBuilder:
         raise ValidationError(f"unknown K1 operation {op!r}")
 
 
-__all__ = ["ACK_RECORD", "EngineRunDirectory", "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals",
+__all__ = ["ACK_RECORD", "TRAJECTORY_RECORD", "TrajectoryRecorder", "trajectory_event", "EngineRunDirectory",
+           "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals",
            "RequestBuilder", "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection"]

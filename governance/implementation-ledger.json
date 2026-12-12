@@ -3553,12 +3553,13 @@
     "tests/dev/test_k1_wiring.py",
     "governance/handoffs/phase1-ws-c-batch-01.md",
     "tests/dev/test_runflow.py",
-    "governance/handoffs/phase1-ws-c-batch-08.md"
+    "governance/handoffs/phase1-ws-c-batch-08.md",
+    "governance/handoffs/phase1-ws-c-batch-10.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-08.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-10.md"
    },
    "requirements": [
     "FR-RT-01",
@@ -3592,7 +3593,9 @@
     "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
     "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
     "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
-    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
+    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease",
+    "tests/dev/test_runflow.py::test_recovery_relaunches_requested_runs_once",
+    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -3618,7 +3621,9 @@
       "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
       "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
       "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
-      "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
+      "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease",
+      "tests/dev/test_runflow.py::test_recovery_relaunches_requested_runs_once",
+      "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
@@ -3630,7 +3635,9 @@
     "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
     "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
     "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
-    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
+    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease",
+    "tests/dev/test_runflow.py::test_recovery_relaunches_requested_runs_once",
+    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record"
    ]
   },
   "S1.6.2": {

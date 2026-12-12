@@ -9,7 +9,8 @@ from asmh.adapters.manager import EFFECTS, STALE_DROP, AdapterManager, ManagedRu
 from asmh.adapters.conformance import (PROBE_MAX_AGE, PROBED_CAPABILITIES, ProbeLedger, ProbeRecord, ProbeTarget,
                                        effective_capabilities, negotiate, run_suite)
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_transitions
-from asmh.adapters.runflow import (ACK_RECORD, EngineRunDirectory, EngineRunSink, LoopCheckedDecider,
+from asmh.adapters.runflow import (ACK_RECORD, TRAJECTORY_RECORD, TrajectoryRecorder, trajectory_event,
+                                   EngineRunDirectory, EngineRunSink, LoopCheckedDecider,
                                    ProposalPipeline, RejectAllProposals, RequestBuilder, RunLauncher,
                                    RuntimeCatalogue, RuntimeGuards, Selection)
 
@@ -21,4 +22,5 @@ __all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase"
            "trigger_transitions", "PROBE_MAX_AGE", "PROBED_CAPABILITIES", "ProbeLedger", "ProbeRecord",
            "ProbeTarget", "effective_capabilities", "negotiate", "run_suite", "ACK_RECORD", "EngineRunDirectory",
            "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals", "RequestBuilder",
-           "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection"]
+           "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection", "TRAJECTORY_RECORD", "TrajectoryRecorder",
+           "trajectory_event"]

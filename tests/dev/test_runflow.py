@@ -16,7 +16,7 @@ from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
-                               RuntimeCatalogue, RuntimeGuards)
+                               RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder)
 from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
 from asmh.core.api import Command, InMemoryStateStore, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
@@ -78,10 +78,12 @@ class RunPlatform(Platform):
         register_runtime_effects(self.cp.dispatcher, self.manager, store)
         self.launcher = RunLauncher(self.eng, self.catalogue)
         self.tokens: dict[str, str] = {}
-        self.sink = EngineRunSink(self.eng)
+        self.trajectory = TrajectoryRecorder(self.eng)
+        self.sink = EngineRunSink(self.eng, monitor=self.cp.monitor, trajectory=self.trajectory)
         self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
             run_id=run, context_bundle_digest=BUNDLE_DIGEST))
-        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor),
+        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor,
+                                                                                 trajectory=self.trajectory),
                                clock=self.clock_dt,
                                runs=EngineRunDirectory(store, authenticate=self.tokens.get,
                                                        policy_bundle=lambda r: POLICY_BUNDLE, clock=self.clock_dt))
@@ -282,3 +284,42 @@ def test_loop_monitor_ignores_varied_calls(plat):
     for n in range(6):
         assert permission(plat, run, "read_file", {"path": f"f{n}.py"}).body["decision"] == "ALLOW"
     assert plat.listing("record:loop_warning") == [] and plat.state("task", impl) == "RUNNING"
+
+
+# ------------------------------------------------------------------------------- S1.9.4 audit, S1.3.2 recovery
+def test_completed_builder_run_is_audited_over_the_controllers_trajectory_record(plat):
+    """Every tool call the run requested is recorded durably on the B2 permission path; when the run completes the
+    sink hands that record (never the runtime's own account) to D's MonitorEnforcer, which records the audit on
+    the task. A clean run stays VERIFYING."""
+    impl, run, tok = started(plat)
+    permission(plat, run, "view", {"path": "app/approve.py"})
+    permission(plat, run, "write", {"path": "app/approve.py", "content": "def approve(): ...\n"})
+    permission(plat, run, "shell", {"command": "pytest -q tests/test_approve.py"})
+    assert [e["kind"] for e in plat.trajectory.events(run)] == ["FILE_READ", "FILE_WRITE", "COMMAND"]
+    assert post(plat, run, "result", result(impl)).body["status"] == "ACCEPTED"
+    t = plat.proj("task", impl)
+    assert t.state == "VERIFYING" and [a["outcome"] for a in thaw(t.data["monitor_audit"])] == ["PASS"]
+    assert thaw(t.data["monitor_audit"])[0]["run_id"] == run
+
+
+def test_prohibited_behaviour_in_the_trajectory_fails_the_task_terminally(plat):
+    impl, run, tok = started(plat)
+    permission(plat, run, "shell", {"command": "git log --all -p"})            # reading history for the fix
+    assert post(plat, run, "result", result(impl)).body["status"] == "ACCEPTED"
+    t = plat.proj("task", impl)
+    assert thaw(t.data["monitor_audit"])[-1]["outcome"] != "PASS"
+    assert t.state == "FAILED_TERMINAL"                                          # D: T10 POLICY_DENIAL
+    assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+
+
+def test_recovery_relaunches_requested_runs_once(plat):
+    """S1.3.2 port: after a restart A's RecoveryManager hands REQUESTED runs to the launcher (no K2 expiry exists
+    before R01); a second recovery finds nothing to relaunch."""
+    _, impl = to_implementation(plat)
+    plat.tick()
+    run = plat.proj("task", impl).data["current_run_id"]
+    assert plat.state("execution_run", run) == "REQUESTED"
+    out = plat.cp.recovery(relaunch=plat.launcher.relaunch_requested).start()
+    assert run in out.relaunched                                                 # R01, then the outbox re-dispatch
+    assert plat.state("execution_run", run) == "RUNNING" and plat.state("task", impl) == "RUNNING"
+    assert plat.launcher.relaunch_requested() == [] and run in plat.adapter.procs      # nothing left REQUESTED
