@@ -23,7 +23,7 @@ class ApprovalPort(Protocol):
 
 
 class JobPort(Protocol):
-    def order_review(self, subject: Mapping[str, Any], *, rubric_family: str) -> str: ...
+    def order_review(self, subject: Mapping[str, Any], *, rubric_family: str, project_id: str) -> str: ...
 
 
 class RequirementsService:
@@ -74,7 +74,8 @@ class RequirementsService:
                                           parent=thaw(parent.data), parent_state=parent.state, created_at=self.now())
         if not data["needs_spec_approval"]:       # the agent's parent_criteria are not trusted (FR-RQ-11)
             data["scope_job"] = self.jobs.order_review({"type": "requirement", "id": rid},
-                                                       rubric_family="derivation_scope")
+                                                       rubric_family="derivation_scope",
+                                                       project_id=task["project_id"])
         self.engine.create("requirement", rid, project_id=task["project_id"], actor=ACTOR,
                            idempotency_key=idempotency_key, data=data)
         return rid

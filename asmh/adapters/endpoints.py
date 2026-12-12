@@ -13,6 +13,9 @@ permission, proposals and result. For every request, in this order:
  6. a repeated idempotency key replays the stored response; the same key with a different body is 409 (FR-SM-09);
  7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
     the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
+    A sink whose proposal / result effect is a transition of the core engine (which opens its own transaction)
+    offers `prepare(endpoint, run, body)`: it runs first, keyed by the same idempotency key so the engine applies
+    it once, and its acknowledgement is what the endpoint then stores (asmh.adapters.runflow.EngineRunSink).
 
 Recording effects (transitions R04 to R13, proposal validation C02.9) belongs to the core transition function; this
 module reaches it only through `RunSink`, so the B2 surface holds no state of its own (K1 s1).
@@ -151,13 +154,16 @@ class RunEndpoints:
             return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
 
         decision = self._decide(run, body) if endpoint == "permission" else None
+        prepare = getattr(self._sink, "prepare", None)
+        pre = (prepare(endpoint, run, body) if callable(prepare) and endpoint in ("proposals", "result")
+               and body["task_id"] == run.task_id else None)
         with self._store.transaction() as uow:
             prior = uow.idempotency.get(scope, body["idempotency_key"])   # lost a race: replay the winner
             if prior is not None:
                 if prior.request_digest != digest:
                     raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
                 return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
-            reply = self._effect(endpoint, uow, run, body, decision)
+            reply = self._effect(endpoint, uow, run, body, decision, pre)
             uow.idempotency.put(scope, body["idempotency_key"], digest,
                                 {"status": reply.status, "body": reply.body})
         return reply
@@ -177,7 +183,7 @@ class RunEndpoints:
         return None
 
     # ------------------------------------------------------------------------------------------------- effects
-    def _effect(self, endpoint, uow, run: RunView, body, decision) -> Reply:
+    def _effect(self, endpoint, uow, run: RunView, body, decision, pre=None) -> Reply:
         if endpoint == "heartbeat":
             self._sink.heartbeat(uow, run, body)
             ack = {"run_id": run.run_id, "status": "OK", "expires_at": rfc3339(run.expires_at)}
@@ -198,7 +204,7 @@ class RunEndpoints:
         if endpoint == "proposals":
             if body["task_id"] != run.task_id:
                 raise ValidationError("proposal task_id differs from the run's task")
-            ack = self._sink.proposal(uow, run, body)
+            ack = pre if pre is not None else self._sink.proposal(uow, run, body)
             validate_message("runtime/proposal-ack", ack)
             return Reply(202, dict(ack))
         if endpoint == "result":
@@ -208,7 +214,7 @@ class RunEndpoints:
                 self._sink.output_invalid(uow, run, endpoint, issue)
                 return Reply(400, ValidationError("run result for another task", issues=issue,
                                                   failure_class="OUTPUT_INVALID").problem())
-            ack = self._sink.result(uow, run, body)
+            ack = pre if pre is not None else self._sink.result(uow, run, body)
             validate_message("runtime/result-ack", ack)
             return Reply(202, dict(ack))
         raise NotFound(endpoint)
