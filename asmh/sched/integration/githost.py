@@ -1,0 +1,140 @@
+"""Repository host adapter over a real Git repository (S1.17.1, S1.17.12; LLD C03.10, C03.13).
+
+`GitHost` is the integration controller's view of the host: branch heads, the prospective merge tree of (target
+revision, candidate) computed by Git itself (`git merge-tree --write-tree`), merge commits and compare-and-swap branch
+updates. `MergeAdapter` is the side-effect executor's MERGE target (asmh.core TargetAdapter): `perform` writes the
+merge commit for the authorised tree with the intent trailer and moves the branch only if it still points at the
+authorised revision; `observe` tells the reconciler whether that merge is on the branch (PRESENT), absent, or
+different. Only the executor holds this adapter; agents never do.
+
+A bare repository on the controller's host is the phase 1 host. A remote host (GitHub) needs the same five operations
+through its API and is phase 4 work (SLSA source track L3).
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+from asmh.core.api import Conflict, ValidationError
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+TRAILER = "ASMH-Merge-Intent"
+IDENT = {"GIT_AUTHOR_NAME": "asmh-integration-controller", "GIT_AUTHOR_EMAIL": "integration@asmh.invalid",
+         "GIT_COMMITTER_NAME": "asmh-integration-controller", "GIT_COMMITTER_EMAIL": "integration@asmh.invalid"}
+
+
+def _sha(x: str, what: str) -> str:
+    if not isinstance(x, str) or not SHA.match(x):
+        raise ValidationError(f"{what} must be a full commit SHA")
+    return x
+
+
+@dataclass(frozen=True)
+class MergeTree:
+    tree: str | None
+    conflicts: tuple[str, ...]
+
+
+@dataclass
+class GitHost:
+    repo: Path
+
+    def _git(self, *args: str, ok=(0,), env: Mapping[str, str] | None = None, stdin: str | None = None):
+        e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
+                           input=stdin)
+        if r.returncode not in ok:
+            raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
+        return r
+
+    def head(self, branch: str) -> str | None:
+        r = self._git("rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}", ok=(0, 1))
+        return r.stdout.strip() or None
+
+    def is_commit(self, sha: str) -> bool:
+        return SHA.match(sha or "") is not None and \
+            self._git("cat-file", "-t", sha, ok=(0, 128)).stdout.strip() == "commit"
+
+    def tree_of(self, commit: str) -> str:
+        return self._git("rev-parse", f"{_sha(commit, 'commit')}^{{tree}}").stdout.strip()
+
+    def merge_tree(self, target_revision: str, candidate: str) -> MergeTree:
+        """Git's own merge of the two commits (no working tree, no refs changed). Conflicts -> tree None."""
+        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                      _sha(target_revision, "target revision"), _sha(candidate, "candidate"), ok=(0, 1))
+        lines = r.stdout.splitlines()
+        if r.returncode == 1:
+            return MergeTree(None, tuple(sorted(set(lines[1:]))) or ("unknown",))
+        return MergeTree(lines[0].strip(), ())
+
+    def commit_tree(self, tree: str, parents: list[str], message: str) -> str:
+        args = ["commit-tree", tree]
+        for p in parents:
+            args += ["-p", _sha(p, "parent")]
+        env = dict(IDENT, GIT_AUTHOR_DATE="1970-01-01T00:00:00Z", GIT_COMMITTER_DATE="1970-01-01T00:00:00Z")
+        return self._git(*args, env=env, stdin=message).stdout.strip()
+
+    def update_branch(self, branch: str, new: str, expected_old: str) -> None:
+        """Compare-and-swap: refuses unless the branch still points at `expected_old`."""
+        r = self._git("update-ref", f"refs/heads/{branch}", _sha(new, "new head"), _sha(expected_old, "old head"),
+                      ok=(0, 1, 128))
+        if r.returncode != 0:
+            raise Conflict(f"branch {branch} moved; merge refused (expected {expected_old})")
+
+    def is_ancestor(self, a: str, b: str) -> bool:
+        return self._git("merge-base", "--is-ancestor", a, b, ok=(0, 1)).returncode == 0
+
+    def trailer(self, commit: str) -> str | None:
+        msg = self._git("log", "-1", "--format=%B", commit).stdout
+        m = re.search(rf"^{TRAILER}: (\S+)$", msg, re.M)
+        return m.group(1) if m else None
+
+    def merge_commit_for(self, branch: str, intent_id: str, depth: int = 200) -> str | None:
+        """The commit on `branch` (first-parent history) whose trailer names `intent_id`."""
+        h = self.head(branch)
+        if not h:
+            return None
+        out = self._git("log", "--first-parent", f"-{depth}", "--format=%H%x00%B%x01", h).stdout
+        for rec in out.split("\x01"):
+            sha, _, body = rec.strip("\n").partition("\x00")
+            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}$", body, re.M):
+                return sha.strip()
+        return None
+
+
+class MergeAdapter:
+    """MERGE target of the side-effect executor. Params = the controller's merge binding."""
+
+    def __init__(self, host: GitHost):
+        self.host = host
+
+    def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> Mapping[str, Any]:
+        b = intent["params"]
+        branch, rev, cand, tree = b["target_branch"], b["target_revision"], b["commit"], b["tree"]
+        if self.host.head(branch) != rev:
+            raise Conflict(f"target branch {branch} moved since authorisation")
+        if self.host.merge_tree(rev, cand).tree != tree:
+            raise Conflict("Git's merge of the bound commits is not the tested tree")
+        msg = f"Merge {cand[:12]} into {branch}\n\n{TRAILER}: {idempotency_key}\n"
+        mc = self.host.commit_tree(tree, [rev, cand], msg)
+        self.host.update_branch(branch, mc, rev)
+        return {"merge_commit": mc, "tree": self.host.tree_of(mc), "head": mc}
+
+    def observe(self, intent: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
+        b = intent["params"]
+        mc = self.host.merge_commit_for(b["target_branch"], intent["idempotency_key"])
+        if mc is None:
+            head = self.host.head(b["target_branch"])
+            return ("ABSENT", {"head": head}) if head == b["target_revision"] else ("DIFFERENT", {"head": head})
+        tree = self.host.tree_of(mc)
+        return ("PRESENT" if tree == b["tree"] else "DIFFERENT"), {"merge_commit": mc, "tree": tree}
+
+
+def init_bare(path: Path) -> GitHost:
+    """A fresh bare repository as host (tests, local deployments)."""
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(path)], check=True, capture_output=True)
+    return GitHost(path)

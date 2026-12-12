@@ -3,7 +3,8 @@
 Implemented (phase 1, workstream D): obligation sets and completeness (S1.16.4), verification jobs and the
 TEST_AUTHORING profile (S1.16.3), diagnosis and recovery mapping (S1.9.10), defect-report sanitizer (S1.9.3),
 trajectory monitor (S1.9.4), protected test store (S1.9.2), failure classifier and recovery routing (S1.9.5),
-verifier service for levels 1 and 2 (S1.9.1).
+verifier service for levels 1 and 2 (S1.9.1), integration verification of the exact merge tree
+(S1.17.12).
 Implementation status per story is in governance/implementation-ledger.json and the workstream D handoffs.
 """
 from asmh.verify.obligations import (ObligationDerivation, VerificationOutcome, build_obligation_set,
@@ -19,6 +20,9 @@ from asmh.verify.protected_store import AccessRecord, ProtectedTestStore, sr15_p
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
+from asmh.verify.integration import (IntegrationVerification, Reconciliation, integration_current, reconcile,
+                                     verify_merge_tree)
+from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
                                   DiagnosisBook, FailureFacts, RecordedDiagnosis, Route, canonical_labels,
                                   classifier_accuracy, failure_key, repair_allowed, route, rule_labels)
@@ -36,4 +40,5 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "repair_allowed", "route", "rule_labels",
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
-           "select_regression", "snapshot_problems"]
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
+           "verify_merge_tree", "CONTROLLER"]
