@@ -38,7 +38,8 @@ No research mechanism was changed or dropped.
 ## Checks run (local, 2026-12-12)
 
 * `pytest tests/dev/test_k1_*.py`: 119 passed (contract 64, shim 13, parity 33, wiring 9 over memory and SQLite).
-* Full suite on `phase1/ws-a-core` ecdf9ab + this batch: see below.
+* Full suite (`tools/run_tests.py`, runner image built so no grader test skips) on `phase1/ws-a-core` ecdf9ab + this
+  batch: 4,799 passed, 0 failed, 0 skipped (5 min 19 s).
 * `lint-imports`: LLD-0.1 import rule kept. `pyflakes asmh/adapters tests/dev/k1_support.py tests/dev/test_k1_*.py`: clean.
 * Full suite and lane check: see the commit message and the CI run on the branch.
 
