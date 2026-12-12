@@ -140,3 +140,66 @@ def test_release_and_ops_are_disabled_and_baseline_forbidden_for_every_branch(br
                                                       "design/baseline/04-LLD.md", "asmh/core/contracts/x.yaml"]))
     assert "disabled until phase 4" in errs and "disabled until phase 6" in errs
     assert errs.count("forbidden path") == 2
+
+
+# ------------------------------------------------------------------------------------------------ rule 7: integration
+
+INTEG = PLAN["integration_branch"]
+REFS = {"origin/phase1/ws-c-api": {"asmh/api/server.py": "c1", "asmh/adapters/sdk.py": "c2"},
+        "origin/phase1/ws-b-policy": {"asmh/api/server.py": "b1", "asmh/policy/engine.py": "b2"},
+        "origin/phase1/ws-d-batch-14": {"asmh/sched/integration/githost.py": "d1"},
+        "origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1"}}
+
+
+@pytest.fixture
+def fake_git(monkeypatch):
+    head = {}
+    monkeypatch.setattr(cpp, "_origin_refs", lambda prefixes: [r for r in REFS if any(
+        r.startswith(f"origin/{p}") for p in prefixes)])
+    monkeypatch.setattr(cpp, "_trees", lambda refs: {**{r: REFS[r] for r in refs if r in REFS}, "HEAD": head})
+    return head
+
+
+@pytest.mark.parametrize("path,blob,ok", [
+    ("asmh/adapters/sdk.py", "c2", True),                 # exactly C's file
+    ("asmh/adapters/sdk.py", "x", False),                 # edited on the integration branch
+    ("asmh/api/server.py", "b1", True),                   # B's extra path in C's package: either owner's version
+    ("asmh/policy/engine.py", "c1", False),
+    (".github/workflows/ci.yml", "g1", True),             # protected: as on a governance branch
+    (".github/workflows/ci.yml", "x", False),
+    ("asmh/sched/integration/githost.py", "x", False),    # D's file inside A's package is still D's
+    ("asmh/sched/composition.py", "x", True),             # the integration owner's own file
+    ("tests/dev/test_integration_flow.py", "x", True),
+    ("tests/dev/test_some_shared.py", "x", False),        # unowned shared file must exist on some branch
+])
+def test_integration_branch_carries_other_owners_files_only_as_on_their_branches(fake_git, path, blob, ok):
+    fake_git[path] = blob
+    errs = cpp.check_changes(PLAN, INTEG, [(path, "M")], None, "HEAD")
+    assert (errs == []) is ok, errs
+
+
+def test_integration_without_branch_tips_fails_closed(monkeypatch):
+    monkeypatch.setattr(cpp, "_origin_refs", lambda prefixes: [])
+    errs = cpp.check_changes(PLAN, INTEG, [("asmh/adapters/sdk.py", "M")], None, "HEAD")
+    assert errs and "fail closed" in errs[0]
+
+
+def test_integration_ledger_never_accepts_and_keeps_owners_entries():
+    base = {"stories": {"S1.9.1": {"status": "IN_PROGRESS"}}, "requirements": {"FR-VR-01": {"status": "NOT_STARTED"}},
+            "risks": {"R31": {"status": "OPEN"}}}
+    d_entry = {"status": "IMPLEMENTED", "evidence": ["x"]}
+    by_ref = {"origin/phase1/ws-d-batch-14": {"stories": {"S1.9.1": d_entry},
+                                              "requirements": {"FR-VR-01": {"status": "IMPLEMENTED"}}},
+              "origin/governance/phase1-controls": {"risks": {"R31": {"status": "OPEN"}}}}
+    good = {**base, "stories": {"S1.9.1": d_entry}, "requirements": {"FR-VR-01": {"status": "IN_PROGRESS"}}}
+    assert cpp.integration_ledger_errors(PLAN, base, good, by_ref, {"A", "EXIT"}) == []
+    bad = copy.deepcopy(good)
+    bad["stories"]["S1.9.1"]["status"] = "CANDIDATE_READY"                      # not D's entry
+    bad["requirements"]["FR-VR-01"]["status"] = "CANDIDATE_READY"                # more advanced than any branch
+    bad["risks"]["R31"]["status"] = "CLOSED"
+    errs = "\n".join(cpp.integration_ledger_errors(PLAN, base, bad, by_ref, {"A", "EXIT"}))
+    assert "S1.9.1 is not the entry" in errs and "FR-VR-01 more advanced" in errs and "risks" in errs
+    acc = copy.deepcopy(good)
+    acc["stories"]["S1.9.1"] = {"status": "ACCEPTED", "independent_review": {"by": "me"}}
+    errs = "\n".join(cpp.integration_ledger_errors(PLAN, base, acc, by_ref, {"A", "EXIT"}))
+    assert "set ACCEPTED" in errs and "independent_review changed" in errs
