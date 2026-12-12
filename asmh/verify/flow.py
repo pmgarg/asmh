@@ -11,14 +11,18 @@
   (obligations_complete, mandatory_obligations_pass, evidence_current_signed) read controller data only.
   It appends every record to the store BEFORE it records the obligation set, and each observation carries the signed
   record's outcome and the run's candidate, which is what B's T12 guard `evidence_current_signed`
-  (asmh.thread.api.evidence_guards, B owns it) re-reads and checks.
+  (asmh.thread.api.evidence_guards, B owns it) re-reads and checks. It records nothing for a task that is no longer
+  VERIFYING, whose current run changed, or whose run's verification was stopped (a late result is refused).
+* `VerificationController.stop` (review A02): signals the running job, waits until it has ended, then records
+  `verification_stop` {by, run_id, stopped_at} as the controller; A's T19 guard `run_cancelled` accepts exactly that.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import NotFound, Unavailable, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, Unavailable, ValidationError, new_id, record_digest, thaw
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 
 # rubric family -> assurance type of the job that applies it (C13.14 table)
@@ -73,34 +77,103 @@ class ReviewJobService:
         return tid
 
 
+@dataclass(frozen=True)
+class _Job:
+    run_id: str | None
+    stop: threading.Event
+    done: threading.Event
+
+
 @dataclass
 class VerificationController:
     engine: Any
     verifier: Any                 # VerifierService
     publisher: Any                # EvidencePublisher
     clock: Callable[[], str]
+    stop_wait_s: float = 900.0    # how long stop() waits for a running job to end (a step ends at its time limit)
+    _jobs: dict = field(default_factory=dict, init=False, repr=False)
+    _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
 
-    def verify_task(self, task_id: str, *, candidate: str, repo: Any, plan: Any, builder: Mapping,
-                    candidate_run: str | None, verifying_run: str, expected: Iterable[Mapping],
-                    requirement_versions: Mapping[str, int], suite: Mapping[str, str], **verify_kw) -> Any:
+    def _task(self, task_id: str):
         with self.engine.store.read() as u:
             p = u.projections.get("task", task_id)
         if p is None:
             raise NotFound(f"task {task_id}")
+        return p
+
+    @staticmethod
+    def _late(p, run_id) -> str | None:
+        """Why a verification result for ``run_id`` may no longer be recorded on task projection ``p``."""
+        if p.state != "VERIFYING":
+            return f"task is {p.state}, not VERIFYING"
+        if p.data.get("current_run_id") != run_id:
+            return f"the task's current run is {p.data.get('current_run_id')}, not {run_id}"
+        stop = p.data.get("verification_stop")
+        if stop is not None and stop.get("run_id") == run_id:
+            return f"the verification job of run {run_id} was stopped"
+        return None
+
+    def verify_task(self, task_id: str, *, candidate: str, repo: Any, plan: Any, builder: Mapping,
+                    candidate_run: str | None, verifying_run: str, expected: Iterable[Mapping],
+                    requirement_versions: Mapping[str, int], suite: Mapping[str, str], **verify_kw) -> Any:
+        p = self._task(task_id)
         if plan.task_id != task_id:
             raise ValidationError("the verification plan is for another task")
-        run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=builder,
-                                   candidate_run=candidate_run, verifying_run=verifying_run, **verify_kw)
-        ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
-        obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
-               "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
-               "verified_at": self.clock()}
-        with self.engine.store.read() as u:
-            p = u.projections.get("task", task_id)
-        self.engine.record_data("task", task_id, {"obligation_set": obs}, expected_version=p.version,
+        run_id = p.data.get("current_run_id")
+        why = self._late(p, run_id)
+        if why:
+            raise Conflict(f"verification refused: {why}")
+        job = _Job(run_id, threading.Event(), threading.Event())
+        with self._lock:
+            cur = self._jobs.get(task_id)
+            if cur is not None and not cur.done.is_set():
+                raise Conflict(f"a verification job of task {task_id} is running")
+            self._jobs[task_id] = job
+        try:
+            run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=builder,
+                                       candidate_run=candidate_run, verifying_run=verifying_run,
+                                       stop=job.stop.is_set, **verify_kw)
+            if job.stop.is_set():
+                raise Conflict("verification stopped by the controller: the result is discarded (A02)")
+            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
+            obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
+                   "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
+                   "verified_at": self.clock()}
+            p = self._task(task_id)
+            why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
+            if why:
+                raise Conflict(f"late verification result refused: {why}")
+            self.engine.record_data("task", task_id, {"obligation_set": obs}, expected_version=p.version,
+                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                                    note="verification controller: obligation set")
+            return run
+        finally:
+            job.done.set()
+
+    def stop(self, task_id: str, *, wait_s: float | None = None) -> dict:
+        """Stop the verification job of the task's current run (review A02, for A's T19 from VERIFYING): signal the
+        running job, OBSERVE that it ended, then record ``verification_stop`` {by, run_id, stopped_at} as the controller.
+        A job that does not end within ``wait_s`` is not recorded as stopped (Unavailable: T19 stays refused).
+        Idempotent per run: a stop already recorded for the current run is returned unchanged."""
+        p = self._task(task_id)
+        if p.state != "VERIFYING":
+            raise ValidationError(f"task is {p.state}: only a VERIFYING task has a verification job to stop")
+        run_id = p.data.get("current_run_id")
+        with self._lock:
+            job = self._jobs.get(task_id)
+        if job is not None and not job.done.is_set():
+            job.stop.set()
+            if not job.done.wait(self.stop_wait_s if wait_s is None else wait_s):
+                raise Unavailable(f"the verification job of task {task_id} has not terminated; stop not recorded")
+        p = self._task(task_id)
+        prior = thaw(p.data.get("verification_stop"))
+        if isinstance(prior, dict) and prior.get("run_id") == run_id and prior.get("by") == CONTROLLER["id"]:
+            return prior
+        rec = {"by": CONTROLLER["id"], "run_id": run_id, "stopped_at": self.clock()}
+        self.engine.record_data("task", task_id, {"verification_stop": rec}, expected_version=p.version,
                                 project_id=p.data["project_id"], actor=dict(CONTROLLER),
-                                note="verification controller: obligation set")
-        return run
+                                note="verification controller: verification job stopped")
+        return rec
 
 
 __all__ = ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController"]

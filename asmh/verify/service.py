@@ -39,11 +39,11 @@ import subprocess
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest
 from asmh.schemas import k5
 from asmh.verify import isolation as ISO
 from asmh.verify import mutation as MU
@@ -566,6 +566,35 @@ class VerificationRun:
                  "candidate": self.candidate.commit} for o, out in sorted(per.items()) if o in evidence_ids]
 
 
+class VerificationStopped(Conflict):
+    """The verification controller stopped this verification job (review A02): there is no result."""
+
+
+@dataclass(frozen=True)
+class _StoppableExecutor:
+    inner: Any
+    stop: Callable[[], bool]
+
+    def _check(self):
+        if self.stop():
+            raise VerificationStopped("verification stopped by the controller")
+
+    def identity(self) -> dict:
+        return self.inner.identity()
+
+    def build(self, *a, **kw):
+        self._check()
+        return self.inner.build(*a, **kw)
+
+    def pytest(self, *a, **kw):
+        self._check()
+        return self.inner.pytest(*a, **kw)
+
+    def blackbox(self, *a, **kw):
+        self._check()
+        return self.inner.blackbox(*a, **kw)
+
+
 @dataclass
 class VerifierService:
     executor: Executor
@@ -574,8 +603,17 @@ class VerifierService:
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
-               test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = ()
-               ) -> VerificationRun:
+               test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
+               stop: Callable[[], bool] | None = None) -> VerificationRun:
+        """``stop``: the controller's stop signal (review A02). It is checked before every isolated step; once set, the
+        run ends with VerificationStopped and no result (a step already running ends at its time limit)."""
+        if stop is not None:
+            if stop():
+                raise VerificationStopped("verification stopped before it started")
+            return replace(self, executor=_StoppableExecutor(self.executor, stop)).verify(
+                repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                protected_handles=protected_handles)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))

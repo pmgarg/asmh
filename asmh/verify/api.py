@@ -77,5 +77,6 @@ from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  
 __all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]
 
 from asmh.verify.flow import REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
+from asmh.verify.service import VerificationStopped  # noqa: E402
 
-__all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController"]
+__all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "VerificationStopped"]

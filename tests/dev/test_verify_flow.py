@@ -7,15 +7,20 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, TransitionEngine, Unavailable, ValidationError, new_id, record_digest, thaw
+from types import SimpleNamespace
+
+from asmh.core.api import (Conflict, InMemoryStateStore, PreconditionFailed, TransitionEngine, Unavailable,
+                           ValidationError, new_id, record_digest, thaw)
 from asmh.security.api import SignerKeyRegister, SigningService
-from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, EvidenceVerifier, evidence_status
-from asmh.verify.api import EvidencePublisher, ReviewJobService, VerificationController, verification_outcome
+from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceVerifier, evidence_status
+from asmh.verify.api import (EvidencePublisher, ReviewJobService, VerificationController, VerificationStopped,
+                             verification_outcome)
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import DockerExecutor, VerifierService
 from tests.dev import test_verify_service as TVS
 from tests.dev.test_evidence import APPROVER, TRUST
 from tests.dev.test_verify_service import needs_grader
+from tests.dev import test_integration_flow as IF
 
 PRJ = new_id("prj")
 POLICY = {"version": "1.0.0-phase1.1", "digest": "sha256:" + "5" * 64}
@@ -69,19 +74,27 @@ def signing(identity_keys):
 
 
 class Flow:
-    def __init__(self, tmp_path, signing):
-        producer, verifier = signing
-        self.e = engine()
-        self.store = EvidenceStore(tmp_path / "ev.db", verifier, project_id=PRJ)
-        pub = EvidencePublisher(producer, self.store, PRJ, NOW, POLICY, "0.1.0")
-        (tmp_path / "work").mkdir()
-        self.vc = VerificationController(self.e, VerifierService(DockerExecutor(), TVS.store(), tmp_path / "work"),
-                                         pub, NOW)
-        self.task = new_id("tsk")
-        self.e.create("task", self.task, project_id=PRJ, actor=dict(CONTROLLER), idempotency_key="c",
-                      data={"kind": "IMPLEMENTATION"})
+    """A real implementation task in VERIFYING on the checkpoint control plane (A's engine and scheduler, B's approvals and
+    evidence store, C's requirements), verified by D's controller over the isolated executor."""
+
+    def __init__(self, tmp_path, signing, verifier=None):
+        producer, bverifier = signing
+        self.evidence = IF.Evidence(producer, bverifier, tmp_path)
+        self.p = IF.Platform(InMemoryStateStore(), evidence=self.evidence)
+        _, self.task = IF.to_implementation(self.p)
+        self.p.tick()
+        tok = IF.run_task(self.p, self.task)
+        self.p.fire("task", self.task, "T06", IF.RUNTIME, token=tok)                 # run completed -> VERIFYING
+        self.e, self.prj = self.p.eng, self.p.prj
+        self.store = self.evidence.store(self.prj)
+        pub = EvidencePublisher(producer, self.store, self.prj, NOW, POLICY, "0.1.0")
+        (tmp_path / "work").mkdir(exist_ok=True)
+        self.vc = VerificationController(self.e, verifier or VerifierService(DockerExecutor(), TVS.store(),
+                                                                             tmp_path / "work"), pub, NOW)
 
     def verify(self, tmp_path, calc=TVS.GOOD):
+        tmp_path = tmp_path / new_id("evt")                       # a fresh repository per attempt
+        tmp_path.mkdir()
         repo, sha = TVS.make_repo(tmp_path, calc)
         exp = [{"id": o, "kind": "CRITERION", "ref": c, "mandatory": True, "requires_controller_observation": False}
                for o, c in (("TO-ADD", TVS.C1), ("TO-MUL", TVS.C2))]
@@ -126,3 +139,106 @@ def test_plan_for_another_task_is_refused(tmp_path, signing):
     with pytest.raises(ValidationError):
         f.vc.verify_task(f.task, candidate="a" * 40, repo=tmp_path, plan=TVS.plan(), builder=TVS.BUILDER,
                          candidate_run="r", verifying_run="v", expected=[], requirement_versions={}, suite=SUITE)
+
+
+# ------------------------------------------------------------------ review A02: stopping a verification job
+class BlockingVerifier:
+    """Verifier double for the stop protocol only: it runs until the controller's stop signal is set (the real
+    verifier's stop checks are tested below with the real VerifierService)."""
+
+    def __init__(self):
+        import threading
+        self.started = threading.Event()
+
+    def verify(self, *, stop, **_kw):
+        import time
+        self.started.set()
+        while not stop():
+            time.sleep(0.01)
+        return SimpleNamespace(candidate=SimpleNamespace(commit="a" * 40), gaps=(), outcome="PASS",
+                               observations=lambda ids: [])
+
+
+class NoPublisher:
+    def publish(self, *a, **kw):
+        raise AssertionError("a stopped job must not publish evidence")
+
+
+def test_stop_waits_for_the_job_refuses_its_late_result_and_lets_t19_cancel(tmp_path, signing):
+    import threading
+    bv = BlockingVerifier()
+    f = Flow(tmp_path, signing, verifier=bv)
+    f.vc.publisher = NoPublisher()
+    out = {}
+
+    def job():
+        try:
+            f.verify(tmp_path)
+        except Exception as e:  # noqa: BLE001 - the test inspects what the job raised
+            out["exc"] = e
+    t = threading.Thread(target=job)
+    t.start()
+    assert bv.started.wait(10)
+    with pytest.raises(PreconditionFailed):
+        f.p.fire("task", f.task, "T19", IF.SVC)                                # nothing stopped yet: T19 refused
+    rec = f.vc.stop(f.task, wait_s=10)                                         # signal, observe the end, record
+    t.join(10)
+    assert isinstance(out.get("exc"), Conflict) and "discarded" in str(out["exc"])
+    run = f.p.proj("task", f.task).data["current_run_id"]
+    assert rec["by"] == CONTROLLER["id"] and rec["run_id"] == run
+    p = f.p.proj("task", f.task)
+    assert "obligation_set" not in p.data and thaw(p.data["verification_stop"]) == rec
+    with f.e.store.read() as u:
+        ev = [x for x in u.events.since(0) if x.subject_id == f.task][-1]
+    assert dict(ev.envelope["actor"]) == CONTROLLER
+    assert f.vc.stop(f.task) == rec                                            # idempotent for the same run
+    with pytest.raises(Conflict, match="stopped"):                             # a new attempt for that run: refused
+        f.verify(tmp_path)
+    f.p.fire("task", f.task, "T19", IF.SVC)                                    # A's run_cancelled accepts D's record
+    assert f.p.state("task", f.task) == "CANCELLED" and f.p.state("execution_run", run) == "COMPLETED"
+    with pytest.raises(Conflict, match="CANCELLED"):
+        f.verify(tmp_path)
+
+
+def test_a_job_that_does_not_end_is_not_recorded_as_stopped(tmp_path, signing):
+    import threading
+    gate = threading.Event()
+
+    class Stuck(BlockingVerifier):
+        def verify(self, *, stop, **_kw):
+            self.started.set()
+            gate.wait(10)                                                     # ignores the signal until released
+            return super().verify(stop=stop)
+    sv = Stuck()
+    f = Flow(tmp_path, signing, verifier=sv)
+    f.vc.publisher = NoPublisher()
+    t = threading.Thread(target=lambda: pytest.raises(Conflict, f.verify, tmp_path))
+    t.start()
+    assert sv.started.wait(10)
+    with pytest.raises(Unavailable):
+        f.vc.stop(f.task, wait_s=0.2)
+    assert "verification_stop" not in f.p.proj("task", f.task).data
+    gate.set()
+    t.join(10)
+    assert f.vc.stop(f.task, wait_s=10)["run_id"] == f.p.proj("task", f.task).data["current_run_id"]
+
+
+def test_the_real_verifier_checks_the_stop_signal_before_every_isolated_step(tmp_path):
+    from tests.dev.test_verify_service import RecordingExecutor
+    repo, sha = TVS.make_repo(tmp_path, TVS.GOOD)
+    (tmp_path / "work").mkdir()
+    ex = RecordingExecutor()
+    svc = VerifierService(ex, TVS.store(), tmp_path / "work")
+    with pytest.raises(VerificationStopped):
+        svc.verify(repo=repo, commit=sha, plan=TVS.plan(), builder=TVS.BUILDER, candidate_run="a", verifying_run="v",
+                   stop=lambda: True)
+    assert ex.runs == []
+    calls = {"n": 0}
+
+    def after_two():
+        calls["n"] += 1
+        return calls["n"] > 3                                          # build + first test pass, then stop
+    with pytest.raises(VerificationStopped):
+        svc.verify(repo=repo, commit=sha, plan=TVS.plan(), builder=TVS.BUILDER, candidate_run="a", verifying_run="v",
+                   stop=after_two)
+    assert 1 <= len(ex.runs) <= 2
