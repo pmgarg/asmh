@@ -28,7 +28,7 @@ the run restarts from its checkpoint instead of resuming without a token).
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, thaw
 
@@ -51,11 +51,12 @@ def resumable(run_data) -> bool:
 class TaskRunEffects:
     """Owner of the C03.scheduler in-transaction effects and the run resume guards.
 
-    `runtime_for(task_data) -> str | None` (optional, the composition root passes the K1 local negotiation, C's
-    RuntimeCatalogue.select): a new run records the runtime T03's runtime_negotiable guard just accepted, as K5
-    execution_run.runtime requires. Given and returning None, the lease transaction fails closed."""
+    `runtime_for(task_data) -> {name, version, adapter_digest} | None` (optional; the composition root passes the K1
+    local negotiation, C's RuntimeCatalogue.select(...).runtime): a new run records the runtime T03's
+    runtime_negotiable guard just accepted, as K5 execution_run.runtime requires. Given and returning no runtime
+    with a name, the lease transaction fails closed."""
 
-    def __init__(self, runtime_for: Callable[[dict], str | None] | None = None):
+    def __init__(self, runtime_for: Callable[[dict], Mapping[str, str] | None] | None = None):
         self.runtime_for = runtime_for
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
@@ -88,8 +89,8 @@ class TaskRunEffects:
         if restart_of:
             data["restart_of"] = restart_of
         if self.runtime_for is not None:
-            rt = self.runtime_for(d)
-            if not isinstance(rt, str) or not rt:
+            rt = thaw(self.runtime_for(d))
+            if not isinstance(rt, dict) or not isinstance(rt.get("name"), str) or not rt["name"]:
                 raise Conflict(f"no runtime negotiates locally for task {task.entity_id} (fail closed)")
             data["runtime"] = rt
         ctx.put_entity("execution_run", run_id, "REQUESTED", data, 0)

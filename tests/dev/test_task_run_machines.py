@@ -171,15 +171,17 @@ def test_lease_creates_a_requested_run_carrying_the_lease_token(store):
 
 
 def test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed(store):
-    picks = {"ok": "asmh-pi", "none": None}
+    picks = {"ok": {"name": "asmh-pi", "version": "0.73.1", "adapter_digest": "sha256:" + "a" * 64}, "none": None,
+             "nameless": {"version": "1"}}
     w = World(store, runtime_for=lambda d: picks[d.get("pick", "ok")])
     t = w.task("READY")
     w.fire("task", t, "T03")
-    assert w.get("execution_run", w.get("task", t).data["current_run_id"]).data["runtime"] == "asmh-pi"
-    t2 = w.task("READY", pick="none")
-    with pytest.raises(Conflict):
-        w.fire("task", t2, "T03")
-    assert w.get("task", t2).state == "READY" and w.get("task", t2).data.get("current_run_id") is None
+    assert w.get("execution_run", w.get("task", t).data["current_run_id"]).data["runtime"]["name"] == "asmh-pi"
+    for pick in ("none", "nameless"):
+        t2 = w.task("READY", pick=pick)
+        with pytest.raises(Conflict):
+            w.fire("task", t2, "T03")
+        assert w.get("task", t2).state == "READY" and w.get("task", t2).data.get("current_run_id") is None
 
 
 def test_resumable_suspended_run_is_resumed_under_the_new_token(store):
