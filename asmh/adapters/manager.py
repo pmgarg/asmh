@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Protocol
 
 from asmh.core.interfaces import ValidationError
+from asmh.adapters.conformance import ProbeLedger, negotiate
 from asmh.adapters.sdk import (OPS, AdapterBase, CancelDeadlineMissed, message_issues, resume_idempotency_key,
                                start_idempotency_key)
 
@@ -46,10 +47,13 @@ class SandboxPort(Protocol):
 
 
 class AdapterManager:
-    def __init__(self, *, adapters: Mapping[str, AdapterBase], runs: ManagedRuns, sandbox: SandboxPort):
+    def __init__(self, *, adapters: Mapping[str, AdapterBase], runs: ManagedRuns, sandbox: SandboxPort,
+                 probes: ProbeLedger | None = None, log: Any = None):
         self._adapters = dict(adapters)
         self._runs = runs
         self._sandbox = sandbox
+        self._probes = probes if probes is not None else ProbeLedger()     # no evidence: every capability absent
+        self._log = log
 
     def handle(self, effect: str, run_id: str, fencing_token: int) -> str:
         if effect not in EFFECTS:
@@ -68,7 +72,7 @@ class AdapterManager:
     # ------------------------------------------------------------------------------------------------- effects
     def _negotiate(self, adapter: AdapterBase, run_id: str, token: int) -> str:
         req = self._runs.build_request(run_id, "negotiate", idempotency_key=None)
-        res = adapter.negotiate(req)
+        res = negotiate(adapter, req, self._probes, now=adapter.now(), log=self._log)   # probe-filtered (K1 s3)
         if self._invalid(run_id, token, "negotiate", res):
             return "runtime.error"
         trigger = "negotiation.pass" if res["outcome"] == "ACCEPTED" else "negotiation.fail"

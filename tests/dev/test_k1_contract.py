@@ -208,7 +208,11 @@ def test_manager_negotiation_records_pass_and_fail(adapter, clock, runs):
     v = runs.add()
     base = {"task_id": v.task_id, "run_id": v.run_id, "adapter_digest": adapter.digest, "required_policies": ["cancel"],
             "required_model_features": [], "min_context_tokens": 1000, "model_profile": "art_01JF0000000000000000000000"}
-    mgr = AdapterManager(adapters={"proc": adapter}, runs=runs, sandbox=Sandbox())
+    from asmh.adapters.conformance import ProbeLedger, ProbeRecord
+    d = adapter.declare()
+    led = ProbeLedger([ProbeRecord(new_id("evd"), "cancel", d["adapter"]["digest"], d["runtime"]["name"],
+                                   d["runtime"]["version"], True, ts(clock()), "test")])
+    mgr = AdapterManager(adapters={"proc": adapter}, runs=runs, sandbox=Sandbox(), probes=led)
     runs.requests[(v.run_id, "negotiate")] = base
     assert mgr.handle("runtime.negotiate", v.run_id, 1) == "negotiation.pass"
     runs.requests[(v.run_id, "negotiate")] = {**base, "required_policies": ["egress_control", "cancel"]}

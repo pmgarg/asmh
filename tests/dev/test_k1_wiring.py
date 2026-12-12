@@ -4,6 +4,7 @@ effects, drives a real ProcessAdapter, and its outcomes are applied by the real 
 import pytest
 
 from asmh.adapters.api import AdapterManager
+from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_transitions
 from asmh.core.api import Command, Conflict, InMemoryStateStore, OutboxDispatcher, SqliteStateStore, TransitionEngine
 from asmh.core.interfaces import new_id
@@ -71,7 +72,10 @@ def test_negotiate_then_start_through_the_dispatcher_reaches_running(store):
                 req["idempotency_key"] = key
             return req
         runs = EngineRuns(store=store, engine=eng, request_builder=build)
-        mgr = AdapterManager(adapters={adapter.digest: adapter}, runs=runs, sandbox=Sandbox(adapter))
+        d = adapter.declare()
+        led = ProbeLedger([ProbeRecord(new_id("evd"), "cancel", d["adapter"]["digest"], d["runtime"]["name"],
+                                       d["runtime"]["version"], True, "2026-12-12T08:00:00Z", "test")])
+        mgr = AdapterManager(adapters={adapter.digest: adapter}, runs=runs, sandbox=Sandbox(adapter), probes=led)
         disp = OutboxDispatcher(store)
         register_runtime_effects(disp, mgr, store)
         with pytest.raises(Conflict):                   # one owner per effect
