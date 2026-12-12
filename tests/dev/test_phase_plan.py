@@ -110,6 +110,9 @@ def test_candidate_ready_needs_full_traceability():
     led = copy.deepcopy(LEDGER)
     e = led["stories"]["S1.2.4"]
     e["status"] = "CANDIDATE_READY"
+    e["candidate"] = {k: v for k, v in (e.get("candidate") or {}).items() if k in ("branch", "handoff")}
+    e["candidate"].setdefault("branch", "phase1/ws-a-core")
+    e["candidate"].setdefault("handoff", "governance/handoffs/phase1-ws-a-batch-07.md")
     errs = "\n".join(cpp.check_plan(PLAN, led))
     for needle in ("candidate.commit is not a full commit SHA", "candidate.ci_run is not"):
         assert f"S1.2.4: {needle}" in errs
