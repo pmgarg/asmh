@@ -102,12 +102,15 @@ class RunLoopMonitor:
     * third identical call: a durable `record:loop_warning` (one hash-chained event + projection) naming the run,
       task, fingerprint and count;
     * fourth: the task's K2 T07 (trigger suspend.requested, reason loop.detected) under the task's CURRENT lease
-      token, coupling R05 (run SUSPENDED); T07's own effects release the lease and open the escalation. If the
-      engine refuses T07 the refusal is in the event log (request.rejected) and the call is still denied.
+      token, coupling R05 (run SUSPENDED); T07's own effects release the lease and open the escalation. T07 needs a
+      checkpoint at the current task version (checkpoint_current): the `checkpoint(run_id)` port (A's
+      CheckpointStore.write) is called first. If the engine refuses T07 the refusal is in the event log
+      (request.rejected) and the call is still denied.
     Malformed-response and wall-clock caps stay runtime-side (the control plane does not see model turns)."""
 
-    def __init__(self, engine: Any, *, window: int = WINDOW, ids: Callable[[], str] | None = None):
-        self.engine, self._window = engine, window
+    def __init__(self, engine: Any, *, window: int = WINDOW, ids: Callable[[], str] | None = None,
+                 checkpoint: Callable[[str], Any] | None = None):
+        self.engine, self._window, self._checkpoint = engine, window, checkpoint
         self._ids = ids or (lambda: new_id("evt"))
         self._detectors: dict[str, LoopDetector] = {}
 
@@ -132,6 +135,10 @@ class RunLoopMonitor:
         if task is None or task.state != "RUNNING" or task.data.get("current_run_id") != run_id:
             return                                     # the run no longer holds the task: nothing to suspend
         try:
+            if self._checkpoint is not None:
+                self._checkpoint(run_id)
+                with self.engine.store.read() as u:
+                    task = u.projections.get("task", task_id)
             self.engine.transition(Command("task", task_id, "T07", task.version, LOOP_ACTOR,
                                            f"loop-suspend:{run_id}:{v.fingerprint}", project_id,
                                            guard_inputs={"suspend_reason": "loop.detected"},

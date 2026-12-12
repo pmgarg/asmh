@@ -4240,7 +4240,7 @@
     "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
     "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "component": [
@@ -4260,11 +4260,6 @@
    "integrated_tests": [
     "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
     "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
-   ],
-   "integration_pending": [
-    {
-     "item": "T07 runs on the composed ControlPlane; its checkpoint_current guard is still a named stand-in (checkpoints not composed)"
-    }
    ]
   },
   "S1.9.1": {

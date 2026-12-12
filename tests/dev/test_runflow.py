@@ -23,7 +23,7 @@ from asmh.core.api import Command, InMemoryStateStore, record_digest, Preconditi
 from asmh.sched.leases import lease_of
 from tests.dev.k1_support import BUNDLE, BUNDLE_DIGEST, COMMIT, POLICY_BUNDLE, ProcessAdapter, Sandbox, declaration
 from tests.dev.test_integration_flow import (DIRECTORY, SVC, CheckpointControlPlane, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
-                                             USED_STANDINS, standin, standin_effect,
+                                             USED_STANDINS, standin, standin_effect, _workspace,
                                              to_implementation)
 
 MINE = ("runtime_negotiable", "run_result_valid", "proposals_settled")
@@ -49,7 +49,7 @@ class AllowAll:
 class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
-    def __init__(self, store, clock, *, probes_for=None):
+    def __init__(self, store, clock, workspace=None, *, probes_for=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.clock_dt = lambda: self.clock.at
         self.adapter = ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
@@ -60,6 +60,7 @@ class RunPlatform(Platform):
         self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
                                          runtime_guards=RuntimeGuards(self.catalogue).guards(),
                                          runtime_for=lambda task: self.catalogue.select(task).runtime,
+                                         workspace_of=lambda run: workspace,
                                          standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
                                          standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
@@ -78,7 +79,8 @@ class RunPlatform(Platform):
         self.launcher = RunLauncher(self.eng, self.catalogue)
         self.tokens: dict[str, str] = {}
         self.sink = EngineRunSink(self.eng)
-        self.monitor = RunLoopMonitor(self.eng)
+        self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
+            run_id=run, context_bundle_digest=BUNDLE_DIGEST))
         self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor),
                                clock=self.clock_dt,
                                runs=EngineRunDirectory(store, authenticate=self.tokens.get,
@@ -94,7 +96,7 @@ def plat(request, tmp_path):
     clock = Clock()                    # one clock for the store (outbox due times), engine, leases and adapter
     s = (InMemoryStateStore(clock=clock.dt) if request.param == "memory"
          else SqliteStateStore(tmp_path / "s.db", clock=clock.dt))
-    p = RunPlatform(s, clock)
+    p = RunPlatform(s, clock, _workspace(tmp_path))
     yield p
     p.close()
     s.close()
@@ -252,9 +254,10 @@ def permission(p, run, tool, params):
 def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth(plat):
     """S1.8.3 integrated: the control plane's own monitor on the B2 permission path. The 3rd identical call leaves
     a hash-chained record:loop_warning; the 4th is denied and the task is SUSPENDED by a persisted K2 T07 (run R05
-    coupled), with the lease released and an escalation opened. (T07's checkpoint_current guard is still a named
-    stand-in: checkpoints are not composed yet.)"""
+    coupled), with the lease released and an escalation opened. T07's checkpoint_current is A's real guard: the
+    monitor writes the run checkpoint (A's CheckpointStore, workspace snapshot) through its port first."""
     impl, run, tok = started(plat)
+    USED_STANDINS.clear()
     decisions = [permission(plat, run, "shell", {"cmd": "pytest -q"}).body["decision"] for _ in range(3)]
     assert decisions == ["ALLOW", "ALLOW", "ALLOW"]
     (warn,) = plat.listing("record:loop_warning")
@@ -271,6 +274,7 @@ def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_
     assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
     assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
     assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+    assert USED_STANDINS == set() and "checkpoint_current" not in UNOWNED_GUARDS     # no stand-in on this path
 
 
 def test_loop_monitor_ignores_varied_calls(plat):

@@ -16,8 +16,9 @@ IMPLEMENTED until this branch's CI run is recorded. Nothing is self-accepted.
 * The Pi runtime's local detector still warns its model. On its 4th call it now still sends the permission
   request, so the control plane persists the suspension, and then stops the run.
 * Evidence: `tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth`
-  runs on the composed ControlPlane, through the real B2 endpoint, with a real process runtime. T07's
-  `checkpoint_current` guard is still a named stand-in, because checkpoints are not composed yet.
+  runs on the composed ControlPlane (integration head 5d4e85a), through the real B2 endpoint, with a real process
+  runtime. T07's `checkpoint_current` is A's real guard: the monitor's `checkpoint(run_id)` port writes the run
+  checkpoint (A's CheckpointStore) first. No stand-in is used on this path, so S1.8.3 is INTEGRATED.
 
 ## B12: S1.17.8 warm start from real signed evidence
 
@@ -48,10 +49,10 @@ Each C story now carries the following fields:
 
 * `evidence_scope`:
   * INTEGRATED only when a test on the composed ControlPlane exercises the criterion and nothing is pending. This
-    applies to S1.6.1, S1.7.2 and S1.7.5.
+    applies to S1.6.1, S1.7.2, S1.7.5 and S1.8.3.
   * COMPONENT otherwise.
 * `integrated_tests`: the composed tests.
-* `integration_pending`: what is still not shown, for S1.6.2, S1.6.3, S1.7.3, S1.8.3, S1.14.2 and S1.17.8.
+* `integration_pending`: what is still not shown, for S1.6.2, S1.6.3, S1.7.3, S1.14.2 and S1.17.8.
 * `evidence_levels`: the acceptance tests sorted by level:
   * component;
   * engine (persisted K2 on the real engine and store);
