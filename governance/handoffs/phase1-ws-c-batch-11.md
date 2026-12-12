@@ -45,3 +45,10 @@ Recorded as an `integration_pending` item on S1.6.2.
   budget cannot take the call's bound, so 429 and nothing forwarded; without a checkpoint the task stays RUNNING and
   retries stay refused; with a checkpoint the refusal suspends the task (T07, run R05).
 * The settle path on A's real ledger is B's tests/dev/test_gateway_run_budget.py.
+
+## Candidate record
+
+Commit 3090d84f40d9cac5e2668ee299657ef56745c222 (batch 11 + gov bc4828d), CI run
+https://github.com/pmgarg/asmh/actions/runs/49025574509 green. Recorded on S1.6.1, S1.6.2, S1.8.3, S1.17.8, S1.7.2,
+S1.7.5 (CANDIDATE_READY, never ACCEPTED by the builder). Full local regression on c9fb2df: 6,987 passed, 0 skipped
+(1 failure was test_formal's TLA+ pin, fixed by gov bc4828d, merged here).
