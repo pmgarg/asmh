@@ -1,0 +1,491 @@
+"""Approval and waiver service (S1.4.3; FR-POL-05, FR-POL-06, FR-POL-08, FR-GT-04, FR-RQ-08; LLD C04.3; K2 approval
+and waiver machines; K5 entities/approval; guard-predicates.yaml).
+
+Approvals and waivers are entities of the core transition engine (machines `approval` and `waiver`, one K5 table);
+every state change is a K2 transition (A01-A05, W01-W05) and every guard runs in the committing transaction (INV-16).
+This module owns (C04.approvals):
+
+guards     approver_authorised, separation_of_duties, binds_digest_current, items_waivable, deny_authorised_or_rule,
+           approval_current(KIND), policy_allow_current, intent_authorization_current, and the approval and waiver
+           branches of the shared trigger fact dependency_new_version (MACHINE_SCOPED; see `dispatch_by_machine`)
+effects    approval.request(KIND), escalation.create (in-transaction, K2 effect registry)
+service    ApprovalService: request, grant (409 on a stale expected_binds_digest), deny, revoke, mark_stale,
+           expire_due, find_grant (scope-only grants, FR-POL-08)
+
+Records are K5 approval records plus controller-internal keys (INTERNAL_KEYS) that the K5 view strips: the subject
+the record binds, the change's authors and reviewers (separation of duties) and the assumptions a SPEC grant must
+acknowledge. A subject's CURRENT binds come from `SubjectBinds` providers registered by the components that own the
+subject (requirements, releases, tasks, intents); a subject type without a provider fails closed.
+
+Owner decision 2026-12-11: waivers and legal exceptions are unauthorised until C14, so W01 is refused unless the
+composition root passes `waivers_enabled=True` (which needs a recorded owner decision). Denying and revoking stay open.
+Release intents are refused at I01 (risk R31: release paths stay disabled until phase 4).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from importlib import resources
+from typing import Any, Callable, Iterable, Mapping
+
+import yaml
+
+from asmh.core.api import (Command, Conflict, EffectContext, GuardContext, NotFound, Projection, ReadView,
+                           TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
+                           thaw)
+
+# Who may decide each kind, in the K4 role vocabulary (org_admin, owner, product_owner, contributor, reviewer,
+# release_manager, security_approver, waiver_authority, operator, auditor). The reference kernel's short names map as
+# product -> product_owner, qa/expert/architect -> reviewer, security -> security_approver. ASK also admits the
+# security approver because policy ASKs (for example a dependency on a high-risk project) are security decisions.
+APPROVER_ROLES: dict[str, frozenset[str]] = {
+    "SPEC": frozenset({"owner", "product_owner"}), "DISCOVERY": frozenset({"owner"}),
+    "TEST_REVIEW": frozenset({"reviewer", "owner"}), "ASK": frozenset({"owner", "security_approver"}),
+    "ESCALATION": frozenset({"owner"}), "REVIEW": frozenset({"owner", "reviewer"}),
+    "STAGING_DEPLOY": frozenset({"owner", "release_manager"}), "RELEASE": frozenset({"owner", "release_manager"}),
+    "POLICY_CHANGE": frozenset({"security_approver"}), "HARNESS_PROMOTION": frozenset({"owner"}),
+    "RISK_ACCEPTANCE": frozenset({"owner"})}
+WAIVER_AUTHORITIES = frozenset({"waiver_authority", "security_approver"})    # K4 waivers/{id}:grant
+BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
+INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event")
+INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
+                 "ROLLBACK": "deploy"}
+RELEASE_INTENTS = frozenset({"DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL"})
+CONTROL_PLANE = {"id": "asmh-control-plane", "kind": "service"}
+CLOCK = {"id": "asmh-clock", "kind": "service"}
+
+Guard = Callable[[GuardContext], "bool | tuple[bool, str]"]
+SubjectBinds = Callable[[ReadView, str], "Mapping[str, Any] | None"]
+
+
+def _ts(dt: datetime) -> str:
+    dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _r(ok: bool, why: str) -> tuple[bool, str]:
+    return (True, "") if ok else (False, why)
+
+
+# ------------------------------------------------------------------------------------------------ binds
+def canonical_binds(binds: Mapping[str, Any]) -> dict[str, Any]:
+    """The canonical binds form shared with asmh.gates (workstream D): unknown keys refused, lists sorted, so the same
+    binding always has the same digest whichever component computes it."""
+    unknown = sorted(set(binds) - set(BIND_KEYS))
+    if unknown:
+        raise ValidationError(f"binds has unknown keys {unknown}")
+    out: dict[str, Any] = {}
+    if "requirement_versions" in binds:
+        refs = [{"id": r["id"], "version": r["version"]} for r in binds["requirement_versions"]]
+        out["requirement_versions"] = sorted(refs, key=lambda r: (r["id"], r["version"]))
+    for k in ("artifact_digests", "evidence_ids"):
+        if k in binds:
+            out[k] = sorted(binds[k])
+    if "policy_bundle_digest" in binds:
+        out["policy_bundle_digest"] = binds["policy_bundle_digest"]
+    return out
+
+
+def binds_digest(binds: Mapping[str, Any]) -> str:
+    return record_digest(canonical_binds(binds))
+
+
+@lru_cache(maxsize=1)
+def gate_items() -> dict[str, dict[str, bool]]:
+    """gates.yaml: gate id -> item id -> waivable."""
+    text = resources.files("asmh.core").joinpath("contracts", "gates.yaml").read_text("utf-8")
+    return {g["id"]: {i["id"]: bool(i.get("waivable", False)) for i in g["items"]} for g in yaml.safe_load(text)["gates"]}
+
+
+def non_waivable(gate: str, items: Iterable[str]) -> list[str]:
+    """Items that may not be waived: declared `waivable: false`, or unknown to the gate (fail closed)."""
+    known = gate_items().get(gate, {})
+    return [i for i in items if not known.get(i, False)]
+
+
+# ------------------------------------------------------------------------------------------------ records
+def k5_view(entity_id: str, p: Projection) -> dict[str, Any]:
+    data = thaw(p.data)
+    rec = {k: v for k, v in data.items() if k not in INTERNAL_KEYS}
+    rec.update({"id": entity_id, "version": p.version, "state": p.state})
+    return rec
+
+
+def _check_k5(rec: Mapping[str, Any]) -> None:
+    from asmh.schemas import k5
+    errors = sorted(e.message for e in k5().validator("entities/approval.schema.json").iter_errors(dict(rec)))
+    if errors:
+        raise ValidationError(f"approval record violates K5: {errors[:3]}")
+
+
+def _subject(data: Mapping[str, Any]) -> tuple[str, str] | None:
+    s = data.get("subject")
+    return (s["type"], s["id"]) if isinstance(s, Mapping) and "type" in s and "id" in s else None
+
+
+def find_grant(view: ReadView, project_id: str, action: str, target: str, params_digest: str | None,
+               current_binds_digest: str, now: datetime) -> str | None:
+    """FR-POL-08: a GRANTED, unexpired approval whose scope is EXACTLY (action, target, params_digest) and whose
+    binds digest is the current one. A grant for other parameters or another target covers nothing."""
+    for p in view.projections("approval"):
+        d, s = p.data, p.data.get("scope") or {}
+        if (p.state == "GRANTED" and d.get("project_id") == project_id and s.get("action") == action
+                and s.get("target") == target and s.get("params_digest") == params_digest
+                and d.get("binds_digest") == current_binds_digest and _parse(d["expires_at"]) > now):
+            return p.entity_id
+    return None
+
+
+def scope_outcome(view: ReadView, project_id: str, action: str, target: str, params_digest: str | None
+                  ) -> tuple[str, str] | None:
+    """The newest record for exactly this scope that is still pending or that refused it: (id, state)."""
+    best: tuple[tuple[str, int], str, str] | None = None
+    for p in view.projections("approval"):
+        d, s = p.data, p.data.get("scope") or {}
+        if (d.get("project_id") == project_id and s.get("action") == action and s.get("target") == target
+                and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "EXPIRED")):
+            key = (d.get("created_at", ""), p.last_seq)
+            if best is None or key > best[0]:
+                best = (key, p.entity_id, p.state)
+    return (best[1], best[2]) if best else None
+
+
+# ------------------------------------------------------------------------------------------------ directory
+@dataclass(frozen=True)
+class Directory:
+    """Authenticated principals (identity provider, owner-maintained): id -> {kind: human|agent_role|service,
+    roles: [...]}. Only humans hold approval roles; an unknown id holds nothing."""
+    principals: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+
+    def is_human(self, pid: Any) -> bool:
+        p = self.principals.get(pid) if isinstance(pid, str) else None
+        return bool(p) and p.get("kind") == "human"
+
+    def human_roles(self, pid: Any) -> frozenset[str]:
+        return frozenset(self.principals[pid].get("roles", ())) if self.is_human(pid) else frozenset()
+
+
+# ------------------------------------------------------------------------------------------------ guards
+@dataclass
+class ApprovalGuards:
+    directory: Directory
+    subject_binds: Mapping[str, SubjectBinds] = field(default_factory=dict)
+    clock: Callable[[], datetime] = _now
+    waivers_enabled: bool = False
+    policy_engine: Any = None
+    decision_context: Callable[[GuardContext], "Mapping[str, Any] | None"] | None = None
+    merge_binding_current: Guard | None = None
+
+    def current_digest(self, view: ReadView, subject: tuple[str, str] | None) -> str | None:
+        if subject is None:
+            return None
+        provider = self.subject_binds.get(subject[0])
+        if provider is None:
+            return None
+        binds = provider(view, subject[1])
+        return None if binds is None else binds_digest(binds)
+
+    # -------------------------------------------------------------------------- decisions on a record
+    def approver_authorised(self, ctx: GuardContext):
+        data = thaw(ctx.entity.data)
+        ap = (ctx.command.guard_inputs or {}).get("approver")
+        roles = self.directory.human_roles(ap)
+        if ctx.machine == "waiver":
+            if ctx.transition.id == "W01" and not self.waivers_enabled:
+                return False, "waivers are unauthorised until C14 (owner decision 2026-12-11)"
+            need = data.get("required_role")
+            return _r(need in WAIVER_AUTHORITIES and need in roles,
+                      f"approver roles {sorted(roles)} cannot decide a waiver needing {need}")
+        kind, need = data.get("kind"), data.get("required_role")
+        return _r(need in APPROVER_ROLES.get(kind, ()) and need in roles,
+                  f"approver roles {sorted(roles)} cannot decide {kind} (needs {need})")
+
+    def separation_of_duties(self, ctx: GuardContext):
+        data = thaw(ctx.entity.data)
+        ap = (ctx.command.guard_inputs or {}).get("approver")
+        actor = ctx.command.actor or {}
+        if not self.directory.is_human(ap) or actor.get("id") != ap or actor.get("kind") != "human":
+            return False, "approver is an agent, a service, unknown, or not the authenticated actor"
+        if ap == (data.get("created_by") or {}).get("id") or ap in data.get("authors", []):
+            return False, "approver is the requester or an author of a bound change"
+        if data.get("kind") == "RELEASE" and ap in data.get("reviewers", []):
+            return False, "the release approver reviewed the change"
+        return True, ""
+
+    def binds_digest_current(self, ctx: GuardContext):
+        data = thaw(ctx.entity.data)
+        want = (ctx.command.guard_inputs or {}).get("expected_binds_digest")
+        try:
+            stored_ok = data.get("binds_digest") == binds_digest(data.get("binds", {}))
+        except (ValidationError, KeyError, TypeError):
+            return False, "binds are malformed"
+        current = self.current_digest(ctx.view, _subject(data))
+        if current is None:
+            return False, "subject unknown or has no binds provider (fail closed)"
+        return _r(stored_ok and want == data["binds_digest"] == current, "approval binds a superseded digest")
+
+    def items_waivable(self, ctx: GuardContext):
+        w = thaw(ctx.entity.data).get("waiver") or {}
+        bad = non_waivable(w.get("gate", ""), w.get("items", []))
+        return _r(bool(w.get("items")) and not bad, f"non-waivable items {bad}")
+
+    def deny_authorised_or_rule(self, ctx: GuardContext):
+        if (ctx.command.guard_inputs or {}).get("session"):
+            return self.approver_authorised(ctx)
+        ok, _ = self.items_waivable(ctx)
+        return _r(not ok, "no authorised human deny and every item is waivable")
+
+    def dependency_new_version(self, ctx: GuardContext):
+        """A04/W05: something the record binds changed (the subject's current binds digest differs)."""
+        data = thaw(ctx.entity.data)
+        current = self.current_digest(ctx.view, _subject(data))
+        if current is None:
+            return False, "unknown subject"
+        return _r(current != data.get("binds_digest"), "binding still current")
+
+    # -------------------------------------------------------------------------- uses of a grant
+    def approval_current(self, ctx: GuardContext):
+        """approval_current(KIND): a GRANTED, unexpired KIND approval whose subject is the transitioning entity and
+        whose binds digest equals the entity's CURRENT binds digest (stale bindings do not count)."""
+        kind = ctx.arg
+        subject = (ctx.machine, ctx.entity.entity_id)
+        current = self.current_digest(ctx.view, subject)
+        if kind not in APPROVER_ROLES or current is None:
+            return False, f"no current {kind} approval (unknown kind or subject has no binds provider)"
+        now = self.clock()
+        for p in ctx.view.projections("approval"):
+            d = p.data
+            if (p.state == "GRANTED" and d.get("kind") == kind and _subject(d) == subject
+                    and d.get("binds_digest") == current and _parse(d["expires_at"]) > now):
+                return True, ""
+        return False, f"no GRANTED {kind} approval bound to the current digest"
+
+    def policy_allow_current(self, ctx: GuardContext):
+        """I01: the intent's action re-decided now (same pipeline, current bundle). ASK counts only with a covering
+        grant for exactly this action."""
+        if self.policy_engine is None or self.decision_context is None:
+            return False, "no policy engine wired (fail closed)"
+        intent = thaw(ctx.entity.data)
+        atype = INTENT_ACTION.get(intent.get("kind"))
+        if atype is None:
+            return False, f"no K6 action type for intent kind {intent.get('kind')}"
+        base = self.decision_context(ctx)
+        if not base:
+            return False, "no decision context for the intent"
+        action = {"type": atype, "target": intent["target"], "params": intent["params"],
+                  "params_digest": intent["params_digest"]}
+        d = self.policy_engine.recheck({**thaw(base), "action": action})
+        if d["decision"] == "ALLOW":
+            return True, ""
+        if d["decision"] == "ASK" and find_grant(ctx.view, ctx.command.project_id, atype, intent["target"],
+                                                  intent["params_digest"],
+                                                  binds_digest({"policy_bundle_digest": d["bundle"]["digest"]}),
+                                                  self.clock()):
+            return True, ""
+        return False, f"policy {d['decision']} {d['reasons']} on {atype} {intent['target']}"
+
+    def intent_authorization_current(self, ctx: GuardContext):
+        kind = thaw(ctx.entity.data).get("kind")
+        if kind in RELEASE_INTENTS:
+            return False, "release paths are disabled until phase 4 (risk R31)"
+        if kind == "MERGE":
+            if self.merge_binding_current is None:
+                return False, "MERGE intent without a controller merge-binding check (fail closed)"
+            return self.merge_binding_current(ctx)
+        return True, ""
+
+    def guards(self) -> dict[str, Guard]:
+        """Single-owner guards for the transition engine's registry (dependency_new_version is in MACHINE_SCOPED)."""
+        return {"approver_authorised": self.approver_authorised, "separation_of_duties": self.separation_of_duties,
+                "binds_digest_current": self.binds_digest_current, "items_waivable": self.items_waivable,
+                "deny_authorised_or_rule": self.deny_authorised_or_rule, "approval_current": self.approval_current,
+                "policy_allow_current": self.policy_allow_current,
+                "intent_authorization_current": self.intent_authorization_current}
+
+    def machine_scoped(self) -> dict[str, dict[str, Guard]]:
+        """Shared predicates with one implementation per machine (owners differ): name -> machine -> guard."""
+        return {"dependency_new_version": {"approval": self.dependency_new_version,
+                                           "waiver": self.dependency_new_version}}
+
+
+def dispatch_by_machine(name: str, parts: Mapping[str, Guard]) -> Guard:
+    """Compose a shared predicate from its per-machine owners; a machine without an owner fails closed."""
+    def guard(ctx: GuardContext):
+        fn = parts.get(ctx.machine)
+        if fn is None:
+            return False, f"{name} has no implementation for machine {ctx.machine} (fail closed)"
+        return fn(ctx)
+    return guard
+
+
+# ------------------------------------------------------------------------------------------------ effects
+def make_effects(subject_binds: Mapping[str, SubjectBinds], *, clock: Callable[[], datetime] = _now,
+                 expiry_s: Mapping[str, int] | None = None) -> dict[str, Callable[[EffectContext], None]]:
+    """In-transaction effects (owner C04.approvals). `approval.request(KIND)` creates a REQUESTED KIND approval whose
+    subject is the transitioning entity, bound to the entity's current binds; `escalation.create` creates an
+    ESCALATION approval for the owner. Without a binds provider for the subject type the transaction is refused."""
+    exp = {"ASK": 86400, "ESCALATION": 7 * 86400, **(expiry_s or {})}
+
+    def create(ctx: EffectContext, kind: str) -> None:
+        provider = subject_binds.get(ctx.machine)
+        binds = provider(ctx.view, ctx.entity_id) if provider else None
+        if binds is None:
+            raise Unavailable(f"{ctx.effect}: no binds provider for subject {ctx.machine} {ctx.entity_id}")
+        rid, now = new_id("apr"), clock()
+        roles = APPROVER_ROLES[kind]
+        data = {"record_type": "APPROVAL", "kind": kind, "data_class": "EVIDENCE_AUDIT",
+                "scope": {"action": f"approve.{kind}", "target": f"{ctx.machine}/{ctx.entity_id}"},
+                "binds": canonical_binds(binds), "binds_digest": binds_digest(binds),
+                "required_role": "owner" if "owner" in roles else sorted(roles)[0],
+                "created_at": _ts(now), "created_by": dict(ctx.command.actor),
+                "expires_at": _ts(now + timedelta(seconds=exp.get(kind, 7 * 86400))),
+                "project_id": ctx.command.project_id, "subject": {"type": ctx.machine, "id": ctx.entity_id},
+                "authors": [], "reviewers": [], "origin_event": ctx.event_id}
+        _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": rid, "version": 1,
+                   "state": "REQUESTED"})
+        ctx.put_entity("approval", rid, "REQUESTED", data, 0)
+        ctx.patch(**{f"pending_{kind.lower()}_approval": rid})
+
+    def approval_request(ctx: EffectContext) -> None:
+        if ctx.arg not in APPROVER_ROLES:
+            raise ValidationError(f"approval.request needs a known approval kind, got {ctx.arg!r}")
+        create(ctx, ctx.arg)
+
+    def escalation_create(ctx: EffectContext) -> None:
+        create(ctx, "ESCALATION")
+
+    return {"approval.request": approval_request, "escalation.create": escalation_create}
+
+
+# ------------------------------------------------------------------------------------------------ service
+class ApprovalService:
+    """Requests and decisions. Every decision is a K2 transition whose guards (above) decide; the service adds the
+    checks that need the request itself (409 on a stale expected_binds_digest, SPEC acknowledgements, expiry)."""
+
+    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now):
+        self.engine, self.clock = engine, clock
+
+    def _get(self, machine: str, rid: str) -> Projection:
+        with self.engine.store.read() as u:
+            p = u.projections.get(machine, rid)
+        if p is None:
+            raise NotFound(f"{machine} {rid} not found")
+        return p
+
+    def record(self, rid: str, machine: str = "approval") -> dict[str, Any]:
+        return k5_view(rid, self._get(machine, rid))
+
+    def request(self, *, project_id: str, kind: str, scope: Mapping[str, str], binds: Mapping[str, Any],
+                subject: tuple[str, str], requested_by: Mapping[str, str], authors: Iterable[str] = (),
+                reviewers: Iterable[str] = (), required_role: str | None = None, expires_in_s: int = 86400,
+                required_acknowledgements: Iterable[str] = (), waiver: Mapping[str, Any] | None = None,
+                idempotency_key: str | None = None) -> str:
+        machine = "waiver" if waiver is not None else "approval"
+        if expires_in_s <= 0:
+            raise ValidationError("expires_in_s must be positive")
+        if machine == "approval":
+            if kind not in APPROVER_ROLES:
+                raise ValidationError(f"unknown approval kind {kind}")
+            roles = APPROVER_ROLES[kind]
+            role = required_role or ("owner" if "owner" in roles else sorted(roles)[0])
+            if role not in roles:
+                raise ValidationError(f"{kind} approvals are decided by {sorted(roles)}, not {role}")
+        else:
+            role = waiver.get("authority")
+            if role not in WAIVER_AUTHORITIES:
+                raise ValidationError(f"waiver authority must be one of {sorted(WAIVER_AUTHORITIES)}")
+        now = self.clock()
+        rid = new_id("apr")
+        data: dict[str, Any] = {
+            "record_type": "WAIVER" if waiver is not None else "APPROVAL",
+            "kind": "WAIVER" if waiver is not None else kind, "scope": dict(scope), "data_class": "EVIDENCE_AUDIT",
+            "binds": canonical_binds(binds), "binds_digest": binds_digest(binds), "required_role": role,
+            "created_at": _ts(now), "created_by": dict(requested_by),
+            "expires_at": _ts(now + timedelta(seconds=expires_in_s)), "project_id": project_id,
+            "subject": {"type": subject[0], "id": subject[1]}, "authors": sorted(set(authors)),
+            "reviewers": sorted(set(reviewers)), "required_acknowledgements": sorted(set(required_acknowledgements))}
+        if waiver is not None:
+            data["waiver"] = dict(waiver)
+        _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": rid, "version": 1,
+                   "state": "REQUESTED"})
+        self.engine.create(machine, rid, project_id=project_id, actor=requested_by,
+                           idempotency_key=idempotency_key or rid, data=data)
+        if waiver is not None and non_waivable(waiver["gate"], waiver["items"]):
+            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": "non_waivable"})   # rule branch
+        return rid
+
+    def _transition(self, machine: str, rid: str, tid: str, actor: Mapping[str, str], guard_inputs: Mapping[str, Any],
+                    payload: Mapping[str, Any] | None = None) -> TransitionResult:
+        p = self._get(machine, rid)
+        cmd = Command(machine, rid, tid, p.version, dict(actor), f"{tid}:{p.version}", p.data["project_id"],
+                      guard_inputs=dict(guard_inputs), payload=dict(payload or {}))
+        return self.engine.transition(cmd)
+
+    def _decision_patch(self, machine: str, rid: str, approver: Mapping[str, str], extra: Mapping[str, Any]) -> None:
+        p = self._get(machine, rid)
+        patch = {"approver": dict(approver), "decided_at": _ts(self.clock()), **extra}
+        _check_k5({**k5_view(rid, p), **patch})
+        self.engine.record_data(machine, rid, patch, expected_version=p.version, project_id=p.data["project_id"],
+                                actor=dict(approver), note="approval decision recorded")
+
+    def grant(self, rid: str, approver: Mapping[str, str], expected_binds_digest: str, *,
+              acknowledged_assumptions: Iterable[str] = (), machine: str = "approval") -> TransitionResult:
+        p = self._get(machine, rid)
+        if p.state != "REQUESTED":
+            raise Conflict(f"{machine} {rid} is {p.state}, not REQUESTED")
+        if _parse(p.data["expires_at"]) <= self.clock():
+            raise Conflict(f"{machine} {rid} has expired (expiry counts as deny)")
+        if expected_binds_digest != p.data["binds_digest"]:
+            raise Conflict("expected_binds_digest does not match: something bound changed while it was being read",
+                           current_binds_digest=p.data["binds_digest"])
+        acks = sorted(set(acknowledged_assumptions))
+        missing = sorted(set(p.data.get("required_acknowledgements", [])) - set(acks))
+        if missing:
+            raise ValidationError(f"the grant must acknowledge every UNVALIDATED assumption: missing {missing}")
+        res = self._transition(machine, rid, "A01" if machine == "approval" else "W01", approver,
+                               {"approver": approver.get("id"), "expected_binds_digest": expected_binds_digest},
+                               {"acknowledged_assumptions": acks})
+        self._decision_patch(machine, rid, approver, {"acknowledged_assumptions": acks} if acks else {})
+        return res
+
+    def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval") -> TransitionResult:
+        res = self._transition(machine, rid, "A02" if machine == "approval" else "W02", approver,
+                               {"approver": approver.get("id"), "session": True})
+        self._decision_patch(machine, rid, approver, {})
+        return res
+
+    def revoke(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval") -> TransitionResult:
+        return self._transition(machine, rid, "A05" if machine == "approval" else "W04", approver,
+                                {"approver": approver.get("id")})
+
+    def mark_stale(self, rid: str, *, machine: str = "approval") -> TransitionResult:
+        return self._transition(machine, rid, "A04" if machine == "approval" else "W05", CONTROL_PLANE, {})
+
+    def expire_due(self) -> list[str]:
+        """A03 for REQUESTED approvals and W03 for ACTIVE waivers past expires_at (expiry counts as deny)."""
+        now = self.clock()
+        with self.engine.store.read() as u:
+            due = [(m, p.entity_id) for m, st in (("approval", "REQUESTED"), ("waiver", "ACTIVE"))
+                   for p in u.projections.list(m) if p.state == st and _parse(p.data["expires_at"]) <= now]
+        for m, rid in due:
+            self._transition(m, rid, "A03" if m == "approval" else "W03", CLOCK, {})
+        return [rid for _, rid in due]
+
+    def find_grant(self, project_id: str, action: str, target: str, params_digest: str | None,
+                   current_binds_digest: str) -> str | None:
+        with self.engine.store.read() as u:
+            return find_grant(ReadView(u), project_id, action, target, params_digest, current_binds_digest,
+                              self.clock())
+
+    def scope_outcome(self, project_id: str, action: str, target: str, params_digest: str | None):
+        with self.engine.store.read() as u:
+            return scope_outcome(ReadView(u), project_id, action, target, params_digest)

@@ -59,7 +59,7 @@ test_dep_high_risk_asks if {
 	inp := object.union(with_action("dep.add", "requests", {"name": "requests", "version": "2.32.3", "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry": "pypi"}), {"project": {"risk_class": "HIGH"}})
 	d := main.decision with input as inp
 	d.decision == "ASK"
-	d.ask.approval_kind == "ESCALATION"
+	d.ask.approval_kind == "ASK"
 }
 
 test_merge_by_agent_denied if {

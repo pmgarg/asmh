@@ -94,6 +94,19 @@ class PolicyEngine:
     # ------------------------------------------------------------------ decide
     def decide(self, raw_input: Mapping[str, Any]) -> dict[str, Any]:
         start = time.perf_counter()
+        inp, out = self._evaluate(raw_input)
+        latency_ms = round((time.perf_counter() - start) * 1000, 3)
+        self._log(inp, out, latency_ms)
+        return out
+
+    def recheck(self, raw_input: Mapping[str, Any]) -> dict[str, Any]:
+        """The same pipeline WITHOUT its own log write, for guards that re-decide inside a committing transaction
+        (INV-16: `policy_allow_current` at I01), where the store refuses a nested transaction. The caller's
+        transition records the outcome (its event on success, a `request.rejected` event with the reasons on
+        failure), so the result is still in the hash-chained log. Never use it to authorise anything else."""
+        return self._evaluate(raw_input)[1]
+
+    def _evaluate(self, raw_input: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         decision_id = new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
@@ -117,9 +130,7 @@ class PolicyEngine:
         if errors:
             out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "invalid_decision"],
                    "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
-        latency_ms = round((time.perf_counter() - start) * 1000, 3)
-        self._log(inp, out, latency_ms)
-        return out
+        return inp, out
 
     @staticmethod
     def _params_digest(inp: Mapping[str, Any]) -> str:

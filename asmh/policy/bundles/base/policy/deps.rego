@@ -28,7 +28,7 @@ verdicts contains v if {
 	input.action.type == "dep.add"
 	ok
 	high
-	v := {"decision": "ASK", "reason": "dependency_on_high_risk_project", "ask": {"approval_kind": "ESCALATION", "required_role": "security_approver", "expires_in_s": 86400}, "obligations": ["dependency_admission"]}
+	v := {"decision": "ASK", "reason": "dependency_on_high_risk_project", "ask": {"approval_kind": "ASK", "required_role": "security_approver", "expires_in_s": 86400}, "obligations": ["dependency_admission"]}
 }
 
 verdicts contains v if {

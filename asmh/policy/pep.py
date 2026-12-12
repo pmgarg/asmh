@@ -1,10 +1,18 @@
-"""Policy enforcement point (S1.4.1; FR-POL-01, FR-POL-02, FR-POL-08; K6 sections 1 and 3).
+"""Policy enforcement point (S1.4.1, S1.4.3; FR-POL-01, FR-POL-02, FR-POL-05, FR-POL-08; K6 sections 1 and 3).
 
 `PolicyEnforcementPoint.enforce(input, execute)` decides first, and calls `execute(action)` only after the decision is
-durably logged and only for ALLOW, or for MODIFY with the modified action (whose params digest is re-checked against
-its params before execution). ASK raises `ApprovalRequired` carrying the approval request (the approval flow is
-S1.4.3), DEFER raises `Deferred`, DENY raises `PolicyDenied`. An exception from the engine (log unavailable) propagates
-and nothing executes. Every effect path of the control plane goes through this one function.
+durably logged and only for ALLOW, for MODIFY with the modified action (whose params digest is re-checked against its
+params before execution), or for ASK when a GRANTED approval covers exactly this (action type, target, params digest)
+under the current policy bundle (FR-POL-08). Otherwise:
+
+* ASK without a grant: an ASK approval request is created for the authorised human the decision names (once per
+  scope) and `ApprovalRequired` is raised with its id; the caller suspends the run if it cannot continue (FR-POL-05).
+  A request for this scope that was DENIED or EXPIRED makes the action denied (expiry counts as deny).
+* DEFER raises `Deferred`; DENY raises `PolicyDenied`, or `RejectionLimitReached` (with `suspend_run`) once the run has
+  `rejection_limit` denials (default 3, FR-POL-08); the caller suspends the run (T07 with trigger budget/loop).
+
+An exception from the engine (log unavailable) propagates and nothing executes. Every effect path of the control plane
+goes through this one function.
 """
 from __future__ import annotations
 
@@ -14,6 +22,8 @@ from asmh.core.api import AsmhError, PolicyDenied, record_digest
 from asmh.policy.engine import PolicyEngine
 
 T = TypeVar("T")
+ASK_SUBJECT = "policy_scope"
+DEFAULT_REJECTION_LIMIT = 3
 
 
 class ApprovalRequired(AsmhError):
@@ -24,9 +34,29 @@ class Deferred(AsmhError):
     status, title, type_uri = 409, "Deferred", "urn:asmh:problem:deferred"
 
 
+class RejectionLimitReached(PolicyDenied):
+    title, type_uri = "Rejection limit reached", "urn:asmh:problem:rejection-limit"
+
+
+def ask_binds(decision: Mapping[str, Any]) -> dict[str, str]:
+    """An ASK grant binds the policy bundle it was asked under: a new bundle needs a new grant."""
+    return {"policy_bundle_digest": decision["bundle"]["digest"]}
+
+
+def policy_scope_binds(registry: Any) -> Callable[[Any, str], Mapping[str, Any] | None]:
+    """Binds provider for ASK approvals (subject type `policy_scope`): the active bundle's digest, or None."""
+    def provider(_view: Any, _subject_id: str) -> Mapping[str, Any] | None:
+        active = registry.active()
+        return None if active is None else {"policy_bundle_digest": active[0].ref()["digest"]}
+    return provider
+
+
 class PolicyEnforcementPoint:
-    def __init__(self, engine: PolicyEngine):
-        self.engine = engine
+    def __init__(self, engine: PolicyEngine, *, approvals: Any = None,
+                 rejection_limit: int = DEFAULT_REJECTION_LIMIT):
+        if rejection_limit < 1:
+            raise ValueError("rejection_limit must be at least 1")
+        self.engine, self.approvals, self.rejection_limit = engine, approvals, rejection_limit
 
     def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T]) -> T:
         d = self.engine.decide(inp)
@@ -38,7 +68,35 @@ class PolicyEnforcementPoint:
                 raise PolicyDenied("modified action does not match its params digest", decision=d)
             return execute(m)
         if d["decision"] == "ASK":
-            raise ApprovalRequired("the action needs an approval", decision=d)
+            return self._ask(inp, d, execute)
         if d["decision"] == "DEFER":
             raise Deferred("the action is deferred", decision=d)
+        run_id = (inp.get("subject") or {}).get("run_id")
+        if run_id and self.engine.run_denials(run_id) >= self.rejection_limit:
+            raise RejectionLimitReached("the run reached its rejection limit and must be suspended", decision=d,
+                                        run_id=run_id, suspend_run=True)
         raise PolicyDenied("the action is denied by policy", decision=d)
+
+    def _ask(self, inp: Mapping[str, Any], d: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T]) -> T:
+        if self.approvals is None:
+            raise ApprovalRequired("the action needs an approval", decision=d)
+        a, project = inp["action"], inp["project"]["id"]
+        from asmh.policy.approvals import binds_digest
+        if self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"],
+                                     binds_digest(ask_binds(d))):
+            return execute(a)
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"])
+        if prior and prior[1] in ("DENIED", "EXPIRED"):
+            raise PolicyDenied(f"the approval for this action was {prior[1].lower()} (expiry counts as deny)",
+                               decision=d, approval_id=prior[0])
+        if prior:
+            raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+        ask, subj = d["ask"], inp.get("subject") or {}
+        requester = {"id": str(subj.get("principal") or "unknown"),
+                     "kind": subj.get("kind") if subj.get("kind") in ("human", "agent_role", "service") else "service"}
+        rid = self.approvals.request(
+            project_id=project, kind=ask["approval_kind"], required_role=ask["required_role"],
+            scope={"action": a["type"], "target": a["target"], "params_digest": a["params_digest"]},
+            binds=ask_binds(d), subject=(ASK_SUBJECT, a["params_digest"]), requested_by=requester,
+            authors=[requester["id"]], expires_in_s=ask["expires_in_s"])
+        raise ApprovalRequired("the action needs an approval", decision=d, approval_id=rid)

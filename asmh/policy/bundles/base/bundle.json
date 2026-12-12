@@ -1,6 +1,6 @@
 {
  "name": "asmh-base",
- "version": "1.0.0-phase1.1",
+ "version": "1.0.0-phase1.2",
  "packages": [
   "asmh.main",
   "asmh.tools",

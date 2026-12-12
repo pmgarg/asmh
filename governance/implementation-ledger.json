@@ -2270,9 +2270,16 @@
    }
   },
   "S1.4.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_approvals.py",
+    "governance/handoffs/phase1-ws-b-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-03.md"
+   }
   },
   "S1.4.4": {
    "status": "NOT_STARTED",
