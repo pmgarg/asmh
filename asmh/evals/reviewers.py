@@ -39,7 +39,7 @@ import json
 import os
 import stat
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -361,7 +361,8 @@ def verify_record(record: Mapping[str, Any], registry: Mapping[str, Any], trust:
 
 
 # ------------------------------------------------------------------ phase exit evidence (review 05 IR21)
-EVIDENCE_FORMAT = "asmh-exit-evidence/1"
+EVIDENCE_FORMAT = "asmh-exit-evidence/2"   # /2: the owner confirmation and verification time are signed (IR21)
+MAX_CLOCK_SKEW = timedelta(minutes=5)
 
 
 def candidate_ref(commit: str, tree: str) -> str:
@@ -387,7 +388,28 @@ def prepare_evidence(*, ref: str, obligation_id: str, candidate: str, outcome: s
 
 
 def _evidence_body(record: Mapping[str, Any]) -> dict:
+    """What the owner confirms: the record without confirmation and signature."""
     return {k: v for k, v in record.items() if k not in ("owner_confirmation", "signature")}
+
+
+def _evidence_signed_payload(record: Mapping[str, Any]) -> dict:
+    """What the verifier signs: the body AND the owner confirmation, including confirmed_at, which is the
+    verification time used for freshness. Nothing a resolver reads is outside the signature."""
+    return {k: v for k, v in record.items() if k != "signature"}
+
+
+def _evidence_phrase(body: Mapping[str, Any]) -> str:
+    return "SIGN " + record_digest(body).split(":", 1)[1][:16]
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    """A strict UTC timestamp YYYY-MM-DDTHH:MM:SSZ, else None."""
+    if not isinstance(value, str) or len(value) != 20 or not value.endswith("Z"):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confirm: Callable[[str], str],
@@ -402,16 +424,23 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
     if (s.get("identity"), s.get("role"), s.get("key_id")) != (credential.identity, credential.role,
                                                                credential.key_id):
         raise PolicyDenied("record names another signer, role or key")
+    if record.get("owner_confirmation") is not None:
+        raise ValidationError("not an unsigned exit-evidence record")
     body = _evidence_body(record)
-    phrase = "SIGN " + record_digest(body).split(":", 1)[1][:16]
+    phrase = _evidence_phrase(body)
+    confirmed_at = now or _now()
+    if _parse_utc(confirmed_at) is None:
+        raise ValidationError("confirmed_at must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
     typed = confirm(f"Obligation {record['obligation_id']} {record['outcome']}\nCandidate {record['candidate']}\n"
                     f"Observations: {len(record['observations'])}\nRecord digest {record_digest(body)}\n\n"
                     f"Type exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("owner did not confirm this exact record; nothing signed")
+    out = {**record, "owner_confirmation": {"confirmed": True, "phrase": phrase,
+                                            "record_body_digest": record_digest(body),
+                                            "confirmed_at": confirmed_at}, "signature": None}
     from asmh.evals.admission import _mac
-    return {**record, "owner_confirmation": {"confirmed": True, "phrase": phrase, "confirmed_at": now or _now()},
-            "signature": _mac(credential._key, body)}
+    return {**out, "signature": _mac(credential._key, _evidence_signed_payload(out))}
 
 
 class SignedEvidenceResolver:
@@ -419,9 +448,11 @@ class SignedEvidenceResolver:
     INDEPENDENT_VERIFIER key of the register (keys held by the verifier on the owner's evaluation account).
     Anything unsigned, unknown, revoked, mis-roled or tampered resolves as untrusted."""
 
-    def __init__(self, trust: ReviewerTrust, records: Iterable[Mapping[str, Any]]):
+    def __init__(self, trust: ReviewerTrust, records: Iterable[Mapping[str, Any]], *,
+                 now: datetime | None = None):
         self.trust = trust
         self.records = {r.get("ref"): r for r in records}
+        self.now = now
 
     def resolve(self, ref: str):
         import hmac as _hmac
@@ -430,16 +461,25 @@ class SignedEvidenceResolver:
         r = self.records.get(ref)
         if r is None:
             return None
-        trusted = False
         s = r.get("signer") or {}
+        oc = r.get("owner_confirmation")
+        oc = oc if isinstance(oc, Mapping) else {}
+        verified_at = _parse_utc(oc.get("confirmed_at"))
+        now = self.now or datetime.now(timezone.utc)
+        trusted = False
         try:
             key = self.trust.key_for(s.get("identity"), INDEPENDENT_VERIFIER, s.get("key_id"))
-            trusted = (s.get("role") == INDEPENDENT_VERIFIER and isinstance(r.get("signature"), str)
-                       and (r.get("owner_confirmation") or {}).get("confirmed") is True
-                       and _hmac.compare_digest(r["signature"], _mac(key, _evidence_body(r))))
+            body = _evidence_body(r)
+            trusted = (r.get("format") == EVIDENCE_FORMAT and s.get("role") == INDEPENDENT_VERIFIER
+                       and isinstance(r.get("signature"), str)
+                       and oc.get("confirmed") is True
+                       and oc.get("record_body_digest") == record_digest(body)
+                       and oc.get("phrase") == _evidence_phrase(body)
+                       and verified_at is not None and verified_at <= now + MAX_CLOCK_SKEW
+                       and _hmac.compare_digest(r["signature"], _mac(key, _evidence_signed_payload(r))))
         except PolicyDenied:
             trusted = False
-        at = (r.get("owner_confirmation") or {}).get("confirmed_at") or "1970-01-01T00:00:00Z"
+        # An untrusted record keeps the epoch so it can never look fresh; a trusted one carries the SIGNED time.
+        at = verified_at if (trusted and verified_at is not None) else datetime(1970, 1, 1, tzinfo=timezone.utc)
         return EvidenceRecord(ref=ref, obligation_id=r.get("obligation_id"), candidate_digest=r.get("candidate"),
-                              outcome=r.get("outcome"), verified_at=datetime.fromisoformat(at.replace("Z", "+00:00")),
-                              verifier=s.get("identity"), trusted=trusted)
+                              outcome=r.get("outcome"), verified_at=at, verifier=s.get("identity"), trusted=trusted)
