@@ -82,6 +82,12 @@ jobs:
       - name: Console log (gateway)
         if: always()
         run: tail -n 40 "$RUNNER_TEMP/boot-net/console.log" || true
+      - name: Aggregate model budget (owner cap across all workstreams and runners; review 2026-12-12 item 7)
+        if: github.event_name == 'workflow_dispatch' && (inputs.trial_budget_usd != '' || inputs.baseline_budget_usd != '')
+        env:
+          TRIAL: ${{ inputs.trial_budget_usd }}
+          BASELINE: ${{ inputs.baseline_budget_usd }}
+        run: python3 -I tools/model_budget.py check --usd "$(python3 -c 'import sys; print(sum(float(x) for x in sys.argv[1:] if x))' "$TRIAL" "$BASELINE")"
       - name: One real agent trial through the gateway (manual dispatch with a budget only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         env:
