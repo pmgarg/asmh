@@ -1,0 +1,46 @@
+# First-party tools of the runtime shim (LLD C11, C19.2). Each tool's pinned digest is the canonical digest of its
+# definition below (tools/gen_tool_registry.py writes tool-registry.json); a loader admits a tool only when the
+# definition it is about to expose has that digest (asmh.security.tools.ToolRegistry.admit).
+version: 1
+owner: asmh-platform
+tools:
+  - name: read_file
+    version: "1"
+    description: Read a file inside the task workspace.
+    permissions: [workspace.read]
+    input_schema: {type: object, properties: {path: {type: string}}, required: [path], additionalProperties: false}
+  - name: write_file
+    version: "1"
+    description: Create or replace a file inside the task workspace.
+    permissions: [workspace.write]
+    input_schema: {type: object, properties: {path: {type: string}, content: {type: string}}, required: [path, content],
+                   additionalProperties: false}
+  - name: edit_file
+    version: "1"
+    description: Replace an exact text span in a workspace file.
+    permissions: [workspace.write]
+    input_schema: {type: object, properties: {path: {type: string}, old: {type: string}, new: {type: string}},
+                   required: [path, old, new], additionalProperties: false}
+  - name: list_dir
+    version: "1"
+    description: List a directory inside the task workspace.
+    permissions: [workspace.read]
+    input_schema: {type: object, properties: {path: {type: string}}, required: [path], additionalProperties: false}
+  - name: search
+    version: "1"
+    description: Search workspace files for a pattern.
+    permissions: [workspace.read]
+    input_schema: {type: object, properties: {pattern: {type: string}, path: {type: string}}, required: [pattern],
+                   additionalProperties: false}
+  - name: shell
+    version: "1"
+    description: Run a command in the sandbox with the sandbox network policy.
+    permissions: [workspace.write, process.exec]
+    input_schema: {type: object, properties: {argv: {type: array, items: {type: string}, minItems: 1},
+                   network: {type: string, enum: [none]}, timeout_s: {type: integer, minimum: 1}}, required: [argv],
+                   additionalProperties: false}
+  - name: run_tests
+    version: "1"
+    description: Run the project's declared test command in the sandbox.
+    permissions: [workspace.read, process.exec]
+    input_schema: {type: object, properties: {selection: {type: string}}, additionalProperties: false}
