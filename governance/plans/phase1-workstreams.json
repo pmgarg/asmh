@@ -451,6 +451,8 @@
   "tests/dev/test_side_effects.py": "A",
   "tests/dev/test_state_store.py": "A",
   "tests/dev/test_store_placement.py": "A",
+  "tests/dev/test_telemetry.py": "C",
+  "tests/dev/test_telemetry_redaction.py": "B",
   "tests/dev/test_transitions.py": "A",
   "tests/dev/test_verify_diagnosis.py": "D",
   "tests/dev/test_verify_obligations_jobs.py": "D",
