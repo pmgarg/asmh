@@ -192,8 +192,8 @@ class ControlPlane:
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
-        """Production: none. Only the test-only checkpoint composition (CheckpointControlPlane in tests/dev/test_integration_flow.py)
-        overrides this; no module under asmh/ may (checked by tests/dev/test_integration_flow.py)."""
+        """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
+        this; no module under asmh/ may (checked there)."""
         return {}, {}
 
     # ------------------------------------------------------------------------------------------- D guards
