@@ -23,6 +23,7 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | review-03 | relevance gaps, CR-0004, CR-0005, review rate, runner admission, Z6 ingestion | CANDIDATE_READY on `phase0/review-03-fixes` (PR pending owner merge) | governance/handoffs/review-03-fixes.md |
 | 5, 6 | S0.3.7 (KVM), S0.3.5 / S0.4.3 (model key) | S0.3.7 IN_PROGRESS on `phase0/s0.3.7`: microVM isolation verified on the owner's KVM runner (no-network and gateway-only runs, run 48842217096); a real trial through the gateway still needs the model key. S0.3.5 / S0.4.3 BLOCKED (model key and budget) | governance/handoffs/s0.3.7-isolation.md |
 | CR-0006 | S0.3.5, S0.4.3, S0.3.7 | CANDIDATE_READY on `phase0/cr-0006-baselines`: descriptive pipeline baseline on Claude Haiku 5.5, 11 public tasks x 4 configurations x 5 trials, one environment digest, USD 1.98 of 5.50 (runs 48873889308, 48878798478); SR-23 promotion check | governance/handoffs/cr-0006-baseline.md |
+| owner 2026-12-12 | S0.1.4, S0.5.2, reviewer register | S0.1.4 APPROVED by the owner with documentation updates (applied); OI-3/OI-4 closed, protocol v2 awaiting digest approval, no slice runtime-qualified; INDEPENDENT_VERIFIER key registered | governance/handoffs/phase0-owner-decisions-2026-12-12.md |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's
 record is theirs, not reproduced here): 8.8/10. IR02-IR06 and IR08 corrected within current scope; IR01 partial
