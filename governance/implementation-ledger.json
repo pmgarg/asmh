@@ -2650,7 +2650,7 @@
    "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)"
   },
   "S1.9.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py"
@@ -2677,7 +2677,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md",
+    "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
    }
   },
   "S1.9.3": {
@@ -2755,7 +2757,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md",
+    "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
    },
    "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)"
   },
