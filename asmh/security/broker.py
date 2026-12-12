@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.egress import canonical_host
+from asmh.security.telemetry import RedactingSink
 
 _HANDLE = re.compile(r"^cred:[a-z0-9][a-z0-9._-]{0,62}$")
 _HEADER = re.compile(r"^[A-Za-z0-9-]{1,64}$")
@@ -62,7 +63,7 @@ class SecretBroker:
             if g.handle in self._grants:
                 raise ValidationError(f"duplicate credential handle {g.handle}")
             self._grants[g.handle] = g
-        self._vault, self._log = vault, log
+        self._vault, self._log = vault, RedactingSink(log)
 
     def handles(self) -> frozenset[str]:
         return frozenset(self._grants)

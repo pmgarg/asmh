@@ -3080,9 +3080,33 @@
    "independent_review": null
   },
   "S1.13.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_telemetry.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "NFR-PR-05"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_telemetry.py::test_each_pii_kind_is_redacted",
+    "tests/dev/test_telemetry.py::test_secret_shapes_keys_and_registered_values",
+    "tests/dev/test_telemetry.py::test_ordinary_numbers_and_ids_survive",
+    "tests/dev/test_telemetry.py::test_redacting_sink_redacts_before_storage",
+    "tests/dev/test_telemetry.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
+    "tests/dev/test_telemetry.py::test_policy_log_redact_is_the_shared_pipeline"
+   ],
+   "code_refs": [
+    "asmh/security/telemetry.py",
+    "asmh/policy/engine.py",
+    "asmh/security/egress_proxy.py",
+    "asmh/security/broker.py"
+   ]
   },
   "S1.13.4": {
    "status": "NOT_STARTED",

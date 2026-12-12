@@ -39,6 +39,7 @@ from asmh.core.api import AsmhError, PolicyDenied
 from asmh.security.broker import SecretBroker
 from asmh.security.egress import EgressPolicy, canonical_host
 from asmh.security.roles import role_matrix
+from asmh.security.telemetry import DEFAULT as REDACTOR, RedactingSink
 
 AUDIENCE = "egress_proxy"
 CREDENTIAL_HEADER = "X-ASMH-Credential"
@@ -79,7 +80,9 @@ class EgressProxy:
                  connect: Callable[[str, int], socket.socket] = lambda a, p: socket.create_connection((a, p), 10),
                  tls: Callable[[socket.socket, str], socket.socket] = _default_tls):
         self.identity, self.run_profile, self.allowlist, self.registries = identity, run_profile, allowlist, registries
-        self.log, self.broker, self.resolve, self.connect, self.tls = log, broker, resolve, connect, tls
+        # every log entry passes the telemetry redaction pipeline before storage (S1.13.3, NFR-PR-05)
+        self.log, self.broker, self.resolve, self.connect, self.tls = (RedactingSink(log), broker, resolve, connect,
+                                                                       tls)
 
     # ---- decisions -------------------------------------------------------------------------------------------
     def authorize(self, proxy_authorization: str | None) -> dict[str, Any]:
@@ -195,6 +198,7 @@ class EgressProxy:
                     except AsmhError as e:
                         return self._refuse(403, str(e), {**entry, "handle": handle})
                     entry["handle"] = handle
+                    REDACTOR.register_secret(inj.secret)       # any later telemetry carrying it is scrubbed
                 n = int(self.headers.get("Content-Length") or 0)
                 if n > MAX_BODY or self.headers.get("Transfer-Encoding"):
                     return self._refuse(413, "request body too large or chunked", entry)

@@ -1,6 +1,6 @@
-# Handoff: phase 1 workstream B, batch 6a (digital thread: trace graph, project memory)
+# Handoff: phase 1 workstream B, batch 6a (digital thread: trace graph, project memory; telemetry redaction)
 
-Stories S1.12.1 (FR-DT-01, FR-DT-02) and S1.12.3 (FR-KN-01), IMPLEMENTED (candidate commit and CI recorded in the
+Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01) and S1.13.3 (NFR-PR-05), IMPLEMENTED (candidate commit and CI recorded in the
 ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## S1.12.1 `asmh/thread/trace.py`
@@ -25,6 +25,18 @@ ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 * Retrieval is a lexical filter here; the FTS5 index and the context-builder token budget belong to C's context
   builder. C20.1 lifecycle (VERIFIED, SUPERSEDED) is phase 3.
 
+## S1.13.3 `asmh/security/telemetry.py`
+
+* One redaction pipeline: secret-like keys, secret-shaped values (API keys, GitHub/AWS/Slack tokens, JWTs, private
+  keys, bearer values), registered exact secrets (the egress proxy registers every injected credential), e-mail,
+  phone (+country code or (NNN) NNN-NNNN), payment cards (13-19 digits, prefix 2-6, Luhn, also inside longer digit
+  runs), US SSN, IBAN. `RedactingSink` wraps a log; the egress proxy and broker logs and the policy decision log
+  (`asmh.policy.engine.redact` now delegates here) use it.
+* Canary test (AT-NFR-PR-05): canary keys, a vault value and synthetic PII seeded into a policy decision, broker and
+  proxy log entries and a memory proposal; the whole stored event log and projections contain none of them.
+* Not covered here: workstream C's OTel exporter (S1.14.2) and A's core event writers must pass their telemetry
+  through `asmh.security.api.telemetry_redact` / `RedactingSink` (told both).
+
 ## Checks
 
-tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36).
+tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10).

@@ -30,26 +30,17 @@ from asmh.core.api import EventDraft, StateStore, Unavailable, ValidationError, 
 from asmh.policy.bundle import PolicyBundleRegistry
 from asmh.policy.floor import deny_floor
 from asmh.policy.pdp import PdpError
+from asmh.security.api import telemetry_redact
 
 RANK = {"DENY": 0, "ASK": 1, "DEFER": 2, "MODIFY": 3, "ALLOW": 4}
 PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
-_SECRET_KEY = re.compile(r"secret|token|passw|credential|api[_-]?key|private[_-]?key|authori[sz]ation|cookie|bearer",
-                         re.I)
-_SECRET_VALUE = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
-                           r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 
 
 def redact(value: Any) -> Any:
-    """Decision-log redaction (K6 section 5 "full input stored redacted"). Values under secret-like keys and
-    secret-shaped strings are replaced; the full telemetry redaction pipeline is S1.13.3."""
-    if isinstance(value, Mapping):
-        return {k: ("[REDACTED]" if _SECRET_KEY.search(str(k)) else redact(v)) for k, v in value.items()}
-    if isinstance(value, list):
-        return [redact(v) for v in value]
-    if isinstance(value, str) and _SECRET_VALUE.search(value):
-        return _SECRET_VALUE.sub("[REDACTED]", value)
-    return value
+    """Decision-log redaction (K6 section 5 "full input stored redacted"): the shared telemetry pipeline (S1.13.3,
+    asmh.security telemetry): secret-like keys, secret-shaped values, registered secrets and personal data."""
+    return telemetry_redact(value)
 
 
 def worst_of(*decisions: Mapping[str, Any] | None) -> Mapping[str, Any]:

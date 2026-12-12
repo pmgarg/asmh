@@ -23,3 +23,8 @@ from asmh.security.roles import plan_vm, role_matrix  # noqa: F401,E402
 
 __all__ += ["ProjectScoped", "WorkloadIdentityIssuer", "require_project", "redact_text", "CredentialGrant",
             "SecretBroker", "EgressProxy", "plan_vm", "role_matrix"]
+from asmh.security.telemetry import DEFAULT as TELEMETRY_REDACTOR  # noqa: F401,E402
+from asmh.security.telemetry import Redactor, RedactingSink, canary_hits  # noqa: F401,E402
+from asmh.security.telemetry import redact as telemetry_redact  # noqa: F401,E402
+
+__all__ += ["TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "telemetry_redact"]
