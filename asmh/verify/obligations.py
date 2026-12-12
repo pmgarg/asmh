@@ -1,0 +1,151 @@
+"""Expected obligation sets and obligation completeness (LLD C13.15, C13.16; SR-10; FR-VR-23; S1.16.4).
+
+* `expected_obligations(compilation, criteria, frozen)` is every test obligation of the CURRENT accepted design
+  compilation that covers one of the task's criteria, plus every obligation frozen on the task at lease time (review
+  RV9-H08-a: frozen obligations are never removed by a later compilation). Tier 2 obligations require the
+  CONTROLLER_OBSERVED channel. The compilation schema has no `mandatory` flag on a test obligation, so every
+  compiled obligation is mandatory.
+* `derive_obligations` recomputes `missing`, `complete` and `mandatory_pass` from the expected set and the observed
+  evidence (SR-10): only CURRENT observations of the CURRENT candidate count; candidate-reported results never
+  satisfy an obligation that requires controller observation; an empty expected set is never complete (INV-14: for
+  IMPLEMENTATION and REPAIR tasks it means the design is incomplete and blocks T12).
+* `build_obligation_set` produces the K5 `obligation-set` artifact with the derived fields filled in by the
+  controller (never by an agent); `check_obligation_set` refuses a record whose derived fields disagree.
+* `verification_outcome` is the verification decision for a candidate: any missing obligation fails verification
+  (FR-VR-23), whatever the individual test results say.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Mapping
+
+from asmh.core.api import ValidationError
+from asmh.schemas import k5
+
+CONTROLLER = "CONTROLLER_OBSERVED"
+CANDIDATE = "CANDIDATE_REPORTED"
+BUILD_TASK_KINDS = ("IMPLEMENTATION", "REPAIR")
+
+
+def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
+                         frozen: Iterable[Mapping] = ()) -> list[dict]:
+    """K5 obligation-set `expected[]` for a task with `criteria`, from the accepted design compilation record."""
+    crit = set(criteria)
+    out: dict[str, dict] = {}
+    for o in (compilation or {}).get("test_obligations", []) if compilation else []:
+        if set(o.get("criteria", [])) & crit:
+            out[o["id"]] = {"id": o["id"], "kind": "CRITERION", "ref": ",".join(sorted(set(o["criteria"]) & crit)),
+                            "mandatory": True, "requires_controller_observation": o.get("tier") == 2}
+    for f in frozen:                       # frozen at lease: kept even if a later compilation drops or weakens them
+        cur = out.get(f["id"])
+        if cur is None:
+            out[f["id"]] = dict(f)
+        else:                              # never weaker than either version
+            cur["mandatory"] = cur["mandatory"] or bool(f["mandatory"])
+            cur["requires_controller_observation"] = (cur["requires_controller_observation"]
+                                                      or bool(f["requires_controller_observation"]))
+    return [out[k] for k in sorted(out)]
+
+
+@dataclass(frozen=True)
+class ObligationDerivation:
+    missing: tuple[str, ...]
+    complete: bool
+    mandatory_pass: bool
+    failing: tuple[str, ...]           # mandatory obligations observed but not all PASS
+    ignored: tuple[str, ...]           # observations that could not count, with the reason
+
+
+def derive_obligations(expected: Iterable[Mapping], observed: Iterable[Mapping],
+                       current_candidate: Mapping | None = None) -> ObligationDerivation:
+    """SR-10. `observed[]` items are K5 obligation-set observations; with `current_candidate` an observation that
+    names another candidate (`candidate` key: source_commit) is not current."""
+    exp = list(expected)
+    ids = [e["id"] for e in exp]
+    if len(ids) != len(set(ids)):
+        raise ValidationError("expected obligation set lists an obligation twice")
+    byid = {e["id"]: e for e in exp}
+    got: dict[str, list[Mapping]] = {}
+    ignored = []
+    for o in observed:
+        oid = o["obligation_id"]
+        if oid not in byid:
+            ignored.append(f"{o['evidence_id']}: obligation {oid} is not expected")
+            continue
+        if not o["current"]:
+            ignored.append(f"{o['evidence_id']}: not CURRENT")
+            continue
+        if current_candidate is not None and o.get("candidate", current_candidate["source_commit"]) != \
+                current_candidate["source_commit"]:
+            ignored.append(f"{o['evidence_id']}: evidence of another candidate")
+            continue
+        if byid[oid]["requires_controller_observation"] and o["channel"] != CONTROLLER:
+            ignored.append(f"{o['evidence_id']}: {o['channel']} cannot satisfy {oid} (controller observation required)")
+            continue
+        got.setdefault(oid, []).append(o)
+    missing, failing = [], []
+    for e in exp:
+        g = got.get(e["id"], [])
+        if not g:
+            missing.append(e["id"])
+        elif e["mandatory"] and not all(x["outcome"] == "PASS" for x in g):
+            failing.append(e["id"])
+    complete = not missing and len(exp) > 0
+    mand_missing = any(byid[m]["mandatory"] for m in missing)
+    mandatory_pass = complete and not failing and not mand_missing
+    return ObligationDerivation(tuple(missing), complete, mandatory_pass, tuple(failing), tuple(ignored))
+
+
+def build_obligation_set(*, project_id: str, version: int, created_at: str, task_id: str, candidate: Mapping,
+                         expected: list[dict], observed: list[dict], controller_run: str | None = None) -> dict:
+    """K5 obligation-set artifact, derived fields computed here (the controller is the only producer)."""
+    d = derive_obligations(expected, observed)
+    prod = {"principal": {"id": "asmh-verification-controller", "kind": "service"}, "task_id": task_id}
+    if controller_run:
+        prod["run_id"] = controller_run
+    rec = {"artifact_type": "ObligationSet", "schema_version": "1.0.0-draft.3", "project_id": project_id,
+           "version": version, "created_at": created_at, "produced_by": prod, "task_id": task_id,
+           "candidate": dict(candidate), "expected": [dict(e) for e in expected],
+           "observed": [{k: v for k, v in o.items() if k != "candidate"} for o in observed],
+           "missing": list(d.missing), "complete": d.complete, "mandatory_pass": d.mandatory_pass}
+    k5().validate("artifacts/obligation-set.schema.json", rec)
+    return rec
+
+
+def check_obligation_set(rec: Mapping, task_kind: str | None = None) -> list[str]:
+    """SR-10 on a stored or proposed record: schema, derived fields recomputed, non-empty set for build tasks."""
+    k5().validate("artifacts/obligation-set.schema.json", dict(rec))
+    d = derive_obligations(rec["expected"], rec["observed"])
+    e = []
+    if task_kind in BUILD_TASK_KINDS and not rec["expected"]:
+        e.append("SR-10: empty expected obligation set for an IMPLEMENTATION or REPAIR task (design incomplete)")
+    for k, v in (("missing", list(d.missing)), ("complete", d.complete), ("mandatory_pass", d.mandatory_pass)):
+        if rec[k] != v:
+            e.append(f"SR-10: {k}={rec[k]!r} but derived {v!r}")
+    if rec["produced_by"]["principal"] != {"id": "asmh-verification-controller", "kind": "service"}:
+        e.append("SR-10: obligation sets are produced only by the verification controller")
+    return e
+
+
+@dataclass(frozen=True)
+class VerificationOutcome:
+    outcome: str                       # PASS | FAIL
+    reasons: tuple[str, ...]
+    guards: Mapping[str, bool]         # K2 T12 guards obligations_complete, mandatory_obligations_pass
+
+
+def verification_outcome(expected: Iterable[Mapping], observed: Iterable[Mapping], task_kind: str,
+                         current_candidate: Mapping | None = None) -> VerificationOutcome:
+    exp = list(expected)
+    d = derive_obligations(exp, observed, current_candidate)
+    r = []
+    if not exp:
+        r.append("expected obligation set is empty" + (" (design incomplete, INV-14)" if task_kind in BUILD_TASK_KINDS
+                                                       else ""))
+    if d.missing:
+        r.append(f"missing obligations {list(d.missing)}")
+    if d.failing:
+        r.append(f"mandatory obligations not PASS {list(d.failing)}")
+    ok = d.complete and d.mandatory_pass
+    return VerificationOutcome("PASS" if ok else "FAIL", tuple(r) + d.ignored,
+                               {"obligations_complete": d.complete, "mandatory_obligations_pass": d.mandatory_pass})

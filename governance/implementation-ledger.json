@@ -1101,16 +1101,26 @@
    "independent_review": null
   },
   "FR-VR-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "sanitizer is the B5 writer; the route that delivers reports (defect_report.deliver outbox effect) is wired when the verifier service lands (S1.9.1)"
   },
   "FR-VR-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "report cap and per-report audit record done; tier 2/3 access logging is S1.9.2"
   },
   "FR-VR-05": {
    "status": "NOT_STARTED",
@@ -1161,10 +1171,15 @@
    "independent_review": null
   },
   "FR-VR-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "pattern set shortcut-patterns/1; A-P06-5 post-release sampling and pattern promotion is later (knowledge promotion)"
   },
   "FR-VR-14": {
    "status": "NOT_STARTED",
@@ -1209,22 +1224,37 @@
    "independent_review": null
   },
   "FR-VR-21": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/diagnosis.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_diagnosis.py"
+   ],
+   "independent_review": null,
+   "note": "LLM classifier calibration is C13.9 (S1.17.13); rule and human labels work now"
   },
   "FR-VR-22": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/verify/jobs.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "note": "job ordering, proposal refusal and mount-plan check done; the sandbox manager (C19, WS-B) must call check_mount_plan before starting a job"
   },
   "FR-VR-23": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/obligations.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "note": "T12 guard wiring (obligations_complete, mandatory_obligations_pass) is WS-A S1.16.1 calling verification_outcome"
   },
   "FR-VR-24": {
    "status": "NOT_STARTED",
@@ -1323,40 +1353,71 @@
    "independent_review": null
   },
   "FR-GT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/evaluator.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "pure evaluator; gate.evaluate outbox handler wiring waits for the evidence store (E1.10, WS-B)"
   },
   "FR-GT-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "AST build rule instead of import-linter (see handoff)"
   },
   "FR-GT-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
    "independent_review": null
   },
   "FR-GT-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/evaluator.py",
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "note": "expiry decided at evaluation and by due_expiries; scheduling the job at next_expiry is a scheduler registration (WS-A sched) still to wire; S1.4.3 shares the AT"
   },
   "FR-GT-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "stale_on_change decides A04/W05; applying them in the same transaction as the change is the transition engine (WS-A) calling it"
   },
   "FR-GT-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "readiness checks done; release L03/L08 guards call them in phase 4 (release paths disabled, R31)"
   },
   "FR-RL-01": {
    "status": "NOT_STARTED",
@@ -1545,10 +1606,15 @@
    "note": "phase 0 bundle loader (S0.2.1); later stories of FR-AD-01 (check libraries, applicability rules at gate evaluation C14) not started"
   },
   "FR-AD-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/applicability.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "gate applicability rules versioned and recorded; extra checks, research and verification depth selection belong to other stories"
   },
   "FR-AD-03": {
    "status": "NOT_STARTED",
@@ -3083,29 +3149,150 @@
    }
   },
   "S1.9.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-05.md",
+    "tests/dev/test_verify_service.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-01",
+    "FR-VR-05",
+    "FR-VR-07",
+    "FR-VR-14",
+    "FR-VR-15"
+   ],
+   "code_refs": [
+    "asmh/verify/service.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_service.py::test_freeze_is_exact_commit_read_only_and_tamper_evident",
+    "tests/dev/test_verify_service.py::test_separation",
+    "tests/dev/test_verify_service.py::test_level_selection_follows_c13_4",
+    "tests/dev/test_verify_service.py::test_regression_selection",
+    "tests/dev/test_verify_service.py::test_correct_candidate_passes_levels_1_and_2",
+    "tests/dev/test_verify_service.py::test_defect_fails_its_criterion_only",
+    "tests/dev/test_verify_service.py::test_syntax_error_fails_clean_rebuild",
+    "tests/dev/test_verify_service.py::test_hang_is_timeout_fail",
+    "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
+    "tests/dev/test_verify_service.py::test_builder_cannot_verify_own_run",
+    "tests/dev/test_verify_service.py::test_every_protected_exposure_is_logged"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-05",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-05.md"
+   },
+   "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)"
   },
   "S1.9.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-04.md",
+    "tests/dev/test_verify_protected_store.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-02",
+    "FR-VR-04",
+    "FR-VR-06",
+    "FR-VR-12"
+   ],
+   "code_refs": [
+    "asmh/verify/protected_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
+    "tests/dev/test_verify_protected_store.py::test_agents_judges_and_unapproved_humans_never_read",
+    "tests/dev/test_verify_protected_store.py::test_in_process_runner_gets_one_criterion_only",
+    "tests/dev/test_verify_protected_store.py::test_every_access_logged_with_principal_purpose_digest_time",
+    "tests/dev/test_verify_protected_store.py::test_log_tampering_detected",
+    "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
+    "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
+    "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-04",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md"
+   }
   },
   "S1.9.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-03",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-03",
+    "FR-VR-04"
+   ],
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_no_protected_content_leaks_across_the_eval_suite",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_cap_is_enforced_and_config_only_lowers_it",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_every_report_has_an_audit_record"
+   ]
   },
   "S1.9.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-03",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-13"
+   ],
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_each_of_the_seven_seeded_behaviours_is_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_more_variants_are_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_ordinary_engineering_work_is_not_flagged"
+   ]
   },
   "S1.9.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-04.md",
+    "tests/dev/test_verify_recovery.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-04",
+    "FR-VR-08"
+   ],
+   "code_refs": [
+    "asmh/verify/recovery.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
+    "tests/dev/test_verify_recovery.py::test_attempt_limit_enforced",
+    "tests/dev/test_verify_recovery.py::test_every_action_has_exactly_one_transition",
+    "tests/dev/test_verify_recovery.py::test_book_equals_reference_record_diagnosis",
+    "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
+    "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-04",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md"
+   },
+   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)"
   },
   "S1.9.6": {
    "status": "NOT_STARTED",
@@ -3118,9 +3305,12 @@
    "independent_review": null
   },
   "S1.9.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/change-requests/CR-0007.md"
+   ],
+   "independent_review": null,
+   "note": "held: LLD C13.7 rule 4 and SR-07/reference kernel disagree on the weighted score (CR-0007 PROPOSED, owner decision card posted 2026-12-12)"
   },
   "S1.9.9": {
    "status": "NOT_STARTED",
@@ -3128,9 +3318,30 @@
    "independent_review": null
   },
   "S1.9.10": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_diagnosis.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-21"
+   ],
+   "code_refs": [
+    "asmh/verify/diagnosis.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_diagnosis.py::test_low_confidence_never_routes_to_repair",
+    "tests/dev/test_verify_diagnosis.py::test_conflicting_top_labels_are_unknown",
+    "tests/dev/test_verify_diagnosis.py::test_mapping_matches_reference_kernel",
+    "tests/dev/test_verify_diagnosis.py::test_diagnosis_record_schema_and_recheck"
+   ]
   },
   "S1.10.1": {
    "status": "CANDIDATE_READY",
@@ -3193,19 +3404,93 @@
    ]
   },
   "S1.11.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_evaluator.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-AD-02",
+    "FR-GT-01",
+    "FR-GT-02"
+   ],
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "asmh/gates/evaluator.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_evaluator.py::test_applicability_table",
+    "tests/dev/test_gate_evaluator.py::test_not_applicable_ignores_any_evidence_or_agent_claim",
+    "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
+    "tests/dev/test_gate_evaluator.py::test_mandatory_items_are_never_averaged_and_threshold_applies_to_scored_items",
+    "tests/dev/test_gate_evaluator.py::test_transition_mapping_follows_k2_gate_machine",
+    "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic"
+   ]
   },
   "S1.11.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-GT-03",
+    "FR-GT-04"
+   ],
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_waivers.py::test_waiver_on_each_non_waivable_item_is_rejected",
+    "tests/dev/test_gate_waivers.py::test_a_forged_active_waiver_on_a_non_waivable_item_never_waives",
+    "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
+    "tests/dev/test_gate_waivers.py::test_config_non_waivable_items_only_tighten",
+    "tests/dev/test_gate_waivers.py::test_waiver_record_schema_requires_fr_gt_04_fields"
+   ]
   },
   "S1.11.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-GT-05",
+    "FR-GT-06"
+   ],
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
+    "tests/dev/test_gate_readiness.py::test_staging_ready_only_with_gates_scope_and_authorisation",
+    "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
+    "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
+    "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing"
+   ]
   },
   "S1.12.1": {
    "status": "NOT_STARTED",
@@ -3315,14 +3600,58 @@
    "independent_review": null
   },
   "S1.16.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-22"
+   ],
+   "code_refs": [
+    "asmh/verify/jobs.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_obligations_jobs.py::test_controller_orders_each_assurance_type",
+    "tests/dev/test_verify_obligations_jobs.py::test_job_ordered_by_anyone_else_is_refused",
+    "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_profile_matches_trust_zones",
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more"
+   ]
   },
   "S1.16.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-23"
+   ],
+   "code_refs": [
+    "asmh/verify/obligations.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_obligations_jobs.py::test_expected_set_is_every_compiled_obligation_covering_a_task_criterion",
+    "tests/dev/test_verify_obligations_jobs.py::test_frozen_obligations_are_never_dropped_or_weakened",
+    "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification",
+    "tests/dev/test_verify_obligations_jobs.py::test_candidate_reported_results_never_satisfy_tier2_obligations",
+    "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel"
+   ]
   },
   "S1.16.5": {
    "status": "NOT_STARTED",

@@ -113,3 +113,16 @@ and `asmh/ops` disabled until phases 4 and 6).
 | WS-C 3 | S1.8.1, S1.8.2, S1.8.3, S1.17.8 | CANDIDATE_READY on `phase1/ws-c-context` | governance/handoffs/phase1-ws-c-batch-03.md |
 | WS-C 4 | S1.6.5, S1.6.8, S1.14.4 | CANDIDATE_READY on `phase1/ws-c-router` | governance/handoffs/phase1-ws-c-batch-04.md |
 | WS-C 5 | S1.7.1, S1.7.3, S1.7.4, S1.16.9, S1.17.7 CANDIDATE_READY; S1.7.2, S1.7.5 IN_PROGRESS (integration with WS-A/WS-B) | on `phase1/ws-c-requirements` | governance/handoffs/phase1-ws-c-batch-05.md |
+
+**2026-12-12, workstream D batch 1** (branch `phase1/ws-d-batch-01`, stacked on `phase1/ws-a-core`): S1.11.1 gate
+applicability rules and pure evaluator, S1.11.2 non-waivable enforcement and waiver expiry, S1.11.3 version-bound
+approvals and staging/production readiness, in `asmh/gates`. CANDIDATE_READY, not accepted. Handoff
+`governance/handoffs/phase1-ws-d-batch-01.md`.
+
+**2026-12-12, workstream D batch 2** (branch `phase1/ws-d-batch-02`, stacked on batch 1): S1.16.4 obligation sets,
+S1.16.3 verification jobs and the TEST_AUTHORING profile, S1.9.10 diagnosis mapping, in `asmh/verify`.
+CANDIDATE_READY, not accepted. S1.9.8 held on CR-0007 (PROPOSED). Handoff `governance/handoffs/phase1-ws-d-batch-02.md`.
+
+**2026-12-12, workstream D batch 3** (branch `phase1/ws-d-batch-03`, stacked on batch 2): S1.9.3 defect-report
+sanitizer with cap, S1.9.4 trajectory monitor (seven shortcut behaviours). CANDIDATE_READY, not accepted. Handoff
+`governance/handoffs/phase1-ws-d-batch-03.md`.
