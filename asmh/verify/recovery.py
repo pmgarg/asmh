@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify.diagnosis import build_diagnosis, map_diagnosis, valid_confidence
 
@@ -118,10 +118,13 @@ class RecordedDiagnosis:
 
 @dataclass
 class DiagnosisBook:
-    """The controller's current diagnosis per task (one writer: the verification controller)."""
+    """The controller's current diagnosis per task (one writer: the verification controller). With `engine` (an
+    asmh.core TransitionEngine) the current diagnosis is stored on the task entity (`data.current_diagnosis`, an
+    event through `record_data`), so a control-plane restart keeps it and T14 still finds it."""
     project_id: str
     clock: Callable[[], str]
     human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
+    engine: object = None
     _current: dict[str, RecordedDiagnosis] = field(default_factory=dict)
     _history: list[RecordedDiagnosis] = field(default_factory=list)
 
@@ -132,7 +135,7 @@ class DiagnosisBook:
         consecutive UNKNOWN escalates). The K5 record is written only for a well-formed label set, and then
         check_diagnosis on it recomputes exactly this result."""
         labels = canonical_labels(submitted, submitter, self.human_roles) + rule_labels(facts.observed_failures)
-        prev = self._current.get(facts.task_id)
+        prev = self._load(facts.task_id)
         prev_unknown = prev is not None and prev.recovery_class == "UNKNOWN"
         m = map_diagnosis(labels, contract_unmeetable=contract_unmeetable, verifier_missed=verifier_missed,
                           classifier_calibrated=classifier_calibrated)
@@ -150,13 +153,37 @@ class DiagnosisBook:
             if (rec["recovery_class"], rec["recovery_action"]) != (m["recovery_class"], m["recovery_action"]):
                 raise ValidationError("diagnosis record disagrees with the recovery mapping")
         d = RecordedDiagnosis(m, rec, facts.key, tuple(labels), classifier_calibrated)
+        self._save(facts.task_id, d)
         self._current[facts.task_id] = d
         self._history.append(d)
         return d
 
+    def _save(self, task_id: str, d: RecordedDiagnosis) -> None:
+        if self.engine is None:
+            return
+        with self.engine.store.read() as u:
+            t = u.projections.get("task", task_id)
+        if t is None:
+            raise ValidationError(f"no task {task_id} to diagnose")
+        self.engine.record_data("task", task_id, {"current_diagnosis": {
+            "result": d.result, "record": d.record, "failure_key": d.failure_key, "labels": list(d.labels),
+            "classifier_calibrated": d.classifier_calibrated}}, expected_version=t.version,
+            project_id=self.project_id, actor=CONTROLLER, note="diagnosis.recorded")
+
+    def _load(self, task_id: str) -> RecordedDiagnosis | None:
+        if self.engine is None:
+            return self._current.get(task_id)
+        with self.engine.store.read() as u:
+            t = u.projections.get("task", task_id)
+        cd = thaw(t.data).get("current_diagnosis") if t is not None else None
+        if not cd:
+            return None
+        return RecordedDiagnosis(cd["result"], cd["record"], cd["failure_key"], tuple(cd["labels"]),
+                                 cd["classifier_calibrated"])
+
     def current_for(self, facts: FailureFacts) -> RecordedDiagnosis | None:
         """The task's latest diagnosis if it is about the CURRENT failure, else None (RV24-P25-a)."""
-        d = self._current.get(facts.task_id)
+        d = self._load(facts.task_id)
         return d if d is not None and d.failure_key == facts.key else None
 
     def history(self) -> tuple[RecordedDiagnosis, ...]:

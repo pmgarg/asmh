@@ -20,7 +20,11 @@ WORD = "NOT_APPLICABLE"
 OWNER = "asmh/gates/applicability.py"
 OTHER_MEANINGS = {
     "asmh/evals/exit_report.py": "exit-report obligation action (S0.3.6), not a gate state",
+    "asmh/req/review.py": "stakeholder-map entry status (workstream C, S1.7.x), not a gate state",
+    "asmh/router/routing.py": "verifier model-diversity marker (workstream C, router), not a gate state",
 }
+# Adding an entry is a reviewed change: each names the other meaning. A module that evaluates or stores gates must
+# use asmh.gates.api, which takes the state from the applicability module.
 GENERATED_PREFIXES = ("asmh/schemas/models/",)   # K5 enums generated from the baseline schemas
 
 

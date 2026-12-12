@@ -3067,9 +3067,32 @@
    "independent_review": null
   },
   "S1.17.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-06.md",
+    "tests/dev/test_integration_controller.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-12"
+   ],
+   "code_refs": [
+    "asmh/sched/integration/controller.py",
+    "asmh/sched/integration/githost.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
+    "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+    "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
+    "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
+    "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
+    "tests/dev/test_integration_controller.py::test_any_merge_check_failing_after_authorisation_stops_the_call",
+    "tests/dev/test_integration_controller.py::test_only_builders_request_and_checks_are_required"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-06",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-06.md"
+   }
   },
   "S1.17.2": {
    "status": "NOT_STARTED",
@@ -3122,9 +3145,32 @@
    "independent_review": null
   },
   "S1.17.12": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-06.md",
+    "tests/dev/test_integration_controller.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-15"
+   ],
+   "code_refs": [
+    "asmh/verify/integration.py",
+    "asmh/sched/integration/githost.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_integration_controller.py::test_j03_a_branch_verification_without_merge_tree_integration_is_refused",
+    "tests/dev/test_integration_controller.py::test_j03_b_two_changes_that_pass_alone_fail_together",
+    "tests/dev/test_integration_controller.py::test_j03_c_moved_target_invalidates_integration_evidence",
+    "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
+    "tests/dev/test_integration_controller.py::test_j03_e_conflicting_candidate_is_never_authorised",
+    "tests/dev/test_integration_controller.py::test_j03_f_merged_result_differing_from_tested_tree_is_detected",
+    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-06",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-06.md"
+   }
   },
   "S1.17.13": {
    "status": "NOT_STARTED",
