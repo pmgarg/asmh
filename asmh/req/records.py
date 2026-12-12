@@ -1,0 +1,381 @@
+"""Requirement records: drafting, derivation (SR-14), versions, clarifications, SPEC binding and the C06 guards
+(S1.7.1, S1.7.2, S1.7.4, S1.16.9; FR-RQ-01..03, FR-RQ-07, FR-RQ-08, FR-RQ-11; LLD C06.1, C06.5, C10.1).
+
+Everything here is deterministic and reads only controller-owned records. The proposal pipeline (C02.9) calls
+`check_proposer` and then the `requirement_*` builders; the result is committed by the transition engine
+(`RequirementsService` in service.py). Entity data follows K5 entities/requirement plus the controller fields the
+guards read (shared with the reference kernel):
+
+* `version` is the requirement's content version; a new version is a NEW entity whose `supersedes` names the old
+  one (kernel propose_requirement_version), so a SPEC approval of one version never silently covers another;
+* `criteria` lists the criterion ids `<req-id>.AC<n>`; `lint_errors` and `blocking_ambiguity` are computed here,
+  never taken from the proposal;
+* `derived_from.adds_behaviour` is computed by SR-14; `scope_review` stays None until an independent
+  REQUIREMENT_REVIEW result is recorded (FR-RQ-11);
+* `clarifications` (DRAFT/PROPOSED) and `pending_change` (APPROVED) hold applied consultation answers.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from importlib import resources
+from typing import Any, Iterable, Mapping
+
+import yaml
+
+from asmh.core.api import GuardContext, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.req.linter import criterion_ids, lint_criteria
+from asmh.schemas import k5
+
+ENTITY_SCHEMA = "entities/requirement.schema.json"
+K5_FIELDS = ("id", "version", "project_id", "data_class", "created_at", "created_by", "digest", "title", "statement",
+             "kind", "priority", "critical", "state", "acceptance_criteria", "prohibitions", "quality_characteristic",
+             "target", "parent", "depends_on", "source_refs", "assumption_ids", "elicitation_report", "approver",
+             "derived_from")
+
+
+@lru_cache(maxsize=1)
+def proposal_kinds() -> dict[str, Any]:
+    text = resources.files("asmh.core").joinpath("contracts/proposal-kinds.yaml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)["kinds"]
+
+
+def check_proposer(kind: str, role: str, task_kind: str) -> None:
+    """proposal-kinds.yaml: the (role, task kind) pair must be listed (FR-RQ-11: requirement.draft only from
+    ELICITATION and DISCOVERY, requirement.derive only from DESIGN)."""
+    spec = proposal_kinds().get(kind)
+    if spec is None:
+        raise ValidationError(f"unknown proposal kind {kind!r}")
+    if role not in spec["roles"] or task_kind not in spec["task_kinds"]:
+        raise PolicyDenied(f"{kind} is not accepted from role {role} in a {task_kind} task "
+                           f"(allowed roles {spec['roles']}, task kinds {spec['task_kinds']})")
+
+
+def _body(kind: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    b = thaw(body)
+    issues = k5().issues(f"proposals/{kind.replace('.', '-').replace('_', '-')}.schema.json", b)
+    if issues:
+        raise ValidationError(f"{kind} body invalid: {issues[:3]}")
+    return b
+
+
+def report_assumptions(reports: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for r in reports:
+        for a in r.get("assumptions") or []:
+            out[a["id"]] = dict(a)
+    return out
+
+
+def blocking_open(report: Mapping[str, Any] | None) -> list[str]:
+    """BLOCKING ambiguities not RESOLVED (C06.5: BLOCKING must be RESOLVED before spec submit)."""
+    if not report:
+        return []
+    return [a["id"] for a in report.get("ambiguities") or [] if a["severity"] == "BLOCKING" and a["status"] != "RESOLVED"]
+
+
+def sourcing_problems(body: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """C06.5: every value must cite a source locator or an assumption record. A draft with neither is rejected, an
+    assumption id must exist in the linked report, and a draft stating numbers needs at least one of them."""
+    errs = []
+    srcs, asm = body.get("source_refs") or [], body.get("assumption_ids") or []
+    if not srcs and not asm:
+        errs.append("unsourced requirement: no source locator and no assumption record (C06.5)")
+    for a in asm:
+        if a not in assumptions:
+            errs.append(f"assumption {a} is not recorded in the linked elicitation or discovery report")
+    return errs
+
+
+def requirement_draft(*, req_id: str, project_id: str, task: Mapping[str, Any], body: Mapping[str, Any],
+                      reports: Iterable[Mapping[str, Any]] = (), elicitation_report: Mapping[str, Any] | None = None,
+                      elicitation_ref: Mapping[str, str] | None = None, created_at: str,
+                      data_class: str = "SPEC", version: int = 1, supersedes: str | None = None) -> dict[str, Any]:
+    """Entity data for a `requirement.draft` (state DRAFT). Rejects unsourced drafts; computes criterion ids, lint
+    errors and the blocking-ambiguity flag from the linked elicitation report."""
+    check_proposer("requirement.draft", task["role"], task["kind"])
+    b = _body("requirement.draft", body)
+    reports = list(reports) + ([elicitation_report] if elicitation_report else [])
+    errs = sourcing_problems(b, report_assumptions(reports))
+    if b["kind"] == "NON_FUNCTIONAL" and not (b.get("quality_characteristic") and b.get("target")):
+        errs.append("a NON_FUNCTIONAL requirement needs quality_characteristic and target")
+    if errs:
+        raise ValidationError("; ".join(errs))
+    crit = criterion_ids(req_id, b["acceptance_criteria"])
+    data: dict[str, Any] = {
+        "id": req_id, "version": version, "project_id": project_id, "data_class": data_class,
+        "created_at": created_at, "created_by": {"id": task["id"], "kind": "agent_role"},
+        "title": b["title"], "statement": b["statement"], "kind": b["kind"], "priority": b["priority"],
+        "critical": b["priority"] == "MANDATORY", "acceptance_criteria": crit,
+        "prohibitions": [{"id": f"{req_id}.PR{n}", "rule": r} for n, r in enumerate(b.get("prohibitions") or [], 1)],
+        "source_refs": b["source_refs"], "assumption_ids": b["assumption_ids"],
+        "criteria": [c["id"] for c in crit], "lint_errors": lint_criteria(b["acceptance_criteria"]),
+        "blocking_ambiguity": bool(blocking_open(elicitation_report)), "clarifications": []}
+    for k in ("quality_characteristic", "target", "parent", "depends_on"):
+        if k in b:
+            data[k] = b[k]
+    if elicitation_ref is not None:
+        data["elicitation_report"] = dict(elicitation_ref)
+    if supersedes is not None:
+        data["supersedes"] = supersedes
+    entity_problems(data, "DRAFT", raise_=True)
+    return data
+
+
+def adds_behaviour(child_criteria: Iterable[Mapping[str, Any]], parent: Mapping[str, Any]) -> bool:
+    """SR-14 (kernel semantic.derive_adds_behaviour): true if a child criterion has no parent criterion within the
+    parent version."""
+    pc = set(parent.get("criteria") or [c["id"] for c in parent["acceptance_criteria"]])
+    return any(not c.get("parent_criteria") or not set(c["parent_criteria"]) <= pc for c in child_criteria)
+
+
+def requirement_derive(*, req_id: str, project_id: str, task: Mapping[str, Any], body: Mapping[str, Any],
+                       parent: Mapping[str, Any], parent_state: str, created_at: str) -> dict[str, Any]:
+    """Entity data for a `requirement.derive` child (state DRAFT). SR-14: the parent must be the APPROVED current
+    version. A child that adds behaviour needs Q01 and a SPEC approval; one that appears to add none stays DRAFT until
+    an independent REQUIREMENT_REVIEW confirms it (the agent's own parent_criteria are not trusted)."""
+    check_proposer("requirement.derive", task["role"], task["kind"])
+    b = _body("requirement.derive", body)
+    errs = []
+    if parent_state != "APPROVED":
+        errs.append("SR-14: parent requirement version is not APPROVED")
+    if b["parent"]["id"] != parent["id"] or b["parent"]["version"] != parent["version"]:
+        errs.append("SR-14: parent reference is not the current parent version")
+    if parent.get("stale"):
+        errs.append("SR-14: parent approval is STALE")
+    if errs:
+        raise ValidationError("; ".join(errs))
+    crit = criterion_ids(req_id, b["acceptance_criteria"])
+    adds = adds_behaviour(b["acceptance_criteria"], parent)
+    data: dict[str, Any] = {
+        "id": req_id, "version": 1, "project_id": project_id, "data_class": parent.get("data_class", "SPEC"),
+        "created_at": created_at, "created_by": {"id": task["id"], "kind": "agent_role"},
+        "title": b["title"], "statement": b["statement"], "kind": b["kind"], "priority": b["priority"],
+        "critical": bool(parent.get("critical")), "acceptance_criteria": crit,
+        "source_refs": list(parent.get("source_refs") or []), "assumption_ids": list(parent.get("assumption_ids") or []),
+        "derived_from": {"parent": dict(b["parent"]), "design_task": task["id"], "adds_behaviour": adds,
+                         "criterion_trace": [{"child_criterion": c["id"], "parent_criteria": list(a["parent_criteria"])}
+                                             for c, a in zip(crit, b["acceptance_criteria"])]},
+        "criteria": [c["id"] for c in crit], "lint_errors": lint_criteria(b["acceptance_criteria"]),
+        "blocking_ambiguity": False, "clarifications": [], "rationale": b["rationale"],
+        "needs_spec_approval": adds, "scope_review": None}
+    for k in ("quality_characteristic", "target"):
+        if k in parent:
+            data[k] = parent[k]
+    if data["kind"] == "NON_FUNCTIONAL" and not (data.get("quality_characteristic") and data.get("target")):
+        raise ValidationError("a NON_FUNCTIONAL derived requirement needs the parent's quality_characteristic and target")
+    entity_problems(data, "DRAFT", raise_=True)
+    return data
+
+
+def record_scope_review(data: Mapping[str, Any], *, verdict: str, review_ref: str, calibrated: bool,
+                        decided_by: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Apply the independent REQUIREMENT_REVIEW result for a derived child (C10.1). PASS from a CALIBRATED judge, or
+    a QA/owner human-review decision, confirms the child is within scope (Q06 may fire). Anything else sets
+    adds_behaviour, so the child goes through Q01 and a SPEC approval."""
+    d = thaw(data)
+    if "derived_from" not in d:
+        raise ValidationError("scope review applies only to a derived requirement")
+    human = decided_by is not None and decided_by.get("kind") == "human"
+    ok = verdict == "PASS" and (calibrated or human)
+    d["scope_review"] = {"verdict": verdict, "review_ref": review_ref, "calibrated": calibrated,
+                         "decided_by": dict(decided_by) if decided_by else None, "within_scope": ok}
+    if not ok:
+        d["derived_from"]["adds_behaviour"] = True
+        d["needs_spec_approval"] = True
+    return d
+
+
+def entity_view(data: Mapping[str, Any], state: str) -> dict[str, Any]:
+    d = thaw(data)
+    v = {k: d[k] for k in K5_FIELDS if k in d and k != "state"}
+    v["state"] = state
+    if "derived_from" in v:
+        v["derived_from"] = {k: v["derived_from"][k] for k in ("parent", "design_task", "criterion_trace",
+                                                                 "adds_behaviour") if k in v["derived_from"]}
+    return v
+
+
+def entity_problems(data: Mapping[str, Any], state: str, *, raise_: bool = False) -> list[str]:
+    issues = [str(i) for i in k5().issues(ENTITY_SCHEMA, entity_view(data, state))]
+    if issues and raise_:
+        raise ValidationError(f"requirement entity invalid: {issues[:3]}")
+    return issues
+
+
+# ----------------------------------------------------------------------------------------- SPEC binding and sign-off
+
+def spec_binding(data: Mapping[str, Any]) -> str:
+    """What a SPEC approval binds: the requirement's content and its clarifications (kernel digest_of requirement).
+    Not the projection counter, which the approval's own Q02 changes."""
+    d = thaw(data)
+    return record_digest({"id": d["id"], "version": d["version"], "c": d.get("criteria", []),
+                          "ac": d.get("acceptance_criteria", []), "s": d["statement"], "p": d.get("priority"),
+                          "cl": d.get("clarifications", [])})
+
+
+def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """UNVALIDATED assumptions on a MANDATORY requirement: listed on the SPEC approval; the grant acknowledges each."""
+    d = thaw(data)
+    if d.get("priority") != "MANDATORY":
+        return []
+    ids = set(d.get("assumption_ids") or [])
+    ids |= {a for a, rec in assumptions.items() if d["id"] in (rec.get("affects") or [])}
+    return sorted(a for a in ids if (assumptions.get(a) or {}).get("validation_status", "UNVALIDATED") == "UNVALIDATED")
+
+
+def spec_approval_request(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Q01's `payload.approval` in WS-B's contract (asmh.policy approvals PAYLOAD_KEYS): kind, subject {type, id} and
+    the UNVALIDATED assumptions to acknowledge. What the approval binds is not sent: B's effect asks the subject's
+    binds provider (`requirement_binds`), so the version and the content digest come from current state."""
+    d = thaw(data)
+    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"]},
+            "must_acknowledge": unvalidated_assumptions(d, assumptions)}
+
+
+def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
+    """Binds provider for subject type `requirement` (WS-B make_effects / ApprovalGuards): a SPEC approval binds the
+    requirement version and the digest of its content and clarifications (spec_binding). Any change to either makes
+    the approval's binds digest stale (409 on grant, approval_current false)."""
+    p = view.projection("requirement", requirement_id)
+    if p is None:
+        return None
+    d = thaw(p.data)
+    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": [spec_binding(d)]}
+
+
+def spec_grant_problems(grant: Mapping[str, Any], data: Mapping[str, Any], state: str,
+                        assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """Checks a SPEC grant (K5 api/approval-grant) against the requirement version it approves (Q02 guard text):
+    the requirement is PROPOSED, the grant binds its current content, and every UNVALIDATED assumption on a
+    MANDATORY requirement is acknowledged."""
+    issues = k5().issues("api/approval-grant.schema.json", thaw(grant))
+    if issues:
+        return [f"grant invalid: {issues[:2]}"]
+    errs = []
+    if state != "PROPOSED":
+        errs.append(f"requirement is {state}, not PROPOSED")
+    if grant["expected_binds_digest"] != spec_binding(data):
+        errs.append("grant binds other content than the current requirement version")
+    missing = sorted(set(unvalidated_assumptions(data, assumptions)) - set(grant.get("acknowledged_assumptions") or []))
+    if missing:
+        errs.append(f"unvalidated assumptions not acknowledged: {missing}")
+    return errs
+
+
+def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[str, Any] | None,
+                         elicitation_report: Mapping[str, Any] | None) -> list[str]:
+    """Q01 guard text: criteria linted, automated review report attached, no BLOCKING ambiguity open in the linked
+    elicitation report, every value sourced or an assumption (checked at draft), and no open requirement-quality
+    defect from the independent review (C06.7)."""
+    d = thaw(data)
+    errs = []
+    if state != "DRAFT":
+        errs.append(f"requirement is {state}, not DRAFT")
+    if not d.get("criteria") or d.get("lint_errors"):
+        errs.append(f"criteria missing or lint errors: {d.get('lint_errors')}")
+    if not review:
+        errs.append("no automated review report attached")
+    if d.get("elicitation_report") and elicitation_report is None:
+        errs.append("the linked elicitation report must be supplied (resolved by its reference)")
+    blocking = blocking_open(elicitation_report) if elicitation_report is not None else (
+        ["recorded on the requirement"] if d.get("blocking_ambiguity") else [])
+    if blocking:
+        errs.append(f"BLOCKING ambiguity open: {blocking}")
+    if d.get("quality_defects"):
+        errs.append(f"requirement-quality defects open: {d['quality_defects']}")
+    if "derived_from" in d and not d.get("needs_spec_approval"):
+        errs.append("derived child within parent scope: settled by REQUIREMENT_REVIEW and Q06, not by Q01")
+    return errs
+
+
+# ----------------------------------------------------------------------------------------- versions and clarifications
+
+def new_version(old: Mapping[str, Any], old_state: str, *, new_id: str, task: Mapping[str, Any],
+                body: Mapping[str, Any], reports: Iterable[Mapping[str, Any]] = (), created_at: str) -> dict[str, Any]:
+    """A changed requirement is a new DRAFT entity superseding an APPROVED one; it needs Q01 and a SPEC approval,
+    and only once it is APPROVED may the old version take Q04 (kernel propose_requirement_version)."""
+    if old_state != "APPROVED":
+        raise ValidationError(f"{old['id']} is {old_state}; only an APPROVED version can be superseded")
+    return requirement_draft(req_id=new_id, project_id=old["project_id"], task=task, body=body, reports=reports,
+                             created_at=created_at, version=int(old["version"]) + 1, supersedes=old["id"],
+                             data_class=old.get("data_class", "SPEC"))
+
+
+def clarification(data: Mapping[str, Any], state: str, *, task: Mapping[str, Any], body: Mapping[str, Any],
+                  consultation: Mapping[str, Any]) -> dict[str, Any]:
+    """`requirement.clarify` (kernel commit_requirement_clarify): rests on an ANSWERED consultation asked by this
+    task about this requirement, applied once. On DRAFT/PROPOSED the clarification is recorded on the requirement
+    (a PROPOSED version's SPEC binding changes, so a grant for the old content no longer matches); on APPROVED it
+    becomes a pending change, which P06 (change_needed) reads. Returns the new entity data."""
+    check_proposer("requirement.clarify", task["role"], task["kind"])
+    b = _body("requirement.clarify", body)
+    d = thaw(data)
+    errs = []
+    if consultation.get("status") != "ANSWERED":
+        errs.append("requirement.clarify needs an ANSWERED consultation")
+    elif (consultation.get("requirement_ref") or {}).get("id") != d["id"] or consultation.get("task") != task["id"]:
+        errs.append("the consultation was not asked by this task about this requirement")
+    elif consultation.get("used"):
+        errs.append("the consultation answer was already applied")
+    if b["requirement_ref"] != {"id": d["id"], "version": d["version"]}:
+        errs.append("requirement.clarify names a requirement version that is not current")
+    if b.get("criterion_ref") and b["criterion_ref"] not in d.get("criteria", []):
+        errs.append(f"criterion {b['criterion_ref']} is not in {d['id']}")
+    if state in ("SUPERSEDED", "WITHDRAWN"):
+        errs.append(f"requirement is {state}")
+    if errs:
+        raise ValidationError("; ".join(errs))
+    clar = {"consultation": b["consultation_id"], "answer": consultation["answer"], "text": b["clarification"],
+            "criterion": b.get("criterion_ref"), "by_task": task["id"]}
+    if state == "APPROVED":
+        d["pending_change"] = clar
+    else:
+        d["clarifications"] = list(d.get("clarifications") or []) + [clar]
+    return d
+
+
+# ----------------------------------------------------------------------------------------- guards (predicates C06 owns)
+
+def _data(ctx: GuardContext) -> dict[str, Any]:
+    return thaw(ctx.entity.data)
+
+
+def criteria_linted(ctx: GuardContext):
+    d = _data(ctx)
+    return (bool(d.get("criteria")) and not d.get("lint_errors"), "criteria missing or lint errors")
+
+
+def no_blocking_ambiguity(ctx: GuardContext):
+    return (not _data(ctx).get("blocking_ambiguity"), "blocking ambiguity open")
+
+
+def parent_approved_current(ctx: GuardContext):
+    df = _data(ctx).get("derived_from") or {}
+    ref = df.get("parent") or {}
+    p = ctx.view.projection("requirement", ref.get("id", "")) if ref else None
+    ok = (p is not None and p.state == "APPROVED" and thaw(p.data).get("version") == ref.get("version")
+          and not thaw(p.data).get("stale"))
+    return (ok, "parent not APPROVED at the derived version")
+
+
+def derivation_within_parent_scope(ctx: GuardContext):
+    d = _data(ctx)
+    df = d.get("derived_from") or {}
+    ok = df.get("adds_behaviour") is False and (d.get("scope_review") or {}).get("within_scope") is True
+    return (ok, "derived requirement adds behaviour or its scope is not confirmed by an independent review: "
+                "needs Q01 and SPEC approval")
+
+
+def change_needed(ctx: GuardContext):
+    """P06 (kernel change_needed): a requirement of the project is SUPERSEDED or WITHDRAWN, or an APPROVED one has a
+    recorded pending change (an applied consultation answer)."""
+    pid = ctx.command.project_id
+    return (any(p.data.get("project_id") == pid and (p.state in ("SUPERSEDED", "WITHDRAWN") or p.data.get("pending_change"))
+                for p in ctx.view.projections("requirement")),
+            "no superseded, withdrawn or changed requirement")
+
+
+REQUIREMENT_GUARDS = {"criteria_linted": criteria_linted, "no_blocking_ambiguity": no_blocking_ambiguity,
+                      "parent_approved_current": parent_approved_current,
+                      "derivation_within_parent_scope": derivation_within_parent_scope,
+                      "change_needed": change_needed}
