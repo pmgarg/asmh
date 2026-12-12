@@ -332,6 +332,30 @@ def dispatch_by_machine(name: str, parts: Mapping[str, Guard]) -> Guard:
 
 
 # ------------------------------------------------------------------------------------------------ effects
+PAYLOAD_KEYS = {"kind", "subject", "must_acknowledge", "required_role", "authors", "reviewers"}
+
+
+def request_payload(ctx: EffectContext, kind: str) -> dict[str, Any]:
+    """The optional `approval` object of the transition's command payload: what the subject's owner knows about the
+    request (FR-RQ-08 `must_acknowledge`: UNVALIDATED assumptions on MANDATORY requirements; the change's authors and
+    reviewers; a narrower `required_role` among the kind's roles). A payload that names another kind or subject, an
+    unknown key or a role that cannot decide the kind refuses the whole transition."""
+    req = thaw((ctx.command.payload or {}).get("approval") or {})
+    if not isinstance(req, dict) or set(req) - PAYLOAD_KEYS:
+        raise ValidationError(f"{ctx.effect}: payload.approval must be an object with keys {sorted(PAYLOAD_KEYS)}")
+    if req.get("kind", kind) != kind:
+        raise ValidationError(f"{ctx.effect}: payload names kind {req.get('kind')!r}, the effect creates {kind}")
+    want = {"type": ctx.machine, "id": ctx.entity_id}
+    if "subject" in req and req["subject"] != want:
+        raise ValidationError(f"{ctx.effect}: payload names subject {req['subject']!r}, the effect binds {want}")
+    for k in ("must_acknowledge", "authors", "reviewers"):
+        if not isinstance(req.get(k, []), list) or not all(isinstance(x, str) and x for x in req.get(k, [])):
+            raise ValidationError(f"{ctx.effect}: payload.approval.{k} must be a list of non-empty strings")
+    if "required_role" in req and req["required_role"] not in APPROVER_ROLES[kind]:
+        raise ValidationError(f"{ctx.effect}: {req['required_role']!r} cannot decide {kind}")
+    return req
+
+
 def make_effects(subject_binds: Mapping[str, SubjectBinds], *, clock: Callable[[], datetime] = _now,
                  expiry_s: Mapping[str, int] | None = None) -> dict[str, Callable[[EffectContext], None]]:
     """In-transaction effects (owner C04.approvals). `approval.request(KIND)` creates a REQUESTED KIND approval whose
@@ -346,14 +370,17 @@ def make_effects(subject_binds: Mapping[str, SubjectBinds], *, clock: Callable[[
             raise Unavailable(f"{ctx.effect}: no binds provider for subject {ctx.machine} {ctx.entity_id}")
         rid, now = new_id("apr"), clock()
         roles = APPROVER_ROLES[kind]
+        req = request_payload(ctx, kind)
         data = {"record_type": "APPROVAL", "kind": kind, "data_class": "EVIDENCE_AUDIT",
                 "scope": {"action": f"approve.{kind}", "target": f"{ctx.machine}/{ctx.entity_id}"},
                 "binds": canonical_binds(binds), "binds_digest": binds_digest(binds),
-                "required_role": "owner" if "owner" in roles else sorted(roles)[0],
+                "required_role": req.get("required_role") or ("owner" if "owner" in roles else sorted(roles)[0]),
                 "created_at": _ts(now), "created_by": dict(ctx.command.actor),
                 "expires_at": _ts(now + timedelta(seconds=exp.get(kind, 7 * 86400))),
                 "project_id": ctx.command.project_id, "subject": {"type": ctx.machine, "id": ctx.entity_id},
-                "authors": [], "reviewers": [], "origin_event": ctx.event_id}
+                "authors": sorted(set(req.get("authors", []))), "reviewers": sorted(set(req.get("reviewers", []))),
+                "required_acknowledgements": sorted(set(req.get("must_acknowledge", []))),
+                "origin_event": ctx.event_id}
         _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": rid, "version": 1,
                    "state": "REQUESTED"})
         ctx.put_entity("approval", rid, "REQUESTED", data, 0)

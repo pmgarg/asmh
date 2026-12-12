@@ -35,7 +35,11 @@ Status: CANDIDATE_READY (builder handoff; no self-acceptance). Branch `phase1/ws
   closed in every guard and refuses the effect's transaction.
 * **Effects.** `approval.request(KIND)` (Q01 SPEC, L08 RELEASE) and `escalation.create` (T07, T10, T15, T21, I06, I09,
   L15) create a REQUESTED approval bound to the transitioning entity and patch `pending_<kind>_approval` onto it.
-  Tested end to end: Q01 -> grant -> Q02, and T15 -> ESCALATION grant -> T17.
+  Tested end to end: Q01 -> grant -> Q02, and T15 -> ESCALATION grant -> T17. The transition's command payload may
+  carry `approval: {kind, subject, must_acknowledge, required_role, authors, reviewers}` (integration checkpoint 1
+  with C's Q01): `must_acknowledge` becomes the SPEC grant's required acknowledgements (FR-RQ-08), `required_role`
+  may narrow to any role of the kind (for example product_owner for SPEC; default owner), and a payload naming
+  another kind or subject, an unknown key or a role that cannot decide the kind refuses the whole transition.
 * **Service.** `grant` returns 409 (`Conflict`, with `current_binds_digest`) when `expected_binds_digest` differs,
   refuses expired requests and SPEC grants that do not acknowledge every listed UNVALIDATED assumption (FR-RQ-08);
   `expire_due` runs A03 / W03 (expiry = deny); `mark_stale` runs A04 / W05 only when the binding really changed.

@@ -2534,6 +2534,8 @@
     "tests/dev/test_approvals.py::test_revoke_needs_an_authorised_human",
     "tests/dev/test_approvals.py::test_spec_grant_must_acknowledge_every_unvalidated_assumption",
     "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
+    "tests/dev/test_approvals.py::test_effect_carries_the_spec_payload_into_the_record",
+    "tests/dev/test_approvals.py::test_effect_refuses_a_payload_that_disagrees",
     "tests/dev/test_approvals.py::test_effect_without_a_binds_provider_refuses_the_whole_transition",
     "tests/dev/test_approvals.py::test_escalation_create_then_owner_reopens_the_task",
     "tests/dev/test_approvals.py::test_shared_predicate_fails_closed_for_machines_without_an_owner",

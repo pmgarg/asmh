@@ -340,6 +340,34 @@ def test_approval_request_effect_binds_the_transitioning_entity(w):
     assert w.engine.transition(Command("requirement", req, "Q02", p.version, SVC, "q02", PRJ)).state == "APPROVED"
 
 
+def test_effect_carries_the_spec_payload_into_the_record(w):
+    req = w.requirement()
+    payload = {"approval": {"kind": "SPEC", "subject": {"type": "requirement", "id": req},
+                            "must_acknowledge": ["asm-7"], "required_role": "product_owner", "authors": ["pat"]}}
+    w.engine.transition(Command("requirement", req, "Q01", 1, SVC, "q01", PRJ, payload=payload))
+    p = w.state("requirement", req)
+    rid = p.data["pending_spec_approval"]
+    rec = w.svc.record(rid)
+    assert rec["required_role"] == "product_owner" and list(w.state("approval", rid).data["required_acknowledgements"]) \
+        == ["asm-7"]
+    with guard_fails("author"):                                       # the spec's author cannot approve it
+        w.svc.grant(rid, H("pat"), rec["binds_digest"], acknowledged_assumptions=["asm-7"])
+    with pytest.raises(ValidationError, match="asm-7"):               # FR-RQ-08: acknowledgement required
+        w.svc.grant(rid, H("olivia"), rec["binds_digest"])
+    with guard_fails("approver_authorised"):                          # owner does not hold product_owner here
+        w.svc.grant(rid, H("olivia"), rec["binds_digest"], acknowledged_assumptions=["asm-7"])
+
+
+@pytest.mark.parametrize("bad", [{"kind": "REVIEW"}, {"subject": {"type": "requirement", "id": "req_other"}},
+                                 {"required_role": "security_approver"}, {"must_acknowledge": "asm-1"},
+                                 {"surprise": 1}])
+def test_effect_refuses_a_payload_that_disagrees(w, bad):
+    req = w.requirement()
+    with pytest.raises(ValidationError):
+        w.engine.transition(Command("requirement", req, "Q01", 1, SVC, "q01", PRJ, payload={"approval": bad}))
+    assert w.state("requirement", req).state == "DRAFT"
+
+
 def test_effect_without_a_binds_provider_refuses_the_whole_transition(w):
     req = new_id("req")
     w.engine.create("requirement", req, project_id=PRJ, actor=SVC, idempotency_key="c")   # no binds registered
