@@ -86,4 +86,4 @@ and `asmh/ops` disabled until phases 4 and 6).
 | WS-A 4 | S1.2.2, S1.3.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-04.md |
 | WS-A 5 | S1.2.3 (+ S1.2.7, S1.2.8 parts) | S1.2.3 CANDIDATE_READY; S1.2.7, S1.2.8 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-05.md |
 | WS-A 6 | S1.2.8 (+ AUTH-3/AUTH-4 and K5 reference forms in S1.2.3/S1.2.7) | S1.2.8 CANDIDATE_READY; S1.2.7 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-06.md |
-| WS-A 7 | S1.2.4, S1.2.7 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-07.md |
+| WS-A 7 | S1.2.4, S1.2.7 | IMPLEMENTED on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-07.md |
