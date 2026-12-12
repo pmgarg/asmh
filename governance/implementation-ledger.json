@@ -3010,12 +3010,13 @@
    "evidence": [
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md",
-    "governance/handoffs/phase1-ws-b-batch-08.md"
+    "governance/handoffs/phase1-ws-b-batch-08.md",
+    "governance/handoffs/phase1-ws-b-batch-09.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md"
    },
    "requirements": [
     "FR-POL-05",
@@ -3057,11 +3058,17 @@
     "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
     "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run",
     "tests/dev/test_approvals.py::test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes",
-    "tests/dev/test_approvals.py::test_compose_binds_merges_requirement_and_threat_model_binds"
+    "tests/dev/test_approvals.py::test_compose_binds_merges_requirement_and_threat_model_binds",
+    "tests/dev/test_approvals.py::test_waivers_cannot_be_enabled_by_a_flag",
+    "tests/dev/test_approvals.py::test_waiver_grant_needs_owner_authorization_in_force_and_trusted_c14_records",
+    "tests/dev/test_approvals.py::test_owner_authorization_is_verified",
+    "tests/dev/test_approvals.py::test_production_register_has_no_owner_key_so_waivers_stay_off",
+    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use"
    ],
    "code_refs": [
     "asmh/policy/approvals.py",
-    "asmh/policy/pep.py"
+    "asmh/policy/pep.py",
+    "asmh/policy/waiver_authority.py"
    ]
   },
   "S1.4.4": {
@@ -3347,31 +3354,33 @@
     "asmh/security/signer.py",
     "asmh/security/privacy.py",
     "tools/role_sandbox.py"
-   ]
+   ],
+   "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01)."
   },
   "S1.5.7": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_identity_tools.py",
-    "governance/handoffs/phase1-ws-b-batch-05a.md"
+    "governance/handoffs/phase1-ws-b-batch-05a.md",
+    "governance/handoffs/phase1-ws-b-batch-09.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
-    "commit": "26da4a554964f806903c313646e68bbb739bb377",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md"
    },
    "requirements": [
     "NFR-SE-08"
    ],
    "acceptance_tests": [
     "tests/dev/test_identity_tools.py::test_at_nfr_se_08_signer_identities_and_isolation_check",
-    "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities"
+    "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities",
+    "tests/dev/test_evidence.py::test_signer_authorises_each_request_by_record_type"
    ],
    "code_refs": [
     "asmh/security/signer.py"
-   ]
+   ],
+   "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01)."
   },
   "S1.6.1": {
    "status": "CANDIDATE_READY",
@@ -4223,28 +4232,32 @@
    ]
   },
   "S1.10.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
-    "governance/handoffs/phase1-ws-b-batch-02.md"
+    "governance/handoffs/phase1-ws-b-batch-02.md",
+    "governance/handoffs/phase1-ws-b-batch-09.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-02.md",
-    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md"
    },
    "requirements": [
     "FR-VR-11"
    ],
    "acceptance_tests": [
     "tests/dev/test_evidence.py::test_status_current_stale_revoked_and_gate",
-    "tests/dev/test_evidence.py::test_revocation_signers"
+    "tests/dev/test_evidence.py::test_revocation_signers",
+    "tests/dev/test_evidence.py::test_gate_use_needs_this_project_and_every_required_artifact",
+    "tests/dev/test_evidence.py::test_evidence_store_is_project_scoped_and_announces_revocations",
+    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use"
    ],
    "code_refs": [
-    "asmh/thread/evidence.py"
+    "asmh/thread/evidence.py",
+    "asmh/thread/stores.py",
+    "asmh/policy/approvals.py"
    ]
   },
   "S1.11.1": {
@@ -4425,12 +4438,13 @@
     "governance/handoffs/phase1-ws-b-batch-02.md",
     "tests/dev/test_evidence_guard.py",
     "governance/handoffs/phase1-ws-b-batch-08.md",
-    "tests/dev/test_thread_invalidation.py"
+    "tests/dev/test_thread_invalidation.py",
+    "governance/handoffs/phase1-ws-b-batch-09.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md"
    },
    "requirements": [
     "FR-DT-03"
@@ -4447,7 +4461,8 @@
     "tests/dev/test_evidence_guard.py::test_guard_registry_entry",
     "tests/dev/test_evidence_guard.py::test_producer_is_only_the_controller",
     "tests/dev/test_thread_invalidation.py::test_mark_stale_makes_the_old_evidence_unusable_for_t12",
-    "tests/dev/test_thread_invalidation.py::test_mark_stale_on_a_task_without_obligations_only_notes_it"
+    "tests/dev/test_thread_invalidation.py::test_mark_stale_on_a_task_without_obligations_only_notes_it",
+    "tests/dev/test_evidence.py::test_evidence_store_is_project_scoped_and_announces_revocations"
    ],
    "code_refs": [
     "asmh/thread/stores.py",

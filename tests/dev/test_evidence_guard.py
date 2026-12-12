@@ -27,7 +27,7 @@ def ob(eid, outcome="PASS", current=True, channel="CONTROLLER_OBSERVED"):
 
 @pytest.fixture
 def store(tmp_path, producer, verifier):  # noqa: F811
-    s = EvidenceStore(tmp_path / "ev.sqlite", verifier)
+    s = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=record()["project_id"])
     s.append_evidence(producer.produce(record()))
     s.append_evidence(producer.produce(record(id=E2, result={"outcome": "FAIL", "details": "1/3",
                                                              "logs_digest": "sha256:" + "6" * 64, "gaps": []})))

@@ -19,6 +19,7 @@ from asmh.security.identity import (MAX_TTL_S, ProjectScoped, WorkloadIdentityIs
 from asmh.security.signer import SigningService
 from asmh.security.tools import ToolRegistry, tool_list_digest
 from asmh.security.sandbox import trust_zones
+from tests.dev.test_evidence import TRUST  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PRJ_A, PRJ_B = new_id("prj"), new_id("prj")
@@ -245,7 +246,8 @@ def test_at_nfr_se_08_signer_identities_and_isolation_check(identity_keys):
     next(p for p in bad["tz"]["profiles"] if p["id"] == "builder")["routes"].append("signer")
     assert V.chk12(bad)                                                 # a Z4 route to the signer is caught
     log = []
-    svc = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, on_log=log.append)
+    svc = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST,
+                         on_log=log.append)
     with pytest.raises(PolicyDenied):
         svc.sign("run-workload", b"{}", "application/vnd.in-toto+json")
     assert log[-1].requester == "run-workload" and log[-1].result != "SIGNED"
