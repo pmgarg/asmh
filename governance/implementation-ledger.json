@@ -2917,9 +2917,37 @@
    ]
   },
   "S1.3.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_crash_recovery.py",
+    "governance/handoffs/phase1-ws-a-batch-16.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-05",
+    "NFR-RE-01"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
+    "tests/dev/test_crash_recovery.py::test_every_kill_point_kind_is_exercised_for_implementation_runs",
+    "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only"
+   ],
+   "code_refs": [
+    "asmh/sched/recovery.py",
+    "asmh/core/transitions.py",
+    "asmh/core/intents.py",
+    "asmh/sched/leases.py",
+    "tests/dev/test_crash_recovery.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-16.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose RecoveryManager in ControlPlane (leases, dispatcher with every owner's handlers, relaunch = C's RunLauncher.launch_all per project) and run the kill -9 drill against the composed control plane with every owner's real guards",
+    "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)"
+   ]
   },
   "S1.3.3": {
    "status": "CANDIDATE_READY",
