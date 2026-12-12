@@ -24,7 +24,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
-from asmh.verify.api import IntegrationVerification, integration_current, reconcile
+from asmh.verify.api import IntegrationVerification, Reconciliation, integration_current, reconcile
 
 INTEGRATION_CONTROLLER = {"id": "integration-controller", "kind": "service"}
 REQUIRED_CHECKS = ("task", "obligations", "evidence", "trajectory_open", "undeclared_dependencies",
@@ -61,6 +61,28 @@ class MergeRequest:
     refusal: list = field(default_factory=list)
     integration: IntegrationVerification | None = None
     reconciliation: Any = None
+    version: int = 0                          # version of the stored record (0: not stored yet)
+
+    def as_data(self) -> dict:
+        rc = self.reconciliation
+        return {"task": self.task, "requested_commit": self.requested_commit, "source_branch": self.source_branch,
+                "target_branch": self.target_branch, "target_revision_at_request": self.target_revision_at_request,
+                "status": self.status, "intent": self.intent, "binding": self.binding, "refusal": list(self.refusal),
+                "integration": None if self.integration is None else
+                {"record": self.integration.record, "run_outcome": self.integration.run_outcome},
+                "reconciliation": None if rc is None else {"status": rc.status, "tested_tree": rc.tested_tree,
+                                                           "merged_tree": rc.merged_tree,
+                                                           "merge_commit": rc.merge_commit}}
+
+    @classmethod
+    def from_record(cls, rid: str, version: int, d: Mapping) -> "MergeRequest":
+        iv = d.get("integration")
+        rc = d.get("reconciliation")
+        return cls(rid, d["task"], d["requested_commit"], d["source_branch"], d["target_branch"],
+                   d["target_revision_at_request"], d["status"], d.get("intent"),
+                   thaw(d["binding"]) if d.get("binding") else None, list(d.get("refusal") or []),
+                   IntegrationVerification(thaw(iv["record"]), iv["run_outcome"]) if iv else None,
+                   Reconciliation(**thaw(rc)) if rc else None, version)
 
 
 class IntegrationController:
@@ -70,8 +92,44 @@ class IntegrationController:
             raise ValidationError(f"merge checks missing: {checks.missing()} (fail closed)")
         self.host, self.checks, self.engine, self.project_id = host, checks, engine, project_id
         self.open_incident = open_incident
-        self.requests: dict[str, MergeRequest] = {}
-        self.blocked_promotion: set[str] = set()
+        self._cache: dict[str, MergeRequest] = {}
+
+    @property
+    def blocked_promotion(self) -> set[str]:
+        """Target branches with a MISMATCH reconciliation: promotion stays blocked (derived from stored records)."""
+        return {m.target_branch for m in self.requests.values() if m.status == "MISMATCH"}
+
+    # ------------------------------------------------------------------ storage (event log via put_record)
+    @property
+    def requests(self) -> dict[str, MergeRequest]:
+        """Merge requests by id; with an engine they are read from the store (the event log is the truth)."""
+        if self.engine is None:
+            return self._cache
+        with self.engine.store.read() as u:
+            return {p.entity_id: MergeRequest.from_record(p.entity_id, p.version, thaw(p.data))
+                    for p in u.projections.list("record:merge_request")}
+
+    def _get(self, mr_id: str) -> MergeRequest | None:
+        if self.engine is None:
+            return self._cache.get(mr_id)
+        with self.engine.store.read() as u:
+            p = u.projections.get("record:merge_request", mr_id)
+        return None if p is None else MergeRequest.from_record(mr_id, p.version, thaw(p.data))
+
+    def _put(self, mr: MergeRequest, note: str) -> None:
+        if self.engine is None:
+            self._cache[mr.id] = mr
+            return
+        p = self.engine.put_record("merge_request", mr.id, mr.as_data(), project_id=self.project_id,
+                                   actor=INTEGRATION_CONTROLLER, idempotency_key=f"{note}:{mr.version}",
+                                   expected_version=mr.version)
+        mr.version = p.version
+        if mr.integration is not None and note == "integration":
+            r = mr.integration.record
+            self.engine.put_record("integration_verification", new_id("art"),
+                                   {"record": r, "digest": mr.integration.digest, "merge_request": mr.id},
+                                   project_id=self.project_id,
+                                   actor=INTEGRATION_CONTROLLER, idempotency_key=mr.integration.digest)
 
     # ------------------------------------------------------------------ builder side: request only
     def request(self, task_id: str, proposal: Mapping, *, requester: Mapping) -> str:
@@ -83,12 +141,14 @@ class IntegrationController:
             raise ValidationError(f"target branch {proposal['target_branch']!r} does not exist on the host")
         mr = MergeRequest(new_id("art"), task_id, proposal["commit"], proposal["source_branch"],
                           proposal["target_branch"], head)
-        self.requests[mr.id] = mr
+        self._put(mr, "request")
         return mr.id
 
     # ------------------------------------------------------------------ integration verification (J03)
     def record_integration(self, mr_id: str, iv: IntegrationVerification) -> None:
-        mr = self.requests[mr_id]
+        mr = self._get(mr_id)
+        if mr is None:
+            raise ValidationError(f"unknown merge request {mr_id}")
         r = iv.record
         if (r["merge_request"], r["task"], r["candidate"], r["target_branch"]) != \
                 (mr_id, mr.task, mr.requested_commit, mr.target_branch):
@@ -96,10 +156,11 @@ class IntegrationController:
         if r["produced_by"]["principal"] != VERIFY_CONTROLLER:
             raise PolicyDenied("integration verification must come from the verification controller")
         mr.integration = iv
+        self._put(mr, "integration")
 
     # ------------------------------------------------------------------ the decision (authorise and I01)
     def merge_decision(self, mr_id: str) -> tuple[list[str], dict]:
-        mr = self.requests.get(mr_id)
+        mr = self._get(mr_id)
         if mr is None:
             return [f"unknown merge request {mr_id}"], {}
         c, E = self.checks, []
@@ -151,23 +212,27 @@ class IntegrationController:
 
     def authorise(self, mr_id: str) -> str:
         """The trusted controller's authorisation; returns the MERGE intent id."""
-        mr = self.requests[mr_id]
+        mr = self._get(mr_id)
+        if mr is None:
+            raise ValidationError(f"unknown merge request {mr_id}")
         if mr.status == "AUTHORISED":
             raise Conflict(f"merge request {mr_id} is already authorised ({mr.intent})")
         E, bind = self.merge_decision(mr_id)
         if E:
             mr.status, mr.refusal = "REFUSED", E
+            self._put(mr, "refused")
             raise PolicyDenied("merge not authorised", issues=E)
         iid = submit_intent(self.engine, "MERGE", mr.target_branch, bind, project_id=self.project_id,
                             actor=INTEGRATION_CONTROLLER, origin=f"merge-request:{mr_id}",
                             idempotency_key=record_digest(bind))
         mr.status, mr.intent, mr.binding = "AUTHORISED", iid, bind
+        self._put(mr, "authorised")
         return iid
 
     def recheck(self, binding: Mapping) -> list[str]:
         """I01 intent_authorization_current for MERGE: the whole decision again, and the same binding."""
         mr_id = binding.get("merge_request")
-        mr = self.requests.get(mr_id)
+        mr = self._get(mr_id) if isinstance(mr_id, str) else None
         if mr is None or mr.status != "AUTHORISED" or mr.binding is None:
             return ["MERGE intent not created by the integration controller for an authorised merge request"]
         if record_digest(thaw(binding)) != record_digest(mr.binding):
@@ -191,11 +256,10 @@ class IntegrationController:
 
     # ------------------------------------------------------------------ after the call
     def reconcile(self, mr_id: str):
-        mr = self.requests[mr_id]
+        mr = self._get(mr_id)
         rc = reconcile(self.host, target_branch=mr.target_branch, tested_tree=mr.binding["tree"],
                        intent_id=mr.intent, open_incident=self.open_incident)
         mr.reconciliation = rc
         mr.status = "MERGED" if rc.status == "MATCH" else "MISMATCH"
-        if rc.status == "MISMATCH":
-            self.blocked_promotion.add(mr.target_branch)
+        self._put(mr, "reconciled")
         return rc

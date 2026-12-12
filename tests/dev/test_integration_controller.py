@@ -365,3 +365,36 @@ def test_git_host_cas_and_merge_tree(tmp_path):
     h.update_branch("main", mc, repo.main)
     assert h.head("main") == mc and h.is_ancestor(ca, mc)
     assert os.path.isdir(h.repo)
+
+
+@needs_grader
+def test_merge_requests_and_integration_records_survive_a_restart(tmp_path):
+    from asmh.core.store import SqliteStateStore
+    w = World(tmp_path)
+    w.store = SqliteStateStore(tmp_path / "state.db")
+    holder = {}
+    w.engine = TransitionEngine(w.store, guards=guards(lambda ctx: holder["g"](ctx)),
+                                effects={**{n: (lambda ctx: None) for n in IN_TXN}, "intent.create": IntentOwner().effect})
+    mk = lambda: IntegrationController(w.repo.host, w.facts.checks(), engine=w.engine, project_id=PRJ,  # noqa: E731
+                                       open_incident=w.incidents.append)
+    w.ctl = mk()
+    holder["g"] = w.ctl.intent_authorization_guard()
+    t = task()
+    ca = w.repo.commit("a", A)
+    mr = w.request(t, ca, "a")
+    w.facts.ok(t, ca)
+    w.integrate(mr)
+    iid = w.ctl.authorise(mr)
+    w.ctl = mk()                                   # controller restart: nothing in memory
+    holder["g"] = w.ctl.intent_authorization_guard()
+    assert w.ctl.requests[mr].status == "AUTHORISED" and w.ctl.requests[mr].intent == iid
+    d = OutboxDispatcher(w.store, clock=lambda: 1e12)
+    adapter = MergeAdapter(w.repo.host)
+    d.register("intent.execute", "C02.side_effect_executor", SideEffectExecutor(w.engine, {"MERGE": adapter}).handle)
+    d.register("reconciler.enqueue", "C02.reconciler", Reconciler(w.engine, {"MERGE": adapter}).handle)
+    d.drain()
+    assert w.intent_state(iid) == "CONFIRMED"
+    assert mk().reconcile(mr).status == "MATCH" and mk().requests[mr].status == "MERGED"
+    with w.store.read() as u:
+        ivs = u.projections.list("record:integration_verification")
+    assert len(ivs) == 1 and ivs[0].data["record"]["outcome"] == "PASS"

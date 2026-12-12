@@ -20,7 +20,8 @@ from asmh.verify.protected_store import AccessRecord, ProtectedTestStore, sr15_p
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
-from asmh.verify.integration import IntegrationVerification, integration_current, reconcile, verify_merge_tree
+from asmh.verify.integration import (IntegrationVerification, Reconciliation, integration_current, reconcile,
+                                     verify_merge_tree)
 from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
                                   DiagnosisBook, FailureFacts, RecordedDiagnosis, Route, canonical_labels,
@@ -39,5 +40,5 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "repair_allowed", "route", "rule_labels",
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
-           "select_regression", "snapshot_problems", "IntegrationVerification", "integration_current", "reconcile",
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
            "verify_merge_tree", "CONTROLLER"]

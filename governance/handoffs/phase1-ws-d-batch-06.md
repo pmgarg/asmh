@@ -32,8 +32,10 @@ gate-state writer check for workstream C's other meanings of the word (stakehold
 
 * A: register `IntegrationController.intent_authorization_guard(others=<release checker>)` as
   `intent_authorization_current`, and `MergeAdapter(GitHost(repo))` as the executor's and reconciler's MERGE target.
-  The controller's merge requests are in memory in this batch; storing them as entities needs a public way to create a
-  non-K2 record (or a `merge_request` machine) in asmh.core. Please tell me which you prefer.
+  Merge requests and integration records are stored through A's `TransitionEngine.put_record` (`record:merge_request`,
+  `record:integration_verification`), so a controller restart keeps them (test
+  `test_merge_requests_and_integration_records_survive_a_restart`); promotion blocking is derived from stored
+  MISMATCH records.
 * B and C supply the fact sources in `MergeChecks` (evidence, dependency admission, policy).
 
 ## Limits a reviewer should check
@@ -42,7 +44,6 @@ gate-state writer check for workstream C's other meanings of the word (stakehold
   five operations over the REST API (protected branch, merge queue) and is phase 4 work (SLSA source L3).
 * Product validation of the merge tree (K04) and the constraint graph are fact sources from S1.18.x and P13; the
   tests supply them as "not runnable" and "no constraints".
-* Merge requests and integration records live in the controller object, not yet in the event log (see above).
 
 ## Checks run (local, 2026-12-12)
 
