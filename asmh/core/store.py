@@ -1,0 +1,862 @@
+"""State store behind a repository interface (S1.1.3; FR-CP-10) holding the event log (S1.1.1), projections, the
+outbox and the idempotency index.
+
+Callers depend only on `StateStore` and the repository protocols below. v1 ships two implementations with the same
+behaviour, proved by one shared contract suite (tests/dev/test_state_store.py):
+
+* `SqliteStateStore`: the v1 store. WAL mode, `synchronous=FULL`, one writer at a time (`BEGIN IMMEDIATE`), the
+  event table append-only by database trigger, busy retries with jitter then `Unavailable` (503), disk full fails
+  closed, and a broken chain at open puts the store in read-only mode (LLD C02.1, C02.7 step 1, C02.8).
+* `InMemoryStateStore`: same semantics in memory (tests, simulations), with an undo log for rollback.
+
+A later PostgreSQL/Temporal store (phase 7, S7.1.1) implements the same protocols; nothing above this module changes.
+
+Writes happen only inside `with store.transaction() as uow:`. Leaving the block normally commits; any exception rolls
+back every event, projection, outbox and idempotency change made in the block (all or nothing, LLD C02.2).
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import sqlite3
+import threading
+import time
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterator, Mapping, Protocol
+
+from asmh.core.eventlog import (ChainReport, Event, EventDraft, build_event, genesis_hash, utc_timestamp,
+                                verify_chain)
+from asmh.core.frozen import FrozenDict, freeze, thaw
+from asmh.core.interfaces import (Conflict, NotFound, Unavailable, ValidationError, canonical_json, new_id,
+                                  record_digest)
+
+MAX_OUTBOX_ATTEMPTS = 10          # LLD C02.8: after 10 attempts park and alert; never drop
+BUSY_RETRIES = 5                  # LLD C02.8: SQLite busy -> retry with jitter up to 5 times, then 503
+
+OUTBOX_PENDING, OUTBOX_DONE, OUTBOX_PARKED = "PENDING", "DONE", "PARKED"
+
+
+class DuplicateEvent(Conflict):
+    """`(subject_id, idempotency_key)` already has an event. `existing` is that event (FR-SM-09: the caller returns
+    the original response instead of applying the command again)."""
+
+    def __init__(self, existing: Event):
+        super().__init__("duplicate idempotency key for subject", subject_id=existing.subject_id,
+                         idempotency_key=existing.idempotency_key, event_id=existing.id)
+        self.existing = existing
+
+
+# ------------------------------------------------------------------------------------------------------- records
+
+@dataclass(frozen=True)
+class Projection:
+    entity_type: str
+    entity_id: str
+    state: str
+    version: int
+    data: FrozenDict
+    last_seq: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"entity_type": self.entity_type, "entity_id": self.entity_id, "state": self.state,
+                "version": self.version, "data": thaw(self.data), "last_seq": self.last_seq}
+
+
+def projection(entity_type: str, entity_id: str, state: str, version: int, data: Mapping[str, Any] | None = None,
+               last_seq: int = 0) -> Projection:
+    if not entity_type or not entity_id or not state:
+        raise ValidationError("projection needs entity_type, entity_id and state")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValidationError("projection version must be a positive integer")
+    data = dict(data or {})
+    canonical_json(data)                       # JSON values only
+    return Projection(entity_type, entity_id, state, version, freeze(data), int(last_seq))
+
+
+@dataclass(frozen=True)
+class OutboxItem:
+    event_id: str
+    effect: str
+    args: FrozenDict
+    args_digest: str
+    attempts: int
+    next_at: float
+    state: str
+    last_error: str | None
+    order: int
+
+
+@dataclass(frozen=True)
+class IdempotencyRecord:
+    scope: str
+    key: str
+    request_digest: str
+    response: FrozenDict
+
+
+# ------------------------------------------------------------------------------------------------- repositories
+
+class EventRepository(Protocol):
+    def append(self, draft: EventDraft) -> Event: ...
+    def find(self, subject_id: str, idempotency_key: str) -> Event | None: ...
+    def get(self, event_id: str) -> Event | None: ...
+    def head(self, project_id: str) -> tuple[int, str] | None: ...
+    def last_seq(self) -> int: ...
+    def since(self, after_seq: int = 0, *, project_id: str | None = None, limit: int | None = None) -> list[Event]: ...
+
+
+class ProjectionRepository(Protocol):
+    def get(self, entity_type: str, entity_id: str) -> Projection | None: ...
+    def put(self, p: Projection, *, expected_version: int | None = None) -> Projection: ...
+    def list(self, entity_type: str | None = None) -> list[Projection]: ...
+    def clear(self) -> None: ...
+    def digest(self) -> str: ...
+
+
+class OutboxRepository(Protocol):
+    def add(self, event_id: str, effect: str, args: Mapping[str, Any] | None = None, *,
+            next_at: float | None = None) -> OutboxItem: ...
+    def get(self, event_id: str, effect: str) -> OutboxItem | None: ...
+    def due(self, now: float, limit: int = 100) -> list[OutboxItem]: ...
+    def mark_done(self, event_id: str, effect: str) -> OutboxItem: ...
+    def record_failure(self, event_id: str, effect: str, error: str, retry_at: float) -> OutboxItem: ...
+    def items(self, state: str | None = None) -> list[OutboxItem]: ...
+
+
+class IdempotencyRepository(Protocol):
+    def get(self, scope: str, key: str) -> IdempotencyRecord | None: ...
+    def put(self, scope: str, key: str, request_digest: str, response: Mapping[str, Any]) -> IdempotencyRecord: ...
+
+
+class UnitOfWork(Protocol):
+    events: EventRepository
+    projections: ProjectionRepository
+    outbox: OutboxRepository
+    idempotency: IdempotencyRepository
+
+
+def projections_digest(items: list[Projection]) -> str:
+    rows = sorted((p.as_dict() for p in items), key=lambda r: (r["entity_type"], r["entity_id"]))
+    return record_digest(rows)
+
+
+def _args_record(args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str]:
+    a = thaw(args or {})
+    if not isinstance(a, dict):
+        raise ValidationError("outbox args must be an object")
+    return a, record_digest(a)
+
+
+# -------------------------------------------------------------------------------------------------------- store
+
+class StateStore(ABC):
+    """Common behaviour: id/clock injection, read-only mode, chain verification."""
+
+    def __init__(self, *, ids: Callable[[], str] | None = None, clock: Callable[[], datetime] | None = None,
+                 max_outbox_attempts: int = MAX_OUTBOX_ATTEMPTS):
+        self._ids = ids or (lambda: new_id("evt"))
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.max_outbox_attempts = max_outbox_attempts
+        self.read_only_reason: str | None = None
+
+    @property
+    def read_only(self) -> bool:
+        return self.read_only_reason is not None
+
+    def enter_read_only(self, reason: str) -> None:
+        """Fail closed: stop accepting writes (chain verification failure, disk full). Clearing needs a human restore."""
+        self.read_only_reason = self.read_only_reason or reason
+
+    def _check_writable(self) -> None:
+        if self.read_only_reason:
+            raise Unavailable(f"state store is read-only: {self.read_only_reason}", reason=self.read_only_reason)
+
+    def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
+        return build_event(draft, seq=seq, prev_hash=prev or genesis_hash(draft.project_id), event_id=self._ids(),
+                           ts=utc_timestamp(self._clock()))
+
+    @abstractmethod
+    def transaction(self) -> Any: ...
+
+    @abstractmethod
+    def read(self) -> Any: ...
+
+    @abstractmethod
+    def iter_events(self) -> Iterator[Event]: ...
+
+    def verify_chain(self, *, checkpoints=(), checkpoint_key: bytes | None = None) -> ChainReport:
+        return verify_chain(self.iter_events(), checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+
+    def verify_or_read_only(self, **kw) -> ChainReport:
+        """LLD C02.7 step 1: verify the chain; on failure enter read-only mode."""
+        report = self.verify_chain(**kw)
+        if not report.ok:
+            self.enter_read_only("event chain verification failed")
+        return report
+
+    def close(self) -> None:
+        pass
+
+
+# ---------------------------------------------------------------------------------------------------- in memory
+
+class _MemoryData:
+    def __init__(self):
+        self.events: list[Event] = []
+        self.by_id: dict[str, Event] = {}
+        self.by_key: dict[tuple[str, str], Event] = {}
+        self.heads: dict[str, tuple[int, str]] = {}
+        self.projections: dict[tuple[str, str], Projection] = {}
+        self.outbox: dict[tuple[str, str], OutboxItem] = {}
+        self.outbox_order = 0
+        self.idem: dict[tuple[str, str], IdempotencyRecord] = {}
+
+
+class _MemoryUoW:
+    def __init__(self, store: "InMemoryStateStore", writable: bool):
+        self._s, self._d, self._writable, self._open = store, store._data, writable, True
+        self._undo: list[Callable[[], None]] = []
+        self.events, self.projections, self.outbox, self.idempotency = (_MemEvents(self), _MemProjections(self),
+                                                                        _MemOutbox(self), _MemIdem(self))
+
+    def _w(self) -> _MemoryData:
+        if not self._open:
+            raise Conflict("unit of work is closed")
+        if not self._writable:
+            raise Conflict("read-only unit of work")
+        return self._d
+
+    def _r(self) -> _MemoryData:
+        if not self._open:
+            raise Conflict("unit of work is closed")
+        return self._d
+
+    def _set(self, mapping: dict, key, value) -> None:
+        had, old = key in mapping, mapping.get(key)
+        mapping[key] = value
+        self._undo.append(lambda: mapping.__setitem__(key, old) if had else mapping.pop(key, None))
+
+
+class _MemEvents:
+    def __init__(self, u: _MemoryUoW):
+        self._u = u
+
+    def append(self, draft: EventDraft) -> Event:
+        d = self._u._w()
+        if draft.idempotency_key is not None:
+            prior = d.by_key.get((draft.subject_id, draft.idempotency_key))
+            if prior is not None:
+                raise DuplicateEvent(prior)
+        head = d.heads.get(draft.project_id)
+        seq = (d.events[-1].seq if d.events else 0) + 1
+        ev = self._u._s._build(draft, seq, head[1] if head else None)
+        if ev.id in d.by_id:
+            raise Conflict("event id already used", event_id=ev.id)
+        d.events.append(ev)
+        self._u._undo.append(d.events.pop)
+        self._u._set(d.by_id, ev.id, ev)
+        if ev.idempotency_key is not None:
+            self._u._set(d.by_key, (ev.subject_id, ev.idempotency_key), ev)
+        self._u._set(d.heads, ev.project_id, (ev.seq, ev.hash))
+        return ev
+
+    def find(self, subject_id: str, idempotency_key: str) -> Event | None:
+        return self._u._r().by_key.get((subject_id, idempotency_key))
+
+    def get(self, event_id: str) -> Event | None:
+        return self._u._r().by_id.get(event_id)
+
+    def head(self, project_id: str) -> tuple[int, str] | None:
+        return self._u._r().heads.get(project_id)
+
+    def last_seq(self) -> int:
+        d = self._u._r()
+        return d.events[-1].seq if d.events else 0
+
+    def since(self, after_seq: int = 0, *, project_id: str | None = None, limit: int | None = None) -> list[Event]:
+        out = [e for e in self._u._r().events if e.seq > after_seq and (project_id is None or e.project_id == project_id)]
+        return out[:limit] if limit is not None else out
+
+
+class _MemProjections:
+    def __init__(self, u: _MemoryUoW):
+        self._u = u
+
+    def get(self, entity_type: str, entity_id: str) -> Projection | None:
+        return self._u._r().projections.get((entity_type, entity_id))
+
+    def put(self, p: Projection, *, expected_version: int | None = None) -> Projection:
+        d = self._u._w()
+        cur = d.projections.get((p.entity_type, p.entity_id))
+        _check_expected(cur, expected_version, p)
+        self._u._set(d.projections, (p.entity_type, p.entity_id), p)
+        return p
+
+    def list(self, entity_type: str | None = None) -> list[Projection]:
+        return sorted((p for p in self._u._r().projections.values() if entity_type in (None, p.entity_type)),
+                      key=lambda p: (p.entity_type, p.entity_id))
+
+    def clear(self) -> None:
+        d = self._u._w()
+        old = dict(d.projections)
+        d.projections.clear()
+        self._u._undo.append(lambda: (d.projections.clear(), d.projections.update(old)))
+
+    def digest(self) -> str:
+        return projections_digest(self.list())
+
+
+class _MemOutbox:
+    def __init__(self, u: _MemoryUoW):
+        self._u = u
+
+    def add(self, event_id, effect, args=None, *, next_at=None) -> OutboxItem:
+        d = self._u._w()
+        a, digest = _args_record(args)
+        cur = d.outbox.get((event_id, effect))
+        if cur is not None:
+            return _same_outbox(cur, digest)
+        d.outbox_order += 1
+        order = d.outbox_order
+        self._u._undo.append(lambda: setattr(d, "outbox_order", order - 1))
+        item = OutboxItem(event_id, effect, freeze(a), digest, 0, _now_epoch(self._u._s) if next_at is None else
+                          float(next_at), OUTBOX_PENDING, None, order)
+        self._u._set(d.outbox, (event_id, effect), item)
+        return item
+
+    def get(self, event_id, effect) -> OutboxItem | None:
+        return self._u._r().outbox.get((event_id, effect))
+
+    def due(self, now: float, limit: int = 100) -> list[OutboxItem]:
+        rows = [i for i in self._u._r().outbox.values() if i.state == OUTBOX_PENDING and i.next_at <= now]
+        return sorted(rows, key=lambda i: (i.next_at, i.order))[:limit]
+
+    def _update(self, event_id, effect, fn) -> OutboxItem:
+        d = self._u._w()
+        cur = d.outbox.get((event_id, effect))
+        if cur is None:
+            raise NotFound("no such outbox item", event_id=event_id, effect=effect)
+        new = fn(cur)
+        self._u._set(d.outbox, (event_id, effect), new)
+        return new
+
+    def mark_done(self, event_id, effect) -> OutboxItem:
+        return self._update(event_id, effect, _done)
+
+    def record_failure(self, event_id, effect, error, retry_at) -> OutboxItem:
+        return self._update(event_id, effect, lambda c: _failed(c, error, retry_at, self._u._s.max_outbox_attempts))
+
+    def items(self, state: str | None = None) -> list[OutboxItem]:
+        return sorted((i for i in self._u._r().outbox.values() if state in (None, i.state)), key=lambda i: i.order)
+
+
+class _MemIdem:
+    def __init__(self, u: _MemoryUoW):
+        self._u = u
+
+    def get(self, scope, key) -> IdempotencyRecord | None:
+        return self._u._r().idem.get((scope, key))
+
+    def put(self, scope, key, request_digest, response) -> IdempotencyRecord:
+        d = self._u._w()
+        cur = d.idem.get((scope, key))
+        rec = _idem_record(scope, key, request_digest, response, cur)
+        if cur is None:
+            self._u._set(d.idem, (scope, key), rec)
+        return rec
+
+
+class InMemoryStateStore(StateStore):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._data = _MemoryData()
+        self._lock = threading.RLock()
+        self._active = threading.local()
+
+    @contextmanager
+    def transaction(self) -> Iterator[_MemoryUoW]:
+        self._check_writable()
+        with self._lock:
+            if getattr(self._active, "uow", None) is not None:
+                raise Conflict("nested transactions are not supported")
+            uow = _MemoryUoW(self, writable=True)
+            self._active.uow = uow
+            try:
+                yield uow
+            except BaseException:
+                for undo in reversed(uow._undo):
+                    undo()
+                raise
+            finally:
+                uow._open = False
+                self._active.uow = None
+
+    @contextmanager
+    def read(self) -> Iterator[_MemoryUoW]:
+        with self._lock:
+            uow = _MemoryUoW(self, writable=False)
+            try:
+                yield uow
+            finally:
+                uow._open = False
+
+    def iter_events(self) -> Iterator[Event]:
+        with self._lock:
+            events = list(self._data.events)
+        return iter(events)
+
+    # Test hook: simulate an attacker with write access to the storage (tamper tests only).
+    def _raw_events(self) -> list[Event]:
+        return self._data.events
+
+
+# ------------------------------------------------------------------------------------------------------- SQLite
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events(
+  seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL, type TEXT NOT NULL,
+  subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version INTEGER, actor TEXT NOT NULL,
+  causation_id TEXT, correlation_id TEXT, idempotency_key TEXT, fencing_token INTEGER, transition_id TEXT,
+  payload TEXT NOT NULL, payload_digest TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL, ts TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS events_idempotency ON events(subject_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS events_project ON events(project_id, seq);
+CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
+  BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
+  BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;
+CREATE TABLE IF NOT EXISTS projections(
+  entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL,
+  data TEXT NOT NULL, last_seq INTEGER NOT NULL, PRIMARY KEY(entity_type, entity_id));
+CREATE TABLE IF NOT EXISTS outbox(
+  ord INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, effect TEXT NOT NULL, args TEXT NOT NULL,
+  args_digest TEXT NOT NULL, attempts INTEGER NOT NULL, next_at REAL NOT NULL, state TEXT NOT NULL, last_error TEXT,
+  UNIQUE(event_id, effect));
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_at, ord);
+CREATE TABLE IF NOT EXISTS idempotency(
+  scope TEXT NOT NULL, key TEXT NOT NULL, request_digest TEXT NOT NULL, response TEXT NOT NULL,
+  PRIMARY KEY(scope, key));
+CREATE TRIGGER IF NOT EXISTS idempotency_no_update BEFORE UPDATE ON idempotency
+  BEGIN SELECT RAISE(ABORT, 'idempotency records are immutable'); END;
+"""
+SCHEMA_VERSION = "1"
+_EVENT_COLS = ("seq", "id", "project_id", "type", "subject_type", "subject_id", "subject_version", "actor",
+               "causation_id", "correlation_id", "idempotency_key", "fencing_token", "transition_id", "payload",
+               "payload_digest", "prev_hash", "hash", "ts")
+
+
+def _text(value: Any) -> str:
+    return canonical_json(thaw(value)).decode("utf-8")
+
+
+def _event_row(ev: Event) -> tuple:
+    e = ev.envelope
+    return (e["seq"], e["id"], e["project_id"], e["type"], e["subject"]["type"], e["subject"]["id"],
+            e["subject"].get("version"), _text(e["actor"]), e.get("causation_id"), e.get("correlation_id"),
+            e.get("idempotency_key"), e.get("fencing_token"), e.get("transition_id"), _text(e["payload"]),
+            e["payload_digest"], e["prev_hash"], e["hash"], e["ts"])
+
+
+def _row_event(row: tuple) -> Event:
+    r = dict(zip(_EVENT_COLS, row))
+    subject = {"type": r["subject_type"], "id": r["subject_id"]}
+    if r["subject_version"] is not None:
+        subject["version"] = r["subject_version"]
+    env = {"seq": r["seq"], "id": r["id"], "project_id": r["project_id"], "type": r["type"], "subject": subject,
+           "actor": json.loads(r["actor"]), "payload": json.loads(r["payload"]),
+           "payload_digest": r["payload_digest"], "prev_hash": r["prev_hash"], "hash": r["hash"], "ts": r["ts"]}
+    for name in ("causation_id", "correlation_id", "idempotency_key", "fencing_token", "transition_id"):
+        if r[name] is not None:
+            env[name] = r[name]
+    return Event(freeze(env))
+
+
+def _row_projection(row) -> Projection:
+    return Projection(row[0], row[1], row[2], row[3], freeze(json.loads(row[4])), row[5])
+
+
+def _row_outbox(row) -> OutboxItem:
+    ord_, event_id, effect, args, digest, attempts, next_at, state, err = row
+    return OutboxItem(event_id, effect, freeze(json.loads(args)), digest, attempts, next_at, state, err, ord_)
+
+
+_OUTBOX_SELECT = "SELECT ord, event_id, effect, args, args_digest, attempts, next_at, state, last_error FROM outbox"
+
+
+class _SqliteUoW:
+    def __init__(self, store: "SqliteStateStore", writable: bool):
+        self._s, self._writable, self._open = store, writable, True
+        self.events, self.projections, self.outbox, self.idempotency = (_SqlEvents(self), _SqlProjections(self),
+                                                                        _SqlOutbox(self), _SqlIdem(self))
+
+    def _x(self, sql: str, params=(), *, write: bool = False):
+        if not self._open:
+            raise Conflict("unit of work is closed")
+        if write and not self._writable:
+            raise Conflict("read-only unit of work")
+        return self._s._exec(sql, params)
+
+
+class _SqlEvents:
+    def __init__(self, u: _SqliteUoW):
+        self._u = u
+
+    def append(self, draft: EventDraft) -> Event:
+        u = self._u
+        u._x("SELECT 1", write=True)
+        if draft.idempotency_key is not None:
+            prior = self.find(draft.subject_id, draft.idempotency_key)
+            if prior is not None:
+                raise DuplicateEvent(prior)
+        head = self.head(draft.project_id)
+        ev = u._s._build(draft, self.last_seq() + 1, head[1] if head else None)
+        try:
+            u._x(f"INSERT INTO events({', '.join(_EVENT_COLS)}) VALUES ({', '.join('?' * len(_EVENT_COLS))})",
+                 _event_row(ev), write=True)
+        except sqlite3.IntegrityError as exc:
+            raise Conflict(f"event rejected by the store: {exc}") from None
+        return ev
+
+    def find(self, subject_id, idempotency_key) -> Event | None:
+        row = self._u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events WHERE subject_id=? AND idempotency_key=?",
+                         (subject_id, idempotency_key)).fetchone()
+        return _row_event(row) if row else None
+
+    def get(self, event_id) -> Event | None:
+        row = self._u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events WHERE id=?", (event_id,)).fetchone()
+        return _row_event(row) if row else None
+
+    def head(self, project_id) -> tuple[int, str] | None:
+        row = self._u._x("SELECT seq, hash FROM events WHERE project_id=? ORDER BY seq DESC LIMIT 1",
+                         (project_id,)).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def last_seq(self) -> int:
+        return self._u._x("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+
+    def since(self, after_seq=0, *, project_id=None, limit=None) -> list[Event]:
+        sql = f"SELECT {', '.join(_EVENT_COLS)} FROM events WHERE seq > ?"
+        params: list[Any] = [after_seq]
+        if project_id is not None:
+            sql += " AND project_id = ?"
+            params.append(project_id)
+        sql += " ORDER BY seq"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [_row_event(r) for r in self._u._x(sql, params).fetchall()]
+
+
+class _SqlProjections:
+    def __init__(self, u: _SqliteUoW):
+        self._u = u
+
+    def get(self, entity_type, entity_id) -> Projection | None:
+        row = self._u._x("SELECT entity_type, entity_id, state, version, data, last_seq FROM projections "
+                         "WHERE entity_type=? AND entity_id=?", (entity_type, entity_id)).fetchone()
+        return _row_projection(row) if row else None
+
+    def put(self, p: Projection, *, expected_version=None) -> Projection:
+        self._u._x("SELECT 1", write=True)
+        _check_expected(self.get(p.entity_type, p.entity_id), expected_version, p)
+        self._u._x("INSERT INTO projections(entity_type, entity_id, state, version, data, last_seq) "
+                   "VALUES (?,?,?,?,?,?) ON CONFLICT(entity_type, entity_id) DO UPDATE SET state=excluded.state, "
+                   "version=excluded.version, data=excluded.data, last_seq=excluded.last_seq",
+                   (p.entity_type, p.entity_id, p.state, p.version, _text(p.data), p.last_seq), write=True)
+        return p
+
+    def list(self, entity_type=None) -> list[Projection]:
+        sql = "SELECT entity_type, entity_id, state, version, data, last_seq FROM projections"
+        params: tuple = ()
+        if entity_type is not None:
+            sql, params = sql + " WHERE entity_type=?", (entity_type,)
+        return [_row_projection(r) for r in self._u._x(sql + " ORDER BY entity_type, entity_id", params).fetchall()]
+
+    def clear(self) -> None:
+        self._u._x("DELETE FROM projections", write=True)
+
+    def digest(self) -> str:
+        return projections_digest(self.list())
+
+
+class _SqlOutbox:
+    def __init__(self, u: _SqliteUoW):
+        self._u = u
+
+    def add(self, event_id, effect, args=None, *, next_at=None) -> OutboxItem:
+        self._u._x("SELECT 1", write=True)
+        a, digest = _args_record(args)
+        cur = self.get(event_id, effect)
+        if cur is not None:
+            return _same_outbox(cur, digest)
+        self._u._x("INSERT INTO outbox(event_id, effect, args, args_digest, attempts, next_at, state) "
+                   "VALUES (?,?,?,?,0,?,?)", (event_id, effect, _text(a), digest,
+                                              _now_epoch(self._u._s) if next_at is None else float(next_at),
+                                              OUTBOX_PENDING), write=True)
+        return self.get(event_id, effect)
+
+    def get(self, event_id, effect) -> OutboxItem | None:
+        row = self._u._x(_OUTBOX_SELECT + " WHERE event_id=? AND effect=?", (event_id, effect)).fetchone()
+        return _row_outbox(row) if row else None
+
+    def due(self, now, limit=100) -> list[OutboxItem]:
+        rows = self._u._x(_OUTBOX_SELECT + " WHERE state=? AND next_at<=? ORDER BY next_at, ord LIMIT ?",
+                          (OUTBOX_PENDING, float(now), int(limit))).fetchall()
+        return [_row_outbox(r) for r in rows]
+
+    def _store(self, item: OutboxItem) -> OutboxItem:
+        self._u._x("UPDATE outbox SET attempts=?, next_at=?, state=?, last_error=? WHERE event_id=? AND effect=?",
+                   (item.attempts, item.next_at, item.state, item.last_error, item.event_id, item.effect), write=True)
+        return item
+
+    def _cur(self, event_id, effect) -> OutboxItem:
+        cur = self.get(event_id, effect)
+        if cur is None:
+            raise NotFound("no such outbox item", event_id=event_id, effect=effect)
+        return cur
+
+    def mark_done(self, event_id, effect) -> OutboxItem:
+        return self._store(_done(self._cur(event_id, effect)))
+
+    def record_failure(self, event_id, effect, error, retry_at) -> OutboxItem:
+        return self._store(_failed(self._cur(event_id, effect), error, retry_at, self._u._s.max_outbox_attempts))
+
+    def items(self, state=None) -> list[OutboxItem]:
+        sql, params = _OUTBOX_SELECT, ()
+        if state is not None:
+            sql, params = sql + " WHERE state=?", (state,)
+        return [_row_outbox(r) for r in self._u._x(sql + " ORDER BY ord", params).fetchall()]
+
+
+class _SqlIdem:
+    def __init__(self, u: _SqliteUoW):
+        self._u = u
+
+    def get(self, scope, key) -> IdempotencyRecord | None:
+        row = self._u._x("SELECT scope, key, request_digest, response FROM idempotency WHERE scope=? AND key=?",
+                         (scope, key)).fetchone()
+        return IdempotencyRecord(row[0], row[1], row[2], freeze(json.loads(row[3]))) if row else None
+
+    def put(self, scope, key, request_digest, response) -> IdempotencyRecord:
+        self._u._x("SELECT 1", write=True)
+        cur = self.get(scope, key)
+        rec = _idem_record(scope, key, request_digest, response, cur)
+        if cur is None:
+            self._u._x("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
+                       (scope, key, request_digest, _text(rec.response)), write=True)
+        return rec
+
+
+class SqliteStateStore(StateStore):
+    """v1 store on one SQLite file. Use one instance per process; instances in several processes on the same file
+    are serialised by SQLite (`BEGIN IMMEDIATE`)."""
+
+    def __init__(self, path: str | os.PathLike, *, verify_on_open: bool = True, busy_timeout_ms: int = 2000,
+                 checkpoints=(), checkpoint_key: bytes | None = None, sandbox_roots=(), sandbox_uids=(),
+                 sandbox_gids=(), **kw):
+        super().__init__(**kw)
+        self.path = os.fspath(path)
+        placement = dict(sandbox_roots=tuple(sandbox_roots), sandbox_uids=tuple(sandbox_uids),
+                         sandbox_gids=tuple(sandbox_gids))
+        if any(placement.values()):                 # FR-CP-03: refuse a log a sandbox identity could reach
+            from asmh.core.storage_guard import require_safe_store
+            if os.path.exists(self.path):
+                require_safe_store(self.path, **placement)
+        self._lock = threading.RLock()
+        self._in_txn = False
+        self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False,
+                                     timeout=busy_timeout_ms / 1000)
+        self._exec("PRAGMA journal_mode=WAL")
+        self._exec("PRAGMA synchronous=FULL")
+        self._exec(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+        with self._lock:
+            for attempt in range(BUSY_RETRIES + 1):
+                if self._schema_version() is not None:
+                    break
+                try:
+                    self._conn.executescript("BEGIN IMMEDIATE;" + _DDL + "INSERT OR IGNORE INTO meta(key, value) "
+                                             f"VALUES ('schema_version', '{SCHEMA_VERSION}'); COMMIT;")
+                    break
+                except sqlite3.OperationalError as exc:
+                    self._rollback()
+                    msg = str(exc).lower()
+                    if ("locked" not in msg and "busy" not in msg) or attempt == BUSY_RETRIES:
+                        mapped = self._map_error(exc)
+                        if mapped is not None:
+                            raise mapped from None
+                        raise
+                    time.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
+            row = self._exec("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            if row is None or row[0] != SCHEMA_VERSION:
+                raise Unavailable(f"store schema version {row and row[0]} is not {SCHEMA_VERSION}")
+        if self._exec("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+            raise Unavailable("SQLite WAL mode is not available for this path")
+        for suffix in ("", "-wal", "-shm"):          # owner-only files (FR-CP-03)
+            try:
+                os.chmod(self.path + suffix, 0o600)
+            except OSError:
+                pass
+        if any(placement.values()):
+            require_safe_store(self.path, **placement)
+        if verify_on_open:
+            self.verify_or_read_only(checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+
+    def _schema_version(self) -> str | None:
+        try:
+            row = self._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                return None
+            raise
+        return row[0] if row else None
+
+    # -- low level -------------------------------------------------------------------------------------------
+    def _map_error(self, exc: sqlite3.Error):
+        msg = str(exc).lower()
+        if "full" in msg:
+            self.enter_read_only("disk full")
+            return Unavailable("disk full: state store stopped accepting commands", reason="disk full")
+        if "locked" in msg or "busy" in msg:
+            return Unavailable("state store busy; retry with the same idempotency key", reason="busy")
+        if "append-only" in msg or "immutable" in msg:
+            return Conflict(str(exc))
+        return None
+
+    def _exec(self, sql: str, params=()):
+        try:
+            return self._conn.execute(sql, params)
+        except sqlite3.IntegrityError:
+            raise
+        except sqlite3.Error as exc:
+            mapped = self._map_error(exc)
+            if mapped is not None:
+                raise mapped from None
+            raise
+
+    def _begin(self, mode: str = "IMMEDIATE") -> None:
+        for attempt in range(BUSY_RETRIES + 1):
+            try:
+                self._conn.execute(f"BEGIN {mode}")
+                return
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" not in msg and "busy" not in msg) or attempt == BUSY_RETRIES:
+                    mapped = self._map_error(exc)
+                    if mapped is not None:
+                        raise mapped from None
+                    raise
+                time.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
+
+    def _rollback(self) -> None:
+        try:
+            self._conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+    # -- transactions --------------------------------------------------------------------------------------
+    @contextmanager
+    def transaction(self) -> Iterator[_SqliteUoW]:
+        self._check_writable()
+        with self._lock:
+            if self._in_txn:
+                raise Conflict("nested transactions are not supported")
+            self._begin("IMMEDIATE")
+            self._in_txn = True
+            uow = _SqliteUoW(self, writable=True)
+            try:
+                yield uow
+            except BaseException:
+                self._rollback()
+                raise
+            else:
+                try:
+                    self._conn.execute("COMMIT")
+                except sqlite3.Error as exc:
+                    self._rollback()
+                    mapped = self._map_error(exc)
+                    if mapped is not None:
+                        raise mapped from None
+                    raise
+            finally:
+                uow._open = False
+                self._in_txn = False
+
+    @contextmanager
+    def read(self) -> Iterator[_SqliteUoW]:
+        with self._lock:
+            nested = self._in_txn
+            if not nested:
+                self._begin("DEFERRED")
+                self._in_txn = True
+            uow = _SqliteUoW(self, writable=False)
+            try:
+                yield uow
+            finally:
+                uow._open = False
+                if not nested:
+                    self._rollback()
+                    self._in_txn = False
+
+    def iter_events(self) -> Iterator[Event]:
+        with self.read() as u:
+            rows = u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events ORDER BY seq").fetchall()
+        return (_row_event(r) for r in rows)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
+# ------------------------------------------------------------------------------------------------------ helpers
+
+def _now_epoch(store: StateStore) -> float:
+    return store._clock().timestamp()
+
+
+def _check_expected(cur: Projection | None, expected_version: int | None, new: Projection) -> None:
+    if expected_version is None:
+        return
+    have = cur.version if cur is not None else 0
+    if have != expected_version:
+        raise Conflict("stale projection version", entity_type=new.entity_type, entity_id=new.entity_id,
+                       expected_version=expected_version, actual_version=have)
+
+
+def _same_outbox(cur: OutboxItem, digest: str) -> OutboxItem:
+    if cur.args_digest != digest:
+        raise Conflict("outbox item already recorded with different arguments", event_id=cur.event_id,
+                       effect=cur.effect)
+    return cur
+
+
+def _done(cur: OutboxItem) -> OutboxItem:
+    if cur.state == OUTBOX_PARKED:
+        raise Conflict("parked outbox item needs a human decision", event_id=cur.event_id, effect=cur.effect)
+    return replace(cur, state=OUTBOX_DONE, last_error=None)
+
+
+def _failed(cur: OutboxItem, error: str, retry_at: float, max_attempts: int) -> OutboxItem:
+    if cur.state != OUTBOX_PENDING:
+        raise Conflict(f"outbox item is {cur.state}", event_id=cur.event_id, effect=cur.effect)
+    attempts = cur.attempts + 1
+    return replace(cur, attempts=attempts, next_at=float(retry_at), last_error=str(error)[:2000],
+                   state=OUTBOX_PARKED if attempts >= max_attempts else OUTBOX_PENDING)
+
+
+def _idem_record(scope, key, request_digest, response, cur: IdempotencyRecord | None) -> IdempotencyRecord:
+    if cur is not None:
+        if cur.request_digest != request_digest:
+            raise Conflict("idempotency key already used for a different request", scope=scope, key=key)
+        return cur
+    if not scope or not key:
+        raise ValidationError("idempotency scope and key are required")
+    resp = thaw(response)
+    if not isinstance(resp, dict):
+        raise ValidationError("idempotent response must be an object")
+    canonical_json(resp)
+    return IdempotencyRecord(scope, key, request_digest, freeze(resp))

@@ -26,6 +26,14 @@ jobs:
         run: python3 -I tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
       - name: Implementation ledger accounting lint (not acceptance)
         run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
+      - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
+        run: python3 -I tools/check_phase_plan.py
+      - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: python3 -I tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
   python:
     runs-on: ubuntu-24.04
     steps:
@@ -42,6 +50,8 @@ jobs:
           git status --porcelain
           git diff --exit-code
           test -z "$(git status --porcelain)"
+      - name: Pinned policy tools (OPA, cosign; SHA-256 checked) for workstream B tests
+        run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
       - name: Build the offline runner image (the isolated grader; review 05 IR18)
         run: bash tools/build_runner_image.sh
       - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)

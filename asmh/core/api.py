@@ -1,13 +1,39 @@
 """Public interface of C02 (LLD-C02).
 
-Exports the core interfaces (LLD-0.2, LLD-0.3) and configuration handling (LLD-0.4). Workflow-engine operations (event log, transitions, outbox, ...) are
-delivered by the phase 1 stories (E1.1-E1.3) and are not present yet.
+Exports the core interfaces (LLD-0.2, LLD-0.3), configuration handling (LLD-0.4) and the state store with its
+hash-chained event log (S1.1.1, S1.1.3; LLD C02.1) and the atomic transition function with rebuild and recovery
+(S1.1.2; LLD C02.2, C02.3, C02.7), the outbox dispatcher, intents, side-effect executor and reconciler (S1.1.5;
+LLD C02.6, C02.8) and the event-log placement audit (S1.1.4).
 """
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
 from asmh.core.config import (ConfigModel, ConfigSnapshot, KeySpec, apply_overrides, config_model,  # noqa: F401
                               loosening, snapshot, validate_config, validate_partial)
 from asmh.core.frozen import FrozenDict, freeze, thaw  # noqa: F401
+from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, checkpoint,  # noqa: F401
+                                checkpoint_signature_ok, genesis_hash, sign_checkpoint, verify_chain)
+from asmh.core.store import (DuplicateEvent, EventRepository, IdempotencyRecord, IdempotencyRepository,  # noqa: F401
+                             InMemoryStateStore, OutboxItem, OutboxRepository, Projection, ProjectionRepository,
+                             SqliteStateStore, StateStore, UnitOfWork, projection)
+from asmh.core.enablement import DISABLED, RELEASE_INTENTS, RUNTIME_PHASE, refusal  # noqa: F401
+from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
+                                   TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
+from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
+from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
+                               SideEffectExecutor, TargetAdapter, recover_intents, submit_intent)
+from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
+                                     prepare_state_dir, require_safe_store)
 
 __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_overrides", "config_model", "loosening",
-                           "snapshot", "validate_config", "validate_partial", "FrozenDict", "freeze", "thaw"]
+                           "snapshot", "validate_config", "validate_partial", "FrozenDict", "freeze", "thaw",
+                           "ChainProblem", "ChainReport", "Event", "EventDraft", "checkpoint", "checkpoint_signature_ok",
+                           "genesis_hash", "sign_checkpoint", "verify_chain", "DuplicateEvent", "EventRepository",
+                           "IdempotencyRecord", "IdempotencyRepository", "InMemoryStateStore", "OutboxItem",
+                           "OutboxRepository", "Projection", "ProjectionRepository", "SqliteStateStore", "StateStore",
+                           "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
+                           "Command", "EffectContext", "GuardContext", "ReadView",
+                           "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
+                           "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
+                           "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
+                           "submit_intent", "AccessFinding", "audit_store_access", "is_under_any",
+                           "prepare_state_dir", "require_safe_store"]

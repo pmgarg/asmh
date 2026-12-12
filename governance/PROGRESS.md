@@ -6,7 +6,8 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 * Baseline: 1.0.0-draft.6, tag `baseline/1.0.0-draft.6` (commit 74a12fa). Verified 2026-12-11.
 * Inventory reconciliation: `governance/inventory-reconciliation.json` (exact match on all counts; no mismatches).
 * Environment: `governance/environment.md`. Plan: `governance/plans/phase0-plan.md`. CRs: `governance/change-requests/`.
-* Phase: 0. No story is ACCEPTED. No phase gate has run. Phase 1 is not authorised.
+* Phase: 0 closing (not accepted) and phase 1 started in parallel on the owner's decision of 2026-12-12 07:58 UTC
+  ("Start phase 1 now"). No story is ACCEPTED. No phase gate has run.
 
 | Batch | Stories | State | Handoff |
 |---|---|---|---|
@@ -63,3 +64,26 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-11 20:55 UTC, CR-0006 approved** (cheap-model descriptive pipeline baseline in Phase 0; full baselines remeasured at S1.15.2). Run 48878798478 COMPLETE, USD 1.913 (plus 0.063 calibration). S0.3.5, S0.4.3, S0.3.7 CANDIDATE_READY on PR 15 (438f6ed). Handoff `governance/handoffs/cr-0006-baseline.md`.
 
 **2026-12-12 04:38 UTC, independent Phase 0 exit review 05 of 438f6ed: CRITERIA_NOT_MET** (IR18 grader isolation, IR19 cumulative regression and project metrics in the real executor, IR20 SR-23 fail closed, IR21 signed independent evidence, reviewer separation, owner reviews, exact-candidate CI). Corrections on the same branch; handoff `governance/handoffs/review-05-fixes.md`. Phase 0 is not accepted; Phase 1 is not authorised.
+
+**2026-12-12 07:54-07:58 UTC, owner decisions.** Parallel microVM trials approved (PR 17, `phase0/parallel-trials`,
+stacked on PR 16). Deadline: all nine phases within 20 days. Phase 1 starts now while phase 0 closes in parallel;
+phase 0 acceptance, the review 05 verdict and the phase 1 gate are unchanged. Phase 1 runs as four workstreams (A core
+state and transitions; B evidence, verification, policy; C runtime, sandbox, adapters; D product validation, release,
+operations) on the delivery plan https://claude.ai/artifact/BoRZJQCtT23amsHrMLMWmJ.
+
+## Phase 1
+
+Story ownership: `governance/plans/phase1-workstreams.json` (105 stories: A 26, B 27, C 24, D 25, EXIT 3), checked in
+CI by `tools/check_phase_plan.py` (one owner per story; CANDIDATE_READY needs tests and a handoff on the owner's
+branch; phases 2-8 stay NOT_STARTED; R31 open; `phase1/ws-*` branches change only their own packages; `asmh/release`
+and `asmh/ops` disabled until phases 4 and 6).
+
+| Batch | Stories | State | Handoff |
+|---|---|---|---|
+| WS-A 1 | S1.1.1, S1.1.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18, stacked on PR 17) | governance/handoffs/phase1-ws-a-batch-01.md |
+| WS-A 2 | S1.1.2 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-02.md |
+| WS-A 3 | S1.1.5, S1.1.4 | S1.1.5 CANDIDATE_READY; S1.1.4 IN_PROGRESS (sandbox-manager mount refusal is workstream B) | governance/handoffs/phase1-ws-a-batch-03.md |
+| WS-A 4 | S1.2.2, S1.3.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-04.md |
+| WS-A 5 | S1.2.3 (+ S1.2.7, S1.2.8 parts) | S1.2.3 CANDIDATE_READY; S1.2.7, S1.2.8 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-05.md |
+| WS-A 6 | S1.2.8 (+ AUTH-3/AUTH-4 and K5 reference forms in S1.2.3/S1.2.7) | S1.2.8 CANDIDATE_READY; S1.2.7 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-06.md |
+| WS-A 7 | S1.2.4, S1.2.7 | IMPLEMENTED on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-07.md |
