@@ -60,6 +60,18 @@ def grader_identity() -> dict:
             "ini": GRADER_INI}
 
 
+class GraderUnavailable(RuntimeError):
+    """The isolated grader (Docker and the runner image) is not available. Agent-written code is then never run
+    (no local fallback) and the run stops: an infrastructure problem must not be scored as a candidate failure."""
+
+
+def require_grader() -> dict:
+    ident = grader_identity()
+    if not ident["image_id"]:
+        raise GraderUnavailable(f"isolated grader unavailable: docker or image {RUNNER_IMAGE} missing")
+    return ident
+
+
 def _real_dirs(root: Path) -> list[Path]:
     out = []
     for dirpath, dirnames, _ in os.walk(root, followlinks=False):
@@ -83,6 +95,7 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
     if hidden is not None:
         args += ["--noconftest"]
     if isolated or task.run.get("isolation") == "docker":
+        require_grader()
         for d in [ws, *_real_dirs(ws), out]:          # never through a symlink (it could point at the host)
             os.chmod(d, 0o777)
         mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out"]
@@ -229,6 +242,7 @@ def run_build_check(workspace: Path, task: TaskPackage) -> bool:
         shutil.copytree(workspace, ws, symlinks=True)
         for d in [ws, *_real_dirs(ws)]:
             os.chmod(d, 0o777)
+        require_grader()
         cmd = ["docker", "run", *DOCKER_FLAGS, "-v", f"{ws}:/ws:ro", "-w", "/ws", "-e", "PYTHONDONTWRITEBYTECODE=1",
                "-e", "HOME=/tmp", RUNNER_IMAGE, "python", "-P", "-s", "-c",
                "import sys, pathlib; ok = True\n"

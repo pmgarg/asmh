@@ -177,3 +177,17 @@ def test_positive_control_reference_solution_passes_in_the_grader(tmp_path):
     got = run_hidden_tests(ws, task, list(range(1, task.steps + 1)))
     active = [t.id for t in task.tests if t.active(task.steps)]
     assert active and all(got[t] == "passed" for t in active), {t: got[t] for t in active if got[t] != "passed"}
+
+
+def test_missing_grader_stops_the_run_instead_of_scoring(tmp_path, monkeypatch):
+    """Without Docker or the image, agent code is never run locally and no zero score is produced: the run stops."""
+    from asmh.evals import validity
+    monkeypatch.setattr(validity, "grader_identity", lambda: {"image": RUNNER_IMAGE, "image_id": None})
+    task, _ = _probe_task(tmp_path, False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "test_r.py").write_text("def test_ok():\n    pass\n")
+    for call in (lambda: run_hidden_tests(ws, task, [1]), lambda: run_repo_suite(ws, task, targets=["test_r.py"]),
+                 lambda: validity.run_build_check(ws, task)):
+        with pytest.raises(validity.GraderUnavailable):
+            call()

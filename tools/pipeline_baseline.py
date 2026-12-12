@@ -46,7 +46,7 @@ from asmh.evals.corpus import load_task, materialise_start  # noqa: E402
 from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialResult, run_comparison,  # noqa: E402
                                verify_report_digest)
 from asmh.evals.scoring import interface_breaks, multi_step_scores, project_metrics, public_interface  # noqa: E402
-from asmh.evals.validity import (grader_identity, run_build_check, run_hidden_tests,  # noqa: E402
+from asmh.evals.validity import (grader_identity, require_grader, run_build_check, run_hidden_tests,  # noqa: E402
                                  run_repo_suite)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
@@ -252,7 +252,7 @@ class VmExecutor:
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
         self.cache, self.slot, self.timeout_s = cache, slot, timeout_s
         self.session = session or be.agent_vm_session       # injectable for builder tests (no KVM)
-        self.grader = grader_identity()
+        self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self.env_digests: set[str] = set()
 
     def _start(self, task, dest: Path) -> Path:
@@ -414,7 +414,7 @@ class RegradeExecutor:
     def __init__(self, run_dir: Path, report: dict, out: Path, cache: Path):
         self.run_dir, self.out, self.cache = run_dir, out, cache
         self.trials = {(c["id"], t["task"], t["trial"]): t for c in report["configurations"] for t in c["trials"]}
-        self.grader = grader_identity()
+        self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self.env_digests: set[str] = set()
         self.provenance: list[dict] = []
 
