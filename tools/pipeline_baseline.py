@@ -30,9 +30,11 @@ import argparse
 import hashlib
 import json
 import os
+import queue
 import shutil
 import sys
 import tempfile
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,24 +248,32 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
 # ------------------------------------------------------------------ executor
 class VmExecutor:
     def __init__(self, artefacts: Path, rootfs: Path, out: Path, model: str, price: Price, upstream: str,
-                 cache: Path, slot: int = 2, timeout_s: int = 1800, session=None):
+                 cache: Path, slot: int = 2, timeout_s: int = 1800, session=None, parallel: int = 1):
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
         self.cache, self.slot, self.timeout_s = cache, slot, timeout_s
+        # One network slot (tap asmh-tN, its own /30 and firewall table) per concurrent trial: a trial holds its
+        # slot for all of its VM sessions, so two guests never share a tap, an address or a gateway.
+        self.slots: queue.Queue[int] = queue.Queue()
+        for n in range(slot, slot + parallel):
+            self.slots.put(n)
+        self._lock = threading.Lock()
         self.session = session or be.agent_vm_session       # injectable for builder tests (no KVM)
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self.env_digests: set[str] = set()
 
     def _start(self, task, dest: Path) -> Path:
-        if not dest.exists():
-            materialise_start(task, dest, self.cache)
+        with self._lock:                         # concurrent trials of one task share one start tree
+            if not dest.exists():
+                materialise_start(task, dest, self.cache)
         return dest
 
-    def _sample(self, c, task, k: int, n: int, budget: float, role: str) -> dict:
+    def _sample(self, c, task, k: int, n: int, budget: float, role: str, slot: int | None = None) -> dict:
         """One attempt: one microVM per step. The controller seeds each step's workspace from ITS OWN copy of the
         previous step's result, releases only that step's instruction, and after the VM has exited copies the task
         tree out of the workspace image into a controller-held snapshot (digest recorded)."""
+        slot = self.slot if slot is None else slot
         d = self.out / c.id / task.id / f"trial-{k}" / f"sample-{n}"
         d.mkdir(parents=True, exist_ok=True)
         gw = ModelGateway(GatewayConfig(self.profile["host"], {self.model: self.price}, budget, self.secret,
@@ -291,8 +301,8 @@ class VmExecutor:
                 (seed / ".asmh" / "env").write_text("PI_CODING_AGENT_DIR=/workspace/.pi\n")
                 (seed / ".asmh" / "timeout").write_text(f"{self.timeout_s - 60}\n")
                 (seed / ".pi").mkdir()
-                (seed / ".pi" / "models.json").write_text(_pi_models(f"172.31.{self.slot}.1", self.model))
-                res = self.session(self.artefacts, self.rootfs, sd, self.slot, seed, gw, self.timeout_s)
+                (seed / ".pi" / "models.json").write_text(_pi_models(f"172.31.{slot}.1", self.model))
+                res = self.session(self.artefacts, self.rootfs, sd, slot, seed, gw, self.timeout_s)
             envs.add(res["environment_digest"])
             vms.append(res["vm"])
             snap = d / "snapshots" / f"step-{s}"
@@ -322,13 +332,18 @@ class VmExecutor:
         if len(vm_envs) != 1:
             return None
         e = environment_digest(next(iter(vm_envs)), self.grader)
-        self.env_digests.add(e)
+        with self._lock:
+            self.env_digests.add(e)
         return e
 
     def run(self, c: EvalConfiguration, task_id: str, trial: int, budget_usd: float, admitted: tuple[str, ...]):
         task = load_task(ROOT / "evals" / "corpus" / task_id)
         n = N_SAMPLES if c.role == "BEST_OF_N" else 1
-        samples = [self._sample(c, task, trial, i, budget_usd / n, c.role) for i in range(1, n + 1)]
+        slot = self.slots.get()
+        try:
+            samples = [self._sample(c, task, trial, i, budget_usd / n, c.role, slot) for i in range(1, n + 1)]
+        finally:
+            self.slots.put(slot)
         spend = sum(s["spend"] for s in samples)
         env = self._env(set().union(*(s["envs"] for s in samples)))
         if any(s["leaked"] for s in samples):
@@ -415,6 +430,7 @@ class RegradeExecutor:
         self.run_dir, self.out, self.cache = run_dir, out, cache
         self.trials = {(c["id"], t["task"], t["trial"]): t for c in report["configurations"] for t in c["trials"]}
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
+        self._lock = threading.Lock()
         self.env_digests: set[str] = set()
         self.provenance: list[dict] = []
 
@@ -425,8 +441,9 @@ class RegradeExecutor:
             return TrialResult({}, 0.0, "INFRA_FAILURE", "not regradable (multi-step or no original trial)")
         detail = json.loads(orig["detail"]) if orig.get("detail", "").startswith("{") else {"samples": []}
         start = self.out / "_start" / task.id
-        if not start.exists():
-            materialise_start(task, start, self.cache)
+        with self._lock:                         # concurrent trials of one task share one start tree
+            if not start.exists():
+                materialise_start(task, start, self.cache)
         samples, problems = [], []
         for n, ds in enumerate(detail.get("samples", []), start=1):
             d = self.run_dir / c.id / task_id / f"trial-{trial}" / f"sample-{n}"
@@ -480,7 +497,7 @@ def regrade(a) -> int:
                                 report["pipeline_baseline"]["upstream"] == "anthropic" and "api.anthropic.com"
                                 or "openrouter.ai", environment_digest(vm_envs.pop(), ex.grader))
     spec = replace(spec, id="phase0-pipeline-baseline-regrade")
-    rep = run_comparison(spec, ex, verifier)
+    rep = run_comparison(spec, ex, verifier, parallel=a.parallel)
     rep["pipeline_baseline"] = {"cr": "CR-0006", "regrade_of": {"report_digest": report["report_digest"],
                                                                 "spec_digest": report["spec_digest"]},
                                 "model": m["model"], "no_model_spend": True, "provenance": ex.provenance,
@@ -500,6 +517,8 @@ def main(argv=None) -> int:
     rg.add_argument("--report", type=Path, required=True)
     rg.add_argument("--out", type=Path, required=True)
     rg.add_argument("--cache", type=Path, default=Path.home() / ".cache" / "asmh-corpus")
+    rg.add_argument("--parallel", type=int, choices=range(1, 5), default=1, metavar="1..4",
+                    help="trials graded at once (each in its own grader container)")
     for name in ("plan", "calibrate", "run"):
         p = sub.add_parser(name)
         p.add_argument("--tasks", nargs="+", required=True)
@@ -516,6 +535,9 @@ def main(argv=None) -> int:
             p.add_argument("--rootfs", type=Path, required=True)
             p.add_argument("--out", type=Path, required=True)
             p.add_argument("--cache", type=Path, default=Path.home() / ".cache" / "asmh-corpus")
+        if name == "run":
+            p.add_argument("--parallel", type=int, choices=range(1, 5), default=1, metavar="1..4",
+                           help="trials at once, each holding its own network slot and microVM (2 vCPU, 2 GiB)")
     a = ap.parse_args(argv)
     if a.cmd == "regrade":
         return regrade(a)
@@ -535,8 +557,8 @@ def main(argv=None) -> int:
         return calibrate(a, price)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
-    ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache)
-    report = run_comparison(spec, ex, verifier)
+    ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel)
+    report = run_comparison(spec, ex, verifier, parallel=a.parallel)
     report["pipeline_baseline"] = {"cr": "CR-0006", "plan": plan, "model": a.model, "upstream": a.upstream,
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",
                                                    "SEQUENTIAL_REFINEMENT": f"{ROUNDS} test-feedback rounds per step",
