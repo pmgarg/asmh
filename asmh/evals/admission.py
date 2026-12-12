@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.evals.reviewers import RELEVANCE_REVIEWER, ReviewerTrust
@@ -69,16 +69,18 @@ class ReviewerCredential:
     """Held by an independent reviewer or the owner's signing account (never the builder). Signs attestations.
     The real key is read from a protected credential file (asmh/evals/reviewers.py), never passed on a command line."""
 
-    def __init__(self, identity: str, key: bytes, *, role: str = "RELEVANCE_REVIEWER", key_id: str = ""):
+    def __init__(self, identity: str, key: bytes, *, role: str = "RELEVANCE_REVIEWER", key_id: str = "",
+                 signer: Callable[[Any], str] | None = None):
         if identity.lower() in BUILDER_IDENTITIES:
             raise PolicyDenied("a builder identity cannot hold a reviewer credential")
-        self.identity, self._key, self.role, self.key_id = identity, _key(key, "reviewer"), role, key_id
+        self.identity, self.role, self.key_id = identity, role, key_id
+        self._sign = signer if signer is not None else (lambda body, k=_key(key, "reviewer"): _mac(k, body))
 
     def attest(self, task_digest: str, tests: tuple[str, ...], *, verdict: str = "RELEVANT_ALL",
                review_author: str = "", record_digest: str = "") -> ReviewAttestation:
         a = ReviewAttestation(task_digest, tuple(sorted(tests)), self.identity, verdict, "", self.role, self.key_id,
                               review_author, record_digest)
-        return ReviewAttestation(**{**a.__dict__, "signature": _mac(self._key, a.body())})
+        return ReviewAttestation(**{**a.__dict__, "signature": self._sign(a.body())})
 
 
 @dataclass(frozen=True)
@@ -133,20 +135,21 @@ class AdmissionVerifier:
 
     def verify_attestation(self, a: ReviewAttestation, task_digest: str, tests: tuple[str, ...]) -> None:
         if self._trust is not None:
-            # register-backed (review 04): active entry for this identity, role and key id; revoked keys refused
-            key = self._trust.key_for(a.reviewer, a.role, a.key_id)
+            # register-backed (review 04): active entry for this identity, role and key id; revoked keys refused;
+            # the register entry's algorithm decides how the signature is checked (SSH-ED25519 or HMAC)
             if a.role != RELEVANCE_REVIEWER:
                 raise PolicyDenied(f"a {a.role} credential cannot attest relevance (separate credentials per role)")
             if not a.review_author or a.review_author.lower() in BUILDER_IDENTITIES:
                 raise PolicyDenied("attestation names no independent technical review author")
             if not a.record_digest:
                 raise PolicyDenied("attestation is not bound to an owner-confirmed review record")
+            self._trust.verify(a.reviewer, a.role, a.key_id, a.body(), a.signature, "relevance attestation")
         else:
             key = self._reviewers.get(a.reviewer)
-        if key is None:
-            raise PolicyDenied(f"reviewer {a.reviewer!r} is not an authenticated, registered reviewer")
-        if not hmac.compare_digest(a.signature, _mac(key, a.body())):
-            raise PolicyDenied("relevance attestation signature invalid")
+            if key is None:
+                raise PolicyDenied(f"reviewer {a.reviewer!r} is not an authenticated, registered reviewer")
+            if not hmac.compare_digest(a.signature, _mac(key, a.body())):
+                raise PolicyDenied("relevance attestation signature invalid")
         if a.verdict != "RELEVANT_ALL" or a.task_digest != task_digest or sorted(a.tests) != sorted(tests):
             raise PolicyDenied("relevance attestation is not bound to this task digest and admitted test set")
 
