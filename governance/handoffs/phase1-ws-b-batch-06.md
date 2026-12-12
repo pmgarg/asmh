@@ -1,6 +1,6 @@
 # Handoff: phase 1 workstream B, batch 6a (digital thread: trace graph, project memory; telemetry redaction)
 
-Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01) and S1.13.3 (NFR-PR-05), IMPLEMENTED (candidate commit and CI recorded in the
+Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05) and S1.13.5 (FR-RL-01), IMPLEMENTED (candidate commit and CI recorded in the
 ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## S1.12.1 `asmh/thread/trace.py`
@@ -37,6 +37,20 @@ ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 * Not covered here: workstream C's OTel exporter (S1.14.2) and A's core event writers must pass their telemetry
   through `asmh.security.api.telemetry_redact` / `RedactingSink` (told both).
 
+## S1.13.5 `asmh/security/admission.py`
+
+* Implements the owner-approved asmh-dependency-admission-v4 rule ids exactly (11 DENY, 4 ASK; DENY > ASK > ALLOW;
+  ASK never authorises). `verified_policy` accepts the policy document only if it is the register's ACTIVE entry
+  and its digest matches (v3 and edited copies refused).
+* SPDX expressions with AND / OR / WITH / parentheses per the policy (OR best, AND worst; permission-adding
+  exceptions keep the base outcome; Commons-Clause restricts; unknown exceptions UNKNOWN). Licence profile from the
+  project (OrgContext), never from the agent.
+* Unknown facts (None) are ASK UNKNOWN_FACT; NOT_APPLICABLE publisher provenance only for ecosystems listed without
+  attestation. `admit_closure` decides every entry of the resolved lockfile closure; worst wins.
+* Not here: fetching facts from registries/advisory sources (the controller's fact fetcher, with the egress proxy's
+  registry route), the PEP hook for package-manager installs (S1.4.x dep.add already ASKs for HIGH risk), and the
+  merge-time import resolution of merge_rules (workstream D integration controller).
+
 ## Checks
 
-tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10).
+tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34).

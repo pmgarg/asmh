@@ -3114,9 +3114,32 @@
    "independent_review": null
   },
   "S1.13.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_dependency_admission.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "FR-RL-01"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_dependency_admission.py::test_clean_dependency_is_allowed",
+    "tests/dev/test_dependency_admission.py::test_deny_rules",
+    "tests/dev/test_dependency_admission.py::test_hallucinated_name_emits_event",
+    "tests/dev/test_dependency_admission.py::test_ask_rules_never_allow",
+    "tests/dev/test_dependency_admission.py::test_young_legitimate_package_is_ask_not_deny",
+    "tests/dev/test_dependency_admission.py::test_scoped_script_approval_and_profiles",
+    "tests/dev/test_dependency_admission.py::test_transitive_closure_takes_the_worst",
+    "tests/dev/test_dependency_admission.py::test_only_the_active_digest_verified_policy_is_accepted"
+   ],
+   "code_refs": [
+    "asmh/security/admission.py"
+   ]
   },
   "S1.14.1": {
    "status": "NOT_STARTED",

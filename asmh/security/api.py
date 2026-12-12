@@ -28,3 +28,6 @@ from asmh.security.telemetry import Redactor, RedactingSink, canary_hits  # noqa
 from asmh.security.telemetry import redact as telemetry_redact  # noqa: F401,E402
 
 __all__ += ["TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "telemetry_redact"]
+from asmh.security.admission import Admission, OrgContext, admit, admit_closure, verified_policy  # noqa: F401,E402
+
+__all__ += ["Admission", "OrgContext", "admit", "admit_closure", "verified_policy"]
