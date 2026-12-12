@@ -27,19 +27,19 @@ def create_run(ctx):
 
 
 class World:
-    def __init__(self, store, *, foreign_predicates=True):
+    def __init__(self, store, *, foreign_predicates=True, enabled_phase=1):
         self.store = store
         self.life = ProjectLifecycle()
         leases = LeaseManager(None)
         guards = {p: (lambda ctx: True) for p in PREDICATES} if foreign_predicates else {}
         guards.update(leases.guards())
-        guards.update(SchedulerGuards().predicates())
+        guards.update(SchedulerGuards(enabled_phase).predicates())
         guards.update(self.life.predicates())
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(leases.effects())
         effects.update(self.life.effects())
         effects["run.create_or_resume"] = create_run
-        self.eng = TransitionEngine(store, guards=guards, effects=effects)
+        self.eng = TransitionEngine(store, guards=guards, effects=effects, enabled_phase=enabled_phase)
         leases.engine = self.life.engine = self.eng
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
@@ -93,9 +93,10 @@ def facts_for(w, tid):
 
 @pytest.mark.parametrize("tid", P_IDS)
 def test_every_project_transition_fires_from_every_source_state_with_its_effects(store, tid):
+    """Contract test of the whole machine: RELEASE and OPERATIONS states need a later-phase engine (R31)."""
     t = K2.transition(tid)
     for source in sorted(t.from_states):
-        w = World(store)
+        w = World(store, enabled_phase=6)
         w.set("project", w.prj, source)
         facts_for(w, tid)
         before = set(w.tasks())
@@ -131,7 +132,7 @@ def test_created_planning_tasks_are_authorised_and_scheduled(store):
     ("P10", "succeeded_implementation"), ("P10", "unfinished_repair"),
     ("P13", "release"), ("P14", "release")])
 def test_c03_predicates_refuse_without_their_facts(store, tid, missing):
-    w = World(store)
+    w = World(store, enabled_phase=6)
     w.set("project", w.prj, sorted(K2.transition(tid).from_states)[0])
     if missing in ("owner", "risk_class"):
         w.set("project", w.prj, **{missing: None})
@@ -197,11 +198,11 @@ def test_retirement_cancels_unfinished_tasks_and_creates_the_maintenance_task(st
     assert sorted(moved["T18"]) == sorted([pending, blocked])
     assert {w.proj("task", x).state for x in (pending, blocked)} == {"CANCELLED"}
     assert w.proj("task", done).state == "SUCCEEDED"
-    assert w.proj("task", ops.entity_id).state == "LEASED"   # RETIRING allows OPERATIONS (AUTH-3 maintenance item)
+    assert w.proj("task", ops.entity_id).state == "BLOCKED"  # R31: OPERATIONS tasks never run before phase 6
 
 
 def test_scheduler_respects_the_kind_table_in_every_state(store):
-    w = World(store)
+    w = World(store, enabled_phase=6)
     r = w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
     ref = [{"id": r, "version": 1}]
     w.set("requirement", r, criteria=[f"{r}.AC1"])
@@ -252,3 +253,27 @@ def test_hold_is_an_attribute_that_stops_all_leasing(store):
     with w.store.read() as u:
         notes = [e.envelope["payload"].get("note") for e in u.events.since(0, project_id=w.prj)]
     assert "hold" in notes and "release_hold" in notes                         # both recorded as events
+
+
+def test_release_and_operations_paths_fail_closed_at_the_runtime_phase(store):
+    """Owner review 2026-12-12 item 5 / R31: the engine refuses them whatever path asks."""
+    w = World(store)
+    w.set("project", w.prj, "VERIFICATION")
+    with pytest.raises(PolicyDenied, match="disabled until phase 4"):
+        w.fire("P12")                                        # VERIFICATION -> RELEASE
+    assert w.proj("project", w.prj).state == "VERIFICATION"
+    with w.store.read() as u:
+        rejected = [e for e in u.events.since(0, project_id=w.prj) if e.envelope["type"] == "request.rejected"]
+    assert rejected and "phase 4" in rejected[-1].envelope["payload"]["reason"]
+    for state in ("RELEASE", "OPERATIONS"):
+        with pytest.raises(PolicyDenied):
+            w.set("project", w.prj, state)                   # not even a direct write
+    with pytest.raises(PolicyDenied, match="release entities"):
+        w.eng.create("release", new_id("rel"), project_id=w.prj, actor=SVC, idempotency_key="r", data={})
+    w.set("project", w.prj, "RETIRING")
+    ops = w.new("task", "PENDING", kind="OPERATIONS", role="planner", workspace="ro", depends_on=[],
+                authorization_basis={"kind": "MAINTENANCE", "ref": "art"}, affected_components=[w.prj])
+    w.sched.tick()
+    assert w.proj("task", ops).state == "BLOCKED"
+    with pytest.raises(PolicyDenied, match="phase 6"):
+        w.set("task", ops, "LEASED")
