@@ -3708,7 +3708,8 @@
       "tests/dev/test_pi_adapter.py::test_pi_adapter_has_no_model_path_but_the_runs_gateway"
      ],
      "composed": [
-      "tests/dev/test_runflow.py::test_model_channel_reserves_on_the_control_planes_budget_before_any_call"
+      "tests/dev/test_runflow.py::test_model_channel_reserves_on_the_control_planes_budget_before_any_call",
+      "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
@@ -3718,8 +3719,12 @@
      "item": "Pi runs in a real container against the B2 endpoints, but run state comes from the K1 test double; the composed path is shown with the process adapter (test_runflow)"
     },
     {
-     "item": "Composition root must build PiAdapter(model_gateway_for=...) with B's RoutedGateway(run_budget=cp.budget, run_id=run) per run (workstream A, asmh/sched/composition.py)"
+     "item": "Composition root must build PiAdapter(model_gateway_for=...) with B's RoutedGateway(run_budget=cp.budget, run_id=run) per run (workstream A, asmh/sched/composition.py)",
+     "exercised": "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
     }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
    ]
   },
   "S1.6.3": {
