@@ -3353,17 +3353,17 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_model_routes.py",
-    "governance/handoffs/phase1-ws-b-batch-05b.md"
+    "governance/handoffs/phase1-ws-b-batch-05b.md",
+    "tests/dev/test_gateway_run_budget.py",
+    "governance/handoffs/phase1-ws-b-batch-09.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05b.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md"
    },
    "requirements": [
     "NFR-SE-05",
@@ -3375,7 +3375,11 @@
     "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
     "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
-    "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap"
+    "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap",
+    "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
+    "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
+    "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
+    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id"
    ],
    "code_refs": [
     "asmh/security/model_routes.py",

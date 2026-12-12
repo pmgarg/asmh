@@ -54,3 +54,12 @@ under `evidence_ids` also makes the approval stop counting if that evidence is r
   gate's required artifacts, and subscribe to on_revocation.
 * A: ControlPlane must stop passing waivers_enabled (True is refused), pass revoked_evidence=store.revoked_ids per
   project, and wire on_revocation.
+
+## S1.5.4 — model gateway reserves against the per-run / per-project ledger (A's S1.3.4)
+
+* `RoutedGateway(run_budget=BudgetControl, run_id=run_...)`: before forwarding, reserve the call's maximum
+  (tokens = body bytes + provider overhead + max_tokens, cost_usd = worst case, wall_seconds = max_wall_seconds)
+  via `reserve_or_suspend` (refusal: task suspended by A's T07, 429 budget_exhausted, nothing forwarded); after the
+  call settle with the provider-reported tokens and charged cost (unknown usage books the whole maximum); a call the
+  gateway refuses before forwarding releases the reservation. The global USD 75 model-spend ledger check stays.
+* Tests: tests/dev/test_gateway_run_budget.py.
