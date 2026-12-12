@@ -2965,17 +2965,16 @@
    ]
   },
   "S1.4.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_approvals.py",
-    "governance/handoffs/phase1-ws-b-batch-03.md"
+    "governance/handoffs/phase1-ws-b-batch-03.md",
+    "governance/handoffs/phase1-ws-b-batch-08.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-03.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md"
    },
    "requirements": [
     "FR-POL-05",
@@ -3016,7 +3015,8 @@
     "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
     "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
     "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run",
-    "tests/dev/test_approvals.py::test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes"
+    "tests/dev/test_approvals.py::test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes",
+    "tests/dev/test_approvals.py::test_compose_binds_merges_requirement_and_threat_model_binds"
    ],
    "code_refs": [
     "asmh/policy/approvals.py",
@@ -4374,28 +4374,37 @@
    ]
   },
   "S1.12.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
-    "governance/handoffs/phase1-ws-b-batch-02.md"
+    "governance/handoffs/phase1-ws-b-batch-02.md",
+    "tests/dev/test_evidence_guard.py",
+    "governance/handoffs/phase1-ws-b-batch-08.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-02.md",
-    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md"
    },
    "requirements": [
     "FR-DT-03"
    ],
    "acceptance_tests": [
     "tests/dev/test_evidence.py::test_artifact_store_write_once",
-    "tests/dev/test_evidence.py::test_evidence_store_append_only"
+    "tests/dev/test_evidence.py::test_evidence_store_append_only",
+    "tests/dev/test_evidence_guard.py::test_signed_current_evidence_passes",
+    "tests/dev/test_evidence_guard.py::test_missing_or_unrecorded_evidence_blocks",
+    "tests/dev/test_evidence_guard.py::test_claimed_outcome_must_match_the_signed_record",
+    "tests/dev/test_evidence_guard.py::test_stale_revoked_and_other_candidate_evidence_blocks",
+    "tests/dev/test_evidence_guard.py::test_forged_row_written_behind_the_store_is_not_signed_evidence",
+    "tests/dev/test_evidence_guard.py::test_candidate_reported_and_not_current_observations_are_left_to_obligation_guards",
+    "tests/dev/test_evidence_guard.py::test_guard_registry_entry",
+    "tests/dev/test_evidence_guard.py::test_producer_is_only_the_controller"
    ],
    "code_refs": [
-    "asmh/thread/stores.py"
+    "asmh/thread/stores.py",
+    "asmh/thread/guards.py"
    ]
   },
   "S1.12.3": {

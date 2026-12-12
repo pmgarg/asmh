@@ -101,6 +101,39 @@ def binds_digest(binds: Mapping[str, Any]) -> str:
     return record_digest(canonical_binds(binds))
 
 
+def merge_binds(*parts: Mapping[str, Any]) -> dict[str, Any]:
+    """Union of several canonical binds (e.g. a requirement's own binds plus its threat model digest for SPEC):
+    requirement versions, artifact digests and evidence ids are unioned; two different policy bundle digests, or two
+    versions of the same requirement, are refused."""
+    reqs: dict[str, int] = {}
+    out: dict[str, Any] = {}
+    for b in parts:
+        c = canonical_binds(b)
+        for r in c.get("requirement_versions", []):
+            if reqs.setdefault(r["id"], r["version"]) != r["version"]:
+                raise ValidationError(f"binds name two versions of requirement {r['id']}")
+        for k in ("artifact_digests", "evidence_ids"):
+            if k in c:
+                out[k] = sorted(set(out.get(k, [])) | set(c[k]))
+        if "policy_bundle_digest" in c:
+            if out.setdefault("policy_bundle_digest", c["policy_bundle_digest"]) != c["policy_bundle_digest"]:
+                raise ValidationError("binds name two policy bundle digests")
+    if reqs:
+        out["requirement_versions"] = [{"id": i, "version": v} for i, v in reqs.items()]
+    return canonical_binds(out)
+
+
+def compose_binds(*providers: Callable[[Any, str], Mapping[str, Any] | None]) -> Callable[[Any, str], Any]:
+    """One binds provider from several for the same subject type. If any provider cannot establish its binds (None)
+    the whole binding is unknown (None: approvals refuse, fail closed); a provider that raises refuses the request."""
+    def provider(view: Any, subject_id: str) -> dict[str, Any] | None:
+        parts = [p(view, subject_id) for p in providers]
+        if any(x is None for x in parts):
+            return None
+        return merge_binds(*parts)
+    return provider
+
+
 @lru_cache(maxsize=1)
 def gate_items() -> dict[str, dict[str, bool]]:
     """gates.yaml: gate id -> item id -> waivable."""
