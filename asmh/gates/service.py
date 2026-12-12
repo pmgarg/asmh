@@ -49,6 +49,7 @@ class GateInputs:
     current: Any                                   # asmh.thread.api.CurrentVersions: the versions in force now
     blocked_inputs: tuple[str, ...] = ()
     stale_bindings: tuple[str, ...] = ()
+    binds: tuple[Mapping[str, str], ...] = ()      # extra dependency nodes {type, id} the subject binds (FR-GT-05)
 
 
 class StoreEvidence:
@@ -70,6 +71,23 @@ class StoreEvidence:
                 out.append(ItemEvidence(rec["id"], gate, item, rec["result"]["outcome"],
                                         self.evidence_status(rec, current, revoked), True,
                                         rec["verifier"]["identity"]))
+        return out
+
+    def binds(self, gate: str, item_ids: Iterable[str], current: Any) -> list[dict]:
+        """The dependency nodes (replanner types) the gate's current evidence binds: requirement, code baseline,
+        test suite, policy bundle. A new version of any of them makes the gate STALE (FR-GT-05)."""
+        out = []
+        for item in item_ids:
+            like = {"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": gate, "item": item}}}
+            for rec in self.store.by_subject(like):
+                if rec["subject"]["source_commit"] != getattr(current, "source_commit", None):
+                    continue
+                req = rec["subject"].get("requirement")
+                if req:
+                    out.append({"type": "REQUIREMENT", "id": req["id"]})
+                out += [{"type": "COMMIT", "id": rec["subject"]["source_commit"]},
+                        {"type": "TEST", "id": rec["test_suite"]["suite_id"]},
+                        {"type": "POLICY", "id": rec["policy_bundle"]["digest"]}]
         return out
 
 
@@ -128,9 +146,15 @@ class GateService:
         moves = transition_for(prev, ev, trigger)
         # A gate with no K2 edge to the new state (STALE from BLOCKED, NOT_APPLICABLE or STALE) stays where it is.
         state = ev.state if moves or prev is None else prev
+        inp = self.inputs(subject_id)
+        nodes = [dict(n) for n in inp.binds]
+        if hasattr(self.evidence, "binds"):
+            nodes += self.evidence.binds(gate, [i.id for i in self.catalogue.items_of(gate)], inp.current)
+        binds = sorted({(str(n["type"]), str(n["id"])) for n in nodes})
         entry = {"state": state, "evaluated_state": ev.state, "transitions": list(moves), "trigger": trigger,
                  "reasons": list(ev.reasons), "evidence_ids": list(ev.evidence_ids), "waiver_ids": list(ev.waiver_ids),
-                 "inputs_digest": ev.inputs_digest, "stage": ev.stage}
+                 "inputs_digest": ev.inputs_digest, "stage": ev.stage,
+                 "binds": [{"type": t, "id": i} for t, i in binds]}
         old = data["gates"].get(gate) or {}
         same = {k: v for k, v in old.items() if k not in ("evaluated_at", "inputs_digest", "trigger", "transitions")}
         if prev is not None and not moves and same == {k: v for k, v in entry.items()
@@ -183,5 +207,35 @@ class GateService:
         jobs.register("waiver_expiry", every_s, self.expire_waivers)
 
 
-__all__ = ["CLOCK", "EFFECT", "EVALUATOR", "GateInputs", "GateService", "OWNER", "RECORD", "StoreEvidence",
-           "WAIVER_TRIGGER"]
+# ------------------------------------------------------------------ FR-GT-05: STALE in the version-change transaction
+STALE_FROM = ("PASS", "FAIL", "WAIVED", "PENDING")       # K2 G07 from-states
+
+
+def stale_mark(ctx: Any, changed: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """The replanner's in-transaction mark (A's Replanner(marks=[stale_mark])): every gate of the project whose
+    recorded binds include a changed node moves to STALE by G07 in the SAME transaction as the new version (FR-GT-05).
+    A gate in BLOCKED, NOT_APPLICABLE or STALE has no G07 edge and stays; a later evaluation records its new state.
+    Returns the (subject id, gate) pairs marked."""
+    hit = {(str(c.get("type")), str(c.get("id"))) for c in changed}
+    project_id = ctx.command.project_id
+    marked = []
+    for p in ctx.view.projections(f"record:{RECORD}"):
+        d = thaw(p.data)
+        if d.get("project_id") != project_id:
+            continue
+        changed_gates = []
+        for gate, g in sorted((d.get("gates") or {}).items()):
+            bound = {(b["type"], b["id"]) for b in g.get("binds", [])}
+            if g.get("state") in STALE_FROM and bound & hit:
+                d["gates"][gate] = {**g, "state": "STALE", "evaluated_state": "STALE", "transitions": ["G07"],
+                                    "trigger": "dependency.new_version",
+                                    "reasons": [f"binding changed: {t} {i}" for t, i in sorted(bound & hit)]}
+                changed_gates.append(gate)
+        if changed_gates:
+            ctx.put_entity(f"record:{RECORD}", p.entity_id, p.state, d, p.version)
+            marked += [(p.entity_id, gname) for gname in changed_gates]
+    return marked
+
+
+__all__ = ["CLOCK", "EFFECT", "EVALUATOR", "GateInputs", "GateService", "OWNER", "RECORD", "STALE_FROM", "StoreEvidence",
+           "WAIVER_TRIGGER", "stale_mark"]
