@@ -1,0 +1,332 @@
+{
+ "all_ci_green_at_this_commit": true,
+ "candidate": "git:7f73558f62e81c64055898730078d522a818c695:e99d7081028e669d96d31171a6eebf985325ebd7",
+ "commit": "7f73558f62e81c64055898730078d522a818c695",
+ "observations": [
+  {
+   "completed_at": "2026-12-12T05:42:04Z",
+   "conclusion": "skipped",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514616164"
+  },
+  {
+   "completed_at": "2026-12-12T05:42:14Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "ajv-differential",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514614522"
+  },
+  {
+   "completed_at": "2026-12-12T05:45:29Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "eval-corpus",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514614499"
+  },
+  {
+   "completed_at": "2026-12-12T05:42:27Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514614489"
+  },
+  {
+   "completed_at": "2026-12-12T05:42:13Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "baseline-integrity",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514614488"
+  },
+  {
+   "completed_at": "2026-12-12T05:48:01Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "formal",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514614468"
+  },
+  {
+   "completed_at": "2026-12-12T05:45:22Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "python",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937610264/job/150514614296"
+  },
+  {
+   "completed_at": "2026-12-12T05:51:48Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (2)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553807"
+  },
+  {
+   "completed_at": "2026-12-12T06:00:57Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (0)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553771"
+  },
+  {
+   "completed_at": "2026-12-12T05:48:01Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (1)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553754"
+  },
+  {
+   "completed_at": "2026-12-12T05:51:56Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (6)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553729"
+  },
+  {
+   "completed_at": "2026-12-12T05:49:34Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (5)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553695"
+  },
+  {
+   "completed_at": "2026-12-12T05:47:26Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (3)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553684"
+  },
+  {
+   "completed_at": "2026-12-12T05:45:52Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "eval-corpus",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553673"
+  },
+  {
+   "completed_at": "2026-12-12T05:50:23Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (4)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553663"
+  },
+  {
+   "completed_at": "2026-12-12T05:52:32Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (7)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553635"
+  },
+  {
+   "completed_at": "2026-12-12T05:42:03Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "baseline-integrity",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553609"
+  },
+  {
+   "completed_at": "2026-12-12T05:44:52Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "python",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553601"
+  },
+  {
+   "completed_at": "2026-12-12T05:47:51Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "formal",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553568"
+  },
+  {
+   "completed_at": "2026-12-12T05:42:23Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553548"
+  },
+  {
+   "completed_at": "2026-12-12T05:42:04Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "ajv-differential",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48937591017/job/150514553408"
+  },
+  {
+   "completed_at": "2026-12-12T05:24:21Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "ajv-differential",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372591"
+  },
+  {
+   "completed_at": "2026-12-12T05:31:44Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (5)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372556"
+  },
+  {
+   "completed_at": "2026-12-12T05:29:50Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (1)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372454"
+  },
+  {
+   "completed_at": "2026-12-12T05:44:12Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (0)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372451"
+  },
+  {
+   "completed_at": "2026-12-12T05:34:36Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (7)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372439"
+  },
+  {
+   "completed_at": "2026-12-12T05:35:59Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (4)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372436"
+  },
+  {
+   "completed_at": "2026-12-12T05:31:17Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (2)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372434"
+  },
+  {
+   "completed_at": "2026-12-12T05:34:00Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (3)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372418"
+  },
+  {
+   "completed_at": "2026-12-12T05:34:37Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (6)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372337"
+  },
+  {
+   "completed_at": "2026-12-12T05:27:11Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "python",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372294"
+  },
+  {
+   "completed_at": "2026-12-12T05:30:20Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "formal",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372290"
+  },
+  {
+   "completed_at": "2026-12-12T05:24:17Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "baseline-integrity",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372284"
+  },
+  {
+   "completed_at": "2026-12-12T05:24:38Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "contract-validator",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509372274"
+  },
+  {
+   "completed_at": "2026-12-12T05:27:04Z",
+   "conclusion": "success",
+   "head_sha": "7f73558f62e81c64055898730078d522a818c695",
+   "kind": "ci_check_run",
+   "name": "eval-corpus",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48936006288/job/150509371995"
+  },
+  {
+   "conclusion": "success",
+   "event": "workflow_dispatch",
+   "head_sha": "279e7afad970650e320a1a2322710d917532b7a6",
+   "id": "48933278735",
+   "kind": "runner_run",
+   "name": "kvm-bench-env",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48933278735"
+  }
+ ],
+ "tree": "e99d7081028e669d96d31171a6eebf985325ebd7"
+}

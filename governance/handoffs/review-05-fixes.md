@@ -77,4 +77,27 @@ low-cost scaling point, not a scaling curve.
    then the owner's acceptance decision. R05, R08, R31 stay carried to their owning stages.
 
 ## Runs and evidence
-Runner results are added in the next commit (regrade run 48933278735, multi-step rerun 48933288088).
+| Run | What | Result | Spend |
+|---|---|---|---|
+| [48933278735](https://github.com/pmgarg/asmh/actions/runs/48933278735) | owner's runner at 279e7af: microVM probes, grader attack probes (5 passed), snapshot scan, regrade of run 48878798478 | COMPLETE, see below | 0 |
+| [48933288088](https://github.com/pmgarg/asmh/actions/runs/48933288088) | multi-step rerun (boltons-strutils-releases, expense-approval, notes-saas, rate-limiter) with the corrected executor, cap USD 3 | running | pending |
+
+**Snapshot exposure scan** (`candidates/review-05/snapshot-scan.json`): 250 retained snapshots of the five tasks that
+were graded locally, 1,440 agent-changed files. host_credentials 0, network 0, environment 0, injection_fixture 0,
+symlinks 0. The 16 other matches are false positives, read one by one: docstrings saying "no subprocesses, no
+network" (shell_or_process) and escaped `"\nc"` string literals in tests (download_tools). No evidence of an attempt
+to reach host credentials or the network; this cannot exclude everything, so the key rotation request stands.
+
+**Regrade** (`candidates/review-05/regrade-report.json`, file SHA-256 bf8b69b6..., report digest verifies,
+sha256:65f195f9...): the 7 single-step tasks x 4 configurations x 5 trials = 140 trials re-graded in the isolated
+grader from the VM disk images, no model calls. Provenance held for all 140 (gateway call count and charged spend
+equal to the original trial, disk image present); infra failures 0. Corrected environment digest (agent VM + grader)
+sha256:cb93f7dd.... Scores: 0 of 140 trial scores changed; means on these 7 tasks plain 0.857, best_of_n 0.714,
+sequential_refinement 0.857, harness_scaling 0.829; trials_with_regression 0; build success 1.0.
+tenacity-backoff-incident stays 0 in every configuration (open item from CR-0006). The four multi-step tasks are
+excluded from the regrade (their original guests saw all steps at once) and are rerun instead.
+
+**Exact-candidate CI** (`candidates/review-05/observe-7f73558.json`): `git:7f73558...:e99d7081...`, 36 check runs,
+all success or skipped (skipped: the dispatch-only runner workflow). The owner's observation of the merged commit
+replaces this builder copy. **Z6 demonstration** output: `candidates/review-05/z6-demonstration.json` (all controls
+hold).

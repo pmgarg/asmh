@@ -1,0 +1,56 @@
+{
+ "demonstration": "Z6 ingestion, synthetic fixtures",
+ "all_hold": true,
+ "checks": [
+  {
+   "check": "builder credential refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "other service refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "forged evaluation-service token refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "store inside a git work tree refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "tampered package refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "unlisted file refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "public-corpus contamination refused",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "evaluation service ingests the signed package",
+   "holds": true,
+   "detail": "tasks ('synth-alpha', 'synth-beta')"
+  },
+  {
+   "check": "public loader refuses an ingested SEALED task",
+   "holds": true,
+   "detail": ""
+  },
+  {
+   "check": "access log hash chain intact and records refusals",
+   "holds": true,
+   "detail": "7 entries"
+  }
+ ]
+}
