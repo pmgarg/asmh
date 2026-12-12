@@ -3187,14 +3187,65 @@
    "independent_review": null
   },
   "S1.18.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-07.md",
+    "tests/dev/test_product_runtime.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-32",
+    "FR-VR-36"
+   ],
+   "code_refs": [
+    "asmh/verify/manifest.py",
+    "asmh/verify/product_runtime.py",
+    "asmh/verify/oracles.py",
+    "asmh/verify/product_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_runtime.py::test_apv01_cannot_start_caught",
+    "tests/dev/test_product_runtime.py::test_apv07_mock_hides_integration_failure_caught",
+    "tests/dev/test_product_runtime.py::test_apv08_packaged_release_differs_caught",
+    "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
+    "tests/dev/test_product_runtime.py::test_unit_tests_pass_on_every_variant",
+    "tests/dev/test_product_runtime.py::test_apv16_no_manifest_no_validation_and_stale_after_requirement_change",
+    "tests/dev/test_product_runtime.py::test_apv17_mandatory_criterion_without_obligation_refused",
+    "tests/dev/test_product_runtime.py::test_apv18_incomplete_manifest_refused",
+    "tests/dev/test_product_runtime.py::test_k08_new_version_never_narrows_silently",
+    "tests/dev/test_product_runtime.py::test_k07_unattested_or_candidate_suite_obligation_never_covers",
+    "tests/dev/test_product_runtime.py::test_oracle_evaluate_matches_reference",
+    "tests/dev/test_product_runtime.py::test_durable_state_rules_match_reference"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-07",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-07.md"
+   }
   },
   "S1.18.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-07.md",
+    "tests/dev/test_product_runtime.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-39"
+   ],
+   "code_refs": [
+    "asmh/verify/product_store.py",
+    "asmh/verify/product_runtime.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_runtime.py::test_coding_agent_reads_refused_and_logged",
+    "tests/dev/test_product_runtime.py::test_product_sandbox_has_no_route_to_the_signing_service",
+    "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
+    "tests/dev/test_product_runtime.py::test_sandbox_isolation_check_detects_violations"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-07",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-07.md"
+   }
   },
   "S1.18.3": {
    "status": "NOT_STARTED",

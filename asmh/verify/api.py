@@ -26,6 +26,12 @@ from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
                                   DiagnosisBook, FailureFacts, RecordedDiagnosis, Route, canonical_labels,
                                   classifier_accuracy, failure_key, repair_allowed, route, rule_labels)
+from asmh.verify import oracles
+from asmh.verify.manifest import (RegisteredManifest, RequirementsView, RuntimeManifestRegistry, obligation_digest,
+                                  require_active, runtime_manifest_current)
+from asmh.verify.product_runtime import (ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
+                                         sandbox_isolated)
+from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
 
 __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set", "check_obligation_set",
            "derive_obligations", "expected_obligations", "verification_outcome", "ASSURANCE", "Mount",
@@ -41,4 +47,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
            "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
-           "verify_merge_tree", "CONTROLLER"]
+           "verify_merge_tree", "CONTROLLER",
+           "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
+           "runtime_manifest_current", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
+           "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session"]
