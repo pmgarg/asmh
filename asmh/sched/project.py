@@ -50,6 +50,11 @@ def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason
             "created_by_transition": ctx.command.transition_id, "created_by_event": ctx.event_id}
     if reason:
         data["reason"] = thaw(reason)
+    prj = ctx.view.projection("project", pid)                # S1.3.4: a control-plane task runs under a budget
+    pdata = {} if prj is None else thaw(prj.data)
+    budget = pdata.get("planning_budget") or pdata.get("budget")
+    if isinstance(budget, Mapping):
+        data["budget"] = dict(budget)                       # none: budget_reserved refuses the lease (fail closed)
     if kind in kinds["pre_specification"]:
         data["authorization_basis"] = {"kind": "PROJECT_REQUEST"}
     elif kind == "OPERATIONS":                             # AUTH-3: retirement work is a maintenance item

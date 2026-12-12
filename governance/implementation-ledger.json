@@ -2940,11 +2940,13 @@
     "tests/dev/test_budget_ledger.py::test_first_call_estimate_bigger_than_the_run_budget_is_refused",
     "tests/dev/test_budget_ledger.py::test_exhaustion_suspends_with_an_escalation_and_touches_no_gate",
     "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
-    "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget"
+    "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget",
+    "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget"
    ],
    "code_refs": [
     "asmh/core/budget.py",
-    "asmh/sched/budget.py"
+    "asmh/sched/budget.py",
+    "asmh/sched/project.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
