@@ -1,0 +1,98 @@
+"""Scripted model provider for adapter tests: speaks the Anthropic Messages streaming protocol on a Unix socket and
+answers from a fixed script (tool calls, then a final text). It replaces only the model, so the real Pi runtime, the
+real ASMH extension, shim, tools, sandbox and B2 endpoints are exercised without a model key. It never counts as
+evidence about model behaviour; real-model runs happen on the KVM runner through the gateway."""
+from __future__ import annotations
+
+import json
+import os
+import socketserver
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any
+
+
+def _sse(events: list[dict[str, Any]]) -> bytes:
+    return b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events)
+
+
+def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
+    ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
+                                                "model": "scripted", "content": [], "stop_reason": None,
+                                                "stop_sequence": None,
+                                                "usage": {"input_tokens": 10, "output_tokens": 1}}}]
+    i = 0
+    for k, call in enumerate(turn.get("tools", [])):
+        ev += [{"type": "content_block_start", "index": i,
+                "content_block": {"type": "tool_use", "id": f"toolu_{n}_{k}", "name": call["name"], "input": {}}},
+               {"type": "content_block_delta", "index": i,
+                "delta": {"type": "input_json_delta", "partial_json": json.dumps(call["input"])}},
+               {"type": "content_block_stop", "index": i}]
+        i += 1
+    if turn.get("text"):
+        ev += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
+               {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": turn["text"]}},
+               {"type": "content_block_stop", "index": i}]
+    stop = "tool_use" if turn.get("tools") else "end_turn"
+    ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+            "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
+    return ev
+
+
+class _Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+class ScriptedModel:
+    def __init__(self, sock_path: Path, script: list[dict[str, Any]]):
+        self.path, self.script, self.requests = Path(sock_path), list(script), []
+        self._n = 0
+        self._lock = threading.Lock()
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):                      # noqa: N802
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                with outer._lock:
+                    outer.requests.append(body)
+                    n = outer._n
+                    outer._n += 1
+                turn = outer.script[n] if n < len(outer.script) else {"text": "done"}
+                data = _sse(turn_events(turn, n))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+
+        if self.path.exists():
+            self.path.unlink()
+        self.srv = _Srv(str(self.path), H)
+        os.chmod(self.path, 0o666)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tool_results(self) -> list[str]:
+        """Text of every tool_result the runtime sent back to the model, in order."""
+        out = []
+        seen = 0
+        for req in self.requests:
+            msgs = req.get("messages", [])
+            res = [c for m in msgs if m.get("role") == "user" and isinstance(m.get("content"), list)
+                   for c in m["content"] if c.get("type") == "tool_result"]
+            for c in res[seen:]:
+                content = c.get("content")
+                out.append(content if isinstance(content, str) else
+                           "".join(x.get("text", "") for x in content or []))
+            seen = len(res)
+        return out
+
+    def close(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()

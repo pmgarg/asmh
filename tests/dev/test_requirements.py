@@ -1,0 +1,606 @@
+"""C06 requirements (WS-C batch 5): S1.7.1-S1.7.5, S1.16.9, S1.17.7.
+
+Engine tests use the real TransitionEngine on both stores. The C06 guards (REQUIREMENT_GUARDS) are real; predicates
+owned by other workstreams (approval_current, checkpoint_current, ...) are allow-all here, and the approval and
+job ports are recording stand-ins for workstreams B and D (named as such; integration is a later step)."""
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from asmh.core.api import (Command, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
+                           TransitionEngine, ValidationError, new_id, thaw)
+from asmh.req.api import (CHARACTERISTICS_29148, REQUIREMENT_GUARDS, RequirementsService, STAKEHOLDER_CLASSES,
+                          adds_behaviour, answer_consultation, check_set, consultation_record, discovery_problems,
+                          entity_problems, lint_criteria, lint_criterion, quality_items, requirement_draft,
+                          review_rounds, spec_binding, spec_grant_problems, stakeholder_map_problems)
+
+ROOT = Path(__file__).resolve().parents[2]
+EX = ROOT / "asmh/schemas/examples/artifacts"
+PRJ = new_id("prj")
+TS = "2026-12-12T09:00:00Z"
+OWNER = {"id": "prateek", "kind": "human"}
+
+ELICIT = {"id": new_id("tsk"), "kind": "ELICITATION", "role": "planner", "project_id": PRJ}
+DISCOVER = {"id": new_id("tsk"), "kind": "DISCOVERY", "role": "planner", "project_id": PRJ}
+DESIGN = {"id": new_id("tsk"), "kind": "DESIGN", "role": "planner", "project_id": PRJ}
+SRC = [{"source_id": "request", "kind": "SECTION", "value": "2.1"}]
+
+
+def crit(given="a manager with a pending expense of 120 EUR", when="the manager approves it",
+         then="the expense status is APPROVED and an audit entry is recorded"):
+    return {"given": given, "when": when, "then": then}
+
+
+def body(**over):
+    b = {"title": "Approve expense", "statement": "A manager can approve a pending expense of a direct report.",
+         "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()], "source_refs": SRC,
+         "assumption_ids": []}
+    b.update(over)
+    return b
+
+
+def report(**over):
+    r = json.loads((EX / "elicitation-report/valid-min.json").read_text())
+    r.update(assumptions=[], ambiguities=[], validation_outcome="READY_FOR_SPEC")
+    r.update(over)
+    return r
+
+
+# --------------------------------------------------------------------------------------------- linter (S1.7.1)
+
+@pytest.mark.parametrize("c,needle", [
+    (crit(given=""), "no Given"), (crit(then=""), "no Then"),
+    (crit(given="a user", then="the page loads fast"), "vague quantifier"),
+    (crit(given="a user", when="they open the page", then="it is user-friendly"), "vague"),
+    (crit(then="the system works correctly"), "no observable outcome"),
+    (crit(then="everything proceeds"), "no observable outcome"),
+])
+def test_linter_rejects(c, needle):
+    assert any(needle in e for e in lint_criterion(c))
+
+
+def test_linter_accepts_observable_numbered_criteria_and_flags_duplicates():
+    assert lint_criterion(crit()) == []
+    assert lint_criterion(crit(then="the page renders within 200 ms at the 95th percentile")) == []
+    assert any("duplicates AC1" in e for e in lint_criteria([crit(), crit()]))
+    assert lint_criteria([]) == ["no acceptance criteria"]
+
+
+def test_draft_gets_stable_criterion_ids_and_lint_results():
+    rid = new_id("req")
+    d = requirement_draft(req_id=rid, project_id=PRJ, task=ELICIT, created_at=TS,
+                          body=body(acceptance_criteria=[crit(), crit(then="the request is fast")]))
+    assert d["criteria"] == [f"{rid}.AC1", f"{rid}.AC2"]
+    assert [c["id"] for c in d["acceptance_criteria"]] == d["criteria"]
+    assert d["lint_errors"] and d["critical"] is True and entity_problems(d, "DRAFT") == []
+
+
+def test_review_rounds_refine_at_most_three_times_and_recompute_verdicts():
+    bad = body(acceptance_criteria=[crit(then="it works correctly")])
+    calls = []
+
+    def stubborn(drafts, findings):
+        calls.append(findings)
+        return drafts
+    rev, _ = review_rounds([bad], refine=stubborn)
+    assert rev["rounds"] == 3 and len(calls) == 3 and rev["testability"] == "FAIL" and rev["findings"]
+
+    def fixer(drafts, findings):
+        return [dict(d, acceptance_criteria=[crit()]) for d in drafts]
+    rev, out = review_rounds([bad], refine=fixer)
+    assert rev["rounds"] == 1 and all(rev[k] == "PASS" for k in ("unambiguity", "completeness", "consistency",
+                                                                   "testability"))
+    rep = report(review=rev)
+    assert not __import__("asmh.schemas", fromlist=["k5"]).k5().issues(
+        "artifacts/elicitation-report.schema.json", rep)
+
+
+def test_review_finds_inconsistent_and_incomplete_sets():
+    a = body(title="A", acceptance_criteria=[crit()])
+    b = body(title="B", acceptance_criteria=[crit(then="the expense status is REJECTED")])
+    nfr = body(title="C", kind="NON_FUNCTIONAL")
+    rev = check_set([a, b, nfr])
+    assert rev["consistency"] == "FAIL" and rev["completeness"] == "FAIL"
+
+
+# --------------------------------------------------------------------------------------------- sourcing (S1.7.4)
+
+def test_unsourced_values_are_rejected():
+    with pytest.raises(ValidationError, match="unsourced|anyOf"):
+        requirement_draft(req_id=new_id("req"), project_id=PRJ, task=ELICIT, created_at=TS,
+                          body=body(source_refs=[], assumption_ids=[]))
+    with pytest.raises(ValidationError, match="ASM-9 is not recorded"):
+        requirement_draft(req_id=new_id("req"), project_id=PRJ, task=ELICIT, created_at=TS,
+                          body=body(source_refs=[], assumption_ids=["ASM-9"]), elicitation_report=report())
+    asm = {"id": "ASM-4", "statement": "1,000 events per second", "basis": "AGENT_INFERENCE",
+           "risk_if_wrong": "HIGH", "owner": "product owner", "validation_status": "UNVALIDATED", "affects": []}
+    d = requirement_draft(req_id=new_id("req"), project_id=PRJ, task=ELICIT, created_at=TS,
+                          body=body(source_refs=[], assumption_ids=["ASM-4"]), elicitation_report=report(
+                              assumptions=[asm]))
+    assert d["assumption_ids"] == ["ASM-4"]
+
+
+def test_proposal_kind_rules_fr_rq_11():
+    with pytest.raises(PolicyDenied):
+        requirement_draft(req_id=new_id("req"), project_id=PRJ, task=DESIGN, created_at=TS, body=body())
+    with pytest.raises(PolicyDenied):
+        requirement_draft(req_id=new_id("req"), project_id=PRJ, task=dict(ELICIT, role="builder"), created_at=TS,
+                          body=body())
+    requirement_draft(req_id=new_id("req"), project_id=PRJ, task=DISCOVER, created_at=TS, body=body())
+
+
+# --------------------------------------------------------------------------------------------- engine fixtures
+
+class Approvals:                       # stand-in for the WS-B approvals port (records requests only)
+    def __init__(self):
+        self.requests = []
+
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+        self.requests.append({"kind": kind, "subject": subject, "binds": binds_digest, "by": requested_by})
+        return new_id("apr")
+
+
+class Jobs:                            # stand-in for the WS-D verification controller port
+    def __init__(self):
+        self.ordered = []
+
+    def order_review(self, subject, *, rubric_family):
+        self.ordered.append((subject, rubric_family))
+        return new_id("tsk")
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def env(request, tmp_path):
+    store = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
+    k2 = TransitionEngine(store, guards={}, effects={}).k2
+    preds = {p.split("(")[0].strip() for t in k2.transitions.values() for p in t.pre}
+    in_txn = [e for e, v in k2.effect_registry.items() if v.get("timing") == "in_txn"]
+    spec_requests = []
+
+    def approval_request(ctx):         # stand-in for B's in-transaction handler: keeps what Q01 asked to bind
+        spec_requests.append(thaw(ctx.command.payload).get("approval"))
+    guards = {p: (lambda ctx: True) for p in preds} | REQUIREMENT_GUARDS
+    effects = {e: (lambda ctx: None) for e in in_txn} | {"approval.request": approval_request}
+    eng = TransitionEngine(store, guards=guards, effects=effects)
+    approvals, jobs = Approvals(), Jobs()
+    svc = RequirementsService(eng, approvals=approvals, jobs=jobs, clock=lambda: TS)
+    yield svc, approvals, jobs, spec_requests
+    store.close()
+
+
+def _state(svc, machine, eid):
+    return svc.get(machine, eid).state
+
+
+def _force(svc, machine, eid, state):
+    eng = svc.engine
+    with eng.store.transaction() as u:
+        cur = u.projections.get(machine, eid)
+        eng._write_entity(u, Command(machine, eid, "", 0, {"id": "fx", "kind": "service"}, "fx", PRJ), machine, eid,
+                          state, cur.data, cur.version, causation_id=None, note="fixture state")
+
+
+def _approve(svc, rid):                # Q02 as B's approval flow would fire it (approval_current is B's guard)
+    p = svc.get("requirement", rid)
+    svc.engine.transition(Command("requirement", rid, "Q02", p.version, {"id": "apv", "kind": "service"}, "q02", PRJ))
+
+
+GOOD_REVIEW = {"rounds": 0, "unambiguity": "PASS", "completeness": "PASS", "consistency": "PASS",
+               "testability": "PASS", "findings": []}
+
+
+# --------------------------------------------------------------------------------------------- Q01 / sign-off (S1.7.2, S1.7.4)
+
+def test_draft_submit_and_approve_binds_the_version(env):
+    svc, _, _, spec_requests = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d1", elicitation_report=report())
+    assert _state(svc, "requirement", rid) == "DRAFT"
+    assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=report(), idempotency_key="s1") == "PROPOSED"
+    (req,) = spec_requests
+    data = svc.get("requirement", rid).data
+    assert req == {"kind": "SPEC", "subject": {"type": "requirement", "id": rid}, "must_acknowledge": []}
+    assert spec_grant_problems({"expected_binds_digest": spec_binding(data)}, data, "PROPOSED", {}) == []
+    _approve(svc, rid)
+    assert _state(svc, "requirement", rid) == "APPROVED"
+
+
+def test_blocking_ambiguity_blocks_submit(env):
+    svc, *_ = env
+    amb = {"id": "AMB-1", "text": "approve or auto-approve?", "severity": "BLOCKING", "affects": [], "status": "OPEN"}
+    rep = report(ambiguities=[amb])
+    rep.pop("validation_outcome")
+    rid = svc.draft(ELICIT, body(), idempotency_key="d1", elicitation_report=rep)
+    with pytest.raises(ValidationError, match="BLOCKING ambiguity"):
+        svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=rep, idempotency_key="s1")
+    p = svc.get("requirement", rid)                          # the guard refuses Q01 even if a caller skips the check
+    with pytest.raises(PreconditionFailed):
+        svc.engine.transition(Command("requirement", rid, "Q01", p.version, {"id": "x", "kind": "service"}, "q", PRJ))
+    resolved = report(ambiguities=[dict(amb, status="RESOLVED", resolution="manager approves")])
+    assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=resolved, idempotency_key="s2") == "PROPOSED"
+
+
+def test_lint_errors_and_missing_review_block_submit(env):
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(acceptance_criteria=[crit(then="it is fast")]), idempotency_key="d")
+    with pytest.raises(ValidationError, match="lint errors"):
+        svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
+    rid2 = svc.draft(ELICIT, body(title="Other"), idempotency_key="d2")
+    with pytest.raises(ValidationError, match="no automated review"):
+        svc.submit_spec(rid2, review={}, elicitation_report=None, idempotency_key="s")
+
+
+def test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirements(env):
+    svc, _, _, spec_requests = env
+    asm = {"id": "ASM-1", "statement": "EUR only", "basis": "AGENT_INFERENCE", "risk_if_wrong": "MEDIUM",
+           "owner": "owner", "validation_status": "UNVALIDATED", "affects": []}
+    rep = report(assumptions=[asm])
+    rid = svc.draft(ELICIT, body(assumption_ids=["ASM-1"]), idempotency_key="d", elicitation_report=rep)
+    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=rep, idempotency_key="s")
+    req = spec_requests[-1]
+    assert req["must_acknowledge"] == ["ASM-1"]
+    data = svc.get("requirement", rid).data
+    asms = {"ASM-1": asm}
+    assert "not acknowledged" in spec_grant_problems({"expected_binds_digest": spec_binding(data)}, data,
+                                                     "PROPOSED", asms)[0]
+    assert spec_grant_problems({"expected_binds_digest": spec_binding(data), "acknowledged_assumptions": ["ASM-1"]},
+                               data, "PROPOSED", asms) == []
+    assert spec_grant_problems({"expected_binds_digest": "sha256:" + "0" * 64, "acknowledged_assumptions": ["ASM-1"]},
+                               data, "PROPOSED", asms) == ["grant binds other content than the current requirement "
+                                                           "version"]
+
+
+def test_build_tasks_reference_only_approved_versions(env):
+    """S1.7.2: what the scheduler's AUTH-2 reads (WS-A) is only APPROVED, current requirement versions; a new
+    version is a new entity that needs its own Q01 and SPEC approval before it can be referenced."""
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
+    _approve(svc, rid)
+    v2 = svc.new_version(rid, ELICIT, body(statement="A manager can approve or reject a pending expense."),
+                         idempotency_key="v2")
+    d2 = svc.get("requirement", v2).data
+    assert d2["version"] == 2 and d2["supersedes"] == rid and _state(svc, "requirement", v2) == "DRAFT"
+    assert _state(svc, "requirement", rid) == "APPROVED"
+    with pytest.raises(ValidationError, match="only an APPROVED version"):
+        svc.new_version(v2, ELICIT, body(), idempotency_key="v3")
+
+
+# --------------------------------------------------------------------------------------------- derivation (S1.16.9)
+
+def _approved_parent(svc):
+    rid = svc.draft(ELICIT, body(acceptance_criteria=[crit(), crit(when="the manager rejects it",
+                                                                   then="the expense status is REJECTED")]),
+                    idempotency_key="p")
+    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="ps")
+    _approve(svc, rid)
+    return rid, svc.get("requirement", rid).data
+
+
+def _derive_body(parent_id, parent_criteria):
+    return {"parent": {"id": parent_id, "version": 1}, "title": "Approve API", "statement": "POST /expenses/{id}/approve.",
+            "kind": "FUNCTIONAL", "priority": "MANDATORY", "rationale": "interface split",
+            "acceptance_criteria": [dict(crit(), parent_criteria=parent_criteria)]}
+
+
+def test_design_task_cannot_submit_requirement_draft(env):
+    svc, *_ = env
+    with pytest.raises(PolicyDenied):
+        svc.draft(DESIGN, body(), idempotency_key="d")
+
+
+def test_behaviour_adding_child_needs_spec_approval(env):
+    svc, _, jobs, _ = env
+    pid, pdata = _approved_parent(svc)
+    child = svc.derive(DESIGN, _derive_body(pid, []), idempotency_key="c")
+    d = svc.get("requirement", child).data
+    assert d["derived_from"]["adds_behaviour"] is True and d["needs_spec_approval"] and not jobs.ordered
+    p = svc.get("requirement", child)
+    with pytest.raises(PreconditionFailed):                   # Q06 refused by the C06 guard
+        svc.engine.transition(Command("requirement", child, "Q06", p.version, {"id": "x", "kind": "service"}, "q", PRJ))
+    assert svc.submit_spec(child, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="cs") == "PROPOSED"
+
+
+def test_child_within_scope_waits_for_independent_review_then_q06(env):
+    svc, _, jobs, _ = env
+    pid, pdata = _approved_parent(svc)
+    child = svc.derive(DESIGN, _derive_body(pid, [pdata["criteria"][0]]), idempotency_key="c")
+    d = svc.get("requirement", child).data
+    assert d["derived_from"]["adds_behaviour"] is False and jobs.ordered[0][1] == "derivation_scope"
+    p = svc.get("requirement", child)
+    with pytest.raises(PreconditionFailed):                   # no confirmed review yet
+        svc.engine.transition(Command("requirement", child, "Q06", p.version, {"id": "x", "kind": "service"}, "q", PRJ))
+    with pytest.raises(ValidationError, match="not by Q01"):
+        svc.submit_spec(child, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="cs")
+    # an uncalibrated judge PASS before phase 4 is not enough: HUMAN_REVIEW, here no human decision -> Q01 path
+    assert svc.record_scope_review(child, verdict="PASS", review_ref="r1", calibrated=False,
+                                   idempotency_key="q6") == "DRAFT"
+    assert svc.get("requirement", child).data["needs_spec_approval"] is True
+
+
+def test_child_within_scope_confirmed_by_qa_reaches_approved(env):
+    svc, *_ = env
+    pid, pdata = _approved_parent(svc)
+    child = svc.derive(DESIGN, _derive_body(pid, [pdata["criteria"][1]]), idempotency_key="c")
+    assert svc.record_scope_review(child, verdict="PASS", review_ref="r1", calibrated=False,
+                                   decided_by={"id": "qa-lead", "kind": "human"}, idempotency_key="q6") == "APPROVED"
+
+
+def test_derive_needs_the_current_approved_parent(env):
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="p")
+    with pytest.raises(ValidationError, match="not APPROVED"):
+        svc.derive(DESIGN, _derive_body(rid, []), idempotency_key="c")
+    pid, pdata = _approved_parent(svc)
+    b = _derive_body(pid, [])
+    b["parent"]["version"] = 2
+    with pytest.raises(ValidationError, match="not the current parent version"):
+        svc.derive(DESIGN, b, idempotency_key="c2")
+
+
+def test_sr14_matches_the_reference_kernel():
+    import importlib
+    import sys
+    sys.path.insert(0, str(ROOT / "design/baseline/tools"))
+    try:
+        S = importlib.import_module("asmh_ref.semantic")
+    finally:
+        sys.path.pop(0)
+    rid = new_id("req")
+    parent = {"id": rid, "acceptance_criteria": [{"id": f"{rid}.AC1"}, {"id": f"{rid}.AC2"}]}
+    cases = [[], [f"{rid}.AC1"], [f"{rid}.AC1", f"{rid}.AC2"], [f"{rid}.AC3"], [f"{new_id('req')}.AC1"]]
+    for a in cases:
+        for b in cases:
+            child = [{"parent_criteria": a}, {"parent_criteria": b}]
+            assert adds_behaviour(child, parent) == S.derive_adds_behaviour(child, parent)
+
+
+# --------------------------------------------------------------------------------------------- consultation (S1.7.3)
+
+def _running_task(svc, task):
+    svc.engine.create("task", task["id"], project_id=PRJ, actor={"id": "fx", "kind": "service"},
+                      idempotency_key="c", data={"kind": task["kind"], "role": task["role"], "project_id": PRJ})
+    _force(svc, "task", task["id"], "RUNNING")
+
+
+def test_consultation_suspends_and_the_answer_is_recorded_against_the_requirement(env):
+    svc, approvals, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    task = {"id": new_id("tsk"), "kind": "ELICITATION", "role": "planner", "project_id": PRJ}
+    _running_task(svc, task)
+    crit_id = svc.get("requirement", rid).data["criteria"][0]
+    cid = svc.consult(task, new_id("run"), {"requirement_ref": {"id": rid, "version": 1}, "criterion_ref": crit_id,
+                                            "question": "Can a manager approve their own expense?",
+                                            "options": ["no", "yes, below 50 EUR"], "blocking": True},
+                      idempotency_key="t07")
+    assert _state(svc, "task", task["id"]) == "SUSPENDED"
+    assert approvals.requests[-1]["kind"] == "ASK"
+    with pytest.raises(ValidationError):
+        svc.answer(task["id"], cid, choice="maybe", principal=OWNER)
+    with pytest.raises(ValidationError):
+        svc.answer(task["id"], cid, choice="no", principal={"id": "planner", "kind": "agent_role"})
+    svc.answer(task["id"], cid, choice="no", principal=OWNER)
+    svc.clarify(task, {"requirement_ref": {"id": rid, "version": 1}, "criterion_ref": crit_id,
+                       "consultation_id": cid, "clarification": "Self-approval is refused."})
+    d = svc.get("requirement", rid).data
+    assert d["clarifications"][0]["answer"] == "no" and d["clarifications"][0]["consultation"] == cid
+    with pytest.raises(ValidationError, match="already applied"):
+        svc.clarify(task, {"requirement_ref": {"id": rid, "version": 1}, "consultation_id": cid,
+                           "clarification": "again"})
+
+
+def test_clarification_on_an_approved_requirement_is_a_pending_change(env):
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
+    before = spec_binding(svc.get("requirement", rid).data)
+    _approve(svc, rid)
+    task = {"id": new_id("tsk"), "kind": "ELICITATION", "role": "planner", "project_id": PRJ}
+    _running_task(svc, task)
+    cid = svc.consult(task, None, {"requirement_ref": {"id": rid, "version": 1}, "question": "Currency?",
+                                   "options": ["EUR", "any"], "blocking": False}, idempotency_key="x")
+    assert _state(svc, "task", task["id"]) == "RUNNING"           # non-blocking: no suspension
+    svc.answer(task["id"], cid, choice="any", principal=OWNER, changes_scope=True)
+    svc.clarify(task, {"requirement_ref": {"id": rid, "version": 1}, "consultation_id": cid, "clarification": "any"})
+    d = svc.get("requirement", rid).data
+    assert d["pending_change"]["answer"] == "any" and spec_binding(d) == before
+    g = REQUIREMENT_GUARDS["change_needed"]
+
+    class Ctx:
+        command = Command("project", PRJ, "P06", 1, OWNER, "k", PRJ)
+
+        class view:
+            @staticmethod
+            def projections(m):
+                return [svc.get("requirement", rid)]
+    assert g(Ctx)[0] is True
+
+
+def test_consultation_must_cite_a_current_requirement():
+    task = {"id": new_id("tsk"), "kind": "IMPLEMENTATION", "role": "builder", "project_id": PRJ}
+    rid = new_id("req")
+    req = {"id": rid, "version": 2, "criteria": [f"{rid}.AC1"]}
+    b = {"requirement_ref": {"id": rid, "version": 1}, "question": "q", "options": ["a", "b"], "blocking": True}
+    with pytest.raises(ValidationError, match="not the current version"):
+        consultation_record(consultation_id="c", task=task, run_id=None, body=b, requirement=req,
+                            requirement_state="APPROVED")
+    with pytest.raises(ValidationError, match="not in"):
+        consultation_record(consultation_id="c", task=task, run_id=None,
+                            body=dict(b, requirement_ref={"id": rid, "version": 2}, criterion_ref=f"{rid}.AC9"),
+                            requirement=req, requirement_state="APPROVED")
+    rec = consultation_record(consultation_id="c", task=task, run_id=None,
+                              body=dict(b, requirement_ref={"id": rid, "version": 2}), requirement=req,
+                              requirement_state="APPROVED")
+    assert answer_consultation(rec, choice="a", principal=OWNER, at=TS)["status"] == "ANSWERED"
+
+
+# --------------------------------------------------------------------------------------------- discovery (S1.7.5)
+
+DREPORT = json.loads((EX / "discovery-report/valid-full.json").read_text())
+
+
+def _discovery():
+    r = copy.deepcopy(DREPORT)
+    r["users"] = [{"persona": "manager", "goals": ["approve fast"], "pains": ["email"]}]
+    r["journeys"] = [{"id": "J1", "persona": "manager", "steps": ["open", "approve"], "success_signal": "approved"}]
+    r["success_metrics"] = [{"id": "M1", "metric": "approval time", "target": "< 1 day", "measurement": "audit log"}]
+    r["requirement_seeds"] = [{"title": "Approval", "journey_ids": ["J1"], "metric_ids": ["M1"]}]
+    r["project_id"] = PRJ
+    return r
+
+
+def test_minimal_discovery_report_checks():
+    r = _discovery()
+    assert discovery_problems(r, brownfield=False) == []
+    bad = copy.deepcopy(r)
+    bad["journeys"][0]["persona"] = "auditor"
+    bad["requirement_seeds"][0]["metric_ids"] = ["M9"]
+    errs = discovery_problems(bad, brownfield=False)
+    assert len(errs) == 2
+    nb = copy.deepcopy(r)
+    nb.pop("brownfield_baseline", None)
+    assert discovery_problems(nb, brownfield=True) == ["brownfield project: the discovery report must reference "
+                                                      "the repository baseline index"]
+    missing = copy.deepcopy(r)
+    missing.pop("success_metrics")
+    assert discovery_problems(missing, brownfield=False)[0].startswith("discovery report invalid")
+
+
+def test_project_reaches_requirements_only_after_discovery_approval(env):
+    svc, approvals, *_ = env
+    svc.engine.create("project", PRJ, project_id=PRJ, actor=OWNER, idempotency_key="c", data={"project_id": PRJ})
+    _force(svc, "project", PRJ, "DISCOVERY")
+    svc.submit_discovery(DISCOVER, {"report": _discovery()}, brownfield=False)
+    req = approvals.requests[-1]
+    assert req["kind"] == "DISCOVERY" and req["binds"] == svc.get("project", PRJ).data["discovery_report_digest"]
+    # P02's approval_current(DISCOVERY) is the approvals guard (WS-B); with it refusing, the project stays
+    eng = svc.engine
+    refusing = TransitionEngine(eng.store, guards={**eng.guards, "approval_current": lambda ctx: (False, "no grant")},
+                                effects=eng.effects)
+    p = svc.get("project", PRJ)
+    with pytest.raises(PreconditionFailed):
+        refusing.transition(Command("project", PRJ, "P02", p.version, OWNER, "p02", PRJ))
+    eng.transition(Command("project", PRJ, "P02", p.version, OWNER, "p02b", PRJ))
+    assert _state(svc, "project", PRJ) == "REQUIREMENTS"
+    with pytest.raises(ValidationError, match="frozen"):
+        svc.submit_discovery(DISCOVER, {"report": _discovery()}, brownfield=False)
+
+
+# --------------------------------------------------------------------------------------------- S1.17.7
+
+def _smap(**over):
+    m = [{"class": c, "concerns": ["x"], "status": "NOT_APPLICABLE", "reason": "internal tool"}
+         for c in STAKEHOLDER_CLASSES]
+    m[0] = {"class": "end_user", "concerns": ["submit"], "status": "CONSULTED", "stakeholder_ids": ["alice"]}
+    return m
+
+
+def _answered_by(who):
+    r = report()
+    r["rounds"] = [{"round": 1, "questions": [{"id": "Q1", "text": "?", "status": "ANSWERED", "answer": "a",
+                                                "answered_by": who}]}]
+    return r
+
+
+def test_stakeholder_map():
+    assert stakeholder_map_problems(_smap(), _answered_by("alice")) == []
+    assert "CONSULTED but no real" in stakeholder_map_problems(_smap(), _answered_by("bob"))[0]
+    m = _smap()
+    m[1] = {"class": "administrator", "concerns": ["users"], "status": "SIMULATED", "reason": "",
+            "stakeholder_ids": ["persona-admin"]}
+    assert any("needs a reason" in e for e in stakeholder_map_problems(m, _answered_by("alice")))
+    m[0]["stakeholder_ids"] = ["persona-admin"]               # a simulated persona never counts as consulted
+    m[1]["reason"] = "no admin available"
+    assert any("CONSULTED but no real" in e for e in stakeholder_map_problems(m, _answered_by("persona-admin")))
+    assert any("missing" in e for e in stakeholder_map_problems(_smap()[:-1], _answered_by("alice")))
+
+
+def test_simulated_answers_are_not_stakeholder_statements():
+    m = _smap()
+    m[1] = {"class": "administrator", "concerns": ["u"], "status": "SIMULATED", "reason": "none available",
+            "stakeholder_ids": ["persona-admin"]}
+    r = _answered_by("alice")
+    r["sources"] = [dict(r["sources"][0], source_id="sim-1", stakeholder="persona-admin")]
+    r["assumptions"] = [{"id": "ASM-1", "statement": "admins export monthly", "basis": "STAKEHOLDER_STATEMENT",
+                         "source_refs": [{"source_id": "sim-1", "kind": "TIMESTAMP", "value": "00:01"}],
+                         "risk_if_wrong": "LOW", "owner": "o", "validation_status": "UNVALIDATED", "affects": []}]
+    assert any("not a stakeholder statement" in e for e in stakeholder_map_problems(m, r))
+
+
+def test_ambiguous_or_unverifiable_requirement_blocks_spec(env):
+    svc, *_ = env
+    a = svc.draft(ELICIT, body(), idempotency_key="a")
+    b = svc.draft(ELICIT, body(title="Reject expense"), idempotency_key="b")
+    verdicts = {i: "PASS" for i in quality_items([a, b])}
+    verdicts[f"{a}:unambiguous"] = "FAIL"
+    verdicts[f"{b}:verifiable"] = "UNVERIFIABLE"
+    reviewer = {"id": "verifier-job", "kind": "agent_role"}
+    with pytest.raises(ValidationError, match="REQUIREMENT_REVIEW"):
+        svc.apply_quality_review([a, b], {"assurance_type": "SEMANTIC_JUDGE", "reviewer": reviewer,
+                                          "verdicts": verdicts})
+    with pytest.raises(ValidationError, match="author"):
+        svc.apply_quality_review([a, b], {"assurance_type": "REQUIREMENT_REVIEW", "reviewer": {"id": ELICIT["id"]},
+                                          "verdicts": verdicts})
+    partial = {k: v for k, v in verdicts.items() if not k.startswith("SET")}
+    with pytest.raises(ValidationError, match="misses items"):
+        svc.apply_quality_review([a, b], {"assurance_type": "REQUIREMENT_REVIEW", "reviewer": reviewer,
+                                          "verdicts": partial})
+    d = svc.apply_quality_review([a, b], {"assurance_type": "REQUIREMENT_REVIEW", "reviewer": reviewer,
+                                          "verdicts": verdicts, "job_id": "job1"})
+    assert d == {a: ["unambiguous FAIL"], b: ["verifiable UNVERIFIABLE"]}
+    for r in (a, b):
+        with pytest.raises(ValidationError, match="quality defects"):
+            svc.submit_spec(r, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
+    assert len(CHARACTERISTICS_29148) == 8 and len(quality_items([a])) == 10
+
+
+# ------------------------------------------------------------------------------ Q01/Q02 through WS-B's real approvals
+def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
+    """Integration checkpoint 2 finding: Q01's payload.approval must fit B's contract. Drives Q01 -> B's
+    approval.request(SPEC) effect (binds from `requirement_binds`) -> ApprovalService.grant -> Q02 with B's
+    approval_current guard, with no stand-in on the approval path."""
+    from datetime import datetime, timezone
+    from asmh.core.api import Conflict
+    from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
+    from asmh.req.api import requirement_binds
+    now = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    store = SqliteStateStore(tmp_path / "s.db")
+    k = TransitionEngine(store, guards={}, effects={}).k2
+    providers = {"requirement": requirement_binds}
+    b = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), providers, clock=lambda: now)
+    guards = {p.split("(")[0].strip(): (lambda ctx: True) for t in k.transitions.values() for p in t.pre}
+    guards.update(b.guards())
+    guards.update({n: dispatch_by_machine(n, ps) for n, ps in b.machine_scoped().items()})
+    guards.update(REQUIREMENT_GUARDS)
+    effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
+    effects.update(make_effects(providers, clock=lambda: now))
+    eng = TransitionEngine(store, guards=guards, effects=effects)
+    svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS)
+    approvals = ApprovalService(eng, clock=lambda: now)
+    asm = {"id": "ASM-1", "statement": "EUR only", "basis": "AGENT_INFERENCE", "risk_if_wrong": "MEDIUM",
+           "owner": "owner", "validation_status": "UNVALIDATED", "affects": []}
+    rep = report(assumptions=[asm])
+    rid = svc.draft(ELICIT, body(assumption_ids=["ASM-1"]), idempotency_key="d", elicitation_report=rep)
+    assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=rep, idempotency_key="s") == "PROPOSED"
+    with store.read() as u:
+        (apr,) = [a for a in u.projections.list("approval") if a.data["subject"] == {"type": "requirement", "id": rid}]
+    data = svc.get("requirement", rid).data
+    rec = approvals.record(apr.entity_id)
+    assert rec["kind"] == "SPEC" and rec["state"] == "REQUESTED"
+    assert rec["binds"]["requirement_versions"] == [{"id": rid, "version": 1}]
+    assert rec["binds"]["artifact_digests"] == [spec_binding(data)]
+    assert list(apr.data["required_acknowledgements"]) == ["ASM-1"]
+    owner = {"id": "olivia", "kind": "human"}
+    with pytest.raises(Conflict):
+        approvals.grant(apr.entity_id, owner, "sha256:" + "0" * 64, acknowledged_assumptions=["ASM-1"])
+    with pytest.raises(ValidationError, match="acknowledge"):
+        approvals.grant(apr.entity_id, owner, rec["binds_digest"])
+    p = svc.get("requirement", rid)
+    with pytest.raises(PreconditionFailed):                  # Q02 refused while the SPEC approval is not granted
+        eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02-early", PRJ))
+    approvals.grant(apr.entity_id, owner, rec["binds_digest"], acknowledged_assumptions=["ASM-1"])
+    p = svc.get("requirement", rid)
+    eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02", PRJ))
+    assert _state(svc, "requirement", rid) == "APPROVED"
+    store.close()

@@ -1,0 +1,299 @@
+"""In-sandbox side of the Pi adapter (S1.6.2, S1.16.7; FR-RT-11, FR-RT-12, FR-RT-16; LLD C11.2, C11.6).
+
+`python3 -m asmh.adapters.pi.runtime /asmh/run/config.json` is the container's entry point. It is the shim: Pi runs
+as its child with ONLY the harness tools (built-in tools, extensions, skills and context-file discovery are off; the
+ASMH extension registers view, search, edit, write and shell), and every tool call comes back to this process over a
+private socket, where the mandatory middleware runs before anything executes:
+
+* mw.policy (before_tool_call): a B2 permission request; anything but ALLOW (including timeout) is a refusal;
+* loop detector (C12.3): a repeated call is warned once, a fourth repeat suspends the run (LOOP_DETECTED);
+* the tool itself: file tools through asmh.adapters.tools (fail-closed edit guard), shell through
+  Shim.run_command (idle 60 s / absolute 600 s, process group killed, output capped at 2,000 tokens and offloaded);
+* mw.secret_scan (after_tool_result): secret material and canaries are redacted before the result reaches Pi.
+
+Model calls leave the sandbox only through the model socket (the gateway applies mw.budget). The run ends with a
+K1 result: COMPLETED when Pi exits 0, FAILED with a failure class otherwise; usage tokens are booked by the gateway
+(C17.4), the result carries the wall time.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+from asmh.adapters import tools as T
+from asmh.adapters.pi.channel import ModelTap, control_transport, forward_tcp_to_unix, serve_json
+from asmh.adapters.sdk import warm_validators
+from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
+from asmh.core.interfaces import ValidationError
+from asmh.context.api import SECRET_PATTERNS, LoopDetector
+
+MODEL_PORT = 18080
+TOOL_SOCK = "/tmp/asmh-tools.sock"
+EXT = Path(__file__).with_name("asmh_extension.ts")
+REDACTED = "[asmh: redacted secret material]"
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def redact(text: str, canaries: list[str]) -> tuple[str, int]:
+    n = 0
+    for c in canaries:
+        if c and c in text:
+            n += text.count(c)
+            text = text.replace(c, REDACTED)
+    for p in SECRET_PATTERNS:
+        text, k = p.subn(REDACTED, text)
+        n += k
+    return text, n
+
+
+def snapshot(root: Path) -> dict[str, str]:
+    out = {}
+    for f in sorted(root.rglob("*")):
+        rel = f.relative_to(root)
+        if f.is_file() and not f.is_symlink() and not (rel.parts and rel.parts[0] in (".asmh", ".git", ".pi")):
+            out[rel.as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return out
+
+
+def git(ws: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-c", "safe.directory=*", "-c", "user.name=asmh-builder",
+                           "-c", "user.email=builder@asmh.invalid", "-C", str(ws), *args],
+                          capture_output=True, text=True, timeout=120)
+
+
+def commit_workspace(ws: Path, message: str) -> str | None:
+    """Commit the run's changes on the workspace branch (the result names this commit). Harness files under .asmh/
+    stay out of the commit. Returns the commit SHA, or None when the workspace is not a git repository."""
+    if git(ws, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return None
+    excl = ws / ".git" / "info" / "exclude"
+    if excl.parent.is_dir() and ".asmh/" not in (excl.read_text() if excl.exists() else ""):
+        with excl.open("a") as f:
+            f.write("\n.asmh/\n")
+    git(ws, "add", "-A")
+    if git(ws, "diff", "--cached", "--quiet").returncode != 0:
+        r = git(ws, "commit", "-q", "--no-verify", "-m", message)
+        if r.returncode != 0:
+            return None
+    r = git(ws, "rev-parse", "HEAD")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+class Runtime:
+    def __init__(self, cfg: dict[str, Any]):
+        self.cfg = cfg
+        self.ws = Path(cfg.get("workspace", "/workspace"))
+        self.pi: subprocess.Popen | None = None
+        self.shim = Shim(ShimConfig(run_id=cfg["run_id"], task_id=cfg["task_id"], project_id=cfg["project_id"],
+                                    lease_id=cfg["lease_id"], fencing_token=int(cfg["fencing_token"]), workspace=self.ws,
+                                    idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
+                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000))),
+                         control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
+        self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
+        self.suspended: str | None = None
+        self.calls: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
+        self._spans: list[dict[str, Any]] = []
+        self._span_lock = threading.Lock()
+        self.telemetry_errors = 0
+
+    # ------------------------------------------------------------------------------------------- telemetry
+    def span(self, name: str, start: float, end: float, attrs: Mapping[str, Any], *, root: bool = False) -> None:
+        s = {"name": name, "span_id": self.run_span if root else secrets.token_hex(8), "start": _iso(start),
+             "end": _iso(max(end, start)), "attributes": self.shim.span_attributes(**attrs)}
+        if not root:
+            s["parent_id"] = self.run_span
+        with self._span_lock:
+            self._spans.append(s)
+            flush = len(self._spans) >= 25
+        if flush:
+            self.flush_spans()
+
+    def flush_spans(self) -> None:
+        with self._span_lock:
+            batch, self._spans = self._spans, []
+        if not batch:
+            return
+        try:
+            self.shim.emit(batch)
+        except Exception as e:                        # telemetry loss is counted and logged, never fatal to the run
+            self.telemetry_errors += 1
+            print(f"asmh: telemetry batch lost: {type(e).__name__}: {e} {getattr(e, '__dict__', '')}"[:2000],
+                  file=sys.stderr)
+
+    def model_call(self, call: Mapping[str, Any]) -> None:
+        """One model call observed on the model socket (ModelTap): a gen_ai.client span with the usage split."""
+        self.span("gen_ai.client", call["start"], call["end"], {
+            "gen_ai.operation.name": "chat", "gen_ai.system": "anthropic",
+            "gen_ai.request.model": call.get("model") or self.cfg["model_id"],
+            "gen_ai.usage.input_tokens": call.get("input_tokens"),
+            "gen_ai.usage.output_tokens": call.get("output_tokens"),
+            "asmh.usage.cache_read_tokens": call.get("cache_read_tokens"),
+            "asmh.usage.cache_write_tokens": call.get("cache_write_tokens"),
+            "asmh.usage.reasoning_tokens": 0, "http.response.status_code": call.get("status"),
+            **({"error.type": call["error"]} if call.get("error") else {})})
+
+    def _kill_pi(self) -> None:
+        p = self.pi
+        if p is not None and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    # ------------------------------------------------------------------------------------------- tool calls
+    def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """One tool call from Pi: policy, loop detector, execution, secret scan. Returns {text, isError}."""
+        with self._lock:
+            if self.suspended:
+                return {"isError": True, "text": f"[asmh: run suspended ({self.suspended})]"}
+            if name not in T.TOOLS or name not in self.cfg.get("tools", T.TOOLS):
+                return {"isError": True, "text": f"[asmh: unknown tool {name!r}]"}
+            verdict = self.loop.observe_tool_call(name, args)
+            if verdict.action == "SUSPEND":
+                self.suspended = verdict.reason
+                threading.Thread(target=self._kill_pi, daemon=True).start()
+                return {"isError": True, "text": f"[asmh: run suspended ({verdict.reason})]"}
+        args_digest = "sha256:" + hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
+        t0 = time.time()
+        try:
+            decision = self.shim.request_permission(name, args)
+        except RunRevoked as e:
+            return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
+        bundle = decision.get("bundle") or {}
+        self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
+                                                   "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
+                                                   "asmh.policy.action": f"tool.{name}"})
+        if not self.shim.allowed(decision):
+            rec = {"tool": name, "decision": decision.get("decision"), "executed": False}
+            self.calls.append(rec)
+            return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {decision.get('reason', '')}]"}
+        t1, code = time.time(), 0
+        try:
+            if name == "shell":
+                out = self.shim.run_command(["bash", "-c", str(args["command"])], cwd=self.ws)
+                text = f"{out.output}\n[exit code: {out.exit_code if out.exit_code is not None else out.killed}]"
+                err = out.exit_code != 0
+                code = out.exit_code if out.exit_code is not None else -9
+            else:
+                res = T.run_tool(self.ws, name, args)
+                text, err = json.dumps(res, indent=1), bool(res.get("error"))
+                code = 1 if err else 0
+        except Exception as e:                        # reported to the model as a tool error
+            text, err, code = f"[asmh: tool error {type(e).__name__}: {e}]", True, -1
+        text, hits = redact(text, self.cfg.get("canaries", []))
+        self.span("asmh.tool", t1, time.time(), {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest,
+                                                 "asmh.tool.exit_code": code,
+                                                 "asmh.tool.output_bytes": len(text.encode()),
+                                                 "asmh.tool.redactions": hits})
+        warn = self.loop.turn_preamble()
+        if warn:
+            text = "\n".join(warn) + "\n" + text
+        self.calls.append({"tool": name, "decision": "ALLOW", "executed": True, "redactions": hits})
+        return {"isError": err, "text": text}
+
+    def _serve(self) -> None:
+        def handler(path, headers, body):
+            if path != "/tool" or not isinstance(body, dict):
+                return 404, {"isError": True, "text": "unknown"}
+            return 200, self.tool(str(body.get("tool")), dict(body.get("args") or {}))
+        self._srv, _ = serve_json(TOOL_SOCK, handler)
+
+    # ------------------------------------------------------------------------------------------- run
+    def _pi_argv(self) -> list[str]:
+        return ["pi", "--provider", "asmh-gateway", "--model", self.cfg["model_id"], "--no-session",
+                "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
+                "--no-builtin-tools", "-e", str(EXT), "--tools", ",".join(self.cfg.get("tools", T.TOOLS)),
+                "-p", self.cfg["prompt"]]
+
+    def run(self) -> int:
+        t0 = time.monotonic()
+        agent_dir = Path("/tmp/asmh-pi")
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        (agent_dir / "models.json").write_text(json.dumps({"providers": {"asmh-gateway": {
+            "baseUrl": f"http://127.0.0.1:{MODEL_PORT}", "api": "anthropic-messages",
+            "apiKey": "gateway-injects-the-credential",
+            "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg.get("context_window", 200000)),
+                        "maxTokens": int(self.cfg.get("max_tokens", 8192))}]}}}))
+        t_warm = time.time()
+        warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
+        t_run = time.time()
+        stop_fwd = forward_tcp_to_unix(MODEL_PORT, self.cfg["model_sock"],
+                                       tap_factory=lambda: ModelTap(self.model_call))
+        self._serve()
+        self.shim.start_heartbeats(float(self.cfg.get("heartbeat_s", 30)))
+        before = snapshot(self.ws)
+        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
+               "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1"}
+        self.pi = subprocess.Popen(self._pi_argv(), cwd=self.ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        try:
+            out, _ = self.pi.communicate(timeout=float(self.cfg.get("run_timeout_s", 1800)))
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            self._kill_pi()
+            out, _ = self.pi.communicate()
+            timed_out = True
+        stop_fwd.set()
+        text = redact(out.decode("utf-8", errors="replace"), self.cfg.get("canaries", []))[0]
+        after = snapshot(self.ws)
+        changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+        arts = [self.shim.artifact(p, "application/octet-stream") for p in changed if p in after]
+        usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
+        failure, commit = None, None
+        if not self.suspended and not timed_out and self.pi.returncode == 0:
+            commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}")
+        if self.suspended:
+            status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
+        elif timed_out:
+            status, failure = "FAILED", {"class": "INFRASTRUCTURE", "detail": "run timeout"}
+        elif self.pi.returncode != 0:
+            status, failure = "FAILED", {"class": "UNKNOWN", "detail": f"pi exited {self.pi.returncode}"}
+        elif commit is None:
+            status, failure = "FAILED", {"class": "ENVIRONMENT",
+                                         "detail": "workspace is not a git repository or the commit failed"}
+        else:
+            status = "COMPLETED"
+        if failure is not None:
+            self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": failure["class"],
+                                                               "asmh.error.detail": failure["detail"]})
+        self.span("asmh.run", t_run, time.time(), {"asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
+                                                   "asmh.status": status, "asmh.tool_calls": len(self.calls),
+                                                   "asmh.telemetry_errors": self.telemetry_errors,
+                                                   "asmh.startup_s": round(t_run - t_warm, 3)}, root=True)
+        self.flush_spans()
+        try:
+            self.shim.submit_result(status=status, final_message=text[-20000:] or "(no output)", usage=usage,
+                                    changed_files=changed, artifacts=arts, failure=failure,
+                                    commit=commit)
+        except RunRevoked:
+            return 3
+        except ValidationError as e:                  # never silently: the control plane sees no result -> lease expiry
+            print(f"asmh: result rejected locally: {e} {getattr(e, 'details', '') or e.__dict__}", file=sys.stderr)
+            return 2
+        finally:
+            self.shim.stop_heartbeats()
+        return 0 if status == "COMPLETED" else 1
+
+
+def main(argv: list[str]) -> int:
+    cfg = json.loads(Path(argv[1]).read_text())
+    return Runtime(cfg).run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

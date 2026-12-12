@@ -1,0 +1,308 @@
+"""Harness-supplied builder tools (S1.6.2, S1.6.7; FR-RT-11, FR-RT-12, FR-RT-15; LLD C11.6; P24 §2-§3, App A.1).
+
+At most six tools (FR-RT-12): `view`, `search`, `edit`, `write`, `shell`. Behaviour follows the reference kernel
+(asmh_ref/aci.py) with one deliberate difference, fixing reviewer finding RV24/RV25-P24-a: when the Python linter is
+not available the guard FAILS CLOSED (an edit of a Python file is refused with GUARD_UNAVAILABLE) instead of
+judging only syntax.
+
+* view: a 100-line window with the path, total lines and the counts of lines above and below.
+* search: per-file match counts; more than 50 matches gives no results and asks for a narrower query.
+* edit: exact unique-substring replacement, or a batch of line-range edits judged only on the batch result, so a
+  multi-step edit that is unparseable between steps is accepted. A batch that introduces a lint finding the file did
+  not have is refused, the file stays byte-identical, and the agent sees the would-be result and the original.
+  Python findings: E999 (syntax, duplicate arguments, indentation errors), F821, F822, F831 (pyflakes), E111
+  (indentation not a multiple of four). Shell: a parseable script becoming unparseable (`bash -n`). JSON: same.
+* write: creating or overwriting a file passes the same guard as an edit against the old content.
+* shell: run by the shim (timeouts, output cap, offloading); an empty output gets an explicit message.
+
+The module is self-contained (standard library plus pyflakes) so the same file runs inside the sandbox; its digest is
+part of the adapter digest.
+"""
+from __future__ import annotations
+
+import ast
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tokenize
+from pathlib import Path
+from typing import Any
+
+WINDOW = 100
+SEARCH_CAP = 50
+KEEP_OBS = 5
+EMPTY_OUTPUT = "Your command ran successfully and did not produce any output."
+TOOLS = ("view", "search", "edit", "write", "shell")
+PY_EXT = (".py", ".pyi", ".pyw", ".ipynb")
+SH_EXT = (".sh", ".bash")
+PY_NAMES = ("SConstruct", "SConscript", "wscript")
+_PY_SHEBANG = re.compile(r"^#!.*\b(python|pypy|graalpy|ipython|uv\s+run)[0-9.]*\b")
+_SH_SHEBANG = re.compile(r"^#!.*\b(ba)?sh\b")
+_TRAMPOLINE = re.compile(r"exec\s+\S*(python|pypy|graalpy)", re.I)
+LINT_CODES = ("E999", "F821", "F822", "F831", "E111", "E112", "E113")
+
+
+def _nobom(s: str) -> str:
+    return s[1:] if s.startswith("﻿") else s
+
+
+def _nb_code(s: str) -> str:
+    nb = json.loads(s)
+    out = []
+    for c in nb.get("cells", []):
+        if c.get("cell_type") == "code":
+            src = c.get("source", "")
+            src = "".join(src) if isinstance(src, list) else str(src)
+            out.append("\n".join(x for x in src.split("\n") if not x.lstrip().startswith(("%", "!"))))
+    return "\n".join(out) + "\n"
+
+
+def _looks_python(text: str) -> bool:
+    try:
+        tree = ast.parse(_nobom(text))
+    except Exception:
+        return False
+    return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom))
+               for n in tree.body)
+
+
+def language(path: str, text: str) -> str | None:
+    """Decided once, from the text BEFORE an edit (A-R4-8): extension, build-file name, shebang, exec trampoline,
+    notebook, then Python-parsing content that defines or imports something."""
+    m = re.search(r"(\.[A-Za-z0-9]+)$", path or "")
+    e = m.group(1).lower() if m else ""
+    if e in PY_EXT or e in SH_EXT or e == ".json":
+        return e
+    if (path or "").rsplit("/", 1)[-1] in PY_NAMES:
+        return ".py"
+    head = _nobom(text or "").split("\n", 3)
+    if _PY_SHEBANG.match(head[0]):
+        return ".py"
+    if head[0].startswith("#!") and any(_TRAMPOLINE.search(x) for x in head[1:3]):
+        return ".py"
+    if _SH_SHEBANG.match(head[0]):
+        return ".sh"
+    if _looks_python(text or ""):
+        return ".py"
+    return None
+
+
+def _bash_parses(text: str) -> bool:
+    r = subprocess.run(["bash", "-n"], input=text.encode(), capture_output=True, timeout=20)
+    return r.returncode == 0
+
+
+def parses(path: str, text: str, lang: str | None = None) -> bool | None:
+    lang = lang or language(path, text)
+    try:
+        if lang in (".py", ".pyi", ".pyw"):
+            ast.parse(_nobom(text))
+        elif lang == ".ipynb":
+            ast.parse(_nb_code(text))
+        elif lang == ".json":
+            json.loads(text)
+        elif lang in SH_EXT:
+            return _bash_parses(text)
+        else:
+            return None
+        return True
+    except Exception:
+        return False
+
+
+def _e111(text: str) -> list[tuple[str, str]]:
+    out = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.INDENT and "\t" not in tok.string and len(tok.string) % 4:
+                out.append(("E111", f"line {tok.start[0]}"))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return out
+
+
+def lint(path: str, text: str, lang: str | None = None) -> list[tuple[str, str]] | None:
+    """Findings of the P24 lint set as a sorted multiset; None when the language has no linter. NO_LINTER when
+    pyflakes is missing (the guard then refuses, see `_introduced`)."""
+    lang = lang or language(path, text)
+    if lang not in PY_EXT:
+        return None
+    if lang == ".ipynb":
+        try:
+            text = _nb_code(text)
+        except Exception:
+            return [("E999", "notebook is not valid JSON")]
+    text = _nobom(text)
+    try:
+        tree = compile(text, path or "<edit>", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+                       dont_inherit=True)
+        compile(tree, path or "<edit>", "exec")
+    except SyntaxError as e:
+        return [("E999", str(e.msg))]
+    out = []
+    try:
+        from pyflakes import checker, messages as m
+        codes = {m.UndefinedName: "F821", m.UndefinedExport: "F822", m.DuplicateArgument: "F831"}
+        for msg in checker.Checker(tree, filename=path or "<edit>").messages:
+            code = codes.get(type(msg))
+            if code:
+                out.append((code, str(msg.message_args[0]) if msg.message_args else ""))
+    except ImportError:
+        out.append(("NO_LINTER", "pyflakes"))
+    out += _e111(text)
+    return sorted(out)
+
+
+def _introduced(path: str, old: str | None, new: str) -> list[tuple[str, str]]:
+    lang = language(path, old if old is not None else new)
+    if old is None:                                   # a new file: every finding is new
+        ln = lint(path, new, lang)
+        if ln is not None:
+            return ln
+        return [("PARSE", "")] if parses(path, new, lang) is False else []
+    lo, ln = lint(path, old, lang), lint(path, new, lang)
+    if ln is not None and any(c == "NO_LINTER" for c, _ in ln):
+        return [("GUARD_UNAVAILABLE", "pyflakes is not installed: Python edits are refused (fail closed)")]
+    if lo and any(c == "E999" for c, _ in lo):        # the edit may be the repair: only a parse regression counts
+        return [("PARSE", "")] if parses(path, old, lang) is True and parses(path, new, lang) is False else []
+    if ln is not None:
+        rest = list(lo or [])
+        intro = []
+        for f in ln:
+            if f in rest:
+                rest.remove(f)
+            else:
+                intro.append(f)
+        return intro
+    if parses(path, old, lang) is True and parses(path, new, lang) is False:
+        return [("PARSE", "")]
+    return []
+
+
+def view(path: str, text: str, first: int = 1) -> dict[str, Any]:
+    lines = text.split("\n")
+    n = len(lines)
+    first = max(1, min(int(first), max(1, n - WINDOW + 1)))
+    last = min(n, first + WINDOW - 1)
+    return {"header": f"[File: {path} ({n} lines total)]", "above": first - 1, "below": n - last,
+            "lines": [f"{i}:{lines[i - 1]}" for i in range(first, last + 1)]}
+
+
+def search(files: dict[str, str], term: str) -> dict[str, Any]:
+    hits = {p: sum(1 for x in t.split("\n") if term in x) for p, t in sorted(files.items())}
+    hits = {p: c for p, c in hits.items() if c}
+    total = sum(hits.values())
+    if total > SEARCH_CAP:
+        return {"results": {}, "total": total,
+                "message": f"More than {SEARCH_CAP} matches for {term!r}; please narrow your search."}
+    return {"results": hits, "total": total, "message": None if total else f"No matches for {term!r}."}
+
+
+def _refused(path, text, new, bad, first):
+    return {"applied": False, "text": text, "findings": bad,
+            "error": f"Your proposed edit has introduced errors ({', '.join(sorted({c for c, _ in bad}))}). "
+                     "Your changes have NOT been applied.",
+            "would_be": view(path, new, first)["lines"], "original": view(path, text, first)["lines"]}
+
+
+def apply_edits(path: str, text: str, edits: list[tuple[int, int, str]]) -> dict[str, Any]:
+    cur = text.split("\n")
+    for s, e, rep in edits:
+        if not (1 <= s <= e + 1 and e <= len(cur)):
+            return {"applied": False, "text": text, "error": f"invalid range {s}-{e} for {len(cur)} lines"}
+        cur = cur[:s - 1] + rep.split("\n") + cur[e:]
+    new = "\n".join(cur)
+    bad = _introduced(path, text, new)
+    if bad:
+        return _refused(path, text, new, bad, edits[0][0] - 3)
+    return {"applied": True, "text": new, "error": None, "view": view(path, new, edits[-1][0] - 3)}
+
+
+def replace_unique(path: str, text: str, old: str, new: str) -> dict[str, Any]:
+    n = text.count(old) if old else 0
+    if n != 1:
+        return {"applied": False, "text": text, "error": f"old text must occur exactly once (found {n})"}
+    out = text.replace(old, new, 1)
+    bad = _introduced(path, text, out)
+    if bad:
+        line = text[:text.index(old)].count("\n") + 1
+        return _refused(path, text, out, bad, line - 3)
+    return {"applied": True, "text": out, "error": None}
+
+
+def observation(output: str) -> str:
+    return output if output.strip() else EMPTY_OUTPUT
+
+
+def history(observations: list[str]) -> list[str]:
+    k = len(observations) - KEEP_OBS
+    return [f"Old output omitted ({len(o.splitlines())} lines)" if i < k else o for i, o in enumerate(observations)]
+
+
+# ----------------------------------------------------------------------------------------- file-system front end
+
+def _resolve(root: Path, rel: str) -> Path:
+    p = (root / rel).resolve()
+    if p != root and root not in p.parents:
+        raise PermissionError(f"path {rel!r} is outside the workspace")
+    return p
+
+
+def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Apply one file tool to the workspace `root` (shell is run by the shim, not here). Writes happen only after the
+    guard accepted the change; a refused change leaves the file byte-identical."""
+    root = Path(root).resolve()
+    if tool == "view":
+        p = _resolve(root, args["path"])
+        return view(args["path"], p.read_text(encoding="utf-8"), int(args.get("first", 1)))
+    if tool == "search":
+        base = _resolve(root, args.get("path", "."))
+        files = {}
+        it = [base] if base.is_file() else sorted(x for x in base.rglob("*") if x.is_file() and ".git" not in x.parts
+                                                  and ".asmh" not in x.parts)
+        for f in it:
+            try:
+                files[f.relative_to(root).as_posix()] = f.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+        return search(files, args["term"])
+    if tool == "edit":
+        p = _resolve(root, args["path"])
+        text = p.read_text(encoding="utf-8")
+        if "edits" in args:
+            res = apply_edits(args["path"], text, [(int(s), int(e), r) for s, e, r in args["edits"]])
+        else:
+            res = replace_unique(args["path"], text, args["old"], args["new"])
+        if res["applied"]:
+            p.write_text(res["text"], encoding="utf-8")
+        res.pop("text", None)
+        return res
+    if tool == "write":
+        p = _resolve(root, args["path"])
+        old = p.read_text(encoding="utf-8") if p.exists() else None
+        bad = _introduced(args["path"], old, args["content"])
+        if bad:
+            return {"applied": False, "findings": bad, "error": f"Your proposed write has introduced errors "
+                    f"({', '.join(sorted({c for c, _ in bad}))}). The file has NOT been changed."}
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(args["content"], encoding="utf-8")
+        return {"applied": True, "error": None}
+    raise ValueError(f"unknown file tool {tool!r} (tools: {', '.join(TOOLS)})")
+
+
+def main(argv: list[str]) -> int:                     # python3 asmh_tools.py <root> <tool> <json-args>
+    try:
+        out = run_tool(argv[1], argv[2], json.loads(argv[3]))
+        code = 0
+    except Exception as e:                            # reported to the agent as a tool error
+        out, code = {"error": f"{type(e).__name__}: {e}"}, 1
+    sys.stdout.write(json.dumps(out))
+    return code
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    raise SystemExit(main(sys.argv))

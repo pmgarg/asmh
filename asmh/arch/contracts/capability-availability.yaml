@@ -1,0 +1,72 @@
+# Cross-phase capability availability (G21). Version 1.0.0-draft.3. Normative.
+# For every capability a guard or a phase depends on: the phase whose exit delivers it, and for every earlier use a fallback that
+# keeps the guard satisfiable. Validator CHK-16 fails if a use precedes availability without a fallback, or the story is missing.
+version: 1.0.0-draft.3
+capabilities:
+- capability: design_compiler
+  available_from_phase: 2
+  story: S2.4.3
+  used_by:
+  - use: P07 DESIGN->IMPLEMENTATION
+    use_phase: 1
+  fallback: MANUAL_DESIGN_RECORD
+  fallback_rule: Before phase 2 a human writes the design-compilation record and the coverage report is still computed by SR-01 (the coverage check is a pure function shipped in phase 1 with S1.2.4); a
+    REVIEW approval binds the record digest. capability_available(design_compiler) is true when the compiler is deployed or a GRANTED REVIEW approval binds the current manual record.
+- capability: research_level2
+  available_from_phase: 5
+  story: S5.1.3
+  used_by:
+  - use: P03/P08 research level 2
+    use_phase: 2
+  fallback: EXPERT_REVIEW_ROUTE
+  fallback_rule: 'Before phase 5 a level 2 or 3 decision is routed to EXPERT_REVIEW_REQUIRED: a human expert writes the ADR, and P05 resolves only with a GRANTED REVIEW approval (C09.10). No automatic level
+    2 search runs.'
+- capability: calibrated_judge
+  available_from_phase: 4
+  story: S4.3.1
+  used_by:
+  - use: rubric judges for requirement review and semantic trace checks
+    use_phase: 2
+  fallback: HUMAN_REVIEW
+  fallback_rule: 'Before phase 4 every judge is NOT_CALIBRATED, so SR-07 yields HUMAN_REVIEW: a person scores the rubric item and the score is recorded with the reviewer as evidence.'
+- capability: independent_trace_discovery
+  available_from_phase: 2
+  story: S2.5.2
+  used_by:
+  - use: trace validation for P10
+    use_phase: 1
+  fallback: STRUCTURAL_ONLY
+  fallback_rule: In phase 1 trace links are validated structurally only (endpoints and versions); behavioural assurance comes from test execution evidence; semantic assurance is NOT_RUN and the trace report
+    marks it, so P10 requires structural and behavioural PASS only until phase 2.
+- capability: protected_test_authoring
+  available_from_phase: 1
+  story: S1.2.4
+  used_by:
+  - use: TEST_AUTHORING verification jobs
+    use_phase: 1
+  fallback: NONE_NEEDED
+  fallback_rule: Available in phase 1.
+- capability: reconciler
+  available_from_phase: 1
+  story: S1.3.3
+  used_by:
+  - use: side-effect intents
+    use_phase: 1
+  fallback: NONE_NEEDED
+  fallback_rule: Available in phase 1.
+- capability: middleware_pipeline
+  available_from_phase: 1
+  story: S1.3.3
+  used_by:
+  - use: mandatory hooks at runtime negotiation
+    use_phase: 1
+  fallback: NONE_NEEDED
+  fallback_rule: Available in phase 1; optional middleware is phase 8 (harness optimisation).
+- capability: nversion
+  available_from_phase: 5
+  story: S5.2.1
+  used_by:
+  - use: N-version implementation for critical components
+    use_phase: 5
+  fallback: SINGLE_VERSION
+  fallback_rule: Before phase 5 critical components use single version plus TEST_REVIEW.

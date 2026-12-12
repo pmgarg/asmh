@@ -1,0 +1,62 @@
+# Middleware and lifecycle-hook baseline (G09; P04 §hooks, P22, P26 Signal 2). Version 1.0.0-draft.3. Normative.
+version: 1.0.0-draft.3
+contract_version: '1.0'
+hooks:
+- before_context_build
+- before_model_call
+- after_model_response
+- before_tool_call
+- after_tool_result
+- before_checkpoint
+- before_completion
+- after_verification
+mandatory:
+- id: mw.policy
+  hook: before_tool_call
+  version: 1.0.0
+  implementation_path: harness/middleware/policy.py
+  digest: 'sha256:c4424e45d8a2e6b6f27e42e9f3f93c3c15f81559c7d9cccfbe26ab475208092c'
+  purpose: policy decision (C05) for every tool call; blocking; may MODIFY arguments only by the policy's MODIFY decision
+  source: P04 PRE_TOOL_USE exit 2; P26 Signal 2
+- id: mw.budget
+  hook: before_model_call
+  version: 1.0.0
+  implementation_path: harness/middleware/budget.py
+  digest: 'sha256:a4e91e0865f291d005fbe434febaf03a42a743d1d2969b70a39c5f90cee0c973'
+  purpose: token, cost and turn limits (C08); blocking
+  source: P26 Mistral Vibe Turn/Price/Token limit middleware
+- id: mw.secret_scan
+  hook: after_tool_result
+  version: 1.0.0
+  implementation_path: harness/middleware/secret_scan.py
+  digest: 'sha256:fc7b2b5aae2206e71c99c8f6db6de821274128549f390d37843810dfbb2c1852'
+  purpose: secret and PII redaction before results enter context (C19)
+  source: P04 POST_TOOL_USE
+- id: mw.completion_gate
+  hook: before_completion
+  version: 1.0.0
+  implementation_path: harness/middleware/completion_gate.py
+  digest: 'sha256:c5edd61fd097cb579612db62498b275781a394ba20e3a72d3d708d2ee53dcc17'
+  purpose: a run may only report completion with a run result that names its obligations (C13)
+  source: P04 STOP hook; P26 completion checks
+- id: mw.compaction_guard
+  hook: before_context_build
+  version: 1.0.0
+  implementation_path: harness/middleware/compaction_guard.py
+  digest: 'sha256:f9f8b6f34b06403872c210036250dd4281475e5ce7256614b49c7d3a3035c56a'
+  purpose: protected instructions and the task contract survive compaction (C07)
+  source: P04 PRE_COMPACT; P26 AutoCompact
+- id: mw.checkpoint
+  hook: before_checkpoint
+  version: 1.0.0
+  implementation_path: harness/middleware/checkpoint.py
+  digest: 'sha256:89b2ad66efc7d396ca2d84a8b73a83955a415cdba10577b4681b5882045743e8'
+  purpose: 'checkpoint integrity: digest and fencing token recorded (C11)'
+  source: P04 SESSION_END; P22 checkpointing
+rules:
+- each mandatory entry is pinned by version and digest; a manifest entry with another digest is rejected (SR-22); a harness-optimisation candidate whose change touches an implementation_path is rejected (SR-23), whatever its touches_mc flag says
+- optional middleware entries carry a version and an evaluation record
+- mandatory entries are protected, BLOCKING and enforced outside the worker (CONTROL_PLANE_PROXY or SHIM), never RUNTIME_NATIVE
+- 'order within a hook: mandatory entries first, in the listed order; then project entries; global before project (P04 merge order)'
+- optional middleware needs an evaluation record (C17) before it is enabled beyond a single run
+- the manifest digest is part of runtime negotiation (C11.3); SR-22 checks it before T03 grants a lease
