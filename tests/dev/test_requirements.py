@@ -200,9 +200,8 @@ def test_draft_submit_and_approve_binds_the_version(env):
     assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=report(), idempotency_key="s1") == "PROPOSED"
     (req,) = spec_requests
     data = svc.get("requirement", rid).data
-    assert req["binds_digest"] == spec_binding(data) and req["subject"] == {"type": "requirement", "id": rid,
-                                                                            "version": 1}
-    assert spec_grant_problems({"expected_binds_digest": req["binds_digest"]}, data, "PROPOSED", {}) == []
+    assert req == {"kind": "SPEC", "subject": {"type": "requirement", "id": rid}, "must_acknowledge": []}
+    assert spec_grant_problems({"expected_binds_digest": spec_binding(data)}, data, "PROPOSED", {}) == []
     _approve(svc, rid)
     assert _state(svc, "requirement", rid) == "APPROVED"
 
@@ -243,9 +242,9 @@ def test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirement
     assert req["must_acknowledge"] == ["ASM-1"]
     data = svc.get("requirement", rid).data
     asms = {"ASM-1": asm}
-    assert "not acknowledged" in spec_grant_problems({"expected_binds_digest": req["binds_digest"]}, data,
+    assert "not acknowledged" in spec_grant_problems({"expected_binds_digest": spec_binding(data)}, data,
                                                      "PROPOSED", asms)[0]
-    assert spec_grant_problems({"expected_binds_digest": req["binds_digest"], "acknowledged_assumptions": ["ASM-1"]},
+    assert spec_grant_problems({"expected_binds_digest": spec_binding(data), "acknowledged_assumptions": ["ASM-1"]},
                                data, "PROPOSED", asms) == []
     assert spec_grant_problems({"expected_binds_digest": "sha256:" + "0" * 64, "acknowledged_assumptions": ["ASM-1"]},
                                data, "PROPOSED", asms) == ["grant binds other content than the current requirement "
@@ -554,3 +553,54 @@ def test_ambiguous_or_unverifiable_requirement_blocks_spec(env):
         with pytest.raises(ValidationError, match="quality defects"):
             svc.submit_spec(r, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
     assert len(CHARACTERISTICS_29148) == 8 and len(quality_items([a])) == 10
+
+
+# ------------------------------------------------------------------------------ Q01/Q02 through WS-B's real approvals
+def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
+    """Integration checkpoint 2 finding: Q01's payload.approval must fit B's contract. Drives Q01 -> B's
+    approval.request(SPEC) effect (binds from `requirement_binds`) -> ApprovalService.grant -> Q02 with B's
+    approval_current guard, with no stand-in on the approval path."""
+    from datetime import datetime, timezone
+    from asmh.core.api import Conflict
+    from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
+    from asmh.req.api import requirement_binds
+    now = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    store = SqliteStateStore(tmp_path / "s.db")
+    k = TransitionEngine(store, guards={}, effects={}).k2
+    providers = {"requirement": requirement_binds}
+    b = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), providers, clock=lambda: now)
+    guards = {p.split("(")[0].strip(): (lambda ctx: True) for t in k.transitions.values() for p in t.pre}
+    guards.update(b.guards())
+    guards.update({n: dispatch_by_machine(n, ps) for n, ps in b.machine_scoped().items()})
+    guards.update(REQUIREMENT_GUARDS)
+    effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
+    effects.update(make_effects(providers, clock=lambda: now))
+    eng = TransitionEngine(store, guards=guards, effects=effects)
+    svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS)
+    approvals = ApprovalService(eng, clock=lambda: now)
+    asm = {"id": "ASM-1", "statement": "EUR only", "basis": "AGENT_INFERENCE", "risk_if_wrong": "MEDIUM",
+           "owner": "owner", "validation_status": "UNVALIDATED", "affects": []}
+    rep = report(assumptions=[asm])
+    rid = svc.draft(ELICIT, body(assumption_ids=["ASM-1"]), idempotency_key="d", elicitation_report=rep)
+    assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=rep, idempotency_key="s") == "PROPOSED"
+    with store.read() as u:
+        (apr,) = [a for a in u.projections.list("approval") if a.data["subject"] == {"type": "requirement", "id": rid}]
+    data = svc.get("requirement", rid).data
+    rec = approvals.record(apr.entity_id)
+    assert rec["kind"] == "SPEC" and rec["state"] == "REQUESTED"
+    assert rec["binds"]["requirement_versions"] == [{"id": rid, "version": 1}]
+    assert rec["binds"]["artifact_digests"] == [spec_binding(data)]
+    assert list(apr.data["required_acknowledgements"]) == ["ASM-1"]
+    owner = {"id": "olivia", "kind": "human"}
+    with pytest.raises(Conflict):
+        approvals.grant(apr.entity_id, owner, "sha256:" + "0" * 64, acknowledged_assumptions=["ASM-1"])
+    with pytest.raises(ValidationError, match="acknowledge"):
+        approvals.grant(apr.entity_id, owner, rec["binds_digest"])
+    p = svc.get("requirement", rid)
+    with pytest.raises(PreconditionFailed):                  # Q02 refused while the SPEC approval is not granted
+        eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02-early", PRJ))
+    approvals.grant(apr.entity_id, owner, rec["binds_digest"], acknowledged_assumptions=["ASM-1"])
+    p = svc.get("requirement", rid)
+    eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02", PRJ))
+    assert _state(svc, "requirement", rid) == "APPROVED"
+    store.close()

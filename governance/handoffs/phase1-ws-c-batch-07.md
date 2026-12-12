@@ -56,3 +56,14 @@ workstream A takes the branch into the combined checkpoint PR.
 * New and changed suites: test_api_cli 20, test_telemetry 11, test_capability_register 12, test_pi_adapter 16, K1
   suites unchanged. Full regression `tools/run_tests.py` on this branch (C stack + controls + B policy): 5,726 passed,
   0 failed, 0 skipped (7 min 41 s). lint-imports kept; pyflakes clean on the changed packages.
+
+## Follow-up: integration checkpoint 2 (SPEC approval payload)
+
+Checkpoint 2 found that Q01's `payload.approval` did not fit WS-B's contract (it sent `binds_digest` and a subject with
+`version`), so every composed flow stopped at Q01; C's own suite stayed green because it used a stand-in approvals
+effect. Fixed on C's side as agreed with A and B: `spec_approval_request` sends kind, subject {type, id} and
+`must_acknowledge`; what a SPEC approval binds comes from the new binds provider `asmh.req.api.requirement_binds`
+(requirement_versions [{id, version}] + artifact_digests [spec_binding]). New test
+`test_requirements.py::test_spec_approval_through_the_real_approval_effects_and_guards` drives Q01, B's
+approval.request(SPEC) effect, ApprovalService.grant (409 on a wrong digest, acknowledgement required) and Q02 with B's
+approval_current guard, with no stand-in on the approval path.

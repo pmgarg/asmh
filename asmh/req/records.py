@@ -224,9 +224,23 @@ def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, M
 
 
 def spec_approval_request(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Q01's `payload.approval` in WS-B's contract (asmh.policy approvals PAYLOAD_KEYS): kind, subject {type, id} and
+    the UNVALIDATED assumptions to acknowledge. What the approval binds is not sent: B's effect asks the subject's
+    binds provider (`requirement_binds`), so the version and the content digest come from current state."""
     d = thaw(data)
-    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"], "version": d["version"]},
-            "binds_digest": spec_binding(d), "must_acknowledge": unvalidated_assumptions(d, assumptions)}
+    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"]},
+            "must_acknowledge": unvalidated_assumptions(d, assumptions)}
+
+
+def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
+    """Binds provider for subject type `requirement` (WS-B make_effects / ApprovalGuards): a SPEC approval binds the
+    requirement version and the digest of its content and clarifications (spec_binding). Any change to either makes
+    the approval's binds digest stale (409 on grant, approval_current false)."""
+    p = view.projection("requirement", requirement_id)
+    if p is None:
+        return None
+    d = thaw(p.data)
+    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": [spec_binding(d)]}
 
 
 def spec_grant_problems(grant: Mapping[str, Any], data: Mapping[str, Any], state: str,

@@ -3073,12 +3073,14 @@
    ],
    "code_refs": [
     "asmh/req/intake.py",
-    "asmh/req/service.py"
+    "asmh/req/service.py",
+    "asmh/req/records.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_requirements.py::test_consultation_suspends_and_the_answer_is_recorded_against_the_requirement",
     "tests/dev/test_requirements.py::test_consultation_must_cite_a_current_requirement",
-    "tests/dev/test_requirements.py::test_clarification_on_an_approved_requirement_is_a_pending_change"
+    "tests/dev/test_requirements.py::test_clarification_on_an_approved_requirement_is_a_pending_change",
+    "tests/dev/test_requirements.py::test_spec_approval_through_the_real_approval_effects_and_guards"
    ]
   },
   "S1.7.3": {

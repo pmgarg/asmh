@@ -11,7 +11,7 @@ from asmh.req.intake import answer_consultation, consultation_record, discovery_
 from asmh.req.linter import criterion_ids, lint_criteria, lint_criterion
 from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open, check_proposer, clarification,
                               entity_problems, entity_view, new_version, record_scope_review, report_assumptions,
-                              requirement_derive, requirement_draft, spec_approval_request, spec_binding,
+                              requirement_binds, requirement_derive, requirement_draft, spec_approval_request, spec_binding,
                               spec_grant_problems, spec_submit_problems, unvalidated_assumptions)
 from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
                              quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems)
@@ -21,7 +21,7 @@ __all__ = ["answer_consultation", "consultation_record", "discovery_problems", "
            "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
            "blocking_open", "check_proposer", "clarification", "entity_problems", "entity_view", "new_version",
            "record_scope_review", "report_assumptions", "requirement_derive", "requirement_draft",
-           "spec_approval_request", "spec_binding", "spec_grant_problems", "spec_submit_problems",
+           "requirement_binds", "spec_approval_request", "spec_binding", "spec_grant_problems", "spec_submit_problems",
            "unvalidated_assumptions", "CHARACTERISTICS_29148", "STAKEHOLDER_CLASSES", "apply_quality_review",
            "check_set", "quality_items", "review_rounds", "stakeholder_map_digest", "stakeholder_map_problems",
            "ApprovalPort", "JobPort", "RequirementsService"]
