@@ -3431,7 +3431,7 @@
    "independent_review": null
   },
   "S1.14.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_api_cli.py",
     "governance/handoffs/phase1-ws-c-batch-07.md"
@@ -3439,7 +3439,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-api",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md",
+    "commit": "995dfe8ba03020d87f4dfc5762b9d8e907d36b55",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48986580659"
    },
    "requirements": [
     "FR-IN-03"
@@ -3447,7 +3449,8 @@
    "code_refs": [
     "asmh/api/server.py",
     "asmh/api/http.py",
-    "asmh/api/cli.py"
+    "asmh/api/cli.py",
+    "asmh/api/compose.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
@@ -3464,7 +3467,7 @@
    ]
   },
   "S1.14.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "tests/dev/test_telemetry.py",
@@ -3473,7 +3476,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-api",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md",
+    "commit": "995dfe8ba03020d87f4dfc5762b9d8e907d36b55",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48986580659"
    },
    "requirements": [
     "FR-RT-09",
@@ -3597,7 +3602,7 @@
    ]
   },
   "S1.16.8": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_api_cli.py",
     "tests/dev/test_capability_register.py",
@@ -3606,7 +3611,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-api",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md",
+    "commit": "995dfe8ba03020d87f4dfc5762b9d8e907d36b55",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48986580659"
    },
    "requirements": [
     "FR-SM-14"

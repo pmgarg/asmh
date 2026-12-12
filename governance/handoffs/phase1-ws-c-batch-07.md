@@ -80,3 +80,8 @@ telemetry=, idempotency=)` (also exported from `asmh.api.api`) wires B's `ApiAut
 the approval/waiver record being decided, and chains `lifecycle.may_hold` (previous rule OR the authorised :hold /
 :release-hold request of that human). Components left out answer 503. tests/dev/test_api_cli.py now builds its app
 only through `build_api`; `test_run_endpoints_accept_only_the_runs_own_current_token` fences against a real task lease.
+
+## Candidate record
+
+S1.14.1, S1.14.2, S1.16.8: commit 995dfe8ba03020d87f4dfc5762b9d8e907d36b55, CI run
+https://github.com/pmgarg/asmh/actions/runs/48986580659 (14/14 checks green) -> CANDIDATE_READY (not accepted).
