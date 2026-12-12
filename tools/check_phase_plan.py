@@ -23,6 +23,12 @@ Fails (exit 1) when:
     entry must equal its owner's; a requirement may not be more advanced than on any branch, and is never ACCEPTED or
     independently reviewed there; risks, phase reviews and baseline only as on main or a governance branch). Files of
     the integration owner and of EXIT are authored on the integration branch itself.
+ 8. (mid-phase review 2026-12-12, B13) evidence scope: a story's `evidence_scope`, when given, is COMPONENT (the
+    component's own tests) or INTEGRATED (exercised through the composed control plane). INTEGRATED needs
+    `integrated_tests` (path::test that exist) and no open `integration_pending` item. An ACCEPTED story needs an
+    evidence scope: INTEGRATED, or COMPONENT with a `component_scope_rationale` the owner reviews. A passing component
+    test never stands for a criterion that depends on a persisted transition, authenticated evidence, a real external
+    effect or a protected runtime. CANDIDATE_READY stories without a scope are counted (reported, not yet failing).
 
 Usage: check_phase_plan.py [--plan governance/plans/phase1-workstreams.json] [--branch NAME --changed BASE HEAD]
 Standard library only; run with python3 -I.
@@ -40,6 +46,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BACKLOG = ROOT / "design/baseline/06-backlog.md"
 LEDGER = ROOT / "governance/implementation-ledger.json"
 DONE = ("CANDIDATE_READY", "ACCEPTED")
+SCOPES = ("COMPONENT", "INTEGRATED")
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED", "BLOCKED", "DEFERRED")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?$")
@@ -95,6 +102,33 @@ def traceability_errors(s: str, e: dict, reqs: list[str]) -> list[str]:
     return errs
 
 
+def open_integration_items(e: dict) -> list:
+    pend = e.get("integration_pending") or []
+    if isinstance(pend, dict):
+        pend = list(pend.values())
+    return [x for x in pend if not (isinstance(x, dict) and x.get("exercised"))]
+
+
+def scope_errors(s: str, e: dict) -> list[str]:
+    """Rule 8 (review B13): component-level versus integrated evidence."""
+    errs, scope = [], e.get("evidence_scope")
+    if scope is not None and scope not in SCOPES:
+        errs.append(f"{s}: evidence_scope {scope!r} is not one of {', '.join(SCOPES)}")
+    if scope == "INTEGRATED":
+        tests = e.get("integrated_tests") or []
+        if not tests:
+            errs.append(f"{s}: evidence_scope INTEGRATED without integrated_tests (path::test)")
+        errs += [f"{s}: integrated test {t} does not exist" for t in tests if not _test_exists(t)]
+        if open_integration_items(e):
+            errs.append(f"{s}: evidence_scope INTEGRATED with open integration_pending items")
+    if e.get("status") == "ACCEPTED":
+        if scope is None:
+            errs.append(f"{s}: ACCEPTED without an evidence_scope (COMPONENT or INTEGRATED)")
+        elif scope == "COMPONENT" and not str(e.get("component_scope_rationale") or "").strip():
+            errs.append(f"{s}: ACCEPTED on COMPONENT evidence without a component_scope_rationale")
+    return errs
+
+
 def check_plan(plan: dict, ledger: dict) -> list[str]:
     errors: list[str] = []
     phase = plan["phase"]
@@ -122,6 +156,7 @@ def check_plan(plan: dict, ledger: dict) -> list[str]:
             errors.append(f"{s}: unknown status {e.get('status')!r} (states: {', '.join(STATES)})")
         if e.get("status") in DONE:
             errors += traceability_errors(s, e, breqs.get(s, []))
+        errors += scope_errors(s, e)
         if e.get("status") not in DONE + ("IMPLEMENTED",):
             continue
         ev = e.get("evidence") or []
@@ -369,6 +404,13 @@ def main(argv=None) -> int:
         states[st] = states.get(st, 0) + 1
     print(f"phase {plan['phase']} plan: {len(plan['stories'])} stories, owners {dict(sorted(counts.items()))}, "
           f"states {dict(sorted(states.items()))}")
+    scopes: dict[str, int] = {}
+    for s in plan["stories"]:
+        e = ledger["stories"].get(s, {})
+        if e.get("status") in DONE:
+            k = e.get("evidence_scope") or "UNSCOPED"
+            scopes[k] = scopes.get(k, 0) + 1
+    print(f"evidence scope of candidate/accepted stories (rule 8): {dict(sorted(scopes.items()))}")
     for e in errors:
         print("FAIL:", e)
     print("PHASE PLAN CHECK:", "FAIL" if errors else "PASS")
