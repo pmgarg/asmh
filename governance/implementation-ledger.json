@@ -3152,9 +3152,27 @@
    "independent_review": null
   },
   "S1.14.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_harness_release.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "NFR-SE-06"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_harness_release.py::test_signed_promoted_build_deploys",
+    "tests/dev/test_harness_release.py::test_unsigned_build_is_refused",
+    "tests/dev/test_harness_release.py::test_wrong_identity_other_artifact_tampering_and_unpromoted_are_refused"
+   ],
+   "code_refs": [
+    "asmh/security/harness_release.py"
+   ]
   },
   "S1.14.4": {
    "status": "NOT_STARTED",

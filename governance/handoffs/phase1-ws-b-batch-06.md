@@ -1,6 +1,6 @@
 # Handoff: phase 1 workstream B, batch 6a (digital thread: trace graph, project memory; telemetry redaction)
 
-Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05), S1.13.5 (FR-RL-01) and S1.17.10 (NFR-SE-09), IMPLEMENTED (candidate commit and CI recorded in the
+Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05), S1.13.5 (FR-RL-01), S1.17.10 (NFR-SE-09) and S1.14.3 (NFR-SE-06), IMPLEMENTED (candidate commit and CI recorded in the
 ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## S1.12.1 `asmh/thread/trace.py`
@@ -63,6 +63,15 @@ ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 * Owner item: a signed source attestation (VSA) needs a trust-policy amendment (record_signers has no source
   predicate); not needed for L2.
 
+## S1.14.3 `asmh/security/harness_release.py`
+
+* `deploy_harness` installs a harness build only if: DSSE-signed in-toto Statement v1 with SLSA provenance v1,
+  verified with the signer key register, by an identity the trust policy accepts for that predicate
+  (asmh-build-service); subject sha256 = the artifact bytes; provenance names the candidate; SR-23
+  (`asmh.evals` sr23_promotion, supplied as a callable) returns PROMOTE. Unsigned, wrong identity, other artifact,
+  tampered payload, unknown key, other candidate and REJECT are all refused before the installer runs.
+* This is the harness's own promotion path, not the product release/deploy path (still disabled, R31).
+
 ## Checks
 
-tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7).
+tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7), tests/dev/test_harness_release.py (3).

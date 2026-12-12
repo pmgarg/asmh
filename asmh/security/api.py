@@ -35,3 +35,6 @@ from asmh.security.source_track import (INTEGRATION_CONTROLLER, ProtectedBranchG
                                         SourceProvenanceLog, guarded_update)
 
 __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceLog", "guarded_update"]
+from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
+
+__all__ += ["deploy_harness", "verify_harness_build"]
