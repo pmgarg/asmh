@@ -546,3 +546,29 @@ def test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes(ba
     assert w.g.policy_allow_current(Ctx())[0] is False               # digest mismatch -> DENY
     assert len(list(store.iter_events())) == n                       # recheck writes nothing (no nested txn)
     assert HUMAN["kind"] == "human"
+
+
+def test_compose_binds_merges_requirement_and_threat_model_binds():
+    """SPEC binds = the requirement's own binds plus its threat model digest (S1.17.4 seam): a change to either
+    changes the digest; an unknown part makes the whole binding unknown; conflicting versions are refused."""
+    from asmh.policy.api import binds_digest, compose_binds, merge_binds
+    req = {"requirement_versions": [{"id": "req_01J00000000000000000000001", "version": 2}],
+           "artifact_digests": ["sha256:" + "a" * 64]}
+    tm = {"artifact_digests": ["sha256:" + "b" * 64]}
+    m = merge_binds(req, tm)
+    assert m["artifact_digests"] == ["sha256:" + "a" * 64, "sha256:" + "b" * 64]
+    assert binds_digest(m) != binds_digest(req)
+    assert binds_digest(merge_binds(tm, req)) == binds_digest(m)
+    assert binds_digest(merge_binds(req, {"artifact_digests": ["sha256:" + "c" * 64]})) != binds_digest(m)
+    with pytest.raises(ValidationError):
+        merge_binds(req, {"requirement_versions": [{"id": "req_01J00000000000000000000001", "version": 3}]})
+    with pytest.raises(ValidationError):
+        merge_binds({"policy_bundle_digest": "sha256:1"}, {"policy_bundle_digest": "sha256:2"})
+    p = compose_binds(lambda v, i: req, lambda v, i: tm)
+    assert p(None, "x") == m
+    assert compose_binds(lambda v, i: req, lambda v, i: None)(None, "x") is None
+
+    def no_tm(v, i):
+        raise PolicyDenied("SPEC approval needs a current reviewed threat model")
+    with pytest.raises(PolicyDenied):
+        compose_binds(lambda v, i: req, no_tm)(None, "x")
