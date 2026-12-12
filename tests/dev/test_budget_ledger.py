@@ -179,6 +179,7 @@ def test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stay
     with pytest.raises(BudgetExhausted) as exc:
         ctl.reserve_or_suspend(r, {"tokens": 5000}, purpose="model", idempotency_key="big")
     assert exc.value.extensions["suspended"] is False and "T07" in exc.value.extensions["suspension_refused"]
+    assert any(f.startswith("checkpoint_current") for f in exc.value.extensions["suspension_failed"])
     assert w.get("task", t).state == "RUNNING"
     with pytest.raises(BudgetExhausted):
         ctl.ledger.reserve(r, {"tokens": 5000}, purpose="model", idempotency_key="again")

@@ -60,6 +60,7 @@ class BudgetControl:
                 except AsmhError as why:          # e.g. no current checkpoint: the call stays refused regardless
                     exc.extensions["suspended"] = False
                     exc.extensions["suspension_refused"] = f"{type(why).__name__}: {why.detail}"
+                    exc.extensions["suspension_failed"] = list(why.extensions.get("failed") or [])
             raise
 
     def exhausted(self, task_id: str, *, reasons: list[str]) -> dict:
