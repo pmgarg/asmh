@@ -23,10 +23,13 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
+from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import IntegrationVerification, Reconciliation, integration_current, reconcile
 
-INTEGRATION_CONTROLLER = {"id": "integration-controller", "kind": "service"}
+# One identity for the controller everywhere: the actor of its records and intents is the identity B's protected
+# branch guard accepts as the writer of source provenance.
+INTEGRATION_CONTROLLER = {"id": SOURCE_CONTROLLER, "kind": "service"}
 REQUIRED_CHECKS = ("task", "obligations", "evidence", "trajectory_open", "undeclared_dependencies",
                    "constraint_graph", "product_validation", "policy_allows", "policy_version")
 

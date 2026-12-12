@@ -14,6 +14,7 @@ from asmh.gates.waivers import (NON_WAIVABLE_CLASSES, WaiverExpiry, WaiverReques
 from asmh.gates.approvals import (CurrentVersions, Readiness, StaleMark, VersionChange, approval_current,
                                   binding_problems, binds_digest, production_readiness, stale_on_change,
                                   staging_readiness)
+from asmh.gates.service import GateInputs, GateService, StoreEvidence
 
 __all__ = ["GateCatalogue", "GateItem", "build_catalogue", "core_catalogue", "EffectiveProfile", "ProfileBundle",
            "apply_profiles", "builtin_bundle_path", "check_definition", "read_bundle", "EXCEPTION_CLASSES",
@@ -23,4 +24,5 @@ __all__ = ["GateCatalogue", "GateItem", "build_catalogue", "core_catalogue", "Ef
            "evaluate_release", "guard_facts", "transition_for", "NON_WAIVABLE_CLASSES", "WaiverExpiry",
            "WaiverRequestDecision", "check_catalogue_integrity", "check_waiver_request", "due_expiries", "next_expiry",
            "tighten_waivability", "validate_waiver_record", "CurrentVersions", "Readiness", "StaleMark", "VersionChange", "approval_current",
-           "binding_problems", "binds_digest", "production_readiness", "stale_on_change", "staging_readiness"]
+           "binding_problems", "binds_digest", "production_readiness", "stale_on_change", "staging_readiness",
+           "GateInputs", "GateService", "StoreEvidence"]

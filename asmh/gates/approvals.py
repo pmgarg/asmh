@@ -18,33 +18,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import ValidationError
 from asmh.gates.applicability import NOT_APPLICABLE
 from asmh.gates.catalogue import GateCatalogue
 from asmh.gates.evaluator import GateEvaluation, ItemEvidence
 from asmh.schemas import k5
 
-BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
-
-
-def canonical_binds(binds: Mapping) -> dict:
-    unknown = sorted(set(binds) - set(BIND_KEYS))
-    if unknown:
-        raise ValidationError(f"binds has unknown keys {unknown}")
-    out = {}
-    if "requirement_versions" in binds:
-        refs = [{"id": r["id"], "version": r["version"]} for r in binds["requirement_versions"]]
-        out["requirement_versions"] = sorted(refs, key=lambda r: (r["id"], r["version"]))
-    for k in ("artifact_digests", "evidence_ids"):
-        if k in binds:
-            out[k] = sorted(binds[k])
-    if "policy_bundle_digest" in binds:
-        out["policy_bundle_digest"] = binds["policy_bundle_digest"]
-    return out
-
-
-def binds_digest(binds: Mapping) -> str:
-    return record_digest(canonical_binds(binds))
+# One canonical binds form for every component (workstream B owns it, asmh.policy.api; checkpoint 3 wiring): the
+# digest an approval stores and the digest the gates recompute are computed by the same function.
+from asmh.policy.api import binds_digest  # noqa: E402
 
 
 @dataclass(frozen=True)

@@ -17,7 +17,7 @@ from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore
 from asmh.core.transitions import TransitionEngine
 from asmh.sched.integration.controller import INTEGRATION_CONTROLLER, IntegrationController, MergeChecks
-from asmh.sched.integration.githost import TRAILER, GitHost, MergeAdapter, init_bare
+from asmh.sched.integration.githost import TRAILER, GitHost, MergeAdapter, SourceTrack, init_bare
 from asmh.verify.integration import verify_merge_tree
 from asmh.verify.protected_store import ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
@@ -112,7 +112,9 @@ class World:
                                          open_incident=self.incidents.append)
         holder["g"] = self.ctl.intent_authorization_guard()
         self.d = OutboxDispatcher(self.store, clock=lambda: 1e12)
-        adapter = MergeAdapter(self.repo.host)
+        self.source = SourceTrack.for_host(self.repo.host, self.engine, project_id=PRJ, repo="asmh-product",
+                                           protected={"main"}, clock=lambda: "2026-12-12T10:00:00Z")
+        adapter = MergeAdapter(self.repo.host, source=self.source)
         self.d.register("intent.execute", "C02.side_effect_executor", SideEffectExecutor(self.engine, {"MERGE": adapter}).handle)
         self.d.register("reconciler.enqueue", "C02.reconciler", Reconciler(self.engine, {"MERGE": adapter}).handle)
         (tmp / "vwork").mkdir()
@@ -161,6 +163,12 @@ def test_merge_positive_and_j03_p(w):
     head = w.repo.host.head("main")
     assert w.repo.host.trailer(head) == iid and w.repo.host.tree_of(head) == w.ctl.requests[mr].binding["tree"]
     assert w.ctl.reconcile(mr).status == "MATCH" and w.ctl.requests[mr].status == "MERGED" and not w.incidents
+    # S1.17.10 (B): the move of the protected branch carries a controller-written source provenance record
+    recs = w.source.log.find("asmh-product", "main", head)
+    assert len(recs) == 1 and recs[0]["old"] == w.repo.main and recs[0]["merge_request"] == mr
+    assert recs[0]["gate_evidence"] == w.ctl.requests[mr].binding["evidence"] and recs[0]["intent_id"] == iid
+    assert w.source.log.recorded_by_controller(recs[0]) and w.source.guard.check("asmh-product", "main", w.repo.main,
+                                                                               head) == recs[0]
 
 
 @needs_grader
@@ -353,6 +361,65 @@ def test_j03_f_merged_result_differing_from_tested_tree_is_detected(w):
     assert "main" in w.ctl.blocked_promotion
 
 
+# ------------------------------------------------------------------ S1.17.10 source track on every merge
+def merge_params(w, ca, evidence=("evd_01J00000000000000000000001",)):
+    tree = w.repo.host.merge_tree(w.repo.main, ca).tree
+    return {"params": {"target_branch": "main", "target_revision": w.repo.main, "commit": ca, "tree": tree,
+                       "merge_request": new_id("art"), "evidence": list(evidence)}}
+
+
+def test_merge_adapter_needs_the_source_track(tmp_path):
+    w = World(tmp_path)
+    with pytest.raises(ValidationError):
+        MergeAdapter(w.repo.host, source=None)
+
+
+def test_merge_writes_provenance_then_moves_the_branch_and_a_retry_reuses_the_record(tmp_path):
+    w = World(tmp_path)
+    ca = w.repo.commit("a", A)
+    adapter = MergeAdapter(w.repo.host, source=w.source)
+    intent = merge_params(w, ca)
+    out = adapter.perform(intent, idempotency_key="int_01J00000000000000000000001")
+    mc = out["merge_commit"]
+    assert w.repo.host.head("main") == mc and w.repo.host.parents_of(mc) == [w.repo.main, ca]
+    rec, = w.source.log.find("asmh-product", "main", mc)
+    assert rec["parents"] == [w.repo.main, ca] and rec["tree"] == intent["params"]["tree"]
+    with w.store.read() as u:
+        n = len(u.projections.list("record:source_provenance"))
+    w.repo.host.update_branch("main", w.repo.main, mc)         # test-only rewind, to replay the call (crash retry)
+    assert adapter.perform(intent, idempotency_key="int_01J00000000000000000000001")["merge_commit"] == mc
+    with w.store.read() as u:
+        assert len(u.projections.list("record:source_provenance")) == n
+
+
+def test_merge_without_gate_evidence_never_moves_the_branch(tmp_path):
+    w = World(tmp_path)
+    ca = w.repo.commit("a", A)
+    with pytest.raises(ValidationError):
+        MergeAdapter(w.repo.host, source=w.source).perform(merge_params(w, ca, evidence=()),
+                                                           idempotency_key="int_01J00000000000000000000002")
+    assert w.repo.host.head("main") == w.repo.main
+
+
+def test_protected_branch_update_without_controller_provenance_is_refused(tmp_path):
+    w = World(tmp_path)
+    ca = w.repo.commit("a", A)
+    h = w.repo.host
+    mc = h.commit_tree(h.merge_tree(w.repo.main, ca).tree, [w.repo.main, ca], "m\n")
+    with pytest.raises(PolicyDenied):
+        w.source.guard.check("asmh-product", "main", w.repo.main, mc)
+    w.source.log.record(project_id=PRJ, repo="asmh-product", branch="main", old=w.repo.main, new=mc,
+                        tree=h.tree_of(mc), parents=[w.repo.main, ca], merge_request=new_id("art"),
+                        intent_id="int_x", gate_evidence=["evd_01J00000000000000000000001"],
+                        actor=INTEGRATION_CONTROLLER, at="2026-12-12T10:00:00Z")
+    assert w.source.guard.check("asmh-product", "main", w.repo.main, mc)["new"] == mc
+    with pytest.raises(PolicyDenied):                    # a builder cannot write provenance
+        w.source.log.record(project_id=PRJ, repo="asmh-product", branch="main", old=w.repo.main, new=mc,
+                            tree=h.tree_of(mc), parents=[w.repo.main, ca], merge_request=new_id("art"),
+                            intent_id="int_x", gate_evidence=["evd_01J00000000000000000000001"],
+                            actor=BUILDER, at="2026-12-12T10:00:00Z")
+
+
 def test_git_host_cas_and_merge_tree(tmp_path):
     repo = Repo(tmp_path)
     h: GitHost = repo.host
@@ -389,7 +456,7 @@ def test_merge_requests_and_integration_records_survive_a_restart(tmp_path):
     holder["g"] = w.ctl.intent_authorization_guard()
     assert w.ctl.requests[mr].status == "AUTHORISED" and w.ctl.requests[mr].intent == iid
     d = OutboxDispatcher(w.store, clock=lambda: 1e12)
-    adapter = MergeAdapter(w.repo.host)
+    adapter = MergeAdapter(w.repo.host, source=w.source)
     d.register("intent.execute", "C02.side_effect_executor", SideEffectExecutor(w.engine, {"MERGE": adapter}).handle)
     d.register("reconciler.enqueue", "C02.reconciler", Reconciler(w.engine, {"MERGE": adapter}).handle)
     d.drain()

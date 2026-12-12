@@ -64,6 +64,15 @@ PROVENANCE_STORES = {
         "origins": {"EVIDENCE_STORE": "signed evidence resolved by the evidence store (signature_verified, trusted verifier)"},
         "consumers": {"gates.evaluator:evaluate_gate": {"EVIDENCE_STORE(CURRENT, signed, trusted verifier)"}},
         "write_rules": "status is derived by the store, never taken from the signed record"},
+    "gates.service:StoreEvidence": {
+        "origins": {"EVIDENCE_STORE": "B's EvidenceStore: DSSE signature re-verified on every read, signer authorised by the trust policy"},
+        "consumers": {"gates.service:GateService.evaluate": {"EVIDENCE_STORE(current source commit, derived status)"}},
+        "write_rules": "only append_evidence of a verified envelope; status is derived from the versions in force now"},
+    "verify.signed_evidence:StoreHeldEvidence": {
+        "origins": {"EVIDENCE_STORE": "evd_ references resolved through B's EvidenceStore (re-verified, derived status)",
+                    "CONTROLLER": "trace links and job inputs the controller holds (HeldEvidence)"},
+        "consumers": {"verify.rubrics:RubricScorer.submit": {"EVIDENCE_STORE(current, signed, same digest)", "CONTROLLER"}},
+        "write_rules": "an evd_ reference the store does not hold or rejects is not citable; the judge never adds evidence"},
 }
 
 # ------------------------------------------------------------------------------------------------ type 6: threshold authority

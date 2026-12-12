@@ -291,7 +291,7 @@ def spec_binds(reg: ThreatModelRegistry, requirements_digest: str, *, profiles: 
     r, why = reg.current(requirements_digest)
     if r is None:
         raise PolicyDenied(f"SPEC approval needs a current reviewed threat model (FR-VR-28): {why}")
-    return {"threat_model": {"id": r.id, "digest": r.digest}}
+    return {"artifact_digests": [r.digest]}        # B's canonical binds form (asmh.policy.api.canonical_binds)
 
 
 SPEC_GUARDS = {"threat_model_current": spec_threat_model_ready}

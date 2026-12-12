@@ -69,7 +69,7 @@ def test_web_saas_spec_is_blocked_without_a_current_reviewed_threat_model():
     assert TM.spec_threat_model_ready(reg, REQS, profiles=WEB)[0] is False           # not reviewed
     reg.review(r.id, SEC)
     assert TM.spec_threat_model_ready(reg, REQS, profiles=WEB) == (True, "")
-    assert TM.spec_binds(reg, REQS, profiles=WEB) == {"threat_model": {"id": r.id, "digest": TM.threat_model_digest(model())}}
+    assert TM.spec_binds(reg, REQS, profiles=WEB) == {"artifact_digests": [TM.threat_model_digest(model())]}
     ok, why = TM.spec_threat_model_ready(reg, REQS2, profiles=WEB)                    # requirements changed
     assert not ok and "stale" in why
     with pytest.raises(PolicyDenied):
@@ -185,3 +185,19 @@ def test_records_persist(tmp_path):
     cur, _ = reg2.current(REQS)
     assert cur is not None and cur.id == r.id and cur.reviewed_by == "human:sec-1"
     assert copy.deepcopy(cur.model) == model()
+
+
+def test_spec_binds_compose_with_the_shared_canonical_binds():
+    """Checkpoint 3 wiring: the SPEC approval's binds (requirement versions from C, the threat model digest from D) go
+    through B's canonical form; a changed threat model changes the binds digest, so the approval is no longer current."""
+    from asmh.policy.api import binds_digest, canonical_binds
+    reg = registry()
+    reviewed(reg)
+    req = {"requirement_versions": [{"id": "req_01J00000000000000000000001", "version": 1}]}
+    b1 = dict(req, **TM.spec_binds(reg, REQS, profiles=WEB))
+    assert canonical_binds(b1)["artifact_digests"] == [TM.threat_model_digest(model())]
+    m2 = model(version=2)
+    m2["abuse_cases"][0]["mitigation"] = "session bound to the employee and re-checked on approval"
+    reviewed(reg, m2)
+    b2 = dict(req, **TM.spec_binds(reg, REQS, profiles=WEB))
+    assert binds_digest(b1) != binds_digest(b2)

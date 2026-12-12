@@ -31,6 +31,7 @@ import ast
 import hashlib
 import io
 import os
+import secrets
 import shutil
 import stat
 import subprocess
@@ -395,12 +396,38 @@ class CheckResult:
     detail: str = ""
     obligation_id: str | None = None
     criterion: str | None = None
+    profile: str | None = None     # C13.1 execution profile of a level 2 result: candidate_in_process | candidate_blackbox
 
 
-def _suite_outcome(res: ExecResult, declared: int) -> tuple[str, str | None, str]:
+# LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
+# The controller plants one canary test that must pass and one that must fail, named with a fresh nonce per run, next to
+# the protected tests; a missing canary, a canary with the wrong outcome or a count mismatch makes the run UNVERIFIABLE.
+def canary_source(nonce: str) -> bytes:
+    return (f"def test_canary_pass_{nonce}():\n    assert sum([1, 1]) == 2\n\n\n"
+            f"def test_canary_fail_{nonce}():\n    assert sum([1, 1]) == 3\n").encode()
+
+
+def _canary_outcome(res: ExecResult, declared: int, nonce: str) -> tuple[str, str | None, str]:
     if res.timed_out:
         return "FAIL", "TIMEOUT", "time limit reached"
     cases = parse_junit(res.junit)
+    if cases is None:
+        return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
+    canaries = {c[1]: c[2] for c in cases if nonce in c[1]}
+    own = [c for c in cases if nonce not in c[1]]
+    if any(c[2] in ("FAIL", "ERROR") for c in own):
+        # a failing protected test (or a collection error that stopped the session) is a FAIL whatever the canaries
+        # say: missing canaries can only ever turn a PASS into UNVERIFIABLE, never hide a failure
+        return _suite_outcome(ExecResult(res.exit_code, False, None, res.log_tail), declared, own)
+    if canaries != {f"test_canary_pass_{nonce}": "PASS", f"test_canary_fail_{nonce}": "FAIL"}:
+        return "UNVERIFIABLE", "CANARY_MISMATCH", "planted canary tests missing or with the wrong outcome"
+    return _suite_outcome(ExecResult(res.exit_code, False, None, res.log_tail), declared, own)
+
+
+def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None) -> tuple[str, str | None, str]:
+    if res.timed_out:
+        return "FAIL", "TIMEOUT", "time limit reached"
+    cases = parse_junit(res.junit) if cases is None else cases
     if cases is None:
         return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
     ran = [c for c in cases if c[2] != "SKIPPED"]
@@ -573,7 +600,10 @@ class VerifierService:
                 prot = base / f"prot-{h}"
                 prot.mkdir()
                 (prot / f"test_{h}.py").write_bytes(body)
-                for p in (prot, prot / f"test_{h}.py"):
+                nonce = secrets.token_hex(8)
+                if rec.get("mode") != "BLACK_BOX":
+                    (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
+                for p in (prot, *prot.iterdir()):
                     p.chmod(0o555 if p.is_dir() else 0o444)
                 if rec.get("mode") == "BLACK_BOX":
                     if not plan.service_command:
@@ -583,10 +613,11 @@ class VerifierService:
                     res = self.executor.blackbox(_copy(fc, base / f"l2-{h}"), list(plan.service_command),
                                                  plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s)
                     o, fcls, d = _suite_outcome(res, declared_tests(body.decode(errors="replace")))
-                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit))
+                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox"))
                     continue
-                res = self.executor.pytest(_copy(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py"],
+                res = self.executor.pytest(_copy(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
+                                                                          f"/protected/test_zcanary_{nonce}.py"],
                                            list(plan.pythonpath), plan.timeout_s, protected=prot)
-                o, fcls, d = _suite_outcome(res, declared_tests(body.decode(errors="replace")))
-                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit))
+                o, fcls, d = _canary_outcome(res, declared_tests(body.decode(errors="replace")), nonce)
+                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
         return out

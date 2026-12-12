@@ -7,6 +7,12 @@ merge commit for the authorised tree with the intent trailer and moves the branc
 authorised revision; `observe` tells the reconciler whether that merge is on the branch (PRESENT), absent, or
 different. Only the executor holds this adapter; agents never do.
 
+SLSA source track (workstream B, S1.17.10): `perform` first writes the source provenance record of the new revision
+(B's `SourceProvenanceLog.record`, as the integration controller, naming the gate evidence the merge was authorised
+on) and then moves the branch only through B's `guarded_update(ProtectedBranchGuard)`, which refuses a protected
+branch update without a matching controller-written record, a non-fast-forward move, or a record that does not
+describe the pushed commit. `SourceTrack` carries those parts; the adapter refuses to exist without one.
+
 A bare repository on the controller's host is the phase 1 host. A remote host (GitHub) needs the same five operations
 through its API and is phase 4 work (SLSA source track L3).
 """
@@ -16,9 +22,10 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, ValidationError
+from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 TRAILER = "ASMH-Merge-Intent"
@@ -84,6 +91,10 @@ class GitHost:
         if r.returncode != 0:
             raise Conflict(f"branch {branch} moved; merge refused (expected {expected_old})")
 
+    def parents_of(self, commit: str) -> list[str]:
+        out = self._git("rev-list", "--parents", "-n", "1", _sha(commit, "commit")).stdout.split()
+        return out[1:]
+
     def is_ancestor(self, a: str, b: str) -> bool:
         return self._git("merge-base", "--is-ancestor", a, b, ok=(0, 1)).returncode == 0
 
@@ -105,11 +116,31 @@ class GitHost:
         return None
 
 
+@dataclass(frozen=True)
+class SourceTrack:
+    """B's source provenance log and protected-branch guard for one repository, as the integration controller."""
+    log: SourceProvenanceLog
+    guard: ProtectedBranchGuard
+    project_id: str
+    repo: str
+    clock: Callable[[], str]                     # -> RFC 3339 time of the record
+
+    @classmethod
+    def for_host(cls, host: "GitHost", engine: Any, *, project_id: str, repo: str, protected: Any,
+                 clock: Callable[[], str]) -> "SourceTrack":
+        log = SourceProvenanceLog(engine)
+        guard = ProtectedBranchGuard(log, protected, is_ancestor=host.is_ancestor, parents_of=host.parents_of,
+                                     tree_of=host.tree_of)
+        return cls(log, guard, project_id, repo, clock)
+
+
 class MergeAdapter:
     """MERGE target of the side-effect executor. Params = the controller's merge binding."""
 
-    def __init__(self, host: GitHost):
-        self.host = host
+    def __init__(self, host: GitHost, *, source: SourceTrack):
+        if not isinstance(source, SourceTrack):
+            raise ValidationError("the MERGE adapter needs the source track (provenance + protected-branch guard)")
+        self.host, self.source = host, source
 
     def perform(self, intent: Mapping[str, Any], *, idempotency_key: str) -> Mapping[str, Any]:
         b = intent["params"]
@@ -120,7 +151,13 @@ class MergeAdapter:
             raise Conflict("Git's merge of the bound commits is not the tested tree")
         msg = f"Merge {cand[:12]} into {branch}\n\n{TRAILER}: {idempotency_key}\n"
         mc = self.host.commit_tree(tree, [rev, cand], msg)
-        self.host.update_branch(branch, mc, rev)
+        src = self.source
+        if not [r for r in src.log.find(src.repo, branch, mc) if r.get("old") == rev]:   # a retry reuses the record
+            src.log.record(project_id=src.project_id, repo=src.repo, branch=branch, old=rev, new=mc, tree=tree,
+                           parents=[rev, cand], merge_request=b["merge_request"], intent_id=idempotency_key,
+                           gate_evidence=b["evidence"], actor={"id": INTEGRATION_CONTROLLER, "kind": "service"},
+                           at=src.clock())
+        guarded_update(src.guard, self.host.update_branch, repo=src.repo, branch=branch, new=mc, expected_old=rev)
         return {"merge_commit": mc, "tree": self.host.tree_of(mc), "head": mc}
 
     def observe(self, intent: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:

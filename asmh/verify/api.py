@@ -70,3 +70,8 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "generate_mutants", "mutation_outcome", "SEEDING_METHODS", "SuiteCandidate", "VerifierValidation",
            "derive_verifier_validation", "tally", "isolation", "EvidenceFact", "HeldEvidence", "JudgeJob", "RubricScorer",
            "ScoreRecord", "rubric_digest", "rubric_problems", "threat_model", "test_plan"]
+
+from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  # noqa: E402
+                                         criterion_requirement)
+
+__all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]

@@ -1,0 +1,138 @@
+"""Signed verification evidence from verifier runs, and rubric citations backed by the evidence store (S1.9.1, S1.9.8
+wiring with workstream B; FR-VR-10, FR-VR-11; K3 sections 1 to 4; LLD C13.2, C13.3, C13.7).
+
+* `EvidencePublisher.publish` turns one `VerificationRun` into K5 `verification-evidence` records, one per obligation
+  (its worst level 2 result), signs each through B's `EvidenceProducer` (DSSE, signer identity
+  asmh-verification-controller) and appends it to B's append-only `EvidenceStore`, which re-verifies on write and read.
+  It returns obligation id -> evidence id for `VerificationRun.observations`, so the obligation outcome and the merge
+  decision only ever see evidence that exists, signed, in the store.
+  Observation channel by execution profile (LLD C13.3): black-box results are CONTROLLER_OBSERVED; results produced in
+  the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT (the verifier plants canaries and
+  checks the declared test count, asmh.verify.service); an obligation whose results mix both is CANDIDATE_REPORTED.
+  A result the controller decided without running candidate code (the candidate did not build) is `static`.
+* `StoreHeldEvidence` is the rubric scorer's citable evidence: an `evd_` reference resolves through the store (signature
+  re-verified, status derived from the versions in force now, never taken from the record); trace links and job inputs
+  stay in the controller's `HeldEvidence`. A reference the store does not hold, or a record it rejects, is not citable.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, new_id, record_digest
+from asmh.verify.rubrics import EvidenceFact, HeldEvidence
+
+VERIFIER_ID = "asmh-verification-controller"
+WORST = {"PASS": 0, "UNVERIFIABLE": 1, "ERROR": 2, "FAIL": 3}
+OBSERVATION = {"candidate_blackbox": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"},
+               "static": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"},
+               "candidate_in_process": {"channel": "CANDIDATE_REPORTED", "integrity": "CANARY_AND_COUNT"}}
+
+
+def criterion_requirement(criterion: str) -> str:
+    """`req_<ULID>.AC<n>` -> `req_<ULID>` (criterion ids are scoped by their requirement, workstream C)."""
+    req, sep, ac = criterion.partition(".")
+    if not sep or not req.startswith("req_") or not ac:
+        raise ValidationError(f"criterion id {criterion!r} is not <requirement id>.<criterion>")
+    return req
+
+
+@dataclass
+class EvidencePublisher:
+    producer: Any                                  # asmh.thread.api.EvidenceProducer (signs as the controller)
+    store: Any                                     # asmh.thread.api.EvidenceStore
+    project_id: str
+    clock: Callable[[], str]                       # -> RFC 3339 UTC time with milliseconds
+    policy_bundle: Mapping[str, str]               # {"version", "digest"} of the policy bundle in force
+    verifier_version: str
+
+    def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]
+                ) -> list[dict]:
+        """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force."""
+        per: dict[str, list] = {}
+        for r in run.results:
+            if r.obligation_id and r.level == 2:
+                per.setdefault(r.obligation_id, []).append(r)
+        env = record_digest(dict(run.executor))
+        out = []
+        for ob, rs in sorted(per.items()):
+            crits = {r.criterion for r in rs}
+            if len(crits) != 1 or None in crits:
+                raise ValidationError(f"obligation {ob}: results name {sorted(map(str, crits))}, not one criterion")
+            crit = crits.pop()
+            req = criterion_requirement(crit)
+            if req not in requirement_versions:
+                raise ValidationError(f"no current version for requirement {req} (fail closed)")
+            worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+            profiles = {r.profile or "static" for r in rs}
+            profile = "candidate_in_process" if "candidate_in_process" in profiles else \
+                "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
+            details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
+                                for r in rs)[:2000]
+            gaps = list(run.gaps)
+            out.append({
+                "id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
+                "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"},
+                "scope": "CRITERION",
+                "subject": {"requirement": {"id": req, "version": int(requirement_versions[req]), "criterion_id": crit},
+                            "source_commit": run.candidate.commit, "artifact_digests": [run.candidate.digest]},
+                "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
+                "environment_digest": env, "policy_bundle": dict(self.policy_bundle),
+                "verifier": {"kind": "service", "identity": VERIFIER_ID, "version": self.verifier_version},
+                "execution_profile": profile, "level": 2,
+                "result": {"outcome": worst.outcome, "details": details or worst.outcome,
+                           "logs_digest": bytes_digest(details.encode()), "gaps": gaps},
+                "observation": dict(OBSERVATION[profile]), "_obligation": ob})
+        return out
+
+    def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]) -> dict[str, str]:
+        ids = {}
+        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite):
+            ob = rec.pop("_obligation")
+            ids[ob] = self.store.append_evidence(self.producer.produce(rec))
+        return ids
+
+
+class StoreHeldEvidence:
+    """Citable evidence for the rubric scorer (same interface as HeldEvidence: lookup, facts)."""
+
+    def __init__(self, store: Any, current: Callable[[], Any], evidence_status: Callable[[Mapping, Any, Iterable[str]], str],
+                 *, subjects: Iterable[Mapping[str, Any]] = (), held: HeldEvidence | None = None):
+        self.store, self.current, self.status = store, current, evidence_status
+        self.subjects = [dict(s) for s in subjects]          # record-like {"scope", "subject"} keys the job may cite
+        self.held = held or HeldEvidence()
+
+    @staticmethod
+    def digest_of(record: Mapping[str, Any]) -> str:
+        return record_digest(dict(record))
+
+    def _fact(self, rec: Mapping[str, Any], revoked: set[str]) -> EvidenceFact:
+        req = rec["subject"].get("requirement") or {}
+        status = self.status(rec, self.current(), revoked)
+        return EvidenceFact(rec["id"], "OBSERVED", self.digest_of(rec), current=status == "CURRENT", signed=True,
+                            outcome=rec["result"]["outcome"], candidate=rec["subject"]["source_commit"],
+                            criteria=(req["criterion_id"],) if req.get("criterion_id") else ())
+
+    def lookup(self, ref) -> EvidenceFact | None:
+        if not isinstance(ref, str):
+            return None
+        if not ref.startswith("evd_"):
+            return self.held.lookup(ref)
+        try:
+            rec = self.store.get(ref)
+        except AsmhError:
+            return None                      # not held, or rejected on re-verification: never citable
+        return self._fact(rec, self.store.revoked_ids())
+
+    def facts(self) -> tuple[EvidenceFact, ...]:
+        revoked = self.store.revoked_ids()
+        seen, out = set(), list(self.held.facts())
+        for s in self.subjects:
+            for rec in self.store.by_subject(s):
+                if rec["id"] not in seen:
+                    seen.add(rec["id"])
+                    out.append(self._fact(rec, revoked))
+        return tuple(out)
+
+
+__all__ = ["EvidencePublisher", "OBSERVATION", "StoreHeldEvidence", "VERIFIER_ID", "criterion_requirement"]

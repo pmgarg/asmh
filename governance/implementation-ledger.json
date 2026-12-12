@@ -3453,7 +3453,18 @@
     {
      "with": "B",
      "item": "sign per-criterion verification evidence through asmh.thread.api EvidenceProducer(SigningService) and append to EvidenceStore; gate reads evidence_status/satisfies_gate",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-14",
+      "code": [
+       "asmh/verify/signed_evidence.py:EvidencePublisher",
+       "asmh/verify/service.py:canary_source"
+      ],
+      "tests": [
+       "tests/dev/test_signed_evidence.py"
+      ],
+      "note": "one signed K5 record per obligation; in-process results carry CANARY_AND_COUNT (canaries now planted)"
+     }
     },
     {
      "with": "A",
@@ -3683,7 +3694,17 @@
     {
      "with": "B",
      "item": "HeldEvidence filled from B's EvidenceStore (current, signed, controller-observed records) instead of the in-memory holder",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-14",
+      "code": [
+       "asmh/verify/signed_evidence.py:StoreHeldEvidence"
+      ],
+      "tests": [
+       "tests/dev/test_signed_evidence.py",
+       "tests/dev/test_registers.py::test_str11_store_provenance"
+      ]
+     }
     },
     {
      "with": "A",
@@ -3869,6 +3890,22 @@
     {
      "with": "A",
      "item": "MaintenanceJobs.register('waiver_expiry', every_s, fn): D supplies an idempotent expiry fn (due_expiries then gate.evaluate)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-14",
+      "code": [
+       "asmh/gates/service.py:GateService.expire_waivers",
+       "asmh/gates/service.py:GateService.register_jobs"
+      ],
+      "tests": [
+       "tests/dev/test_gate_service.py"
+      ],
+      "note": "W03 with B's command key W03:<version>, so B's expire_due and D's job never double-expire"
+     }
+    },
+    {
+     "with": "A",
+     "item": "composition root: GateService.register(OutboxDispatcher) for gate.evaluate (owner C14.evaluator) and GateService.register_jobs(MaintenanceJobs); inputs provider (release state, applicability context, CurrentVersions) from the scheduler/release path",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
     }
    ]
@@ -3904,7 +3941,17 @@
     {
      "with": "B",
      "item": "replace D's binds digest in asmh/gates/approvals.py with asmh.policy.api canonical_binds/binds_digest",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-14",
+      "code": [
+       "asmh/gates/approvals.py (imports asmh.policy.api binds_digest; own copy removed)"
+      ],
+      "tests": [
+       "tests/dev/test_gate_readiness.py",
+       "tests/dev/test_approvals.py"
+      ]
+     }
     },
     {
      "with": "A",
@@ -4451,6 +4498,22 @@
     {
      "with": "B",
      "item": "SourceProvenanceLog(engine).record(... gate_evidence ...) before moving a protected branch; GitHost.update_branch through guarded_update(ProtectedBranchGuard)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-14",
+      "code": [
+       "asmh/sched/integration/githost.py:SourceTrack",
+       "asmh/sched/integration/githost.py:MergeAdapter.perform",
+       "asmh/sched/integration/controller.py:INTEGRATION_CONTROLLER (= B's asmh-integration-controller)"
+      ],
+      "tests": [
+       "tests/dev/test_integration_controller.py"
+      ]
+     }
+    },
+    {
+     "with": "A",
+     "item": "composition root builds MergeAdapter(host, source=SourceTrack.for_host(host, engine, project_id, repo, protected, clock)) for the side-effect executor and reconciler",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
     }
    ]
@@ -4520,7 +4583,17 @@
     {
      "with": "B",
      "item": "compose threat_model.spec_binds into the SPEC approval binds (ApprovalGuards / binds providers), so approval_current(SPEC) fails without a current reviewed threat model and goes stale when it changes",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-14",
+      "code": [
+       "asmh/verify/threat_model.py:spec_binds -> {artifact_digests: [digest]}"
+      ],
+      "tests": [
+       "tests/dev/test_threat_model.py::test_spec_binds_compose_with_the_shared_canonical_binds"
+      ],
+      "note": "binds are in B's canonical form; adding them to the SPEC subject's binds provider is still the composition root's step"
+     }
     },
     {
      "with": "C",

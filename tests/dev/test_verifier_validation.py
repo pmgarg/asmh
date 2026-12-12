@@ -68,7 +68,8 @@ def suite(tmp_path, executor=None):
 
 
 class PassingExecutor:
-    """A broken verifier version: its level 2 runs report every protected test as passed."""
+    """A broken verifier version: its level 2 runs report every protected test as passed. The bug spares the planted
+    canaries (it keeps their real outcomes), so the canary check cannot catch it: only verifier validation can."""
     def __init__(self):
         self.inner = DockerExecutor()
 
@@ -83,6 +84,11 @@ class PassingExecutor:
         if protected is None or "l3-" in str(workspace):
             return r
         cases = "".join(f'<testcase classname="p" name="t{i}"/>' for i in range(10))
+        for t in targets:
+            if "test_zcanary_" in t:
+                n = t.rsplit("test_zcanary_", 1)[1][:-3]
+                cases += (f'<testcase classname="c" name="test_canary_pass_{n}"/>'
+                          f'<testcase classname="c" name="test_canary_fail_{n}"><failure/></testcase>')
         return ExecResult(0, False, f"<testsuite>{cases}</testsuite>", r.log_tail)
 
 

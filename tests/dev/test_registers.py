@@ -121,6 +121,23 @@ def test_str11_store_provenance():
     out["agent cannot revoke"] = non_positive(lambda: R.revoke(a, "x", TPV.AGENT), lambda v: True)
     # every record in the judge store carries a controller-set kind and the consumer reads only the latest of its key
     out["every judge record typed"] = all(r.kind in ("item_set", "report", "revocation") for r in R.records())
+    # evidence-store readers: an evd_ reference the store does not hold is never citable, never a fallback to held facts
+    from asmh.verify.rubrics import EvidenceFact, HeldEvidence
+    from asmh.verify.signed_evidence import StoreHeldEvidence
+
+    class _Empty:
+        def get(self, ref):
+            raise NotFound(ref)
+
+        def revoked_ids(self):
+            return set()
+
+        def by_subject(self, like):
+            return []
+    held = HeldEvidence()
+    held.add(EvidenceFact("evd_01J00000000000000000000009", "OBSERVED", "sha256:" + "1" * 64, True, True, "PASS"))
+    she = StoreHeldEvidence(_Empty(), lambda: None, lambda *a: "CURRENT", held=held)
+    out["held facts never stand in for store evidence"] = she.lookup("evd_01J00000000000000000000009") is None
     assert all(out.values()), out
 
 
