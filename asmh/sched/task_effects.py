@@ -49,7 +49,14 @@ def resumable(run_data) -> bool:
 
 
 class TaskRunEffects:
-    """Owner of the C03.scheduler in-transaction effects and the run resume guards."""
+    """Owner of the C03.scheduler in-transaction effects and the run resume guards.
+
+    `runtime_for(task_data) -> str | None` (optional, the composition root passes the K1 local negotiation, C's
+    RuntimeCatalogue.select): a new run records the runtime T03's runtime_negotiable guard just accepted, as K5
+    execution_run.runtime requires. Given and returning None, the lease transaction fails closed."""
+
+    def __init__(self, runtime_for: Callable[[dict], str | None] | None = None):
+        self.runtime_for = runtime_for
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
         return {"run.create_or_resume": self.create_or_resume, "run.create_restart": self.create_restart,
@@ -71,8 +78,7 @@ class TaskRunEffects:
             raise Conflict(f"{ctx.effect} applies to a task, not a {ctx.machine}")
         return ctx.view.projection("task", ctx.entity_id)
 
-    @staticmethod
-    def _new_run(ctx: EffectContext, task, *, token, mode: str, restart_of: str | None) -> str:
+    def _new_run(self, ctx: EffectContext, task, *, token, mode: str, restart_of: str | None) -> str:
         d = thaw(task.data)
         run_id = new_id("run")
         data = {"task_id": task.entity_id, "task_ref": {"id": task.entity_id, "version": task.version},
@@ -81,6 +87,11 @@ class TaskRunEffects:
                 "created_by_event": ctx.event_id}
         if restart_of:
             data["restart_of"] = restart_of
+        if self.runtime_for is not None:
+            rt = self.runtime_for(d)
+            if not isinstance(rt, str) or not rt:
+                raise Conflict(f"no runtime negotiates locally for task {task.entity_id} (fail closed)")
+            data["runtime"] = rt
         ctx.put_entity("execution_run", run_id, "REQUESTED", data, 0)
         return run_id
 

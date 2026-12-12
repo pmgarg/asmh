@@ -2647,7 +2647,8 @@
     "tests/dev/test_retry_backoff.py::test_jitter_is_full_and_bounded_by_the_cap",
     "tests/dev/test_retry_backoff.py::test_replan_and_escalation_do_not_wait_for_the_backoff",
     "tests/dev/test_retry_backoff.py::test_backoff_never_bypasses_the_retry_guards",
-    "tests/dev/test_retry_backoff.py::test_the_drawn_delay_survives_a_scheduler_restart"
+    "tests/dev/test_retry_backoff.py::test_the_drawn_delay_survives_a_scheduler_restart",
+    "tests/dev/test_task_run_machines.py::test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed"
    ],
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
@@ -2844,9 +2845,34 @@
    "independent_review": null
   },
   "S1.2.10": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_project_capabilities.py",
+    "governance/handoffs/phase1-ws-a-batch-12.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-08"
+   ],
+   "code_refs": [
+    "asmh/sched/convergence.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_project_capabilities.py::test_define_never_sets_a_status_and_t12_derives_it_from_current_evidence_in_the_same_transaction",
+    "tests/dev/test_project_capabilities.py::test_regression_reopens_and_counts_and_recovery_reverifies",
+    "tests/dev/test_project_capabilities.py::test_seeded_non_converging_project_is_held_with_an_escalation_after_three_cycles",
+    "tests/dev/test_project_capabilities.py::test_spend_without_gain_stalls_before_k_cycles",
+    "tests/dev/test_project_capabilities.py::test_without_an_evidence_source_t12_refuses_to_commit"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-12.md"
+   },
+   "integration_pending": [
+    "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
+    "B: escalation path (ApprovalService.request ESCALATION on the project) and on_evidence calls from evidence append/revoke",
+    "Planner (C/A): define() from the admitted capability list; close_cycle() per planning cycle"
+   ]
   },
   "S1.3.1": {
    "status": "NOT_STARTED",

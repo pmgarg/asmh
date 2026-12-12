@@ -28,10 +28,10 @@ _n = iter(range(10**9))
 
 
 class World:
-    def __init__(self, store, **guard_overrides):
+    def __init__(self, store, runtime_for=None, **guard_overrides):
         self.store, self.calls = store, []
         self.leases = LeaseManager(None, clock=lambda: 1000.0, ttl=300)
-        self.fx = TaskRunEffects()
+        self.fx = TaskRunEffects(runtime_for=runtime_for)
         guards = {p: (lambda ctx: True) for p in PREDICATES}
         guards.update(self.fx.guards())
         guards.update(guard_overrides)
@@ -168,6 +168,18 @@ def test_lease_creates_a_requested_run_carrying_the_lease_token(store):
     with store.read() as u:
         live = u.projections.digest()
     assert rebuild(store) == live
+
+
+def test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed(store):
+    picks = {"ok": "asmh-pi", "none": None}
+    w = World(store, runtime_for=lambda d: picks[d.get("pick", "ok")])
+    t = w.task("READY")
+    w.fire("task", t, "T03")
+    assert w.get("execution_run", w.get("task", t).data["current_run_id"]).data["runtime"] == "asmh-pi"
+    t2 = w.task("READY", pick="none")
+    with pytest.raises(Conflict):
+        w.fire("task", t2, "T03")
+    assert w.get("task", t2).state == "READY" and w.get("task", t2).data.get("current_run_id") is None
 
 
 def test_resumable_suspended_run_is_resumed_under_the_new_token(store):
