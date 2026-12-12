@@ -8,7 +8,8 @@ it), so every operation is authorised by what the contract declares, never by ha
 * run principal operations (`/v1/runs/{runId}/...`): only a run token, only for its own run, and only while its
   fencing token is the run's current one                                   -> 403 / 403 / 409
 * human principal operations: never a run token; the caller must hold one of the operation's roles in the scope
-  (org roles for `scope: org` and for operations without a project id; project roles, plus org_admin, otherwise);
+  (org roles for `scope: org` and for mutating operations without a project id; for project-less reads such as
+  GET /v1/projects, org roles plus the caller's project roles; project roles, plus org_admin, otherwise);
   `role_from_record` takes the role from the approval record being decided                                  -> 403
 * mutating operations need an `Idempotency-Key` (min length 8) and a body valid against the declared request schema
   (K5 `api/` or `runtime/`)                                                 -> 400
@@ -160,7 +161,13 @@ class ApiAuthorizer:
         if not isinstance(token, HumanToken):
             raise Forbidden("a run token is refused on every human endpoint")
         project = params.get("projectId")
-        if op.scope == "org" or project is None:
+        if project is None and not op.mutating:
+            # K4: a project-less read such as GET /v1/projects is open to "any project role": the caller's org roles
+            # plus every project role it holds anywhere (the handler filters results to the caller's own projects).
+            # Project roles never stand in for org-only roles (org_admin).
+            held = frozenset(token.org_roles) | (frozenset().union(*token.project_roles.values()) - ORG_WIDE
+                                                 if token.project_roles else frozenset())
+        elif op.scope == "org" or project is None:
             held = frozenset(token.org_roles)
         else:
             held = frozenset(token.project_roles.get(project, ())) | (frozenset(token.org_roles) & ORG_WIDE)
