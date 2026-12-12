@@ -431,3 +431,62 @@ def test_put_record_versions_a_lifecycle_free_record_as_events(store):
         live = u.projections.digest()
         assert [p.entity_id for p in u.projections.list("record:merge_request")] == [rid]
     assert rebuild(store) == live
+
+
+# ------------------------------------------------------------------------------------- nested transitions (S1.2.5)
+def _approval(store, eng, state_="GRANTED"):
+    a = new_id("apr")
+    eng.create("approval", a, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    with store.transaction() as u:
+        p = u.projections.get("approval", a)
+        eng._write_entity(u, cmd("approval", a, "", 0), "approval", a, state_, {}, p.version, causation_id=None,
+                          note="fixture")
+    return a
+
+
+def test_effect_fired_transition_commits_with_its_cause_and_carries_the_causation(store):
+    """EffectContext.transition: Q05's in-transaction effect moves an approval by A04 in the same transaction."""
+    holder = {}
+    eng = engine(store, effects=noop_effects(**{"invalidation.fan_out": lambda ctx: holder.setdefault(
+        "moved", ctx.transition("approval", holder["a"], "A04"))}))
+    holder["a"] = _approval(store, eng)
+    r = new_id("req")
+    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    res = eng.transition(cmd("requirement", r, "Q05", 1))
+    assert holder["moved"] is True and state(store, "approval", holder["a"])[0] == "STALE"
+    with store.read() as u:
+        evs = {e.id: e for e in u.events.since(0)}
+    nested = [e for e in evs.values() if e.envelope.get("transition_id") == "A04"]
+    assert len(nested) == 1 and nested[0].envelope["causation_id"] in res.event_ids
+
+
+def test_effect_fired_transition_that_fails_its_guard_aborts_everything_unless_optional(store):
+    fails = allow_all(dependency_new_version=lambda ctx: (False, "binding still current"))
+    holder = {"optional": False}
+    eng = engine(store, guards=fails, effects=noop_effects(**{"invalidation.fan_out": lambda ctx: holder.setdefault(
+        "moved", ctx.transition("approval", holder["a"], "A04", if_enabled=holder["optional"]))}))
+    holder["a"] = _approval(store, eng)
+    r = new_id("req")
+    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    with pytest.raises(PreconditionFailed):
+        eng.transition(cmd("requirement", r, "Q05", 1, key="q1"))
+    assert state(store, "requirement", r)[0] == "DRAFT" and state(store, "approval", holder["a"])[0] == "GRANTED"
+    holder["optional"] = True
+    eng.transition(cmd("requirement", r, "Q05", 1, key="q2"))
+    assert holder["moved"] is False and state(store, "requirement", r)[0] == "WITHDRAWN"
+    assert state(store, "approval", holder["a"])[0] == "GRANTED"
+
+
+def test_nested_transitions_are_bounded(store):
+    eng = engine(store)
+
+    def again(ctx):                                    # an effect that keeps firing transitions that fire it again
+        r = new_id("req")
+        ctx.put_entity("requirement", r, "APPROVED", {"project_id": PRJ}, 0)
+        ctx.transition("requirement", r, "Q05")
+    eng.effects["invalidation.fan_out"] = again
+    r = new_id("req")
+    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    with pytest.raises(Conflict, match="deeper than"):
+        eng.transition(cmd("requirement", r, "Q05", 1))
+    assert state(store, "requirement", r)[0] == "DRAFT" and eng._nesting == 0
