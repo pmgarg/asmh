@@ -15,7 +15,8 @@ parses the executor's structured output strictly (JUnit XML) and computes outcom
   release path, which is disabled until phase 4.
 * `select_regression` - FR-VR-07 over a K5 impact-analysis report: SELECTED -> affected tests; EXPANDED -> every test
   of an affected component plus affected tests; FULL_SUITE, a missing or stale report, or a release -> all tests.
-* `DockerExecutor` - the isolated executor (C13.5 profile parameters): fresh container per step, network none,
+* `DockerExecutor` - a CONTAINER executor (C13.5 profile parameters; NOT the NFR-SE-01 microVM, see ISOLATION_CLASS):
+  fresh container per step, network none,
   read-only root, unprivileged user, no capabilities, no credentials, time and memory caps. The rebuild runs from a
   fresh copy of the snapshot (no builder caches); each in-process criterion gets its own container holding only that
   criterion's protected files (read-only) and a fresh copy of the candidate.
@@ -59,6 +60,11 @@ ISOLATION_FLAGS = ("--rm", "--network", "none", "--cap-drop", "ALL", "--security
 IN_PROCESS_FLAGS = ISOLATION_FLAGS[:-4] + ("--user", "0:0", "--cap-add", "SETUID", "--cap-add", "SETGID",
                                            "--env-file", "/dev/null")
 RUNNER_SCRIPT = Path(__file__).resolve().parent / "inproc_runner.py"
+# What this executor is, recorded in its identity and so in every evidence record's environment digest (review A10):
+# hardened Docker containers. NFR-SE-01 and LLD C13.5 ("fresh microVM per mode and per candidate; in-process VMs per
+# criterion") require a Firecracker microVM; that executor (on the KVM runner, from the LLD C19.1 sandbox manager in
+# asmh/security/sandbox.py) is pending, so nothing here claims the microVM requirement is met.
+ISOLATION_CLASS = "CONTAINER_NOT_MICROVM"
 # candidate_blackbox: the candidate service on a per-run --internal network, reachable only by the controller's test
 # driver; the driver runs the protected black-box test (no candidate code) and writes the report
 BLACKBOX_FLAGS = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "1g", "--memory-swap", "1g",
@@ -262,7 +268,8 @@ class DockerExecutor:
                            text=True, timeout=60)
         if r.returncode != 0 or not r.stdout.strip():
             raise ExecutorUnavailable(f"isolated executor image {self.image} unavailable")
-        return {"image": self.image, "image_id": r.stdout.strip(), "flags": list(ISOLATION_FLAGS), "boot": BOOT}
+        return {"image": self.image, "image_id": r.stdout.strip(), "flags": list(ISOLATION_FLAGS), "boot": BOOT,
+                "isolation": ISOLATION_CLASS}
 
     def _run(self, mounts: list[str], argv: list[str], timeout_s: int, out: Path | None, profile: str,
              flags: tuple[str, ...] = ISOLATION_FLAGS) -> ExecResult:
@@ -370,6 +377,51 @@ def declared_tests(source: str) -> int:
     return n
 
 
+def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | None:
+    """The exact (classname, function) ids a protected test file declares, as JUnit xunit1 names them under the protected
+    root: module-level ``test*`` -> (module, name); ``Test*`` class methods -> (module.Class, name). None if unparseable."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    ids = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            ids.add((module, node.name))
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            ids |= {(f"{module}.{node.name}", b.name) for b in node.body
+                    if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")}
+    return frozenset(ids)
+
+
+RESULT_STATES = frozenset({"PASS", "FAIL", "ERROR", "SKIPPED"})
+
+
+def result_problems(cases: list[tuple[str, str, str]], expected: frozenset[tuple[str, str]],
+                    exit_code: int | None) -> str | None:
+    """Bind a parsed report to the exact protected test ids the controller holds (review A10): every case well formed,
+    each case one of the expected tests (a parametrized case ``name[...]`` counts for its function), no case reported
+    twice, every expected test reported, and the runner's exit code consistent with the reported outcomes (pytest: 0
+    when nothing failed, 1 or 2 when something failed or errored). Anything else: the report is not a result."""
+    seen, problems = set(), []
+    for cls, name, st in cases:
+        if not cls or not name or st not in RESULT_STATES:
+            problems.append(f"malformed case {cls!r}/{name!r}")
+            continue
+        if (cls, name) in seen:
+            problems.append(f"duplicate case {cls}::{name}")
+        seen.add((cls, name))
+        if (cls, name.split("[", 1)[0]) not in expected:
+            problems.append(f"unexpected case {cls}::{name}")
+    missing = sorted(f"{c}::{n}" for c, n in expected if not any(sc == c and sn.split("[", 1)[0] == n for sc, sn in seen))
+    if missing:
+        problems.append(f"expected tests not reported: {missing[:5]}")
+    failed = any(st in ("FAIL", "ERROR") for _c, _n, st in cases)
+    if exit_code not in ((1, 2) if failed else (0,)):
+        problems.append(f"exit code {exit_code} does not match the reported outcomes")
+    return "; ".join(problems)[:500] if problems else None
+
+
 def parse_junit(text: str | None) -> list[tuple[str, str, str]] | None:
     """[(file-ish classname, name, PASS|FAIL|ERROR|SKIPPED)] or None when unparseable."""
     if not text:
@@ -383,8 +435,20 @@ def parse_junit(text: str | None) -> list[tuple[str, str, str]] | None:
         tags = {c.tag for c in tc}
         st = "FAIL" if "failure" in tags else "ERROR" if "error" in tags else "SKIPPED" if "skipped" in tags \
             else "PASS"
-        out.append((tc.get("classname", ""), tc.get("name", ""), st))
+        out.append((_qualified_class(tc.get("classname", ""), tc.get("file")), tc.get("name", ""), st))
     return out
+
+
+def _qualified_class(classname: str, file: str | None) -> str:
+    """``module[.Class]`` whatever the rootdir: a file outside pytest's rootdir is reported with an empty module part
+    (classname "" or ".TestX"), so the module comes from the ``file`` attribute when there is one."""
+    if not file:
+        return classname
+    mod = Path(file).name[:-3] if file.endswith(".py") else Path(file).name
+    if classname == mod or classname.startswith(mod + "."):
+        return classname
+    rest = classname.split(".")[-1] if classname else ""
+    return f"{mod}.{rest}" if rest and rest[:1].isupper() else mod
 
 
 @dataclass(frozen=True)
@@ -407,7 +471,9 @@ def canary_source(nonce: str) -> bytes:
             f"def test_canary_fail_{nonce}():\n    assert sum([1, 1]) == 3\n").encode()
 
 
-def _canary_outcome(res: ExecResult, declared: int, nonce: str) -> tuple[str, str | None, str]:
+def _canary_outcome(res: ExecResult, declared: int, nonce: str,
+                    expected: frozenset[tuple[str, str]] | None = None) -> tuple[str, str | None, str]:
+    """``expected``: the protected file's exact test ids; the canaries' ids are added here."""
     if res.timed_out:
         return "FAIL", "TIMEOUT", "time limit reached"
     cases = parse_junit(res.junit)
@@ -421,10 +487,20 @@ def _canary_outcome(res: ExecResult, declared: int, nonce: str) -> tuple[str, st
         return _suite_outcome(ExecResult(res.exit_code, False, None, res.log_tail), declared, own)
     if canaries != {f"test_canary_pass_{nonce}": "PASS", f"test_canary_fail_{nonce}": "FAIL"}:
         return "UNVERIFIABLE", "CANARY_MISMATCH", "planted canary tests missing or with the wrong outcome"
+    if expected is None:
+        return "UNVERIFIABLE", "RESULT_MISMATCH", "no expected test ids to bind the report to"
+    mod = f"test_zcanary_{nonce}"
+    why = result_problems(cases, expected | {(mod, f"test_canary_pass_{nonce}"), (mod, f"test_canary_fail_{nonce}")},
+                          res.exit_code)
+    if why:
+        return "UNVERIFIABLE", "RESULT_MISMATCH", why
     return _suite_outcome(ExecResult(res.exit_code, False, None, res.log_tail), declared, own)
 
 
-def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None) -> tuple[str, str | None, str]:
+def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None,
+                   expected: frozenset[tuple[str, str]] | None = None) -> tuple[str, str | None, str]:
+    """``expected`` (protected runs): bind the report to the exact protected test ids (``result_problems``). A reported
+    failure is FAIL whatever else is wrong with the report; a report that does not bind is UNVERIFIABLE, never PASS."""
     if res.timed_out:
         return "FAIL", "TIMEOUT", "time limit reached"
     cases = parse_junit(res.junit) if cases is None else cases
@@ -435,6 +511,10 @@ def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None) ->
         return "FAIL", "TEST_FAILED", "; ".join(f"{c[1]} failed" for c in cases if c[2] == "FAIL")[:500]
     if any(c[2] == "ERROR" for c in cases):
         return "FAIL", "CRASH", "error in test setup or collection"
+    if expected is not None:
+        why = result_problems(cases, expected, res.exit_code)
+        if why:
+            return "UNVERIFIABLE", "RESULT_MISMATCH", why
     if len(ran) < max(declared, 1):
         return "FAIL", "TEST_FAILED", f"executed {len(ran)} of {declared} declared test cases (A-P07-1)"
     return "PASS", None, f"{len(ran)} passed"
@@ -521,7 +601,7 @@ class VerifierService:
         if 2 in levels:
             results += self._level2(fc, base, plan, build_ok, set(protected_handles))
         if 3 in levels:
-            results.append(self._level3(fc, base, plan, build_ok, set(protected_handles)))
+            results += self._level3(fc, base, plan, build_ok, set(protected_handles))
         for lv in levels:
             if lv == 4:
                 # C13.4 level 4 needs a calibrated semantic judge: capability calibrated_judge is available from phase 4
@@ -543,48 +623,70 @@ class VerifierService:
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
         return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
 
-    def _level3(self, fc, base, plan, build_ok, handles) -> CheckResult:
-        """Level 3: mutation testing of the tier 2 (protected) suite of the task's criteria (asmh.verify.mutation)."""
+    def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
+        """Level 3: mutation testing of the tier 2 (protected) suite. Every in-process run holds ONE criterion's protected
+        files (LLD C13.3/C13.5) in a fresh copy of the snapshot, with a fresh protected directory, fresh canaries and its
+        report bound to the exact protected test ids. Aggregation: the unmutated candidate must pass every criterion's
+        suite; a mutant is KILLED when any criterion's suite fails on it, UNVERIFIABLE when none kills it and a run was
+        unverifiable, else SURVIVED; the score over all mutants decides (asmh.verify.mutation)."""
         if not build_ok:
-            return CheckResult(3, "mutation", "FAIL", "BUILD_ERROR", "candidate did not build")
-        prot = base / "prot-l3"
-        prot.mkdir()
-        declared = 0
+            return [CheckResult(3, "mutation", "FAIL", "BUILD_ERROR", "candidate did not build")]
+        if plan.min_mutation_score is not None and not in_domain("verifier_min_mutation_score", plan.min_mutation_score):
+            return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN",
+                                f"mutation score minimum {plan.min_mutation_score!r} is not a number in [0, 1]")]
+        threshold = policy_threshold("verifier_min_mutation_score", plan.min_mutation_score, "higher")
+        suites = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
-            for h, body in sorted(files.items()):
-                if handles and h not in handles:
-                    continue
-                (prot / f"test_{h}.py").write_bytes(body)
-                declared += declared_tests(body.decode(errors="replace"))
-        targets = sorted(f"/protected/{p.name}" for p in prot.iterdir())
-        for p in [prot, *prot.iterdir()]:
-            p.chmod(0o555 if p.is_dir() else 0o444)
-        if not targets:
-            return CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")
+            files = {h: b for h, b in sorted(files.items()) if not handles or h in handles}
+            if files:
+                suites.append((crit, files))
+        if not suites:
+            return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")]
+        n = 0
 
-        def run(ws: Path) -> str:
+        def run(crit: str, files: Mapping[str, bytes], mutant=None) -> str:
+            nonlocal n
+            n += 1
+            ws = _copy(fc, base / f"l3-{n}")                                  # fresh environment per run
+            if mutant is not None:
+                (ws / mutant.path).write_text(mutant.source)
+            prot = base / f"prot-l3-{n}"
+            prot.mkdir()
+            nonce, expected, declared, targets = secrets.token_hex(8), frozenset(), 0, []
+            for h, body in files.items():
+                (prot / f"test_{h}.py").write_bytes(body)
+                src = body.decode(errors="replace")
+                declared += declared_tests(src)
+                expected |= expected_test_ids(f"test_{h}", src) or frozenset()
+                targets.append(f"/protected/test_{h}.py")
+            (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
+            targets.append(f"/protected/test_zcanary_{nonce}.py")
+            for p in (prot, *prot.iterdir()):
+                p.chmod(0o555 if p.is_dir() else 0o444)
             res = self.executor.pytest(ws, targets, list(plan.pythonpath), plan.timeout_s, protected=prot)
-            return _suite_outcome(res, declared)[0]
-        if run(_copy(fc, base / "l3-original")) != "PASS":
-            return CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN",
-                               "the protected suite does not pass on the unmutated candidate; mutation score undefined")
+            return _canary_outcome(res, declared, nonce, expected)[0]
+
+        bad = [crit for crit, files in suites if run(crit, files) != "PASS"]
+        if bad:
+            return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", f"the protected suite of {bad} does not pass on "
+                                "the unmutated candidate; mutation score undefined")]
         sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if p.endswith(".py")}
-        mutants = MU.generate_mutants(sources, plan.max_mutants)
         results = []
-        for m in mutants:
-            ws = _copy(fc, base / f"l3-{m.id}")
-            (ws / m.path).write_text(m.source)
-            o = run(ws)
-            results.append((m, "SURVIVED" if o == "PASS" else "KILLED" if o in ("FAIL", "ERROR") else "UNVERIFIABLE"))
-        if plan.min_mutation_score is not None and not in_domain("verifier_min_mutation_score", plan.min_mutation_score):
-            return CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN",
-                               f"mutation score minimum {plan.min_mutation_score!r} is not a number in [0, 1]")
-        threshold = policy_threshold("verifier_min_mutation_score", plan.min_mutation_score, "higher")
+        for m in MU.generate_mutants(sources, plan.max_mutants):
+            status = "SURVIVED"
+            for crit, files in suites:                                       # one criterion per run, then aggregate
+                o = run(crit, files, m)
+                if o in ("FAIL", "ERROR"):
+                    status = "KILLED"
+                    break
+                if o != "PASS":
+                    status = "UNVERIFIABLE"
+            results.append((m, status))
         r = MU.mutation_outcome(results, threshold)
-        return CheckResult(3, "mutation", r.outcome, r.failure_class,
-                           f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
-                           f"{r.mutants})")
+        return [CheckResult(3, "mutation", r.outcome, r.failure_class,
+                            f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
+                            f"{r.mutants}; {len(suites)} criteria run separately)")]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         out = []
@@ -618,12 +720,16 @@ class VerifierService:
                         continue
                     res = self.executor.blackbox(_copy(fc, base / f"l2-{h}"), list(plan.service_command),
                                                  plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s)
-                    o, fcls, d = _suite_outcome(res, declared_tests(body.decode(errors="replace")))
+                    src = body.decode(errors="replace")
+                    o, fcls, d = _suite_outcome(res, declared_tests(src),
+                                                expected=expected_test_ids(f"test_{h}", src) or frozenset())
                     out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox"))
                     continue
                 res = self.executor.pytest(_copy(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
                                                                           f"/protected/test_zcanary_{nonce}.py"],
                                            list(plan.pythonpath), plan.timeout_s, protected=prot)
-                o, fcls, d = _canary_outcome(res, declared_tests(body.decode(errors="replace")), nonce)
+                src = body.decode(errors="replace")
+                o, fcls, d = _canary_outcome(res, declared_tests(src), nonce,
+                                             expected_test_ids(f"test_{h}", src) or frozenset())
                 out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
         return out

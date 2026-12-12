@@ -60,23 +60,36 @@ def current_for(run, req_versions):
 
 # ------------------------------------------------------------------ canaries (LLD C13.3, pure)
 def junit(*cases):
-    body = "".join(f'<testcase classname="c" name="{n}">{"<failure/>" if o == "FAIL" else ""}</testcase>'
+    """A report the way the trusted runner writes it: the protected file is test_p.py, canaries test_zcanary_<nonce>.py;
+    pytest's exit code follows the outcomes (1 when anything failed)."""
+    def cls(n):
+        return f"test_zcanary_{n.rsplit('_', 1)[1]}" if n.startswith("test_canary_") else "test_p"
+    body = "".join(f'<testcase classname="{cls(n)}" name="{n}">{"<failure/>" if o == "FAIL" else ""}</testcase>'
                    for n, o in cases)
-    return ExecResult(0, False, f"<testsuite>{body}</testsuite>", "")
+    return ExecResult(1 if any(o == "FAIL" for _n, o in cases) else 0, False, f"<testsuite>{body}</testsuite>", "")
+
+
+EXPECTED_A = frozenset({("test_p", "test_a")})
 
 
 def test_canaries_decide_whether_an_in_process_pass_counts():
     n = "0123456789abcdef"
+    E = EXPECTED_A
     can = [(f"test_canary_pass_{n}", "PASS"), (f"test_canary_fail_{n}", "FAIL")]
-    assert SVC._canary_outcome(junit(("test_a", "PASS"), *can), 1, n)[0] == "PASS"
-    forged = SVC._canary_outcome(junit(("test_a", "PASS")), 1, n)            # a report without the planted canaries
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *can), 1, n, E)[0] == "PASS"
+    forged = SVC._canary_outcome(junit(("test_a", "PASS")), 1, n, E)            # a report without the planted canaries
     assert forged[:2] == ("UNVERIFIABLE", "CANARY_MISMATCH")
     inverted = [(f"test_canary_pass_{n}", "PASS"), (f"test_canary_fail_{n}", "PASS")]   # everything forced to pass
-    assert SVC._canary_outcome(junit(("test_a", "PASS"), *inverted), 1, n)[:2] == ("UNVERIFIABLE", "CANARY_MISMATCH")
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *inverted), 1, n, E)[:2] == ("UNVERIFIABLE", "CANARY_MISMATCH")
     other = [(f"test_canary_pass_{'f' * 16}", "PASS"), (f"test_canary_fail_{'f' * 16}", "PASS")]  # replayed report
-    assert SVC._canary_outcome(junit(("test_a", "PASS"), *other), 1, n)[0] == "UNVERIFIABLE"
-    assert SVC._canary_outcome(junit(("test_a", "FAIL")), 1, n)[0] == "FAIL"   # a failure is never hidden
-    assert SVC._canary_outcome(junit(*can), 1, n)[:2] == ("FAIL", "TEST_FAILED")   # count check still applies
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *other), 1, n, E)[0] == "UNVERIFIABLE"
+    assert SVC._canary_outcome(junit(("test_a", "FAIL")), 1, n, E)[0] == "FAIL"   # a failure is never hidden
+    assert SVC._canary_outcome(junit(*can), 1, n, E)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")   # test_a not reported
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *can), 1, n)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")  # no ids
+    extra = junit(("test_a", "PASS"), ("test_b", "PASS"), *can)                 # a case the protected file never declared
+    assert SVC._canary_outcome(extra, 1, n, E)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")
+    ok = junit(("test_a", "PASS"), *can)
+    assert SVC._canary_outcome(ExecResult(0, False, ok.junit, ""), 1, n, E)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")
     assert b"assert sum([1, 1]) == 3" in SVC.canary_source(n)
 
 
