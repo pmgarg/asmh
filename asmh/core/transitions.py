@@ -209,6 +209,29 @@ class TransitionEngine:
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))
 
+    def create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
+                    actor: Mapping[str, str], idempotency_key: str, scope_id: str) -> TransitionResult:
+        """Create several entities (machine, id, data) in their initial states in ONE transaction: all or none
+        (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key)."""
+        req = record_digest({"create_many": [[m, e, thaw(d)] for m, e, d in items], "project": project_id})
+        key = f"{scope_id}:{idempotency_key}"
+        with self.store.transaction() as u:
+            prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
+            if prior is not None:
+                return self._replay(prior, req)
+            events = []
+            for machine, entity_id, data in items:
+                m = self.k2.machine(machine)
+                if u.projections.get(machine, entity_id) is not None:
+                    raise Conflict(f"{machine} {entity_id} already exists")
+                cmd = Command(machine, entity_id, "", 0, actor, idempotency_key, project_id)
+                events.append(self._write_entity(u, cmd, machine, entity_id, m.initial,
+                                                 {**thaw(data), "project_id": project_id}, 0, causation_id=None,
+                                                 note="created", idempotency_key=f"{key}:{entity_id}")[1])
+            resp = {"events": events, "entities": [e for _, e, _ in items]}
+            u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
+        return TransitionResult(False, freeze(resp))
+
     def record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
                     project_id: str, actor: Mapping[str, str], note: str) -> Projection:
         """Controller-owned data change without a state change (receipts, links); recorded as an event."""
