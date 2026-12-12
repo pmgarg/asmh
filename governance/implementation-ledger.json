@@ -1155,40 +1155,71 @@
    "independent_review": null
   },
   "FR-GT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/evaluator.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "pure evaluator; gate.evaluate outbox handler wiring waits for the evidence store (E1.10, WS-B)"
   },
   "FR-GT-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "AST build rule instead of import-linter (see handoff)"
   },
   "FR-GT-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
    "independent_review": null
   },
   "FR-GT-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/evaluator.py",
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "note": "expiry decided at evaluation and by due_expiries; scheduling the job at next_expiry is a scheduler registration (WS-A sched) still to wire; S1.4.3 shares the AT"
   },
   "FR-GT-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "stale_on_change decides A04/W05; applying them in the same transaction as the change is the transition engine (WS-A) calling it"
   },
   "FR-GT-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "readiness checks done; release L03/L08 guards call them in phase 4 (release paths disabled, R31)"
   },
   "FR-RL-01": {
    "status": "NOT_STARTED",
@@ -1377,10 +1408,15 @@
    "note": "phase 0 bundle loader (S0.2.1); later stories of FR-AD-01 (check libraries, applicability rules at gate evaluation C14) not started"
   },
   "FR-AD-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/applicability.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "gate applicability rules versioned and recorded; extra checks, research and verification depth selection belong to other stories"
   },
   "FR-AD-03": {
    "status": "NOT_STARTED",
@@ -2608,19 +2644,93 @@
    "independent_review": null
   },
   "S1.11.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_evaluator.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-AD-02",
+    "FR-GT-01",
+    "FR-GT-02"
+   ],
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "asmh/gates/evaluator.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_evaluator.py::test_applicability_table",
+    "tests/dev/test_gate_evaluator.py::test_not_applicable_ignores_any_evidence_or_agent_claim",
+    "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
+    "tests/dev/test_gate_evaluator.py::test_mandatory_items_are_never_averaged_and_threshold_applies_to_scored_items",
+    "tests/dev/test_gate_evaluator.py::test_transition_mapping_follows_k2_gate_machine",
+    "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic"
+   ]
   },
   "S1.11.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-GT-03",
+    "FR-GT-04"
+   ],
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_waivers.py::test_waiver_on_each_non_waivable_item_is_rejected",
+    "tests/dev/test_gate_waivers.py::test_a_forged_active_waiver_on_a_non_waivable_item_never_waives",
+    "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
+    "tests/dev/test_gate_waivers.py::test_config_non_waivable_items_only_tighten",
+    "tests/dev/test_gate_waivers.py::test_waiver_record_schema_requires_fr_gt_04_fields"
+   ]
   },
   "S1.11.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-GT-05",
+    "FR-GT-06"
+   ],
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
+    "tests/dev/test_gate_readiness.py::test_staging_ready_only_with_gates_scope_and_authorisation",
+    "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
+    "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
+    "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing"
+   ]
   },
   "S1.12.1": {
    "status": "NOT_STARTED",
