@@ -52,6 +52,7 @@ from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
 from asmh.sched.task_effects import TaskRunEffects, task_binds
+from asmh.sched.budget import BudgetControl
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (RECOVERY_GUARDS, DiagnosisBook, FailureFacts, ReviewJobService, VerificationController,
                              threat_model, verification_outcome)
@@ -150,7 +151,7 @@ class ControlPlane:
             if clash:
                 raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
             scoped[n].update(ps)
-        parts = (("A", self.leases.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
@@ -183,6 +184,7 @@ class ControlPlane:
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
+        self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),

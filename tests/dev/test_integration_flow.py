@@ -51,13 +51,14 @@ DIRECTORY = Directory({"olivia": {"kind": "human", "roles": ["owner"]},
                        "rita": {"kind": "human", "roles": ["reviewer"]},
                        "builder-1": {"kind": "agent_role", "roles": ["owner"]}})
 BUDGET = {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}
+PROJECT_BUDGET = {"tokens": 100000, "cost_usd": 5.0, "wall_seconds": 36000}
 MAX_ATTEMPTS = 3
 
 # Predicates with no owning implementation on any workstream branch yet get a stand-in that returns True and records
 # that it was used; the checkpoint report lists them (they shrink as owners deliver). The flow below may rely only
 # on the stand-ins in FLOW_STANDINS: test_flow_relies_only_on_the_declared_standins keeps that list honest.
 FLOW_STANDINS = frozenset({
-    "adrs_accepted", "arch_checks_registered", "architecture_selected", "budget_reserved",
+    "adrs_accepted", "arch_checks_registered", "architecture_selected",
     "checkpoint_current", "defect_cap_not_reached", "design_coverage_complete",
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
@@ -269,7 +270,8 @@ def to_requirements(p):
     """INTAKE -> DISCOVERY -> REQUIREMENTS through real P01 / C discovery / B DISCOVERY approval / P02."""
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW"})
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -657,15 +659,16 @@ def test_maintenance_job_expires_unanswered_approvals(store):
 
 def test_production_composition_refuses_what_no_owner_implements(store):
     cp = ControlPlane(store, DIRECTORY, Clock())                              # no stand-ins
-    assert cp.standins == () and "budget_reserved" in cp.unowned_predicates
+    assert cp.standins == () and "runtime_negotiable" in cp.unowned_predicates and "budget_reserved" in cp.owners
     prj = new_id("prj")
     cp.engine.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW"})
+                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
     fire_project(cp.engine, prj, "P01", actor=SVC, key="p01")
     Scheduler(cp.engine, prj).tick()
     with cp.store.read() as u:
         (t,) = u.projections.list("task")
-    assert t.state == "READY"                                                  # T01 owned; T03 needs budget_reserved
+    assert t.state == "READY"                                                  # T01 owned; T03 needs runtime_negotiable
     with pytest.raises(PreconditionFailed) as exc:
         cp.engine.transition(Command("task", t.entity_id, "T03", t.version, SVC, "t03", prj))
     assert any("no implementation registered (fail closed)" in f for f in exc.value.extensions["failed"])
