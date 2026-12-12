@@ -6,6 +6,8 @@ from asmh.adapters.sdk import (K1_OPERATIONS, OPS, RUN_ENDPOINTS, SHIM_HEADER, A
 from asmh.adapters.endpoints import PermissionDecider, Reply, RunDirectory, RunEndpoints, RunSink, RunView
 from asmh.adapters.shim import DeliveryFailed, RunRevoked, Shim, ShimConfig, ToolOutcome
 from asmh.adapters.manager import EFFECTS, STALE_DROP, AdapterManager, ManagedRuns, SandboxPort
+from asmh.adapters.conformance import (PROBE_MAX_AGE, PROBED_CAPABILITIES, ProbeLedger, ProbeRecord, ProbeTarget,
+                                       effective_capabilities, negotiate, run_suite)
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_transitions
 
 __all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
@@ -13,4 +15,5 @@ __all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase"
            "validate_message", "PermissionDecider", "Reply", "RunDirectory", "RunEndpoints", "RunSink", "RunView",
            "DeliveryFailed", "RunRevoked", "Shim", "ShimConfig", "ToolOutcome", "EFFECTS", "STALE_DROP",
            "AdapterManager", "ManagedRuns", "SandboxPort", "EngineRuns", "register_runtime_effects",
-           "trigger_transitions"]
+           "trigger_transitions", "PROBE_MAX_AGE", "PROBED_CAPABILITIES", "ProbeLedger", "ProbeRecord",
+           "ProbeTarget", "effective_capabilities", "negotiate", "run_suite"]

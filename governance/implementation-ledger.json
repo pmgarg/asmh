@@ -445,16 +445,27 @@
    "note": "K1 SDK and manager done (S1.6.1); 'passes for the first adapter' needs the Pi adapter (S1.6.2)"
   },
   "FR-RT-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/conformance.py (negotiate)",
+    "asmh/adapters/manager.py (_negotiate)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "probe-filtered negotiation, each missing capability rejected and logged (S1.6.3); T21 NO_COMPLIANT_RUNTIME across runtimes is the scheduler (WS-A)"
   },
   "FR-RT-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/conformance.py (run_suite, probes)"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "real probes for egress_control, secret_isolation, fs_confinement, subprocess_containment, cancel; other capabilities have no probe yet and count as absent; weekly scheduling not yet wired"
   },
   "FR-RT-04": {
    "status": "IN_PROGRESS",
@@ -564,10 +575,15 @@
    "independent_review": null
   },
   "FR-RT-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/conformance.py"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "subagent_inheritance has no probe yet, so it is always absent and tasks requiring it are rejected (fail closed); probe needs a runtime with subagents (S1.6.2)"
   },
   "FR-RT-14": {
    "status": "IN_PROGRESS",
@@ -1715,10 +1731,15 @@
    "independent_review": null
   },
   "NFR-PT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/adapters/container/"
+   ],
+   "evidence": [
+    "tests/dev/test_k1_conformance.py"
+   ],
+   "independent_review": null,
+   "note": "second runtime adapter runs through the unchanged control plane (S1.6.4); model provider, repo host and deploy target parts belong to later stories"
   },
   "NFR-MT-01": {
    "status": "IN_PROGRESS",
@@ -2315,14 +2336,25 @@
    "independent_review": null
   },
   "S1.6.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_k1_conformance.py",
+    "governance/handoffs/phase1-ws-c-batch-02.md"
+   ],
+   "independent_review": null,
+   "note": "backlog acceptance (false egress claim rejected) met; FR-RT-13 subagent probe (AT-FR-RT-13, MC) not yet: needs a runtime that supports subagents"
   },
   "S1.6.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_k1_conformance.py",
+    "governance/handoffs/phase1-ws-c-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-conformance",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-02.md"
+   }
   },
   "S1.6.5": {
    "status": "NOT_STARTED",

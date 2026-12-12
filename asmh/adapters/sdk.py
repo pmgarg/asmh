@@ -170,6 +170,10 @@ class AdapterBase(ABC):
                 self._declared = decl
             return self._declared
 
+    def now(self) -> datetime:
+        """The adapter's clock (deadlines and lease expiry are judged against it)."""
+        return self._clock()
+
     @property
     def digest(self) -> str:
         return self.declare()["adapter"]["digest"]
