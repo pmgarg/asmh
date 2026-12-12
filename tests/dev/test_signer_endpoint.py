@@ -18,8 +18,11 @@ from asmh.security.dsse import CosignKeySigner
 from asmh.security.privacy import Kms
 from asmh.security.signer_server import SignerKms, SignerServer, load_key, provision_keys, sign_via_socket
 from tests.dev.policy_fixtures import ensure_tools
+from tests.dev.test_evidence import TRUST  # noqa: E402
 
 CTRL = "asmh-verification-controller"
+STATEMENT = json.dumps({"_type": "https://in-toto.io/Statement/v1", "subject": [],
+                        "predicateType": "urn:asmh:predicate:verification-evidence:v1", "predicate": {}}).encode()
 
 
 @pytest.fixture(scope="module")
@@ -36,7 +39,7 @@ def server(keys, tmp_path):
     sock_dir = tmp_path / "run"
     sock_dir.mkdir(mode=0o750)
     seen = []
-    srv = SignerServer(SigningService(signers), sock_dir / "signer.sock", {os.getuid(): CTRL},
+    srv = SignerServer(SigningService(signers, trust_policy=TRUST), sock_dir / "signer.sock", {os.getuid(): CTRL},
                        on_request=lambda uid, who: seen.append((uid, who)))
     yield srv, seen
     srv.close()
@@ -44,7 +47,7 @@ def server(keys, tmp_path):
 
 def test_signs_for_the_identity_of_the_connection_only(server, keys):
     srv, seen = server
-    env = sign_via_socket(srv.path, b'{"x":1}', IN_TOTO_PAYLOAD_TYPE)
+    env = sign_via_socket(srv.path, STATEMENT, IN_TOTO_PAYLOAD_TYPE)
     reg = SignerKeyRegister.from_records(srv.service.public_keys())
     v = verify_envelope(env, reg.keys())
     assert [reg.identity(k) for k in v.keyids] == [CTRL] and seen == [(os.getuid(), CTRL)]
@@ -59,7 +62,7 @@ def test_unmapped_caller_is_refused_and_logged(keys, tmp_path):
     _, _, signers = keys
     d = tmp_path / "run"
     d.mkdir(mode=0o700)
-    srv = SignerServer(SigningService(signers), d / "s.sock", {})
+    srv = SignerServer(SigningService(signers, trust_policy=TRUST), d / "s.sock", {})
     try:
         with pytest.raises(PolicyDenied, match="not accepted"):
             sign_via_socket(srv.path, b"x", IN_TOTO_PAYLOAD_TYPE)
@@ -85,7 +88,7 @@ def test_socket_directory_must_be_closed_to_others(keys, tmp_path):
     d.mkdir()
     os.chmod(d, 0o755)
     with pytest.raises(PolicyDenied, match="closed to others"):
-        SignerServer(SigningService(signers), d / "s.sock", {})
+        SignerServer(SigningService(signers, trust_policy=TRUST), d / "s.sock", {})
 
 
 def test_keys_are_useless_without_the_kms(keys, tmp_path):

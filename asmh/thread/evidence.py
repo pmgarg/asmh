@@ -214,5 +214,29 @@ def evidence_status(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids
     return "STALE" if stale_reasons(record, cur) else "CURRENT"
 
 
-def satisfies_gate(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str]) -> bool:
-    return evidence_status(record, cur, revoked_ids) == "CURRENT" and record["result"]["outcome"] == "PASS"
+def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
+                      project_id: str, required_artifacts: Iterable[str]) -> list[str]:
+    """Why this evidence cannot be used by a gate now (K3 section 5, owner review A11): it must be this project's,
+    CURRENT (not revoked, every bound version the current one), PASS, and cover EVERY artifact digest the gate
+    requires (ev.artifact_digests a superset of the gate's digests), not merely be a subset of current artifacts."""
+    out = []
+    if record.get("project_id") != project_id:
+        out.append("evidence of another project")
+    status = evidence_status(record, cur, revoked_ids)
+    if status != "CURRENT":
+        out.append(status if status == "REVOKED" else "STALE: " + ",".join(stale_reasons(record, cur)))
+    if record["result"]["outcome"] != "PASS":
+        out.append(f"outcome {record['result']['outcome']}")
+    need = set(required_artifacts)
+    if not need:
+        out.append("the gate names no required artifact digests (fail closed)")
+    missing = sorted(need - set(record["subject"]["artifact_digests"]))
+    if missing:
+        out.append(f"does not cover required artifacts {missing}")
+    return out
+
+
+def satisfies_gate(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
+                   project_id: str, required_artifacts: Iterable[str]) -> bool:
+    return not gate_use_problems(record, cur, revoked_ids, project_id=project_id,
+                                 required_artifacts=required_artifacts)

@@ -21,7 +21,7 @@ PROMOTE = {"decision": "PROMOTE", "errors": []}
 
 @pytest.fixture
 def svc(identity_keys):
-    s = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    s = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return s, SignerKeyRegister.from_records(s.public_keys())
 
 
@@ -65,7 +65,10 @@ def test_unsigned_build_is_refused(svc):
 
 def test_wrong_identity_other_artifact_tampering_and_unpromoted_are_refused(svc, identity_keys):
     s, keys = svc
-    by_controller = s.sign("asmh-verification-controller", canonical_json(statement()), IN_TOTO_PAYLOAD_TYPE)
+    with pytest.raises(PolicyDenied, match="does not let it sign"):    # the signer refuses provenance from Z3
+        s.sign("asmh-verification-controller", canonical_json(statement()), IN_TOTO_PAYLOAD_TYPE)
+    by_controller = sign_envelope(canonical_json(statement()), IN_TOTO_PAYLOAD_TYPE,   # a rogue key holder
+                                  [identity_keys["asmh-verification-controller"]])
     with pytest.raises(PolicyDenied, match="not by"):
         deploy(by_controller, keys)
     other = s.sign("asmh-build-service", canonical_json(statement(b"other build")), IN_TOTO_PAYLOAD_TYPE)

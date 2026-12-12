@@ -66,6 +66,40 @@ class Clock:
         self.now += timedelta(**kw)
 
 
+_OWNER: dict = {}
+
+
+def owner_key():
+    """A test owner's cosign key (contract tests only: production keys come from the owner's key ceremony)."""
+    if not _OWNER:
+        import tempfile
+        from pathlib import Path
+        from asmh.security.api import generate_key_pair
+        from tests.dev.policy_fixtures import ensure_tools
+        ensure_tools()
+        _OWNER["key"] = generate_key_pair(Path(tempfile.mkdtemp(prefix="asmh-owner-")) / "k", "pw-owner")
+    return _OWNER["key"]
+
+
+def owner_authorization(*, capability="WAIVERS", projects=None, decided_by="olivia-owner",
+                        granted_at="2026-12-12T00:00:00Z", expires_at="2026-12-31T00:00:00Z", key=None):
+    from asmh.core.api import canonical_json
+    from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope
+    st = {"_type": "https://in-toto.io/Statement/v1", "subject": [],
+          "predicateType": "urn:asmh:predicate:owner-authorization:v1",
+          "predicate": {"capability": capability, "projects": list(projects or [PRJ]), "decided_by": decided_by,
+                        "decision_ref": "owner decision card (contract test)", "granted_at": granted_at,
+                        "expires_at": expires_at}}
+    return sign_envelope(canonical_json(st), IN_TOTO_PAYLOAD_TYPE, [key or owner_key()])
+
+
+def owner_trust(roles=("owner",), kind="human", principal="olivia-owner"):
+    from asmh.policy.bundle import PolicyTrust
+    k = owner_key()
+    return PolicyTrust.from_records([{"keyid": k.keyid, "public_key_pem": k.public_key_pem, "principal": principal,
+                                      "kind": kind, "roles": list(roles)}])
+
+
 class World:
     """Composition root for the tests: the approval guards and effects owned by C04 on a real transition engine;
     other owners' predicates are permissive stand-ins (they are tested by their owners)."""
@@ -76,8 +110,16 @@ class World:
         providers = {t: (lambda tbl: (lambda view, sid: tbl.get(sid)))(tbl) for t, tbl in self.binds.items()}
         if registry is not None:
             providers["policy_scope"] = policy_scope_binds(registry)
-        self.g = ApprovalGuards(DIRECTORY, providers, clock=self.clock, waivers_enabled=waivers_enabled,
-                                policy_engine=policy_engine,
+        self.c14_records = {"available": True}
+        authority = None
+        if waivers_enabled:      # contract tests: a signed test-owner authorization plus test C14 records
+            from asmh.policy.waiver_authority import WaiverAuthority
+            authority = WaiverAuthority(owner_authorization(), owner_trust(),
+                                        lambda: self.c14_records if self.c14_records.get("available") else None,
+                                        clock=self.clock)
+        self.revoked: set = set()
+        self.g = ApprovalGuards(DIRECTORY, providers, clock=self.clock, waiver_authority=authority,
+                                revoked_evidence=lambda: self.revoked, policy_engine=policy_engine,
                                 decision_context=lambda ctx: {k: v for k, v in action_input("tool.call", "x", {}).items()
                                                               if k != "action"})
         guards = {p: (lambda ctx: True) for p in ALL_PREDICATES}
@@ -572,3 +614,68 @@ def test_compose_binds_merges_requirement_and_threat_model_binds():
         raise PolicyDenied("SPEC approval needs a current reviewed threat model")
     with pytest.raises(PolicyDenied):
         compose_binds(lambda v, i: req, no_tm)(None, "x")
+
+
+
+# ------------------------------------------------------------------------------------------------ owner review A06, A11
+def test_waivers_cannot_be_enabled_by_a_flag(store):
+    with pytest.raises(PolicyDenied, match="cannot be enabled by a flag"):
+        ApprovalGuards(DIRECTORY, {}, waivers_enabled=True)
+
+
+def test_waiver_grant_needs_owner_authorization_in_force_and_trusted_c14_records(store):
+    w = World(store, waivers_enabled=True)
+    rid = ask_waiver(w)
+    w.c14_records["available"] = False
+    with guard_fails("trusted C14 records unavailable"):
+        w.svc.grant(rid, H("wally"), w.svc.record(rid, "waiver")["binds_digest"], machine="waiver")
+    w.c14_records["available"] = True
+    from asmh.policy.waiver_authority import WaiverAuthority
+    w.g.waiver_authority = WaiverAuthority(owner_authorization(expires_at="2026-12-12T08:00:00Z"), owner_trust(),
+                                           lambda: w.c14_records, clock=w.clock)
+    with guard_fails("not in force"):
+        w.svc.grant(rid, H("wally"), w.svc.record(rid, "waiver")["binds_digest"], machine="waiver")
+
+
+def test_owner_authorization_is_verified():
+    from asmh.policy.waiver_authority import WaiverAuthority, verify_owner_authorization
+    from asmh.policy.bundle import PolicyTrust
+    ok = verify_owner_authorization(owner_authorization(), owner_trust())
+    assert ok.capability == "WAIVERS" and ok.projects == frozenset({PRJ})
+    for trust in (PolicyTrust({}), owner_trust(roles=("security_approver",)), owner_trust(kind="service")):
+        with pytest.raises(PolicyDenied):
+            verify_owner_authorization(owner_authorization(), trust)          # no human owner key
+    with pytest.raises(PolicyDenied, match="different decider"):
+        verify_owner_authorization(owner_authorization(decided_by="mallory"), owner_trust())
+    env = owner_authorization()
+    with pytest.raises(Exception):
+        verify_owner_authorization({**env, "payload": env["payload"][:-4] + "AAAA"}, owner_trust())
+    with pytest.raises(PolicyDenied, match="not WAIVERS"):
+        WaiverAuthority(owner_authorization(capability="DEPLOY"), owner_trust(), lambda: {})
+    other = WaiverAuthority(owner_authorization(projects=["prj_01J00000000000000000000099"]), owner_trust(),
+                            lambda: {}, clock=lambda: datetime(2026, 12, 20, tzinfo=timezone.utc))
+    assert other.allows(PRJ)[0] is False and other.allows("prj_01J00000000000000000000099") == (True, "")
+    with pytest.raises(ValidationError):
+        verify_owner_authorization(owner_authorization(expires_at="2026-12-01T00:00:00Z"), owner_trust())
+
+
+def test_production_register_has_no_owner_key_so_waivers_stay_off():
+    from pathlib import Path
+    from asmh.policy.bundle import PolicyTrust
+    from asmh.policy.waiver_authority import WaiverAuthority
+    root = Path(__file__).resolve().parents[2]
+    with pytest.raises(PolicyDenied, match="no human owner key"):
+        WaiverAuthority(owner_authorization(), PolicyTrust.from_file(root / "governance/policies/policy-signers.json"),
+                        lambda: {})
+
+
+def test_revoked_bound_evidence_stops_an_approval_at_use(w):
+    """Owner review A11: an approval that binds evidence ids stops counting as soon as a signed revocation names one
+    of them, without any recomputation of the approval record; with no revocation source wired it never counts."""
+    data = {"binds": {"evidence_ids": ["evd_01J00000000000000000000001"]}}
+    assert w.g.revoked_bound_evidence(data) == []
+    w.revoked.add("evd_01J00000000000000000000001")
+    assert w.g.revoked_bound_evidence(data) == ["evd_01J00000000000000000000001"]
+    unwired = ApprovalGuards(DIRECTORY, {})
+    assert unwired.revoked_bound_evidence(data) == ["evd_01J00000000000000000000001"]     # fail closed
+    assert unwired.revoked_bound_evidence({"binds": {}}) == []

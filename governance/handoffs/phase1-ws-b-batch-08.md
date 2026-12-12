@@ -24,3 +24,16 @@ new commit is recorded. No self-acceptance.
 * A composes it in ControlPlane.subject_binds["requirement"]; D supplies tm_provider(view, requirement_id) (it must
   compute the requirements digest for ThreatModelRegistry.current).
 * Test: tests/dev/test_approvals.py::test_compose_binds_merges_requirement_and_threat_model_binds.
+
+## Replanner hooks owed by B (A's S1.2.5 integration_pending) — `asmh/thread/invalidation.py`
+
+* `evidence.mark_stale` (T20 in-transaction effect, owner C18.thread; `thread_effects()` gives the registry entry):
+  every observation of the invalidated task's obligation set is marked `current: false` and an `evidence_stale` note
+  {by_event, transition, evidence_ids} is patched on the task in the same transaction. Signed evidence is never
+  edited; its status stays derived. `evidence_current_signed` now also refuses a build task with no current
+  controller-observed observation, so late or replayed results for the old versions cannot satisfy T12. Idempotent.
+* `trace_impact(view, project_id, node{type,id,version})` -> [{type,id}]: the replanner's impact provider. It reads
+  trace_link records from the transaction's own view (no nested store read) and follows the TraceGraph.impact edges
+  by node identity across versions (the changed node already has its new version at fan-out time); REJECTED links
+  are not followed, PROPOSED/VALIDATED/STALE are.
+* Tests: tests/dev/test_thread_invalidation.py (6).

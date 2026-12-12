@@ -4,7 +4,10 @@ One signing key per accepted identity; the identity whose key signed IS the sign
 against the trust policy (`record_signers` per predicate type). The service signs only for identities the signer
 accepts (`trust-zones.yaml` services.signer.accepts_identities: asmh-verification-controller, asmh-build-service,
 asmh-lifecycle-manager) and only for the requester's own identity; any other request is refused and logged. Every
-signature is logged with requester, key id, payload type and payload digest.
+signature is logged with requester, key id, payload type and payload digest. Each request is also authorised by
+record type (owner review A11): the payload must be an in-toto statement whose predicateType lists the requester in
+the ACTIVE trust policy's record_signers (verified against the approved-policy register), so only the verification
+controller can get verification evidence signed, only the build service provenance, and so on.
 
 The request identity is the authenticated caller identity: `asmh.security.signer_server.SignerServer` (S1.5.6) derives
 it from the connection's peer credential and keeps the keys encrypted with KMS-held passwords.
@@ -17,8 +20,27 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest
-from asmh.security.dsse import CosignKeySigner, key_id, sign_envelope
+import json
+from importlib import resources
+
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest
+from asmh.security.dsse import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, key_id, sign_envelope
+
+TRUST_POLICY_KEY = "provenance.trust_policy"
+
+
+def verified_trust_policy(document: Mapping[str, Any]) -> dict[str, Any]:
+    """The trust policy document, accepted only if it is the ACTIVE `provenance.trust_policy` entry of the
+    approved-policy register and hashes to its approved digest (no downgrade, no edit)."""
+    reg = json.loads(resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_text())
+    act = [p for p in reg["policies"] if p.get("key") == TRUST_POLICY_KEY and p.get("status") == "ACTIVE"]
+    if len(act) != 1:
+        raise PolicyDenied(f"exactly one ACTIVE {TRUST_POLICY_KEY} required in the approved-policy register")
+    if not isinstance(document, Mapping) or document.get("policy_id") != act[0]["policy_id"]:
+        raise PolicyDenied(f"trust policy must be the ACTIVE {act[0]['policy_id']}")
+    if record_digest(dict(document)) != act[0]["digest"]:
+        raise PolicyDenied("trust policy document does not match its approved digest")
+    return dict(document)
 
 
 @lru_cache(maxsize=1)
@@ -39,12 +61,16 @@ class SignatureLogEntry:
 
 
 class SigningService:
-    def __init__(self, keys: Mapping[str, CosignKeySigner], *,
+    def __init__(self, keys: Mapping[str, CosignKeySigner], *, trust_policy: Mapping[str, Any],
                  on_log: Callable[[SignatureLogEntry], None] | None = None,
                  clock: Callable[[], datetime] | None = None):
         bad = sorted(set(keys) - accepted_identities())
         if bad:
             raise ValidationError(f"signing keys for identities the signer does not accept: {bad}")
+        rs = verified_trust_policy(trust_policy).get("record_signers")
+        if not isinstance(rs, Mapping) or not rs:
+            raise ValidationError("trust policy has no record_signers (fail closed)")
+        self.record_signers = {k: frozenset(v) for k, v in rs.items()}
         self._keys = dict(keys)
         self._on_log = on_log
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -70,6 +96,11 @@ class SigningService:
         if requester not in accepted_identities():
             self._record(requester, "REFUSED", "identity_not_accepted_by_signer", payload_type, payload, None)
             raise PolicyDenied(f"signature request from {requester!r} refused: identity not accepted by the signer")
+        predicate = _predicate_type(payload, payload_type)
+        if predicate is None or requester not in self.record_signers.get(predicate, ()):
+            self._record(requester, "REFUSED", "predicate_not_authorised", payload_type, payload, None)
+            raise PolicyDenied(f"signature request from {requester!r} refused: the trust policy does not let it sign "
+                               f"{predicate or 'a non in-toto payload'} (owner review A11)")
         signer = self._keys.get(requester)
         if signer is None:
             self._record(requester, "REFUSED", "no_key_for_identity", payload_type, payload, None)
@@ -77,6 +108,20 @@ class SigningService:
         env = sign_envelope(payload, payload_type, [signer])
         self._record(requester, "SIGNED", "ok", payload_type, payload, signer.keyid)
         return env
+
+
+def _predicate_type(payload: bytes, payload_type: str) -> str | None:
+    """The in-toto statement's predicateType; None for anything that is not an in-toto statement."""
+    if payload_type != IN_TOTO_PAYLOAD_TYPE:
+        return None
+    try:
+        st = json.loads(payload)
+    except ValueError:
+        return None
+    if not isinstance(st, dict) or st.get("_type") != "https://in-toto.io/Statement/v1":
+        return None
+    p = st.get("predicateType")
+    return p if isinstance(p, str) else None
 
 
 @dataclass(frozen=True)

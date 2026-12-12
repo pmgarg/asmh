@@ -21,3 +21,9 @@ __all__ = ["CONTROLLER", "EVIDENCE_PREDICATE", "LIFECYCLE", "REVOCATION_PREDICAT
 from asmh.thread.guards import evidence_current_signed, evidence_guards  # noqa: F401,E402
 
 __all__ += ["evidence_current_signed", "evidence_guards"]
+from asmh.thread.invalidation import mark_stale, thread_effects, trace_impact  # noqa: F401,E402
+
+__all__ += ["mark_stale", "thread_effects", "trace_impact"]
+from asmh.thread.evidence import gate_use_problems  # noqa: F401,E402
+
+__all__ += ["gate_use_problems"]
