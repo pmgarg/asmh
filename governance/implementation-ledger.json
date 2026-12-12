@@ -3658,7 +3658,6 @@
    },
    "requirements": [
     "FR-AD-03",
-    "FR-CP-07",
     "FR-RT-11",
     "FR-RT-12"
    ],

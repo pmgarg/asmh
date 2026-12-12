@@ -1,6 +1,7 @@
 # Phase 1 workstream C, batch 11: the Pi model channel is the run's budgeted gateway
 
-Branch `phase1/ws-c-flow` (on batch 10, e2ae9f3). Story S1.6.2 (with S1.3.4 / S1.5.4 ports). Status IMPLEMENTED
+Branch `phase1/ws-c-flow` (on batch 10, e2ae9f3). Story S1.6.2 (with S1.3.4 / S1.5.4 ports; FR-CP-07 is exercised but
+belongs to S1.3.4 in the backlog, so it is not listed on S1.6.2). Status IMPLEMENTED
 until the CI run on the pushed commit is recorded. Never ACCEPTED by the builder.
 
 ## Request (workstream A)
