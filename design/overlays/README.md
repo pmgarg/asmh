@@ -7,3 +7,5 @@ Approved: CR-0002 (`CR-0002.optimisable-capabilities.yaml`; runtime copy in `asm
 CR-0003 (`CR-0003.config.schema.json`; runtime copy `asmh/core/contracts/config.schema.json`).
 CR-0004 (`CR-0004.config-floors.yaml`; runtime copy `asmh/core/contracts/`); CR-0005
 (`CR-0005.eval-manifest-public-dev.json`; runtime copy `asmh/schemas/overlays/`).
+CR-0008 (`CR-0008.threat-model.schema.json`, a new K5 artifact schema `artifacts/threat-model.cr-0008.schema.json`;
+runtime copy `asmh/schemas/overlays/`).
