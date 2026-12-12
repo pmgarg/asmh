@@ -21,6 +21,13 @@ recorded under candidate.extra_runs.
   own other port in every boot, with a host-side count of accepted connections as a second check. The rootfs is a
   debugfs-edited COPY of the trial rootfs (digest in summary.json).
 
+## KVM run
+
+https://github.com/pmgarg/asmh/actions/runs/48964987794 (commit bf8cebf, owner's runner, no model spend): all 10 Z4
+roles PASS, 17 boots, 473 cells (stores + block-device flags, services, direct internet, interfaces). Every reachable
+service listener counted exactly one connection on the host; every blocked listener (signer, KMS, verification
+controller, evidence store API) counted zero. Role rootfs sha256:2747a63c..., trial rootfs sha256:59ee3289....
+
 ## Not exercised by this run (reported, never counted as passed)
 
 * Per-class network rules beyond default deny (proxy_only, registry_proxy_only, test_interface_only, none_external):
