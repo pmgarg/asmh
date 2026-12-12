@@ -4382,17 +4382,17 @@
    ]
   },
   "S1.12.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_trace_graph.py",
-    "governance/handoffs/phase1-ws-b-batch-06.md"
+    "governance/handoffs/phase1-ws-b-batch-06.md",
+    "tests/dev/test_thread_invalidation.py",
+    "governance/handoffs/phase1-ws-b-batch-08.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md"
    },
    "requirements": [
     "FR-DT-01",
@@ -4407,11 +4407,14 @@
     "tests/dev/test_trace_graph.py::test_links_are_never_overwritten",
     "tests/dev/test_trace_graph.py::test_required_levels_decide_validation_and_abstain_never_validates",
     "tests/dev/test_trace_graph.py::test_endpoint_version_change_makes_links_stale_and_drops_them_from_queries",
-    "tests/dev/test_trace_graph.py::test_every_write_is_an_event_and_rebuilds"
+    "tests/dev/test_trace_graph.py::test_every_write_is_an_event_and_rebuilds",
+    "tests/dev/test_thread_invalidation.py::test_trace_impact_reads_the_view_and_follows_old_version_links",
+    "tests/dev/test_thread_invalidation.py::test_rejected_links_are_not_followed"
    ],
    "code_refs": [
     "asmh/thread/trace.py",
-    "asmh/thread/contracts/trace-edge-rules.yaml"
+    "asmh/thread/contracts/trace-edge-rules.yaml",
+    "asmh/thread/invalidation.py"
    ]
   },
   "S1.12.2": {
@@ -4421,7 +4424,8 @@
     "tests/dev/jcs_reference.py",
     "governance/handoffs/phase1-ws-b-batch-02.md",
     "tests/dev/test_evidence_guard.py",
-    "governance/handoffs/phase1-ws-b-batch-08.md"
+    "governance/handoffs/phase1-ws-b-batch-08.md",
+    "tests/dev/test_thread_invalidation.py"
    ],
    "independent_review": null,
    "candidate": {
@@ -4441,11 +4445,14 @@
     "tests/dev/test_evidence_guard.py::test_forged_row_written_behind_the_store_is_not_signed_evidence",
     "tests/dev/test_evidence_guard.py::test_candidate_reported_and_not_current_observations_are_left_to_obligation_guards",
     "tests/dev/test_evidence_guard.py::test_guard_registry_entry",
-    "tests/dev/test_evidence_guard.py::test_producer_is_only_the_controller"
+    "tests/dev/test_evidence_guard.py::test_producer_is_only_the_controller",
+    "tests/dev/test_thread_invalidation.py::test_mark_stale_makes_the_old_evidence_unusable_for_t12",
+    "tests/dev/test_thread_invalidation.py::test_mark_stale_on_a_task_without_obligations_only_notes_it"
    ],
    "code_refs": [
     "asmh/thread/stores.py",
-    "asmh/thread/guards.py"
+    "asmh/thread/guards.py",
+    "asmh/thread/invalidation.py"
    ]
   },
   "S1.12.3": {

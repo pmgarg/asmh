@@ -3,7 +3,8 @@
 The task's obligation set (recorded on the task by the verification controller) lists observations
 {obligation_id, evidence_id, outcome, current, channel}. The guard holds only if:
 
-* an IMPLEMENTATION or REPAIR task has at least one observation (missing evidence blocks);
+* an IMPLEMENTATION or REPAIR task has at least one current CONTROLLER_OBSERVED observation (missing or
+  invalidated evidence blocks);
 * every CONTROLLER_OBSERVED observation that claims to be current resolves in the project's EvidenceStore, which
   re-verifies the DSSE signature, signer identity and statement binding on every read (unsigned, tampered or
   foreign-signed evidence is not served);
@@ -30,8 +31,9 @@ def evidence_current_signed(task: Mapping[str, Any], store: Any, current: Curren
     if obs_set is None or obs_set.get("by") != CONTROLLER:
         return False, "no obligation set recorded by the verification controller"
     observed = list(obs_set.get("observed") or [])
-    if task.get("kind") in BUILD_KINDS and not observed:
-        return False, "no evidence"
+    if task.get("kind") in BUILD_KINDS and not any(o.get("current") and o.get("channel") == "CONTROLLER_OBSERVED"
+                                                   for o in observed):
+        return False, "no evidence" if not observed else "no current controller-observed evidence"
     if store is None:
         return False, "no evidence store for the project (fail closed)"
     candidate = obs_set.get("candidate")
