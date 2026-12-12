@@ -11,8 +11,10 @@
    "title": "Core state, transitions, scheduler, durability (C02, C03)",
    "packages": [
     "asmh/core/",
-    "asmh/sched/"
-   ]
+    "asmh/sched/",
+    ".github/workflows/"
+   ],
+   "packages_note": "Owner decision 2026-12-12 09:17 UTC (card): workstream A also owns the CI workflows; other workstreams ask A for CI changes."
   },
   "B": {
    "title": "Policy, approvals, sandbox and identity, evidence, digital thread, privacy (C04, C18, C19)",
