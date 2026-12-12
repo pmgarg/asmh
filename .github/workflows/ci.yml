@@ -56,6 +56,8 @@ jobs:
         run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
       - name: Build the offline runner image (the isolated grader; review 05 IR18)
         run: bash tools/build_runner_image.sh
+      - name: Pi runtime image for workstream C tests (S1.6.2; pinned Node and npm lockfile, hash-checked)
+        run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1" }
         run: uv run --frozen python tools/run_tests.py
