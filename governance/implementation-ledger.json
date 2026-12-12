@@ -2619,9 +2619,35 @@
    "independent_review": null
   },
   "S1.9.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-04.md",
+    "tests/dev/test_verify_protected_store.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-02",
+    "FR-VR-04",
+    "FR-VR-06",
+    "FR-VR-12"
+   ],
+   "code_refs": [
+    "asmh/verify/protected_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
+    "tests/dev/test_verify_protected_store.py::test_agents_judges_and_unapproved_humans_never_read",
+    "tests/dev/test_verify_protected_store.py::test_in_process_runner_gets_one_criterion_only",
+    "tests/dev/test_verify_protected_store.py::test_every_access_logged_with_principal_purpose_digest_time",
+    "tests/dev/test_verify_protected_store.py::test_log_tampering_detected",
+    "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
+    "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
+    "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-04",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md"
+   }
   },
   "S1.9.3": {
    "status": "CANDIDATE_READY",
@@ -2675,9 +2701,32 @@
    ]
   },
   "S1.9.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-04.md",
+    "tests/dev/test_verify_recovery.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-04",
+    "FR-VR-08"
+   ],
+   "code_refs": [
+    "asmh/verify/recovery.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
+    "tests/dev/test_verify_recovery.py::test_attempt_limit_enforced",
+    "tests/dev/test_verify_recovery.py::test_every_action_has_exactly_one_transition",
+    "tests/dev/test_verify_recovery.py::test_book_equals_reference_record_diagnosis",
+    "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
+    "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-04",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md"
+   },
+   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)"
   },
   "S1.9.6": {
    "status": "NOT_STARTED",
