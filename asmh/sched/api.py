@@ -13,7 +13,7 @@ from asmh.sched.admission import MAX_OBJECTIVES, PlannerAdmission, Rejected, kah
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
-from asmh.sched.task_effects import TaskRunEffects, resumable
+from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
 from asmh.sched.scheduler import (BACKOFF_BASE_S, BACKOFF_CAP_S, Scheduler, backoff_cap, SchedulerGuards, VERIFICATION_CONTROLLER, allowed_task_kinds,
@@ -23,5 +23,6 @@ __all__ = ["EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView"
            "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
            "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement",
            "MAX_OBJECTIVES", "PlannerAdmission", "Rejected", "kahn_acyclic", "MaintenanceJobs", "TaskRunEffects", "resumable",
+           "task_binding", "task_binds",
            "DEPENDENCY_TYPES", "Replanner", "task_dependencies", "BACKOFF_BASE_S", "BACKOFF_CAP_S", "backoff_cap",
            "HOLD_REASON", "ProjectCapabilities", "convergence", "derive_status"]

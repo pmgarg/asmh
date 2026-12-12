@@ -34,9 +34,9 @@ import yaml
 
 from asmh.core.api import (RUNTIME_PHASE, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
                            TransitionEngine, refusal, thaw)
+from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
-VERIFICATION_CONTROLLER = "asmh-verification-controller"
 LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
 WRITER_STATES = ("LEASED", "RUNNING")
 BACKOFF_BASE_S = 30.0                  # LLD C03.5: min(2^attempt * 30 s, 15 min), full jitter

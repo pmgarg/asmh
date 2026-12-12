@@ -10,6 +10,8 @@ obligations) is authorised and implemented, the engine refuses:
 * moving a project into RELEASE (phase 4) or OPERATIONS (C16, phase 6);
 * leasing an OPERATIONS task (incident and maintenance work, C16, phase 6); such tasks may be recorded but never run.
 
+The OutboxDispatcher re-checks the subject of every outbox effect before performing it (`subject_refusal`), so an
+effect recorded earlier is never performed for a subject that is now refused.
 `RUNTIME_PHASE` is raised only by a reviewed code change when a phase is authorised. A TransitionEngine built with a
 higher `enabled_phase` exists only for contract tests of later-phase machines; no module under asmh/ may pass it
 (checked by tests/dev/test_enablement.py).
@@ -19,6 +21,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 RUNTIME_PHASE = 1
+OPERATIONS_RUN_STATES = ("LEASED", "RUNNING", "VERIFYING", "SUSPENDED")   # an OPERATIONS task holding or past a lease
 RELEASE_INTENTS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK", "PUBLISH")
 DISABLED = {                       # capability -> (phase that enables it, what it is)
     "release": (4, "release entities (C15)"),
@@ -40,12 +43,21 @@ def refusal(entity_type: str, state: str, data: Mapping[str, Any], previous_stat
         return off("release")
     if entity_type == "side_effect_intent" and data.get("kind") in RELEASE_INTENTS:
         return off("release_intent")
-    if entity_type == "project" and state != previous_state:
+    # Every write is checked, not only state changes (mid-phase review A07): a same-state update (record_data, an
+    # effect's put_entity) can neither keep a project in RELEASE/OPERATIONS nor turn a leased task into OPERATIONS.
+    if entity_type == "project":
         if state == "RELEASE":
             return off("project_release")
         if state == "OPERATIONS":
             return off("project_operations")
-    if entity_type == "task" and data.get("kind") == "OPERATIONS" and state in ("LEASED", "RUNNING") \
-            and state != previous_state:
+    if entity_type == "task" and data.get("kind") == "OPERATIONS" and state in OPERATIONS_RUN_STATES:
         return off("operations_lease")
     return None
+
+
+def subject_refusal(entity_type: str | None, entity: Any, enabled_phase: int = RUNTIME_PHASE) -> str | None:
+    """Re-check an existing entity as it is NOW (before an outbox effect is performed for it): the reason it may not
+    be acted on at `enabled_phase`, or None. `entity` is a projection (state, data) or None."""
+    if not entity_type or entity is None:
+        return None
+    return refusal(entity_type, entity.state, entity.data, entity.state, enabled_phase)
