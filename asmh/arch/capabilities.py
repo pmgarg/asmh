@@ -168,6 +168,14 @@ def current_design_record(view, project_id: str):
     return max(recs, key=lambda p: (p.last_seq, p.version)) if recs else None
 
 
+def design_binds(view, artifact_id: str) -> dict[str, Any] | None:
+    """Binds provider for approval subject type `artifact` when the artifact is a manual design-compilation record
+    (WS-B make_effects / ApprovalGuards / grant): a REVIEW approval binds the record's content digest, so an edit after
+    review makes the approval stale and P07 refuses until it is re-reviewed. None for any other artifact."""
+    p = view.projection(DESIGN_RECORD, artifact_id)
+    return None if p is None else {"artifact_digests": [design_record_digest(p.data)]}
+
+
 def manual_design_reviewed(view, project_id: str) -> bool:
     """A GRANTED REVIEW approval whose binds include the digest of the current manual design-compilation record."""
     rec = current_design_record(view, project_id)
@@ -184,4 +192,4 @@ def manual_design_reviewed(view, project_id: str) -> bool:
 
 
 __all__ = ["CapabilityRegister", "Capability", "DESIGN_RECORD", "FALLBACKS", "current_design_record",
-           "design_record_digest", "manual_design_reviewed", "register", "register_bytes", "register_problems"]
+           "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_bytes", "register_problems"]

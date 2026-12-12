@@ -159,6 +159,21 @@ def test_p07_needs_a_granted_review_of_the_current_manual_design_record(store):
     assert w.state("project", w.pid) == "IMPLEMENTATION"
 
 
+def test_design_binds_provider_binds_the_current_record_content(store):
+    from asmh.arch.api import design_binds
+    w = World(store)
+    rid = w.design_record({"interfaces": ["POST /expenses"]})
+    with store.read() as u:
+        from asmh.core.api import ReadView
+        view = ReadView(u)
+        rec = view.projection("record:design_compilation", rid)
+        assert design_binds(view, rid) == {"artifact_digests": [design_record_digest(rec.data)]}
+        assert design_binds(view, new_id("art")) is None
+    w.design_record({"interfaces": ["GET /audit"]}, rid=rid, version=rec.version)
+    with store.read() as u:
+        assert design_binds(ReadView(u), rid) != {"artifact_digests": [design_record_digest(rec.data)]}
+
+
 def test_trace_discovery_and_nversion_work_is_refused_not_silently_passed(store):
     w = World(store)
     refused(w, "task", w.task(kind="VERIFICATION", assurance_type="TRACE_DISCOVERY"), "T01", "capability_available")

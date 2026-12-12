@@ -6,8 +6,8 @@ answer the phase questions of SR-07 (verification) and the trace report. Archite
 compiler follow in later stories. Implementation status is tracked per story in governance/implementation-ledger.json.
 """
 from asmh.arch.capabilities import (DESIGN_RECORD, FALLBACKS, Capability, CapabilityRegister,  # noqa: F401
-                                    current_design_record, design_record_digest, manual_design_reviewed, register,
+                                    current_design_record, design_binds, design_record_digest, manual_design_reviewed, register,
                                     register_problems)
 
 __all__ = ["DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
-           "design_record_digest", "manual_design_reviewed", "register", "register_problems"]
+           "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_problems"]

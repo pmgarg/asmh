@@ -67,3 +67,7 @@ effect. Fixed on C's side as agreed with A and B: `spec_approval_request` sends 
 `test_requirements.py::test_spec_approval_through_the_real_approval_effects_and_guards` drives Q01, B's
 approval.request(SPEC) effect, ApprovalService.grant (409 on a wrong digest, acknowledgement required) and Q02 with B's
 approval_current guard, with no stand-in on the approval path.
+
+Also from checkpoint 2: `asmh.arch.api.design_binds(view, artifact_id)` is the binds provider for REVIEW approvals of
+the manual design record (subject type `artifact`), so B's grant can bind the record's content digest; an edited record
+makes the approval stale and P07 refuses until re-reviewed (A's flow test).
