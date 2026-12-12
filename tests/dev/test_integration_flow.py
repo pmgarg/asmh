@@ -17,6 +17,7 @@ verification; budget exhaustion (suspend + escalation); crash recovery on the SQ
 from __future__ import annotations
 
 import json
+from typing import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
 from pathlib import Path
@@ -30,8 +31,6 @@ from asmh.core.transitions import Command, rebuild
 from asmh.policy.api import Directory, HumanToken
 from asmh.arch.api import design_record_digest
 from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
-from tests.dev.checkpoint_composition import (USED_STANDINS, CheckpointControlPlane, standin,  # noqa: F401
-                                              standin_effect)
 from asmh.sched.composition import ControlPlane
 from asmh.sched.integration.githost import MergeAdapter
 from asmh.sched.leases import lease_of
@@ -63,6 +62,41 @@ FLOW_STANDINS = frozenset({
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
     "new_version_approved"})
+
+
+# ------------------------------------------------------------------ test-only checkpoint composition (review A08)
+# The production ControlPlane takes no stand-ins. The integration checkpoint and the cross-workstream flow tests still
+# drive transitions whose predicates no workstream implements yet; this subclass, under tests/ and not packaged, is
+# the only place that may supply them. Every stand-in is listed in `cp.standins`, may never replace an owned
+# implementation (refused by the base class) and records each use in USED_STANDINS. Nothing that runs on a stand-in
+# is demonstrated end to end: the checkpoint report lists them as not demonstrated.
+USED_STANDINS: set[str] = set()
+
+
+def standin(name):
+    def guard(ctx):
+        USED_STANDINS.add(name)
+        return True
+    return guard
+
+
+def standin_effect(name):
+    def effect(ctx):
+        USED_STANDINS.add(name)
+    return effect
+
+
+class CheckpointControlPlane(ControlPlane):
+    """ControlPlane plus declared stand-ins, for tests only."""
+
+    def __init__(self, store, directory, clock, *, standin_guards: Mapping[str, Callable] | None = None,
+                 standin_effects: Mapping[str, Callable] | None = None, **kw):
+        self._standin_guards = dict(standin_guards or {})
+        self._standin_effects = dict(standin_effects or {})
+        super().__init__(store, directory, clock, **kw)
+
+    def _standin_parts(self):
+        return self._standin_guards, self._standin_effects
 
 
 class Clock:

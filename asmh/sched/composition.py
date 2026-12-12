@@ -24,7 +24,7 @@ Rules
   parameter for them, `standins` is always empty, and there is no waiver switch (review A06): W01 counts only
   through B's WaiverAuthority (a signed owner authorization re-checked against trusted C14 records at every W01);
   none is composed unless the owner provides one. The integration checkpoint's stand-in composition is a test-only
-  subclass in tests/dev/checkpoint_composition.py (not packaged); tests/dev/test_integration_flow.py checks that no
+  subclass, CheckpointControlPlane in tests/dev/test_integration_flow.py (not packaged), which also checks that no
   module under asmh/ subclasses ControlPlane or overrides its stand-in hook.
 * Gate state is evaluated only by GateService (C14.evaluator); the composition never writes gate records itself.
 """
@@ -192,7 +192,7 @@ class ControlPlane:
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
-        """Production: none. Only the test-only checkpoint composition (tests/dev/checkpoint_composition.py)
+        """Production: none. Only the test-only checkpoint composition (CheckpointControlPlane in tests/dev/test_integration_flow.py)
         overrides this; no module under asmh/ may (checked by tests/dev/test_integration_flow.py)."""
         return {}, {}
 
