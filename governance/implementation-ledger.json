@@ -933,16 +933,26 @@
    "independent_review": null
   },
   "FR-VR-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "sanitizer is the B5 writer; the route that delivers reports (defect_report.deliver outbox effect) is wired when the verifier service lands (S1.9.1)"
   },
   "FR-VR-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "report cap and per-report audit record done; tier 2/3 access logging is S1.9.2"
   },
   "FR-VR-05": {
    "status": "NOT_STARTED",
@@ -993,10 +1003,15 @@
    "independent_review": null
   },
   "FR-VR-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "pattern set shortcut-patterns/1; A-P06-5 post-release sampling and pattern promotion is later (knowledge promotion)"
   },
   "FR-VR-14": {
    "status": "NOT_STARTED",
@@ -2609,14 +2624,55 @@
    "independent_review": null
   },
   "S1.9.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-03",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-03",
+    "FR-VR-04"
+   ],
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_no_protected_content_leaks_across_the_eval_suite",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_cap_is_enforced_and_config_only_lowers_it",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_every_report_has_an_audit_record"
+   ]
   },
   "S1.9.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-03",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-13"
+   ],
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_each_of_the_seven_seeded_behaviours_is_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_more_variants_are_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_ordinary_engineering_work_is_not_flagged"
+   ]
   },
   "S1.9.5": {
    "status": "NOT_STARTED",

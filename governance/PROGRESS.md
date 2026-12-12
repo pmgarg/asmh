@@ -117,3 +117,7 @@ approvals and staging/production readiness, in `asmh/gates`. CANDIDATE_READY, no
 **2026-12-12, workstream D batch 2** (branch `phase1/ws-d-batch-02`, stacked on batch 1): S1.16.4 obligation sets,
 S1.16.3 verification jobs and the TEST_AUTHORING profile, S1.9.10 diagnosis mapping, in `asmh/verify`.
 CANDIDATE_READY, not accepted. S1.9.8 held on CR-0007 (PROPOSED). Handoff `governance/handoffs/phase1-ws-d-batch-02.md`.
+
+**2026-12-12, workstream D batch 3** (branch `phase1/ws-d-batch-03`, stacked on batch 2): S1.9.3 defect-report
+sanitizer with cap, S1.9.4 trajectory monitor (seven shortcut behaviours). CANDIDATE_READY, not accepted. Handoff
+`governance/handoffs/phase1-ws-d-batch-03.md`.
