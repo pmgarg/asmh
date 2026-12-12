@@ -11,6 +11,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push (or PR update) on the same branch cancels the superseded run, except on main, where every commit keeps
+# its full run. A candidate's ledger ci_run must be the completed run of its exact commit, so record the latest one.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
 env:
   UV_FROZEN: "1"
 jobs:
