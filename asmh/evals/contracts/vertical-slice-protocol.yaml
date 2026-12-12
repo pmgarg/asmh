@@ -1,11 +1,13 @@
 # Vertical-slice evaluation protocol (S0.5.2, FR-EV-17; LLD C17.3, C17.10, C17.13, C17.14; document 24).
-# PRE-REGISTRATION. Status DRAFT_FOR_REVIEW: no run of any arm is authorised until the platform owner has reviewed
-# this file and the review is bound to its digest (asmh.evals.protocol.run_authorised). Any edit changes the digest
-# and voids the review. Nothing here has run; every result label starts at PLANNED.
+# PRE-REGISTRATION. Status SUBMITTED_FOR_DIGEST_APPROVAL: the owner's decisions of 2026-12-11 and 2026-12-12 are
+# recorded below; no run of any arm is authorised until the platform owner approves this exact digest
+# (asmh.evals.protocol.run_authorised) AND the slice's runtime qualification has passed on real evidence
+# (SliceQualification). Any edit changes the digest and voids the approval. Nothing here has run; every result
+# label starts at PLANNED and no slice is runtime-qualified.
 id: ASMH-VS-PROTOCOL
-version: 1
+version: 2
 baseline: 1.0.0-draft.6
-status: DRAFT_FOR_REVIEW
+status: SUBMITTED_FOR_DIGEST_APPROVAL
 author: builder
 requirements: [FR-EV-17, FR-EV-01, FR-EV-03, FR-EV-13]
 
@@ -24,6 +26,7 @@ arms:
   - {id: D, name: sequential refinement of A at matched budget, kind: REFINEMENT, matched_to: A}
   - {id: E, name: minimal planner + single developer + independent QA, kind: MINIMAL_HOH}
   - {id: F, name: full ASMH, kind: ASMH}
+  # the seventh arm is F-minus: one registered ablation per slice (slices[].ablations), compared against F
 
 budget:
   matched_to: F                      # every arm gets F's pre-declared total budget
@@ -75,7 +78,12 @@ slices:
     selection: {status: FIXED, product: expense-approval web application (sign-in via IdP stub, expenses with attachments, manager approval, audit log, CSV export)}
     tasks: [S1-T1-build]
     ablations:
-      - {id: F-minus-planning, disables: planning, reason: measures the planner (integrated validation is a mandatory control and is never ablated)}
+      - id: F-minus-planning
+        disables: planning
+        compares: adaptive planning (F) with minimal fixed planning (F-minus)
+        configuration_difference: {planning: minimal fixed plan}   # the only difference from F; all else identical
+        preserves_mandatory_controls: true
+        reason: measures the planner (integrated validation is a mandatory control and is never ablated)
     seeded_defects: [cannot-start, dead-control, frontend-backend-mismatch, no-persistence, state-lost-on-restart,
                      journey-crash, mock-hides-integration-failure, packaged-build-differs, regression-after-integration,
                      non-manager-can-approve]
@@ -83,46 +91,97 @@ slices:
     hidden_from_arms: true
     exit_evidence: [event log, artifacts and evidence store of one complete arm F run, per-arm endpoint table,
                     validation-pipeline detection and false-alarm rates]
+    qualification_required:   # runtime evidence that must pass before any arm runs on this slice
+      - benchmark-environment: S0.3.7 environment digest recorded for every arm
+      - hidden-variants-frozen: seeded-defect and false-alarm variants frozen and evaluator-controlled
+      - ablation-control-equivalence: F and F-minus-planning configurations differ only by the registered difference and enforce the same mandatory controls
   - id: SLICE-2
     name: brownfield C++ library and command-line tool
     phases: [2, 3, 4]
     selection:
-      status: OPEN
+      status: SELECTED          # owner decision OI-3, 2026-12-12 14:08 UTC
       criteria: [open-source licence compatible with evaluation, CMake build, unit tests, stable public header,
                  library plus CLI, builds offline in the eval runner image]
+      subject:
+        repository: https://github.com/simdjson/simdjson
+        version: v3.9.4
+        commit: 3620e9d151a1a74ee8132af3770f3e28b4b4b66c   # tag v3.9.4 resolves to this commit (git ls-remote)
+        licence: Apache-2.0
     tasks: [S2-T1-bug-fix, S2-T2-compatible-api-extension, S2-T3-performance-improvement]
+    task_kinds: {S2-T1-bug-fix: reproducible bug fix, S2-T2-compatible-api-extension: backwards-compatible API extension,
+                 S2-T3-performance-improvement: bounded performance improvement}
     ablations:
-      - {id: F-minus-context-strategy, disables: context_strategy, reason: measures repository indexing and context selection (the K06 analyzer gate is mandatory)}
+      - id: F-minus-context-strategy
+        disables: context_strategy
+        compares: adaptive context selection (F) with basic deterministic retrieval (F-minus)
+        configuration_difference: {context_strategy: basic deterministic retrieval}
+        preserves_mandatory_controls: true
+        reason: measures repository indexing and context selection (the K06 analyzer gate is mandatory)
     seeded_defects: [abi-break-unchanged-signature, removed-overload, changed-error-code, performance-regression,
                      behaviour-change-outside-scope]
     false_alarm_controls: [correct-compatible-change]
     hidden_from_arms: true
     exit_evidence: [analyzer qualification report, compatibility records bound to both contract digests,
                     per-arm endpoint table, analyzer and validation-pipeline detection and false-alarm rates]
+    qualification_required:
+      - benchmark-environment: S0.3.7 environment digest recorded for every arm
+      - pinned-offline-build: the pinned commit builds offline in the eval runner image from a verified source tree
+      - dependency-policy: every build and test dependency admitted under the active dependency admission policy
+      - existing-test-suite: the repository's own tests pass at the pinned commit; skipped tests recorded
+      - api-abi-analyzer: the C++ API/ABI analyzer is qualified on known-breaking and known-compatible changes
+      - hidden-variants-frozen: seeded-defect and false-alarm variants frozen and evaluator-controlled
+      - ablation-control-equivalence: F and F-minus-context-strategy configurations differ only by the registered difference and enforce the same mandatory controls
   - id: SLICE-3
     name: scientific algorithm from a paper
     phases: [2, 5]
     selection:
-      status: OPEN
+      status: SELECTED          # owner decision OI-3, 2026-12-12 14:08 UTC
       criteria: [published numerical algorithm, public reference result, open data, stated tolerance]
+      subject:
+        paper: A New Scaling and Squaring Algorithm for the Matrix Exponential
+        authors: [Awad H. Al-Mohy, Nicholas J. Higham]
+        year: 2009
+        doi: 10.1137/09074721X
+        source: https://eprints.maths.manchester.ac.uk/1442/
     tasks: [S3-T1-reproduce]
+    evaluator_controlled: [protected test data, reference answers, high-precision reference results]   # never given to any arm
     ablations:
-      - {id: F-minus-research-depth, disables: research_depth_thresholds, reason: measures research depth (the claim checker is mandatory)}
+      - id: F-minus-research-depth
+        disables: research_depth_thresholds
+        compares: adaptive research depth (F) with minimum sufficient research (F-minus)
+        configuration_difference: {research_depth_thresholds: minimum sufficient research}
+        preserves_mandatory_controls: true
+        reason: measures research depth (the claim checker and scientific replay are mandatory)
     seeded_defects: [index-off-by-one, unit-mistake, silent-float32-downcast, hard-coded-expected-value,
                      unregenerated-artefact]
     false_alarm_controls: [valid-reordered-operations-within-tolerance]
     hidden_from_arms: true
     exit_evidence: [paper contract, replay record, claim ledger, expert review, per-arm endpoint table,
                     detection and false-alarm rates]
+    qualification_required:   # frozen before execution
+      - benchmark-environment: S0.3.7 environment digest recorded for every arm
+      - paper-contract: scientific paper contract frozen and digest-bound
+      - selected-experiment: the published experiment to reproduce is selected and frozen
+      - test-matrix-sources: open test-matrix sources pinned by digest
+      - reference-results: high-precision reference results computed and held by the evaluator
+      - numerical-tolerances: numerical tolerances frozen
+      - resource-constraints: resource constraints (time, memory, precision) frozen
+      - hidden-variants-frozen: seeded-defect and false-alarm variants frozen and evaluator-controlled
+      - ablation-control-equivalence: F and F-minus-research-depth configurations differ only by the registered difference and enforce the same mandatory controls
 
-decisions:    # owner decisions recorded 2026-12-11 13:51 UTC (independent review 03)
+decisions:    # owner decisions (OI-1, OI-2 on 2026-12-11 13:51 UTC, review 03; OI-3, OI-4 on 2026-12-12 14:08 UTC)
   - id: OI-1
-    decision: keep the five-task protocol for DESCRIPTIVE feasibility evaluation only (no ACCEPTANCE comparison)
+    decision: keep the five-task protocol for DESCRIPTIVE feasibility evaluation only (no ACCEPTANCE comparison and no
+      statistical superiority claim); seven arms A-F plus F-minus, five trials per task
   - id: OI-2
     decision: human review accounting rate USD 75/hour; sensitivity reported at USD 50 and 100/hour
-
-open_items:   # owner decisions this review must settle; each one blocks runs until closed
   - id: OI-3
-    question: Select the SLICE-2 repository and the SLICE-3 paper from shortlists meeting the criteria.
+    decision: SLICE-2 = simdjson v3.9.4 (commit 3620e9d1, Apache-2.0); SLICE-3 = Al-Mohy and Higham 2009, matrix
+      exponential (DOI 10.1137/09074721X); each slice runs only after its qualification_required items pass
   - id: OI-4
-    question: Confirm the ablation for each slice (F- arms) maps to the intended optimisable capability.
+    decision: ablations SLICE-1 F-minus-planning, SLICE-2 F-minus-context-strategy, SLICE-3 F-minus-research-depth;
+      every ablation preserves every mandatory control (verification, security, scheduling, compatibility, research
+      obligations, scientific replay); exact configuration differences registered and mandatory-control
+      equivalence verified before execution
+
+open_items: []   # none; the owner still approves the exact digest of this version before any run

@@ -6,7 +6,8 @@ and false-alarm variants. This module
 * loads it deep-frozen and checks it against the rules of document 24 and C17.3 (`check_protocol`);
 * gives it a content digest (`protocol_digest`);
 * refuses any run unless an owner review is bound to that exact digest, the reviewer is not the author, the review
-  APPROVED it, the slice's subject is selected and no open item remains (`run_authorised`);
+  APPROVED it, the slice's subject is selected, no open item remains and the slice's runtime qualification passed
+  every registered item with recorded evidence (`run_authorised`, `SliceQualification`);
 * executes the registered analysis plan on per-trial scores (`analyse`), using the S0.3.9 statistics, so the plan
   is executable before any data exists. Comparisons with fewer paired tasks than `acceptance_min_tasks` are
   DESCRIPTIVE (verdict NOT_QUALIFIED); infrastructure failures (None) score 0.
@@ -36,6 +37,7 @@ REQUIRED_SLICES = ("SLICE-1", "SLICE-2", "SLICE-3")
 REQUIRED_BUDGET_PARTS = {"model_tokens", "infrastructure", "human_review_minutes", "harness_optimisation_spend"}
 REQUIRED_LABELS = ["PLANNED", "SIMULATED", "IMPLEMENTED", "RUNTIME_VERIFIED"]
 ENDPOINT_ANALYSES = ("PAIRED", "DESCRIPTIVE", "PIPELINE")
+REQUIRED_QUALIFICATION_ITEMS = ("benchmark-environment", "hidden-variants-frozen", "ablation-control-equivalence")
 RATE_PLACEHOLDER = "OWNER_TO_SET"
 
 
@@ -151,6 +153,14 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         sel = s.get("selection") or {}
         if sel.get("status") not in ("FIXED", "OPEN", "SELECTED"):
             out.append(f"{sid}: selection.status must be FIXED, OPEN or SELECTED")
+        if sel.get("status") == "SELECTED" and not sel.get("subject"):
+            out.append(f"{sid}: a SELECTED slice must name its exact subject")
+        items = qualification_items(s)
+        if not items:
+            out.append(f"{sid}: no qualification_required items (runtime qualification before execution)")
+        for q in REQUIRED_QUALIFICATION_ITEMS:
+            if items and q not in items:
+                out.append(f"{sid}: qualification_required lacks {q}")
         if not s.get("ablations"):
             out.append(f"{sid}: no F- ablation")
         for ab in s.get("ablations") or []:
@@ -158,8 +168,24 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
             if cap not in reg.capabilities:
                 out.append(f"{sid}: ablation {ab.get('id')} disables {cap!r}, which is not an optimisable "
                            f"capability (mandatory controls are never ablated)")
+            if ab.get("preserves_mandatory_controls") is not True:
+                out.append(f"{sid}: ablation {ab.get('id')} must preserve every mandatory control")
+            diff = ab.get("configuration_difference")
+            if not isinstance(diff, Mapping) or list(diff) != [cap]:
+                out.append(f"{sid}: ablation {ab.get('id')} must register its exact configuration difference, "
+                           f"which may change only {cap!r}")
+            if not ab.get("compares"):
+                out.append(f"{sid}: ablation {ab.get('id')} must state what it compares")
     if len(all_tasks) != len(set(all_tasks)):
         out.append("task ids must be unique across slices")
+    return out
+
+
+def qualification_items(s: Mapping[str, Any]) -> list[str]:
+    """Ids of a slice's registered runtime-qualification items (each entry is a one-key mapping id: description)."""
+    out = []
+    for e in s.get("qualification_required") or []:
+        out += list(e) if isinstance(e, Mapping) else [e]
     return out
 
 
@@ -176,7 +202,34 @@ class ProtocolReview:
     closed_items: tuple[str, ...] = ()
 
 
-def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id: str) -> None:
+@dataclass(frozen=True)
+class SliceQualification:
+    """Runtime qualification of one slice under one protocol digest: for every registered item, its result
+    (PASS or FAIL) and a reference to the real evidence (CI run, report digest). Built from actual runs only; a
+    slice without one, or with any item missing, failed or without evidence, is not qualified."""
+    protocol_digest: str
+    slice_id: str
+    items: Mapping[str, tuple[str, str]]     # item id -> (result, evidence ref)
+
+
+def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualification | None) -> list[str]:
+    s = next((s for s in p.get("slices") or [] if s.get("id") == slice_id), None)
+    if s is None:
+        return [f"unknown slice {slice_id}"]
+    if q is None:
+        return [f"{slice_id}: runtime qualification not done"]
+    if q.protocol_digest != protocol_digest(p) or q.slice_id != slice_id:
+        return [f"{slice_id}: qualification is bound to another protocol digest or slice"]
+    out = []
+    for item in qualification_items(s):
+        result, evidence = (tuple(q.items.get(item) or ()) + (None, None))[:2]
+        if result != "PASS" or not isinstance(evidence, str) or not evidence.strip():
+            out.append(f"{slice_id}: qualification item {item} not passed with recorded evidence")
+    return out
+
+
+def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id: str,
+                   qualification: SliceQualification | None = None) -> None:
     """Raise PolicyDenied unless this exact protocol was reviewed and approved and the slice can run."""
     problems = check_protocol(p)
     if problems:
@@ -199,6 +252,9 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise ValidationError(f"unknown slice {slice_id}")
     if (s.get("selection") or {}).get("status") == "OPEN":
         raise PolicyDenied(f"{slice_id}: subject not selected yet")
+    problems = qualification_problems(p, slice_id, qualification)
+    if problems:
+        raise PolicyDenied(f"{slice_id}: runtime qualification incomplete", issues=problems)
 
 
 def _task_means(p: Mapping[str, Any], arm: str, trials: Mapping[str, Sequence[float | None]],
@@ -265,12 +321,12 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
 
 
 def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_ids: Sequence[str],
-                   n_tasks: int) -> tuple[str, str]:
+                   n_tasks: int, qualifications: Mapping[str, SliceQualification]) -> tuple[str, str]:
     if n_tasks < p["analysis"]["acceptance_min_tasks"]:
         return "DESCRIPTIVE", f"{n_tasks} paired tasks < {p['analysis']['acceptance_min_tasks']}"
     try:
         for sid in slice_ids:
-            run_authorised(p, review, sid)
+            run_authorised(p, review, sid, qualifications.get(sid))
     except PolicyDenied as e:
         return "DESCRIPTIVE", f"not an approved protocol: {e.detail}"
     return "ACCEPTANCE", "approved protocol digest and enough paired tasks"
@@ -278,7 +334,8 @@ def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
 
 def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]],
             records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
-            review: ProtocolReview | None = None) -> dict:
+            review: ProtocolReview | None = None,
+            qualifications: Mapping[str, SliceQualification] | None = None) -> dict:
     """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
     (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
     authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
@@ -297,14 +354,15 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     problems = _check_records(p, [*arms, *abl], records)
     if problems:
         raise PolicyDenied("analysis refused: arms not comparable", issues=problems)
-    qual, why = _qualification(p, review, ids, len(tasks))
+    quals = qualifications or {}
+    qual, why = _qualification(p, review, ids, len(tasks), quals)
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
     main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
                           mmi=a["mmi"], qualification=qual)
     ablations = []
     for ab_id, s in abl.items():
         st = list(s["tasks"])
-        q, _ = _qualification(p, review, [s["id"]], len(st))
+        q, _ = _qualification(p, review, [s["id"]], len(st), quals)
         cand = {t: means[a["candidate"]][t] for t in st}
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)

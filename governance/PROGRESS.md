@@ -8,6 +8,13 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 * Environment: `governance/environment.md`. Plan: `governance/plans/phase0-plan.md`. CRs: `governance/change-requests/`.
 * Phase: 0 closing (not accepted) and phase 1 started in parallel on the owner's decision of 2026-12-12 07:58 UTC
   ("Start phase 1 now"). No story is ACCEPTED. No phase gate has run.
+* Phase 0: ACCEPTED by the owner 2026-12-12 17:26 UTC at `9d81885123b800d93592b9c1dd63251f06d7e61e` (tree
+  `c75e10d8d67da186f3559c368640a20803fab371`). Exit decision CRITERIA_MET from 20 owner-signed evidence records
+  (INDEPENDENT_VERIFIER `owner-independent-verifier`), re-verified by the builder against the public register; all 23
+  phase 0 stories ACCEPTED. Record: `governance/phase-exits/phase-0/ACCEPTANCE.md`. Carried forward: R05, R08, R31,
+  residual grader-integrity risk, S1.15.2 remeasurement (incl. the 5 CR-0006 Clarification 1 metrics), SEALED-2
+  unconsumed, no slice runtime-qualified, C14/waiver/production/release/deploy/ops restrictions.
+* Phase 1: in progress (owner go-ahead 2026-12-12; workstreams A-D, plan `governance/plans/`).
 
 | Batch | Stories | State | Handoff |
 |---|---|---|---|
@@ -24,6 +31,8 @@ the test suite before relying on anything below (implementation/prompts/05-resum
 | review-03 | relevance gaps, CR-0004, CR-0005, review rate, runner admission, Z6 ingestion | CANDIDATE_READY on `phase0/review-03-fixes` (PR pending owner merge) | governance/handoffs/review-03-fixes.md |
 | 5, 6 | S0.3.7 (KVM), S0.3.5 / S0.4.3 (model key) | S0.3.7 IN_PROGRESS on `phase0/s0.3.7`: microVM isolation verified on the owner's KVM runner (no-network and gateway-only runs, run 48842217096); a real trial through the gateway still needs the model key. S0.3.5 / S0.4.3 BLOCKED (model key and budget) | governance/handoffs/s0.3.7-isolation.md |
 | CR-0006 | S0.3.5, S0.4.3, S0.3.7 | CANDIDATE_READY on `phase0/cr-0006-baselines`: descriptive pipeline baseline on Claude Haiku 5.5, 11 public tasks x 4 configurations x 5 trials, one environment digest, USD 1.98 of 5.50 (runs 48873889308, 48878798478); SR-23 promotion check | governance/handoffs/cr-0006-baseline.md |
+| owner 2026-12-12 | S0.1.4, S0.5.2, reviewer register | S0.1.4 APPROVED by the owner with documentation updates (applied); OI-3/OI-4 closed, protocol v2 awaiting digest approval, no slice runtime-qualified; INDEPENDENT_VERIFIER key registered | governance/handoffs/phase0-owner-decisions-2026-12-12.md |
+| closure | all 23 phase 0 stories | ACCEPTED (owner 2026-12-12 17:26 UTC; CRITERIA_MET at `9d81885`, 20 signed records re-verified, tests/dev/test_phase0_closure.py) | governance/phase-exits/phase-0/ACCEPTANCE.md |
 
 Independent re-review of batches 1-3 at `main` `eaa211e` (relayed by the owner 2026-12-11 10:34 UTC; the reviewer's
 record is theirs, not reproduced here): 8.8/10. IR02-IR06 and IR08 corrected within current scope; IR01 partial

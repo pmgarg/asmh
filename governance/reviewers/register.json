@@ -8,6 +8,16 @@
    "registered_by": "owner (pasted in thread 2026-12-12 10:22 UTC); key generated on the owner's machine, never seen by the builder",
    "role": "RELEVANCE_REVIEWER",
    "status": "ACTIVE"
+  },
+  {
+   "algorithm": "SSH-ED25519",
+   "identity": "owner-independent-verifier",
+   "key_id": "ssh-ed25519:SHA256:UnP3c33whLPLDB1Ps7cXt9KPkj10wl7tTe/pxcVal0M",
+   "provisioned_at": "2026-12-12T14:01:28Z",
+   "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFl5GxmDOtFSF+l5I7VPDumqwWbjwGOr1GdFeG+DV08M",
+   "registered_by": "owner (pasted in thread 2026-12-12 14:08 UTC); key generated on the owner's evaluation account, never seen by the builder",
+   "role": "INDEPENDENT_VERIFIER",
+   "status": "ACTIVE"
   }
  ],
  "format": "asmh-reviewer-register/1"
