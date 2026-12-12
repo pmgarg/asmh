@@ -42,7 +42,10 @@ jobs:
           git status --porcelain
           git diff --exit-code
           test -z "$(git status --porcelain)"
-      - name: Developer and acceptance tests (no skips or xfails allowed)
+      - name: Build the offline runner image (the isolated grader; review 05 IR18)
+        run: bash tools/build_runner_image.sh
+      - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)
+        env: { ASMH_REQUIRE_GRADER: "1" }
         run: uv run --frozen python tools/run_tests.py
   eval-corpus:
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
