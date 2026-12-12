@@ -2989,9 +2989,35 @@
    "independent_review": null
   },
   "S1.12.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_trace_graph.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "FR-DT-01",
+    "FR-DT-02"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_trace_graph.py::test_rules_are_the_frozen_contract",
+    "tests/dev/test_trace_graph.py::test_backward_query_from_a_digest_reaches_the_approved_requirement",
+    "tests/dev/test_trace_graph.py::test_impact_lists_everything_that_traces_to_a_requirement",
+    "tests/dev/test_trace_graph.py::test_agents_only_propose_and_never_submit_assurance",
+    "tests/dev/test_trace_graph.py::test_triples_and_endpoints_are_checked",
+    "tests/dev/test_trace_graph.py::test_links_are_never_overwritten",
+    "tests/dev/test_trace_graph.py::test_required_levels_decide_validation_and_abstain_never_validates",
+    "tests/dev/test_trace_graph.py::test_endpoint_version_change_makes_links_stale_and_drops_them_from_queries",
+    "tests/dev/test_trace_graph.py::test_every_write_is_an_event_and_rebuilds"
+   ],
+   "code_refs": [
+    "asmh/thread/trace.py",
+    "asmh/thread/contracts/trace-edge-rules.yaml"
+   ]
   },
   "S1.12.2": {
    "status": "CANDIDATE_READY",
@@ -3019,9 +3045,29 @@
    ]
   },
   "S1.12.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_project_memory.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "FR-KN-01"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_project_memory.py::test_accepted_proposal_is_readable_only_in_its_project",
+    "tests/dev/test_project_memory.py::test_writes_only_through_validated_proposals",
+    "tests/dev/test_project_memory.py::test_poisoned_corpus_is_rejected_and_audited",
+    "tests/dev/test_project_memory.py::test_refused_data_classes",
+    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen"
+   ],
+   "code_refs": [
+    "asmh/thread/memory.py"
+   ]
   },
   "S1.13.1": {
    "status": "NOT_STARTED",

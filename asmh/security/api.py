@@ -15,3 +15,11 @@ from asmh.security.signer import (SignatureLogEntry, SignerKeyRegister, SigningS
                                   accepted_identities)
 
 __all__ += ["SignatureLogEntry", "SignerKeyRegister", "SigningService", "accepted_identities"]
+from asmh.security.identity import ProjectScoped, WorkloadIdentityIssuer, require_project  # noqa: F401,E402
+from asmh.security.model_routes import redact_text  # noqa: F401,E402
+from asmh.security.broker import CredentialGrant, SecretBroker  # noqa: F401,E402
+from asmh.security.egress_proxy import EgressProxy  # noqa: F401,E402
+from asmh.security.roles import plan_vm, role_matrix  # noqa: F401,E402
+
+__all__ += ["ProjectScoped", "WorkloadIdentityIssuer", "require_project", "redact_text", "CredentialGrant",
+            "SecretBroker", "EgressProxy", "plan_vm", "role_matrix"]
