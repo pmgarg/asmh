@@ -51,3 +51,14 @@ def base_registry(policy_trust, signed_base):
     reg.load(signed_base)
     yield reg
     reg.close()
+
+
+# Evidence signing fixtures (workstream B, S1.10.1/S1.10.2/S1.12.2): one synthetic key per signer identity.
+@pytest.fixture(scope="session")
+def identity_keys(tmp_path_factory):
+    from tests.dev.policy_fixtures import ensure_tools
+    from asmh.security.api import generate_key_pair
+    ensure_tools()
+    d = tmp_path_factory.mktemp("identity-keys")
+    return {i: generate_key_pair(d / i, f"pw-{i}") for i in
+            ("asmh-verification-controller", "asmh-build-service", "asmh-lifecycle-manager", "run-identity")}

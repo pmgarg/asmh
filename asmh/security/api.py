@@ -11,3 +11,7 @@ from asmh.security.dsse import (IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, VerifiedE
 __all__ = ["canonical_host", "is_metadata_host", "PINS", "PinnedTool", "tool_path", "IN_TOTO_PAYLOAD_TYPE",
            "CosignKeySigner", "VerifiedEnvelope", "generate_key_pair", "key_id", "pae", "sign_envelope",
            "verify_envelope", "verify_signature"]
+from asmh.security.signer import (SignatureLogEntry, SignerKeyRegister, SigningService,  # noqa: F401,E402
+                                  accepted_identities)
+
+__all__ += ["SignatureLogEntry", "SignerKeyRegister", "SigningService", "accepted_identities"]
