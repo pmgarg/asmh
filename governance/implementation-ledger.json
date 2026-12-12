@@ -2497,7 +2497,7 @@
    ]
   },
   "S1.4.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md"
@@ -2506,7 +2506,8 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-03.md",
-    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390"
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "FR-POL-05",
@@ -2563,7 +2564,7 @@
    "independent_review": null
   },
   "S1.4.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_api_authz.py",
     "governance/handoffs/phase1-ws-b-batch-04.md"
@@ -2571,7 +2572,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-04.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-04.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "FR-POL-10"
@@ -2666,7 +2669,7 @@
    ]
   },
   "S1.5.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_egress_proxy.py",
     "tests/dev/test_role_sandbox.py",
@@ -2675,7 +2678,12 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05c.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05c.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/48971128764"
+    ]
    },
    "requirements": [
     "NFR-SE-01",
@@ -2732,7 +2740,7 @@
    ]
   },
   "S1.5.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_model_routes.py",
     "governance/handoffs/phase1-ws-b-batch-05b.md"
@@ -2740,7 +2748,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05b.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05b.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-SE-05",
@@ -3050,7 +3060,7 @@
    "independent_review": null
   },
   "S1.12.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_trace_graph.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3058,7 +3068,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "FR-DT-01",
@@ -3106,7 +3118,7 @@
    ]
   },
   "S1.12.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_project_memory.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3114,7 +3126,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "FR-KN-01"
@@ -3131,7 +3145,7 @@
    ]
   },
   "S1.13.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_privacy.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3139,7 +3153,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-PR-01",
@@ -3158,7 +3174,7 @@
    ]
   },
   "S1.13.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_privacy.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3166,7 +3182,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-PR-03"
@@ -3180,7 +3198,7 @@
    ]
   },
   "S1.13.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_telemetry.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3188,7 +3206,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-PR-05"
@@ -3209,7 +3229,7 @@
    ]
   },
   "S1.13.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_restore_drill.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3217,7 +3237,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-PR-07"
@@ -3233,7 +3255,7 @@
    ]
   },
   "S1.13.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3241,7 +3263,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "FR-RL-01"
@@ -3271,7 +3295,7 @@
    "independent_review": null
   },
   "S1.14.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_harness_release.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3279,7 +3303,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-SE-06"
@@ -3450,7 +3476,7 @@
    "independent_review": null
   },
   "S1.17.10": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_source_track.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3458,7 +3484,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "NFR-SE-09"
