@@ -3458,7 +3458,8 @@
     "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
     "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
    ],
-   "evidence_scope": {
+   "evidence_scope": "INTEGRATED",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_k1_shim.py::test_full_run_path_heartbeat_permission_proposal_result",
@@ -3484,23 +3485,17 @@
       "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_k1_wiring.py::test_negotiate_then_start_through_the_dispatcher_reaches_running",
-     "tests/dev/test_k1_contract.py::test_start_launches_a_real_runtime_and_acks",
-     "tests/dev/test_k1_contract.py::test_stale_fencing_token_is_rejected_with_409_logged_and_has_no_effect",
-     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
-     "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
-     "tests/dev/test_k1_contract.py::test_permission_fails_closed",
-     "tests/dev/test_runflow.py::test_the_runtime_predicates_are_c_implementations_not_stand_ins",
-     "tests/dev/test_runflow.py::test_request_to_running_through_negotiation_and_start",
-     "tests/dev/test_runflow.py::test_result_with_settled_proposal_moves_task_to_verifying",
-     "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
-     "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
-     "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
-     "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_runflow.py::test_the_runtime_predicates_are_c_implementations_not_stand_ins",
+    "tests/dev/test_runflow.py::test_request_to_running_through_negotiation_and_start",
+    "tests/dev/test_runflow.py::test_result_with_settled_proposal_moves_task_to_verifying",
+    "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
+    "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
+    "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
+    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
+   ]
   },
   "S1.6.2": {
    "status": "CANDIDATE_READY",
@@ -3534,7 +3529,8 @@
     "tests/dev/test_pi_adapter.py::test_policy_denial_blocks_the_tool_before_it_runs",
     "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "runtime": [
       "tests/dev/test_pi_adapter.py::test_pi_run_end_to_end_with_harness_tools",
@@ -3543,15 +3539,13 @@
       "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_pi_adapter.py::test_pi_run_end_to_end_with_harness_tools",
-     "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
-     "tests/dev/test_pi_adapter.py::test_policy_denial_blocks_the_tool_before_it_runs",
-     "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
-    ],
-    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)",
-    "integration_gap": "Pi runs in a real container against the B2 endpoints, but run state comes from the K1 test double; the composed path is shown with the process adapter (test_runflow)"
-   }
+    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+   },
+   "integration_pending": [
+    {
+     "item": "Pi runs in a real container against the B2 endpoints, but run state comes from the K1 test double; the composed path is shown with the process adapter (test_runflow)"
+    }
+   ]
   },
   "S1.6.3": {
    "status": "IN_PROGRESS",
@@ -3580,7 +3574,8 @@
     "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
     "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_k1_conformance.py::test_each_missing_capability_rejects_the_runtime_and_logs_the_reason",
@@ -3591,12 +3586,13 @@
       "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected"
-    ],
-    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)",
-    "integration_gap": "subagent probe (FR-RT-13) not implemented: no runtime with subagents yet"
-   }
+    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+   },
+   "integration_pending": [
+    {
+     "item": "subagent probe (FR-RT-13) not implemented: no runtime with subagents yet"
+    }
+   ]
   },
   "S1.6.4": {
    "status": "CANDIDATE_READY",
@@ -3623,7 +3619,8 @@
     "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
     "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane"
@@ -3633,11 +3630,6 @@
       "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
-     "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
-     "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -3670,7 +3662,8 @@
     "tests/dev/test_router.py::test_routing_change_without_an_eval_report_is_rejected",
     "tests/dev/test_router.py::test_routing_change_with_a_valid_covering_report_is_allowed_and_gaps_are_named"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_router.py::test_route_returns_the_pinned_model_and_run_fields",
@@ -3681,7 +3674,6 @@
       "tests/dev/test_router.py::test_routing_change_with_a_valid_covering_report_is_allowed_and_gaps_are_named"
      ]
     },
-    "integrated_tests": [],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -3711,7 +3703,8 @@
     "tests/dev/test_k1_shim.py::test_empty_output_gets_an_explicit_message",
     "tests/dev/test_k1_shim.py::test_processes_left_behind_by_a_finished_command_are_killed"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_k1_shim.py::test_idle_timeout_kills_the_process_group_including_grandchildren",
@@ -3721,7 +3714,6 @@
       "tests/dev/test_k1_shim.py::test_processes_left_behind_by_a_finished_command_are_killed"
      ]
     },
-    "integrated_tests": [],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -3752,7 +3744,8 @@
     "tests/dev/test_pi_adapter.py::test_language_detection_keeps_the_guard_on",
     "tests/dev/test_pi_adapter.py::test_e111_and_write_guard"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_pi_adapter.py::test_tool_probe_fails_a_runtime_whose_edit_guard_is_off",
@@ -3764,9 +3757,6 @@
       "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -3798,7 +3788,8 @@
     "tests/dev/test_router.py::test_cost_estimate_uses_profile_pricing",
     "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_router.py::test_profile_change_is_a_model_change",
@@ -3809,7 +3800,6 @@
       "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name"
      ]
     },
-    "integrated_tests": [],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -3844,7 +3834,8 @@
     "tests/dev/test_requirements.py::test_draft_submit_and_approve_binds_the_version",
     "tests/dev/test_requirements.py::test_build_tasks_reference_only_approved_versions"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_linter_rejects",
@@ -3855,14 +3846,6 @@
       "tests/dev/test_requirements.py::test_build_tasks_reference_only_approved_versions"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_linter_rejects",
-     "tests/dev/test_requirements.py::test_linter_accepts_observable_numbered_criteria_and_flags_duplicates",
-     "tests/dev/test_requirements.py::test_draft_gets_stable_criterion_ids_and_lint_results",
-     "tests/dev/test_requirements.py::test_unsourced_values_are_rejected",
-     "tests/dev/test_requirements.py::test_draft_submit_and_approve_binds_the_version",
-     "tests/dev/test_requirements.py::test_build_tasks_reference_only_approved_versions"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -3895,7 +3878,8 @@
     "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
     "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content"
    ],
-   "evidence_scope": {
+   "evidence_scope": "INTEGRATED",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_consultation_suspends_and_the_answer_is_recorded_against_the_requirement",
@@ -3909,17 +3893,13 @@
       "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_consultation_suspends_and_the_answer_is_recorded_against_the_requirement",
-     "tests/dev/test_requirements.py::test_consultation_must_cite_a_current_requirement",
-     "tests/dev/test_requirements.py::test_clarification_on_an_approved_requirement_is_a_pending_change",
-     "tests/dev/test_requirements.py::test_spec_approval_through_the_real_approval_effects_and_guards",
-     "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
-     "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
-     "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
+    "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
+    "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content"
+   ]
   },
   "S1.7.3": {
    "status": "CANDIDATE_READY",
@@ -3947,7 +3927,8 @@
     "tests/dev/test_requirements.py::test_derive_needs_the_current_approved_parent",
     "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_behaviour_adding_child_needs_spec_approval",
@@ -3957,16 +3938,13 @@
       "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_behaviour_adding_child_needs_spec_approval",
-     "tests/dev/test_requirements.py::test_child_within_scope_waits_for_independent_review_then_q06",
-     "tests/dev/test_requirements.py::test_child_within_scope_confirmed_by_qa_reaches_approved",
-     "tests/dev/test_requirements.py::test_derive_needs_the_current_approved_parent",
-     "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel"
-    ],
-    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)",
-    "integration_gap": "consultation suspension is a persisted T07 on the real engine with C's guards; approvals are a test double, not B's ApprovalService"
-   }
+    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+   },
+   "integration_pending": [
+    {
+     "item": "consultation suspension is a persisted T07 on the real engine with C's guards; approvals are a test double, not B's ApprovalService"
+    }
+   ]
   },
   "S1.7.4": {
    "status": "CANDIDATE_READY",
@@ -3991,17 +3969,14 @@
     "tests/dev/test_requirements.py::test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirements",
     "tests/dev/test_requirements.py::test_blocking_ambiguity_blocks_submit"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirements",
       "tests/dev/test_requirements.py::test_blocking_ambiguity_blocks_submit"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirements",
-     "tests/dev/test_requirements.py::test_blocking_ambiguity_blocks_submit"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -4030,7 +4005,8 @@
     "tests/dev/test_requirements.py::test_simulated_answers_are_not_stakeholder_statements",
     "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
    ],
-   "evidence_scope": {
+   "evidence_scope": "INTEGRATED",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_minimal_discovery_report_checks",
@@ -4042,15 +4018,11 @@
       "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_minimal_discovery_report_checks",
-     "tests/dev/test_requirements.py::test_project_reaches_requirements_only_after_discovery_approval",
-     "tests/dev/test_requirements.py::test_stakeholder_map",
-     "tests/dev/test_requirements.py::test_simulated_answers_are_not_stakeholder_statements",
-     "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
+   ]
   },
   "S1.8.1": {
    "status": "CANDIDATE_READY",
@@ -4078,7 +4050,8 @@
     "tests/dev/test_context_manager.py::test_gateway_refusal_and_registered_canary_exclude_items",
     "tests/dev/test_context_manager.py::test_bundle_store_feeds_the_k1_start_digest_check"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_context_manager.py::test_bundle_is_ordered_digest_addressed_and_schema_valid",
@@ -4088,7 +4061,6 @@
       "tests/dev/test_context_manager.py::test_bundle_store_feeds_the_k1_start_digest_check"
      ]
     },
-    "integrated_tests": [],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -4118,7 +4090,8 @@
     "tests/dev/test_context_manager.py::test_full_compaction_archives_history_and_records_touched_artifacts",
     "tests/dev/test_context_manager.py::test_reset_handoff_uses_the_fixed_template"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_context_manager.py::test_strategy_comes_from_configuration_and_is_recorded",
@@ -4128,7 +4101,6 @@
       "tests/dev/test_context_manager.py::test_reset_handoff_uses_the_fixed_template"
      ]
     },
-    "integrated_tests": [],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -4160,7 +4132,8 @@
     "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
     "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_context_manager.py::test_seeded_loop_warns_on_the_third_repeat_and_suspends_on_the_fourth",
@@ -4174,13 +4147,17 @@
       "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
-     "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
-    ],
-    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)",
-    "integration_gap": "T07 runs on the composed ControlPlane; its checkpoint_current guard is still a named stand-in (checkpoints not composed)"
-   }
+    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+   },
+   "integrated_tests": [
+    "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
+    "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
+   ],
+   "integration_pending": [
+    {
+     "item": "T07 runs on the composed ControlPlane; its checkpoint_current guard is still a named stand-in (checkpoints not composed)"
+    }
+   ]
   },
   "S1.9.1": {
    "status": "IN_PROGRESS",
@@ -5049,7 +5026,8 @@
     "tests/dev/test_api_cli.py::test_unwired_components_fail_closed",
     "tests/dev/test_api_cli.py::test_run_endpoints_accept_only_the_runs_own_current_token"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
@@ -5065,19 +5043,6 @@
       "tests/dev/test_api_cli.py::test_run_endpoints_accept_only_the_runs_own_current_token"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
-     "tests/dev/test_api_cli.py::test_every_operation_is_handled_or_refused_by_phase",
-     "tests/dev/test_api_cli.py::test_request_to_discovery_through_the_cli",
-     "tests/dev/test_api_cli.py::test_hold_and_release_hold",
-     "tests/dev/test_api_cli.py::test_project_listing_is_scoped_to_the_callers_projects",
-     "tests/dev/test_api_cli.py::test_approval_grant_and_deny_through_the_cli_with_binds_digest",
-     "tests/dev/test_api_cli.py::test_authentication_authorization_and_body_checks",
-     "tests/dev/test_api_cli.py::test_release_deploy_and_waiver_paths_fail_closed_whatever_the_role",
-     "tests/dev/test_api_cli.py::test_idempotent_replay_and_key_reuse_with_another_body",
-     "tests/dev/test_api_cli.py::test_unwired_components_fail_closed",
-     "tests/dev/test_api_cli.py::test_run_endpoints_accept_only_the_runs_own_current_token"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -5115,7 +5080,8 @@
     "tests/dev/test_telemetry.py::test_otlp_json_export_shape",
     "tests/dev/test_telemetry.py::test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_telemetry.py::test_one_tree_per_task_with_runs_under_the_root_and_costs_from_the_profile",
@@ -5130,12 +5096,13 @@
       "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree"
-    ],
-    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)",
-    "integration_gap": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)"
-   }
+    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+   },
+   "integration_pending": [
+    {
+     "item": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)"
+    }
+   ]
   },
   "S1.14.3": {
    "status": "CANDIDATE_READY",
@@ -5189,7 +5156,8 @@
     "tests/dev/test_router.py::test_cost_report_per_component_and_position",
     "tests/dev/test_router.py::test_pareto_frontier"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_router.py::test_usage_record_is_valid_and_costed_from_the_profile",
@@ -5200,7 +5168,6 @@
       "tests/dev/test_router.py::test_pareto_frontier"
      ]
     },
-    "integrated_tests": [],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -5314,7 +5281,8 @@
     "tests/dev/test_pi_adapter.py::test_sr23_rejects_changes_to_mandatory_implementation_paths",
     "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_pi_adapter.py::test_packaged_baseline_is_the_frozen_contract",
@@ -5325,9 +5293,6 @@
       "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -5362,7 +5327,8 @@
     "tests/dev/test_api_cli.py::test_unwired_components_fail_closed",
     "tests/dev/test_capability_register.py::test_design_binds_provider_binds_the_current_record_content"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "component": [
       "tests/dev/test_capability_register.py::test_packaged_register_is_the_frozen_contract_and_passes_chk16",
@@ -5377,9 +5343,6 @@
       "tests/dev/test_api_cli.py::test_unwired_components_fail_closed"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_api_cli.py::test_unwired_components_fail_closed"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -5406,17 +5369,14 @@
     "tests/dev/test_requirements.py::test_proposal_kind_rules_fr_rq_11",
     "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_proposal_kind_rules_fr_rq_11",
       "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_proposal_kind_rules_fr_rq_11",
-     "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -5667,7 +5627,8 @@
     "tests/dev/test_requirements.py::test_lint_errors_and_missing_review_block_submit",
     "tests/dev/test_requirements.py::test_ambiguous_or_unverifiable_requirement_blocks_spec"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "engine": [
       "tests/dev/test_requirements.py::test_review_rounds_refine_at_most_three_times_and_recompute_verdicts",
@@ -5676,12 +5637,6 @@
       "tests/dev/test_requirements.py::test_ambiguous_or_unverifiable_requirement_blocks_spec"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_requirements.py::test_review_rounds_refine_at_most_three_times_and_recompute_verdicts",
-     "tests/dev/test_requirements.py::test_review_finds_inconsistent_and_incomplete_sets",
-     "tests/dev/test_requirements.py::test_lint_errors_and_missing_review_block_submit",
-     "tests/dev/test_requirements.py::test_ambiguous_or_unverifiable_requirement_blocks_spec"
-    ],
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    }
   },
@@ -5708,7 +5663,8 @@
     "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
     "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused"
    ],
-   "evidence_scope": {
+   "evidence_scope": "COMPONENT",
+   "evidence_levels": {
     "levels": {
      "evidence": [
       "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
@@ -5716,14 +5672,13 @@
       "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused"
      ]
     },
-    "integrated_tests": [
-     "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
-     "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
-     "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused"
-    ],
-    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)",
-    "integration_gap": "baseline evidence is signed and verified through B's store and checked out with git; the ControlPlane does not yet call start_increment for a new increment (A's scheduler)"
-   }
+    "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+   },
+   "integration_pending": [
+    {
+     "item": "baseline evidence is signed and verified through B's store and checked out with git; the ControlPlane does not yet call start_increment for a new increment (A's scheduler)"
+    }
+   ]
   },
   "S1.17.9": {
    "status": "NOT_STARTED",

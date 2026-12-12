@@ -42,18 +42,22 @@ IMPLEMENTED until this branch's CI run is recorded. Nothing is self-accepted.
 RequestBuilder, LoopCheckedDecider, ProposalPipeline, RejectAllProposals, Selection and ACK_RECORD.
 `asmh.context.api` exports RunLoopMonitor, checkout_baseline and verify_baseline_evidence.
 
-## B13: evidence scope for every C story
+## B13: evidence scope for every C story (plan rule 8)
 
-Each C story in the ledger now has `evidence_scope`:
+Each C story now carries the following fields:
 
-* `levels` sorts the acceptance tests into:
-  * **component**: no persisted transition;
-  * **engine**: persisted K2 transitions on the real engine and store;
-  * **runtime**: a real process or container;
-  * **evidence**: signed evidence through B's store;
-  * **composed**: A's ControlPlane with the real guards of A, B, C and D.
-* `integrated_tests` lists every test above component level.
-* `integration_gap` says plainly what is still not shown: S1.6.2, S1.6.3, S1.7.3, S1.8.3, S1.14.2 and S1.17.8.
+* `evidence_scope`:
+  * INTEGRATED only when a test on the composed ControlPlane exercises the criterion and nothing is pending. This
+    applies to S1.6.1, S1.7.2 and S1.7.5.
+  * COMPONENT otherwise.
+* `integrated_tests`: the composed tests.
+* `integration_pending`: what is still not shown, for S1.6.2, S1.6.3, S1.7.3, S1.8.3, S1.14.2 and S1.17.8.
+* `evidence_levels`: the acceptance tests sorted by level:
+  * component;
+  * engine (persisted K2 on the real engine and store);
+  * runtime (a real process or container);
+  * evidence (signed, through B's store);
+  * composed.
 
 S1.7.2 and S1.7.5 now name A's composed flow tests. Those tests show the builds blocked until SPEC approval and
 REQUIREMENTS reached only after the DISCOVERY approval, on the real approval chain:
