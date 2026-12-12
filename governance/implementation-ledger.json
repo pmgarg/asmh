@@ -2159,14 +2159,32 @@
    "independent_review": null
   },
   "S1.4.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_policy_engine.py",
+    "tests/dev/test_policy_floor.py",
+    "tests/dev/test_policy_bundles.py",
+    "governance/handoffs/phase1-ws-b-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-01.md"
+   }
   },
   "S1.4.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_policy_engine.py",
+    "tests/dev/test_policy_floor.py",
+    "tests/dev/test_policy_bundles.py",
+    "governance/handoffs/phase1-ws-b-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-01.md"
+   }
   },
   "S1.4.3": {
    "status": "NOT_STARTED",

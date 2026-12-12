@@ -1,0 +1,684 @@
+[
+ {
+  "expect": {
+   "decision": "ALLOW",
+   "reason": "tool_registered"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "path": "src/app.py"
+    },
+    "params_digest": "sha256:d4327e004589f30313fcb9de8e01f43241a2152633a438889effd0b6d4615df1",
+    "target": "read_file",
+    "type": "tool.call"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "tool_registered_allow"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "tool_unregistered"
+  },
+  "input": {
+   "action": {
+    "params": {},
+    "params_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "target": "launch_rocket",
+    "type": "tool.call"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "tool_unregistered_deny"
+ },
+ {
+  "expect": {
+   "decision": "MODIFY",
+   "reason": "shell_network_constrained_to_sandbox_policy"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "argv": [
+      "pytest",
+      "-q"
+     ],
+     "network": "host"
+    },
+    "params_digest": "sha256:c84f5cece2bb45c4dee9084903c6b09867e0a283e0dd883296681f0f12427ab3",
+    "target": "shell",
+    "type": "tool.call"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "shell_network_modify"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "egress_not_allowlisted"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "host": "example.com",
+     "port": 443
+    },
+    "params_digest": "sha256:103a62fb2ad215b4aa3fc2ddac8018291f9920d1ae57379f61e72c5653d24f9b",
+    "target": "example.com",
+    "type": "net.egress"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "egress_default_deny"
+ },
+ {
+  "expect": {
+   "decision": "ASK",
+   "reason": "dependency_on_high_risk_project"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "name": "requests",
+     "registry": "pypi",
+     "version": "2.32.3"
+    },
+    "params_digest": "sha256:da612ff71b4d269485e9eda5b56221a7c0c0531418a3c1afe71abb3f7166344e",
+    "target": "requests",
+    "type": "dep.add"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "HIGH"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "dep_high_risk_ask"
+ },
+ {
+  "expect": {
+   "decision": "DEFER",
+   "reason": "merge_waits_for_intent_reconciliation"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "unreconciled_intents": 1
+    },
+    "params_digest": "sha256:6daecddeef228769b44ad2d98f3d8e6789dd2c7dc41f62a85482bb20fe481506",
+    "target": "repo",
+    "type": "git.merge"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "kind": "service",
+    "principal": "asmh-integration-controller",
+    "role": "integration_controller"
+   }
+  },
+  "name": "merge_unreconciled_defer"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "deploy_disabled_r31_until_phase_4"
+  },
+  "input": {
+   "action": {
+    "params": {},
+    "params_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "target": "staging",
+    "type": "deploy"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "kind": "human",
+    "principal": "owner-1",
+    "role": "owner"
+   }
+  },
+  "name": "deploy_deny_r31"
+ },
+ {
+  "expect": {
+   "decision": "ALLOW",
+   "reason": "spend_within_budget"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "amount_usd": 0.5
+    },
+    "params_digest": "sha256:7fb2ec1ad1accc0b50cde248425d805de5a1cff0f42af466d0a76a19d5e50651",
+    "target": "acct",
+    "type": "spend.reserve"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "spend_within_budget_allow"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "memory_write_only_by_memory_service"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "project_id": "prj_01J00000000000000000000000"
+    },
+    "params_digest": "sha256:72270fc6a4563208aea6e5fbd8565176c9c1fb285d300966c7308689635a7c72",
+    "target": "m",
+    "type": "memory.write"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "memory_agent_deny"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "credential_issue_only_by_broker"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "scope": "git-read"
+    },
+    "params_digest": "sha256:267ff9ef6388334ef007e28f6f193d0bc98adcfd196c132ea4d075916b3df63b",
+    "target": "c",
+    "type": "cred.issue"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "cred_agent_deny"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "model_call_secret_data_class"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "model": "x"
+    },
+    "params_digest": "sha256:78b0e11c6754fc9671c2034f4a068d3a0e53c1c22a5a33900dd46bc8cd9136f3",
+    "target": "m",
+    "type": "model.call"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [
+    "SECRET"
+   ],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "model_secret_deny"
+ },
+ {
+  "expect": {
+   "decision": "ALLOW",
+   "reason": "approval_by_human_subject_to_separation_of_duties"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "kind": "SPEC"
+    },
+    "params_digest": "sha256:7cd3ae8604cf8bcfa0963c7e4926171cd22e79011fb11ee5c05d479d19811632",
+    "target": "apr",
+    "type": "approval.grant"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "kind": "human",
+    "principal": "owner-1",
+    "role": "owner"
+   }
+  },
+  "name": "approval_human_allow"
+ },
+ {
+  "expect": {
+   "decision": "DENY",
+   "reason": "waivers_unauthorised_until_c14"
+  },
+  "input": {
+   "action": {
+    "params": {},
+    "params_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "target": "w",
+    "type": "waiver.grant"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "kind": "human",
+    "principal": "owner-1",
+    "role": "owner"
+   }
+  },
+  "name": "waiver_deny_until_c14"
+ },
+ {
+  "expect": {
+   "decision": "ASK",
+   "reason": "policy_change_needs_security_approval"
+  },
+  "input": {
+   "action": {
+    "params": {},
+    "params_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "target": "bundle",
+    "type": "policy.change"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "kind": "human",
+    "principal": "owner-1",
+    "role": "owner"
+   }
+  },
+  "name": "policy_change_ask"
+ },
+ {
+  "expect": {
+   "decision": "ALLOW",
+   "reason": "proposal_kind_permitted"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "kind": "merge.request"
+    },
+    "params_digest": "sha256:1d0c19690a7a88ed1712fbe6e0f46394fbda23cbab8967367a4c7bbbee57d777",
+    "target": "p",
+    "type": "proposal.commit"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "fencing_token": 1,
+    "kind": "agent_role",
+    "principal": "builder-1",
+    "role": "builder",
+    "run_id": "run_01J00000000000000000000000",
+    "task_id": "tsk_01J00000000000000000000000",
+    "task_kind": "IMPLEMENTATION"
+   }
+  },
+  "name": "proposal_listed_allow"
+ },
+ {
+  "expect": {
+   "decision": "ALLOW",
+   "reason": "api_call_operation_authorized_by_api_layer"
+  },
+  "input": {
+   "action": {
+    "params": {
+     "operation_id": "getProject"
+    },
+    "params_digest": "sha256:531e36ca253138aa903e471ce123bedb167a4ac9ea07503613ad7c73a371e063",
+    "target": "getProject",
+    "type": "api.call"
+   },
+   "budget": {
+    "remaining_usd": 5
+   },
+   "context": {
+    "time": "2026-12-12T00:00:00Z"
+   },
+   "data_classes": [],
+   "history": {
+    "prior_denials_same_params": 0
+   },
+   "project": {
+    "id": "prj_01J00000000000000000000000",
+    "lifecycle_state": "IMPLEMENTATION",
+    "profile": [
+     "web_saas"
+    ],
+    "risk_class": "LOW"
+   },
+   "subject": {
+    "kind": "human",
+    "principal": "owner-1",
+    "role": "owner"
+   }
+  },
+  "name": "api_call_allow"
+ }
+]

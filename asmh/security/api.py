@@ -1,6 +1,13 @@
 """Public interface of C19 (LLD-C19).
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
+Exports the egress deny-floor helpers (C19.2), the pinned tool chain (OPA, cosign) and DSSE signing and verification
+(DD-07). Implementation status is tracked per story in governance/implementation-ledger.json.
 """
-__all__: list[str] = []
+from asmh.security.egress import canonical_host, is_metadata_host  # noqa: F401
+from asmh.security.toolchain import PINS, PinnedTool, tool_path  # noqa: F401
+from asmh.security.dsse import (IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, VerifiedEnvelope, generate_key_pair,  # noqa: F401
+                                key_id, pae, sign_envelope, verify_envelope, verify_signature)
+
+__all__ = ["canonical_host", "is_metadata_host", "PINS", "PinnedTool", "tool_path", "IN_TOTO_PAYLOAD_TYPE",
+           "CosignKeySigner", "VerifiedEnvelope", "generate_key_pair", "key_id", "pae", "sign_envelope",
+           "verify_envelope", "verify_signature"]

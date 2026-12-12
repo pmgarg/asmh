@@ -1,0 +1,205 @@
+"""Policy decision pipeline and decision log (S1.4.1; FR-POL-01, FR-POL-02, FR-POL-03, NFR-PF-01; LLD C04.1; K6).
+
+    decide(input):
+      validate input against K5 policy/decision-input; params_digest must be the digest of params   -> else DENY
+      history.prior_denials_same_params is set by the engine from its own log (callers cannot lower it)
+      d1 = deny floor (floor.py; non-overridable)                                                       -> DENY
+      no active, verified bundle                                                                       -> DENY fail_closed
+      d2 = OPA asmh/main/decision within 250 ms (includes the asmh.autonomy matrix, which only tightens)
+           timeout | error | malformed                                                                 -> DENY fail_closed
+      d4 = optional risk hint (an LLM classifier output): counted only when it is STRICTER; never an allow
+      d  = worst_of(d2, d4)   (DENY > ASK > DEFER > MODIFY > ALLOW)
+      same (run, action type, params_digest) denied before                                             -> DENY retry_after_deny
+      MODIFY: the engine computes the modified action's own params_digest
+      validate d against K5 policy/decision (payload rule)                                             -> else DENY fail_closed
+      append a `policy.decided` event (K6 section 5 fields + redacted input) in its own transaction; only then return
+
+The decision log is the hash-chained event log of the core state store (S1.1.1), so it shares its tamper evidence.
+If the log write fails the decision is not returned (the enforcement point raises; nothing executes).
+"""
+from __future__ import annotations
+
+import copy
+import re
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import EventDraft, StateStore, Unavailable, ValidationError, new_id, record_digest
+from asmh.policy.bundle import PolicyBundleRegistry
+from asmh.policy.floor import deny_floor
+from asmh.policy.pdp import PdpError
+
+RANK = {"DENY": 0, "ASK": 1, "DEFER": 2, "MODIFY": 3, "ALLOW": 4}
+PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
+NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
+_SECRET_KEY = re.compile(r"secret|token|passw|credential|api[_-]?key|private[_-]?key|authori[sz]ation|cookie|bearer",
+                         re.I)
+_SECRET_VALUE = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
+                           r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+
+
+def redact(value: Any) -> Any:
+    """Decision-log redaction (K6 section 5 "full input stored redacted"). Values under secret-like keys and
+    secret-shaped strings are replaced; the full telemetry redaction pipeline is S1.13.3."""
+    if isinstance(value, Mapping):
+        return {k: ("[REDACTED]" if _SECRET_KEY.search(str(k)) else redact(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact(v) for v in value]
+    if isinstance(value, str) and _SECRET_VALUE.search(value):
+        return _SECRET_VALUE.sub("[REDACTED]", value)
+    return value
+
+
+def worst_of(*decisions: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    ds = [d for d in decisions if d is not None]
+    return min(ds, key=lambda d: RANK[d["decision"]])
+
+
+def _ts(now: datetime) -> str:
+    now = now.astimezone(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
+class PolicyEngine:
+    def __init__(self, registry: PolicyBundleRegistry, store: StateStore, *,
+                 risk_hint: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 clock: Callable[[], datetime] | None = None, query_timeout_s: float | None = None):
+        from asmh.schemas import k5
+        self.registry, self.store = registry, store
+        self.risk_hint = risk_hint
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.query_timeout_s = query_timeout_s
+        self._input_validator = k5().validator("policy/decision-input.schema.json")
+        self._decision_validator = k5().validator("policy/decision.schema.json")
+        self._lock = threading.Lock()
+        self._denied: dict[tuple[str, str, str], int] = {}
+        for ev in store.iter_events():                     # rebuild the no-retry index from the durable log
+            if ev.type == "policy.decided":
+                self._note(ev.payload)
+
+    # ------------------------------------------------------------------ index of prior denials (FR-POL-08)
+    def _note(self, payload: Mapping[str, Any]) -> None:
+        if payload.get("decision") == "DENY" and payload.get("run_id"):
+            k = (payload["run_id"], payload["action_type"], payload["params_digest"])
+            self._denied[k] = self._denied.get(k, 0) + 1
+
+    def prior_denials(self, run_id: str | None, action_type: str, params_digest: str) -> int:
+        return self._denied.get((run_id, action_type, params_digest), 0) if run_id else 0
+
+    def run_denials(self, run_id: str) -> int:
+        return sum(n for (r, _, _), n in self._denied.items() if r == run_id)
+
+    # ------------------------------------------------------------------ decide
+    def decide(self, raw_input: Mapping[str, Any]) -> dict[str, Any]:
+        start = time.perf_counter()
+        decision_id = new_id("pol")
+        inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
+        bundle_ref = NO_BUNDLE
+        d, stage = self._decide(inp)
+        active = self.registry.active()
+        if active is not None and stage not in ("invalid_input",):
+            bundle_ref = active[0].ref()
+        out = {"decision_id": decision_id, "decision": d["decision"], "reasons": list(d["reasons"]),
+               "obligations": list(d.get("obligations", [])), "params_digest": self._params_digest(inp),
+               "bundle": bundle_ref}
+        try:                       # copy every payload the decision point returned; the K6 schema then decides
+            for key in PAYLOAD.values():
+                if key in d:
+                    out[key] = copy.deepcopy(d[key])
+            m = out.get("modified_action")
+            if isinstance(m, dict) and isinstance(m.get("params"), dict):
+                m["params_digest"] = record_digest(m["params"])
+            errors = list(self._decision_validator.iter_errors(out))
+        except Exception:  # noqa: BLE001 - an unrepresentable payload is an engine error: fail closed
+            errors = [True]
+        if errors:
+            out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "invalid_decision"],
+                   "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
+        latency_ms = round((time.perf_counter() - start) * 1000, 3)
+        self._log(inp, out, latency_ms)
+        return out
+
+    @staticmethod
+    def _params_digest(inp: Mapping[str, Any]) -> str:
+        a = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
+        pd = a.get("params_digest")
+        return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
+
+    def _decide(self, inp: dict[str, Any]) -> tuple[Mapping[str, Any], str]:
+        def deny(*reasons: str) -> dict[str, Any]:
+            return {"decision": "DENY", "reasons": list(reasons), "obligations": []}
+
+        if list(self._input_validator.iter_errors(inp)):
+            return deny("fail_closed", "invalid_input"), "invalid_input"
+        action = inp["action"]
+        try:
+            if record_digest(action["params"]) != action["params_digest"]:
+                return deny("params_digest_mismatch"), "invalid_input"
+        except Exception:  # noqa: BLE001 - params JCS cannot represent (NaN, non-string keys): refuse
+            return deny("fail_closed", "invalid_input"), "invalid_input"
+        run_id = inp["subject"].get("run_id")
+        prior = self.prior_denials(run_id, action["type"], action["params_digest"])
+        inp["history"] = {"prior_denials_same_params": prior}
+        try:
+            floor = deny_floor(inp)
+        except Exception:  # noqa: BLE001 - the floor itself failed: fail closed
+            return deny("fail_closed", "deny_floor_error"), "floor"
+        if floor:
+            return deny("deny_floor", floor), "floor"
+        active = self.registry.active()
+        if active is None:
+            return deny("fail_closed", "no_verified_bundle"), "pdp"
+        try:
+            d2 = active[1].query(inp, timeout_s=self.query_timeout_s)
+            if d2.get("decision") not in RANK or not d2.get("reasons"):
+                raise PdpError("malformed decision")
+        except PdpError as e:
+            return deny("fail_closed", "pdp_error:" + str(e)[:80]), "pdp"
+        d = d2
+        if self.risk_hint is not None:
+            try:
+                d4 = self.risk_hint(inp)
+            except Exception:  # noqa: BLE001 - an optional classifier failing never loosens anything
+                d4 = None
+            if d4 is not None and d4.get("decision") in RANK and RANK[d4["decision"]] < RANK[d2["decision"]]:
+                d4 = {**d4, "reasons": ["risk_hint"] + list(d4.get("reasons", []))}
+                d = worst_of(d2, d4)
+        if prior > 0:
+            return deny("retry_after_deny"), "history"
+        return d, "pdp"
+
+    # ------------------------------------------------------------------ decision log (K6 section 5)
+    def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float) -> None:
+        subj = inp.get("subject") if isinstance(inp.get("subject"), Mapping) else {}
+        proj = inp.get("project") if isinstance(inp.get("project"), Mapping) else {}
+        action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
+        project_id = proj.get("id") if isinstance(proj.get("id"), str) else None
+        try:
+            input_digest = record_digest(inp)
+        except Exception:  # noqa: BLE001 - unrepresentable input: digest of its redacted text form
+            input_digest = record_digest({"unrepresentable": repr(inp)[:4096]})
+        payload = {"decision_id": out["decision_id"], "input_digest": input_digest, "decision": out["decision"],
+                   "reasons": out["reasons"], "bundle_digest": out["bundle"]["digest"],
+                   "bundle_version": out["bundle"]["version"], "latency_ms": latency_ms,
+                   "ts": _ts(self.clock()), "action_type": str(action.get("type", "")),
+                   "params_digest": out["params_digest"], "run_id": subj.get("run_id"),
+                   "input_redacted": redact(inp) if out["reasons"][-1:] != ["invalid_input"] else {"invalid": True}}
+        if project_id is None or not re.match(r"^prj_", project_id):
+            raise Unavailable("decision has no valid project id: refused without logging (nothing may execute)",
+                              decision=out["decision"])
+        kind = subj.get("kind") if subj.get("kind") in ("human", "agent_role", "service") else "service"
+        actor = {"id": str(subj.get("principal") or "unknown"), "kind": kind}
+        draft = EventDraft(project_id=project_id, type="policy.decided", subject_type="policy_decision",
+                           subject_id=out["decision_id"], actor=actor, payload=payload,
+                           correlation_id=subj.get("run_id"), idempotency_key=out["decision_id"])
+        with self._lock:
+            try:
+                with self.store.transaction() as uow:
+                    uow.events.append(draft)
+            except ValidationError:
+                raise
+            except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
+                raise Unavailable(f"decision log write failed: {e}") from e
+            self._note(payload)
