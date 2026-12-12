@@ -1,0 +1,274 @@
+"""Checkpoints with shadow Git refs and last-good tagging (S1.3.1; LLD C02.4; FR-CP-04, FR-VR-09).
+
+A checkpoint captures a run (or a verifying task's verification job) at one point:
+
+  {scope RUN|VERIFICATION, run_id, task_id, seq, workspace_commit, workspace_snapshot_digest, context_bundle_digest,
+   budget_snapshot, event_seq, run_version, task_version, adapter_resume_token?, verification?}
+
+* The builder workspace (a Git work tree) is committed to the shadow ref `refs/asmh/checkpoints/<run>/<seq>` with
+  Git plumbing and a private index: tracked, modified and untracked files are all captured (the shell side effects a
+  tool log would miss, P04 §2.5.2), and the work tree, HEAD, branches and the real index are never touched.
+  `workspace_snapshot_digest` is a sha256 over the sorted (path, mode, blob) listing of the committed tree, so a
+  restore can be checked against it independently of Git's own hashing.
+* The record is `record:checkpoint` (event-sourced; `rebuild` reproduces it) and, in the same transaction, the run's
+  `checkpoint_seq` is advanced (K5 execution-run field; RESTART runs start from it, A01).
+* `checkpoint_current` (K2 T07 guard): a RUN checkpoint of the task's current run (from RUNNING) or a VERIFICATION
+  checkpoint of the task (from VERIFYING) whose recorded task and run versions are the current ones, i.e. nothing
+  changed the task or its run after the checkpoint was written ("written at the current event sequence").
+* `tag_last_good` (K2 outbox effect checkpoint.tag_last_good, T12): the task's latest RUN checkpoint becomes
+  `refs/asmh/last-good/<task>`, recorded as `record:last_good`. `restore` materialises a checkpoint (or the last-good
+  one) into an empty directory and refuses it unless the restored files match the recorded digest (FR-VR-09).
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.frozen import thaw
+from asmh.core.interfaces import Conflict, NotFound, ValidationError
+from asmh.core.transitions import GuardContext, ReadView
+
+CHECKPOINT, LAST_GOOD = "checkpoint", "last_good"
+CONTROLLER = {"id": "asmh-checkpoints", "kind": "service"}
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_GIT_ENV = {"GIT_AUTHOR_NAME": "asmh-checkpoints", "GIT_AUTHOR_EMAIL": "checkpoints@asmh.invalid",
+            "GIT_COMMITTER_NAME": "asmh-checkpoints", "GIT_COMMITTER_EMAIL": "checkpoints@asmh.invalid",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def checkpoint_id(run_or_task: str, seq: int) -> str:
+    n = int.from_bytes(hashlib.sha256(f"checkpoint\x1f{run_or_task}\x1f{seq}".encode()).digest()[:17], "big") >> 6
+    return "art_" + "".join(_CROCKFORD[(n >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def shadow_ref(run_id: str, seq: int) -> str:
+    return f"refs/asmh/checkpoints/{run_id}/{seq}"
+
+
+def last_good_ref(task_id: str) -> str:
+    return f"refs/asmh/last-good/{task_id}"
+
+
+def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
+    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    e.update(_GIT_ENV)
+    e.update(env or {})
+    r = subprocess.run(["git", "-C", str(repo), *args], env=e, input=input, capture_output=True, timeout=120)
+    if r.returncode != 0:
+        raise Conflict(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
+    return r.stdout.decode()
+
+
+def tree_digest(repo: Path, commit: str) -> str:
+    """sha256 over the sorted (mode, path, blob) listing of the commit's tree (independent of the commit hash)."""
+    rows = _git(repo, "ls-tree", "-r", "--full-tree", commit).splitlines()
+    listing = sorted((r.split("\t", 1)[1], r.split()[0], r.split()[2]) for r in rows if "\t" in r)
+    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in listing).encode()).hexdigest()
+
+
+def dir_digest(root: Path) -> str:
+    """The same digest computed from files on disk (blob = git hash-object of the content)."""
+    listing = []
+    for p in sorted(root.rglob("*")):
+        if p.is_dir() or ".git" in p.relative_to(root).parts:
+            continue
+        rel = p.relative_to(root).as_posix()
+        mode = "120000" if p.is_symlink() else ("100755" if os.access(p, os.X_OK) else "100644")
+        data = os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
+        blob = hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
+        listing.append((rel, mode, blob))
+    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in sorted(listing)).encode()).hexdigest()
+
+
+def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
+    """Commit the whole work tree (tracked, modified, untracked; ignored files excepted) to `ref` through a private
+    index. HEAD, branches, the real index and the work tree are left as they were."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True)
+        if head.returncode == 0:
+            _git(repo, "read-tree", "HEAD", env=env)
+        _git(repo, "add", "-A", ".", env=env)
+        tree = _git(repo, "write-tree", env=env).strip()
+    args = ["commit-tree", tree, "-m", message] + (["-p", parent] if parent else [])
+    commit = _git(repo, *args).strip()
+    _git(repo, "update-ref", ref, commit)
+    return commit
+
+
+class Checkpoints:
+    """C02.checkpoints. `workspace_of(run_or_task_data) -> Path` locates the Git work tree of a run (the sandbox
+    manager's mount on the control-plane side); `budget_of(view, run_id)` gives the budget snapshot."""
+
+    def __init__(self, engine: Any, *, workspace_of: Callable[[Mapping], Path] | None = None,
+                 budget_of: Callable[[Any, str], Any] | None = None, actor: Mapping[str, str] = CONTROLLER):
+        self.engine, self.workspace_of, self.budget_of, self.actor = engine, workspace_of, budget_of, dict(actor)
+
+    # ------------------------------------------------------------------------------------------- write
+    def _latest(self, view, key: str) -> dict | None:
+        best = None
+        for p in view.projections(f"record:{CHECKPOINT}"):
+            d = thaw(p.data)
+            if d.get("key") == key and (best is None or d["seq"] > best["seq"]):
+                best = d
+        return best
+
+    def write(self, *, run_id: str | None = None, task_id: str | None = None, context_bundle_digest: str,
+              adapter_resume_token: str | None = None, verification: Mapping[str, Any] | None = None,
+              workspace: Path | None = None) -> dict:
+        """A RUN checkpoint (run_id; the run's workspace is snapshot) or a VERIFICATION checkpoint (task_id of a
+        VERIFYING task; `verification` = {completed_levels, evidence_ids}). Returns the checkpoint record."""
+        if (run_id is None) == (task_id is None):
+            raise ValidationError("a checkpoint is of a run (run_id) or of a verification job (task_id)")
+        if not isinstance(context_bundle_digest, str) or not context_bundle_digest.startswith("sha256:"):
+            raise ValidationError("context_bundle_digest must be a sha256: digest")
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            if run_id is not None:
+                run = view.projection("execution_run", run_id)
+                if run is None:
+                    raise NotFound(f"no execution_run {run_id}")
+                task = view.projection("task", run.data.get("task_id"))
+                if task is None or task.data.get("current_run_id") != run_id:
+                    raise Conflict(f"run {run_id} is not its task's current run: no checkpoint")
+                if run.state not in ("RUNNING", "RESUMING", "STARTING"):
+                    raise Conflict(f"run {run_id} is {run.state}: nothing to checkpoint")
+                scope, key = "RUN", run_id
+            else:
+                task = view.projection("task", task_id)
+                if task is None or task.state != "VERIFYING":
+                    raise Conflict(f"task {task_id} is not VERIFYING: no verification checkpoint")
+                run = None
+                scope, key = "VERIFICATION", task_id
+            prev = self._latest(view, key)
+            budget = self.budget_of(view, run_id) if (self.budget_of and run_id) else None
+        seq = 1 if prev is None else prev["seq"] + 1
+        rec: dict[str, Any] = {"scope": scope, "key": key, "run_id": run_id, "task_id": task.entity_id, "seq": seq,
+                               "project_id": task.data.get("project_id"),
+                               "context_bundle_digest": context_bundle_digest,
+                               "budget_snapshot": thaw(budget) if budget is not None else None}
+        if scope == "RUN":
+            repo = workspace or (self.workspace_of(thaw(run.data)) if self.workspace_of else None)
+            if repo is None:
+                raise Conflict(f"no workspace located for run {run_id}: no checkpoint (fail closed)")
+            commit = snapshot(Path(repo), shadow_ref(run_id, seq), prev and prev.get("workspace_commit"),
+                              f"asmh checkpoint {run_id} #{seq}")
+            rec.update(workspace_commit=commit, workspace_snapshot_digest=tree_digest(Path(repo), commit),
+                       workspace=str(repo))
+            if adapter_resume_token:
+                rec["adapter_resume_token"] = adapter_resume_token
+        else:
+            v = thaw(verification or {})
+            if not isinstance(v.get("completed_levels"), list) or not isinstance(v.get("evidence_ids"), list):
+                raise ValidationError("a verification checkpoint lists completed_levels and evidence_ids")
+            rec["verification"] = {"completed_levels": list(v["completed_levels"]),
+                                   "evidence_ids": list(v["evidence_ids"])}
+        cid = checkpoint_id(key, seq)
+
+        def link(ctx):
+            t = ctx.view.projection("task", rec["task_id"])
+            if run_id is not None:
+                r = ctx.view.projection("execution_run", run_id)
+                patch = {"checkpoint_seq": seq}
+                if adapter_resume_token:
+                    patch["adapter_resume_token"] = adapter_resume_token
+                r = ctx.put_entity("execution_run", run_id, r.state, {**thaw(r.data), **patch}, r.version)
+                run_version = r.version
+            else:
+                run_version = None
+            ctx.put_entity(f"record:{CHECKPOINT}", cid, "RECORDED",
+                           {**rec, "task_version": t.version, "run_version": run_version,
+                            "event_seq": ctx._u.events.last_seq()}, 1)
+
+        self.engine.put_record(CHECKPOINT, cid, rec, project_id=rec["project_id"], actor=self.actor,
+                               idempotency_key=f"checkpoint:{key}:{seq}", then=link)
+        with self.engine.store.read() as u:
+            return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
+
+    # ------------------------------------------------------------------------------------------- guard
+    def checkpoint_current(self, ctx: GuardContext):
+        t = ctx.entity
+        if t.state == "VERIFYING":
+            cp = self._latest(ctx.view, t.entity_id)
+            if cp is None or cp["scope"] != "VERIFICATION":
+                return False, "no verification checkpoint for the task"
+            ok = cp.get("task_version") == t.version
+            return ok, "verification checkpoint current" if ok else "task changed after its last checkpoint"
+        run_id = t.data.get("current_run_id")
+        run = ctx.view.projection("execution_run", run_id) if isinstance(run_id, str) else None
+        if run is None:
+            return False, "no current run"
+        cp = self._latest(ctx.view, run_id)
+        if cp is None:
+            return False, f"no checkpoint for run {run_id}"
+        if cp.get("task_version") != t.version or cp.get("run_version") != run.version:
+            return False, f"checkpoint #{cp['seq']} of run {run_id} is behind the task or the run"
+        return True, f"checkpoint #{cp['seq']} current"
+
+    def guards(self) -> dict:
+        return {"checkpoint_current": self.checkpoint_current}
+
+    # ------------------------------------------------------------------------------------------- last good / restore
+    def tag_last_good(self, task_id: str) -> dict:
+        """checkpoint.tag_last_good (T12, outbox): the task's latest RUN checkpoint becomes its last-good one.
+        Idempotent: re-dispatching tags the same checkpoint again."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            task = view.projection("task", task_id)
+            if task is None:
+                raise NotFound(f"no task {task_id}")
+            if task.state != "SUCCEEDED":
+                raise Conflict(f"task {task_id} is {task.state}: only a verified task has a last-good checkpoint")
+            cands = [thaw(p.data) for p in view.projections(f"record:{CHECKPOINT}")
+                     if p.data.get("task_id") == task_id and p.data.get("scope") == "RUN"]
+            run_id = task.data.get("current_run_id")
+            cands = [c for c in cands if c["run_id"] == run_id] or cands
+            if not cands:
+                raise Conflict(f"task {task_id} has no run checkpoint to tag")
+            cp = max(cands, key=lambda c: c["seq"])
+            cur = view.projection(f"record:{LAST_GOOD}", checkpoint_id(task_id, 0))
+        _git(Path(cp["workspace"]), "update-ref", last_good_ref(task_id), cp["workspace_commit"])
+        data = {"task_id": task_id, "checkpoint": checkpoint_id(cp["key"], cp["seq"]), "run_id": cp["run_id"],
+                "seq": cp["seq"], "workspace_commit": cp["workspace_commit"],
+                "workspace_snapshot_digest": cp["workspace_snapshot_digest"], "workspace": cp["workspace"],
+                "project_id": task.data["project_id"]}
+        if cur is not None and thaw(cur.data) == data:
+            return data
+        self.engine.put_record(LAST_GOOD, checkpoint_id(task_id, 0), data, project_id=task.data["project_id"],
+                               actor=self.actor, idempotency_key=f"last-good:{task_id}:{cp['key']}:{cp['seq']}",
+                               expected_version=0 if cur is None else cur.version)
+        return data
+
+    def handle_tag_last_good(self, item) -> None:
+        """Outbox handler for checkpoint.tag_last_good (args: machine task, entity_id)."""
+        self.tag_last_good(thaw(item.args)["entity_id"])
+
+    def restore(self, checkpoint: Mapping[str, Any], into: Path) -> str:
+        """Materialise a RUN checkpoint into an empty directory; refused unless the files match the recorded digest."""
+        into = Path(into)
+        if into.exists() and any(into.iterdir()):
+            raise Conflict(f"{into} is not empty: restore only into an empty directory")
+        into.mkdir(parents=True, exist_ok=True)
+        repo = Path(checkpoint["workspace"])
+        with tempfile.TemporaryDirectory() as d:
+            env = {"GIT_INDEX_FILE": str(Path(d) / "index"), "GIT_WORK_TREE": str(into)}
+            _git(repo, "read-tree", checkpoint["workspace_commit"], env=env)
+            _git(repo, "--work-tree", str(into), "checkout-index", "-a", "-f", env=env)
+        got = dir_digest(into)
+        if got != checkpoint["workspace_snapshot_digest"]:
+            raise Conflict(f"restored files {got} do not match the checkpoint digest "
+                           f"{checkpoint['workspace_snapshot_digest']}")
+        return got
+
+    def last_good(self, task_id: str) -> dict | None:
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{LAST_GOOD}", checkpoint_id(task_id, 0))
+        return None if p is None else thaw(p.data)
+
+
+__all__ = ["CHECKPOINT", "LAST_GOOD", "Checkpoints", "checkpoint_id", "dir_digest", "last_good_ref", "shadow_ref",
+           "snapshot", "tree_digest"]
