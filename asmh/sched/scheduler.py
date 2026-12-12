@@ -1,0 +1,273 @@
+"""Scheduler with the one-writer rule, dependency, authorisation and approval guards (S1.2.3 with S1.2.7 AUTH rules
+and the S1.2.8 kind table; LLD C03.1, C03.2; FR-TG-02, FR-TG-03, FR-TG-05, FR-RQ-03, FR-TG-07, FR-CP-12).
+
+The scheduler never changes state itself and never calls an adapter: it asks the transition engine for T01, T02 and
+T03, whose guards (registered here for the predicates C03 owns) are re-evaluated inside the lease transaction
+(TOCTOU rule, LLD C02.13). `tick()` first dry-runs each command (`engine.check`) so a task that is simply not ready
+does not produce a rejection event every second.
+
+Controller-owned inputs the guards read (all projections, never the command):
+* task data: kind, role, authorization_basis {kind, ref}, requirement_refs [K5 versionRef {id, version}],
+  acceptance_criteria_refs [K5 criterionId req_<ULID>.AC<n>], depends_on [task ids], workspace (ro|rw|none), tree,
+  priority, created_by, affected_components, project_id;
+* project projection state plus data on_hold, request_accepted;
+* requirement projection state APPROVED plus data version (content version), stale, criteria [criterion ids];
+* side_effect_intent data task_id (INV-11).
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from importlib import resources
+from typing import Callable, Iterable
+
+import yaml
+
+from asmh.core.api import Command, GuardContext, PreconditionFailed, Conflict, TransitionEngine, thaw
+
+SCHEDULER = {"id": "scheduler", "kind": "service"}
+VERIFICATION_CONTROLLER = "asmh-verification-controller"
+LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
+WRITER_STATES = ("LEASED", "RUNNING")
+CANCELLABLE = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE", "FAILED_TERMINAL", "SUSPENDED")   # T18 from-states
+
+
+@lru_cache(maxsize=1)
+def _k2_doc() -> dict:
+    text = resources.files("asmh.core").joinpath("contracts", "state-machines.yaml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)
+
+
+def task_kinds() -> dict[str, list[str]]:
+    return dict(_k2_doc()["task"]["kinds"])
+
+
+def allowed_task_kinds() -> dict[str, list[str]]:
+    return {k: list(v) for k, v in _k2_doc()["project"]["allowed_task_kinds"].items()}
+
+
+def _ref(ref) -> tuple[str | None, int | None]:
+    """K5 versionRef {id, version} (common.schema.json); anything else is unknown."""
+    if not isinstance(ref, dict):
+        return None, None
+    rid, ver = ref.get("id"), ref.get("version")
+    return (rid if isinstance(rid, str) else None), (ver if type(ver) is int else None)
+
+
+def criterion_requirement(criterion) -> str | None:
+    """K5 criterionId req_<ULID>.AC<n> names its requirement (C06.2)."""
+    rid, sep, n = str(criterion).rpartition(".AC")
+    return rid if sep and rid.startswith("req_") and n.isdigit() else None
+
+
+# ------------------------------------------------------------------------------------------------- predicates
+
+class SchedulerGuards:
+    """The C03-owned guard predicates used by T01, T02 and T03."""
+
+    def __init__(self):
+        kinds = task_kinds()
+        self.pre_spec = set(kinds["pre_specification"])
+        self.spec_bound = set(kinds["specification_bound"])
+        self.assurance = set(kinds["assurance"])
+        self.allowed = allowed_task_kinds()
+
+    def predicates(self) -> dict[str, Callable[[GuardContext], object]]:
+        return {"deps_succeeded": self.deps_succeeded, "task_authorized": self.task_authorized,
+                "project_allows_kind": self.project_allows_kind, "project_not_on_hold": self.project_not_on_hold,
+                "no_unreconciled_dependent_intent": self.no_unreconciled_dependent_intent,
+                "write_lease_free": self.write_lease_free, "not_ready": self.not_ready}
+
+    @staticmethod
+    def _data(ctx: GuardContext) -> dict:
+        return thaw(ctx.entity.data)
+
+    def _project(self, ctx: GuardContext):
+        return ctx.view.projection("project", self._data(ctx).get("project_id", ""))
+
+    def deps_succeeded(self, ctx: GuardContext):
+        bad = []
+        for dep in self._data(ctx).get("depends_on", []):
+            p = ctx.view.projection("task", dep)
+            if p is None or p.state != "SUCCEEDED":
+                bad.append(f"{dep}={p.state if p else 'missing'}")
+        return (not bad), f"dependencies not SUCCEEDED: {bad}"
+
+    def task_authorized(self, ctx: GuardContext):
+        d = self._data(ctx)
+        kind, basis = d.get("kind"), d.get("authorization_basis") or {}
+        if kind in self.pre_spec:                                           # AUTH-1
+            pj = self._project(ctx)
+            if basis.get("kind") == "PROJECT_REQUEST":
+                if not (pj and pj.data.get("request_accepted") is True):
+                    return False, "AUTH-1: project request not accepted"
+            elif not (kind == "RESEARCH" and basis.get("kind") == "APPROVED_REQUIREMENTS"):
+                return False, f"AUTH-1: basis {basis.get('kind')} not allowed for {kind}"
+            elif not self._requirements_ok(ctx, d.get("requirement_refs", []))[0]:
+                return self._requirements_ok(ctx, d.get("requirement_refs", []))
+            if d.get("role") not in ("planner", "research"):
+                return False, f"AUTH-1: role {d.get('role')} not planner or research"
+            if d.get("workspace", "ro") not in ("ro", "none"):
+                return False, "AUTH-1: product workspace must be read-only"
+            return True
+        if kind == "OPERATIONS":                                            # AUTH-3
+            if basis.get("kind") not in ("INCIDENT", "MAINTENANCE") or not basis.get("ref"):
+                return False, "AUTH-3: OPERATIONS needs an INCIDENT or MAINTENANCE item"
+            if not d.get("requirement_refs") and not d.get("affected_components"):
+                return False, "AUTH-3: requirement_refs or affected components of the item missing"
+            return True
+        if kind in self.spec_bound:                                         # AUTH-2
+            if basis.get("kind") != "APPROVED_REQUIREMENTS":
+                return False, "AUTH-2: basis must be APPROVED_REQUIREMENTS"
+            refs = d.get("requirement_refs", [])
+            ok, why = self._requirements_ok(ctx, refs)
+            if not ok:
+                return False, why
+            if kind in ("IMPLEMENTATION", "REPAIR"):
+                crit = d.get("acceptance_criteria_refs", [])
+                if not crit:
+                    return False, "AUTH-2: acceptance_criteria_refs empty"
+                ref_ids = {_ref(r)[0] for r in refs}
+                for c in crit:
+                    rid = criterion_requirement(c)
+                    if rid is None or rid not in ref_ids:
+                        return False, f"AUTH-2: criterion {c} not in a referenced requirement version"
+                    req = ctx.view.projection("requirement", rid)
+                    if c not in thaw(req.data).get("criteria", []):
+                        return False, f"AUTH-2: criterion {c} does not exist in the referenced version of {rid}"
+            return True
+        if kind in self.assurance:                                          # AUTH-4
+            if d.get("created_by") != VERIFICATION_CONTROLLER or basis.get("kind") != "ASSURANCE_ORDER":
+                return False, "AUTH-4: job not ordered by the verification controller"
+            if d.get("role") != "verifier":
+                return False, f"AUTH-4: role {d.get('role')} is not verifier"
+            return True
+        return False, f"unknown task kind {kind!r}"
+
+    def _requirements_ok(self, ctx: GuardContext, refs: Iterable[str]):
+        refs = list(refs)
+        if not refs:
+            return False, "no requirement_refs"
+        for ref in refs:
+            rid, ver = _ref(ref)
+            req = ctx.view.projection("requirement", rid)
+            if req is None or ver is None:
+                return False, f"requirement {ref} unknown"
+            rd = thaw(req.data)
+            if req.state != "APPROVED" or rd.get("version") != ver:
+                return False, f"requirement {ref} is not the APPROVED version ({req.state} v{rd.get('version')})"
+            if rd.get("stale"):
+                return False, f"requirement {ref} approval is STALE"
+        return True, ""
+
+    def project_allows_kind(self, ctx: GuardContext):
+        pj = self._project(ctx)
+        if pj is None:
+            return False, "no project"
+        kind = self._data(ctx).get("kind")
+        return (kind in self.allowed.get(pj.state, [])), f"project {pj.state} does not allow {kind}"
+
+    def project_not_on_hold(self, ctx: GuardContext):
+        pj = self._project(ctx)
+        return (pj is not None and not pj.data.get("on_hold")), "project on hold"
+
+    def no_unreconciled_dependent_intent(self, ctx: GuardContext):
+        deps = set(self._data(ctx).get("depends_on", []))
+        for it in ctx.view.projections("side_effect_intent"):
+            if it.data.get("task_id") in deps and it.state in LIVE_INTENT:
+                return False, f"INV-11: dependency {it.data.get('task_id')} has unreconciled intent {it.entity_id}"
+        return True
+
+    def write_lease_free(self, ctx: GuardContext):
+        d = self._data(ctx)
+        if d.get("role") != "builder" or d.get("workspace") != "rw":
+            return True
+        tree = (d.get("project_id"), d.get("tree", "main"))
+        for other in ctx.view.projections("task"):
+            od = thaw(other.data)
+            if other.entity_id != ctx.entity.entity_id and other.state in WRITER_STATES and \
+                    od.get("role") == "builder" and od.get("workspace") == "rw" and \
+                    (od.get("project_id"), od.get("tree", "main")) == tree:
+                return False, f"write scope held by {other.entity_id}"
+        return True
+
+    def not_ready(self, ctx: GuardContext):
+        for check in (self.deps_succeeded, self.task_authorized, self.project_allows_kind,
+                      self.project_not_on_hold, self.no_unreconciled_dependent_intent):
+            r = check(ctx)
+            if r is not True and not (isinstance(r, tuple) and r[0] is True):
+                return True
+        return False, "task is ready"
+
+
+# -------------------------------------------------------------------------------------------------- scheduler
+
+def critical_path(tasks: dict[str, dict]) -> dict[str, int]:
+    """Length of the longest chain of dependants below each task (tasks: id -> data)."""
+    children: dict[str, list[str]] = {t: [] for t in tasks}
+    for t, d in tasks.items():
+        for dep in d.get("depends_on", []):
+            children.setdefault(dep, []).append(t)
+    memo: dict[str, int] = {}
+
+    def depth(t, seen=()):
+        if t in memo:
+            return memo[t]
+        if t in seen:
+            return 0                                       # cycles are refused at admission (S1.2.4)
+        memo[t] = 1 + max((depth(c, seen + (t,)) for c in children.get(t, [])), default=0)
+        return memo[t]
+    return {t: depth(t) for t in tasks}
+
+
+class Scheduler:
+    def __init__(self, engine: TransitionEngine, project_id: str):
+        self.engine, self.project_id = engine, project_id
+
+    def _cmd(self, p, tid: str, key: str) -> Command:
+        return Command("task", p.entity_id, tid, p.version, SCHEDULER, key, self.project_id)
+
+    def tick(self) -> dict[str, list[str]]:
+        """One scheduler pass (LLD C03.2). Returns the task ids moved per transition."""
+        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T18": []}
+        with self.engine.store.read() as u:
+            project = u.projections.get("project", self.project_id)
+            tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
+        for t in tasks:                                    # tasks.cancel_all requests (P17); live leases go via the run
+            if t.data.get("cancel_requested") and t.state in CANCELLABLE:
+                cancel = self._cmd(t, "T18", f"T18:{t.entity_id}:{t.version}")
+                if not self.engine.check(cancel):
+                    self._fire(cancel, moved)
+        if project is None or project.data.get("on_hold"):
+            return moved
+        tasks = [t for t in tasks if not t.data.get("cancel_requested")]
+        for t in tasks:
+            if t.state not in ("PENDING", "BLOCKED", "READY"):
+                continue
+            ready = self._cmd(t, "T01", f"T01:{t.entity_id}:{t.version}")
+            if t.state != "READY" and not self.engine.check(ready):
+                self._fire(ready, moved)
+            elif t.state in ("PENDING", "READY"):
+                block = self._cmd(t, "T02", f"T02:{t.entity_id}:{t.version}")
+                if not self.engine.check(block):
+                    self._fire(block, moved)
+        with self.engine.store.read() as u:
+            tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
+        cp = critical_path({t.entity_id: thaw(t.data) for t in tasks})
+        ready = sorted((t for t in tasks if t.state == "READY"),
+                       key=lambda t: (t.data.get("priority", 100), -cp.get(t.entity_id, 1), t.entity_id))
+        for t in ready:
+            with self.engine.store.read() as u:
+                t = u.projections.get("task", t.entity_id)
+            if t.state != "READY" or t.data.get("cancel_requested"):
+                continue
+            lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
+            if not self.engine.check(lease):
+                self._fire(lease, moved)
+        return moved
+
+    def _fire(self, cmd: Command, moved: dict[str, list[str]]) -> None:
+        try:
+            self.engine.transition(cmd)
+            moved[cmd.transition_id].append(cmd.subject_id)
+        except (PreconditionFailed, Conflict):
+            pass                                           # state moved underneath us; the next tick re-evaluates
