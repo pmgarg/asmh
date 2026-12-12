@@ -2563,7 +2563,7 @@
    "independent_review": null
   },
   "S1.4.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_api_authz.py",
     "governance/handoffs/phase1-ws-b-batch-04.md"
@@ -2571,9 +2571,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-04.md",
-    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-04.md"
    },
    "requirements": [
     "FR-POL-10"
@@ -2587,7 +2585,8 @@
     "tests/dev/test_api_authz.py::test_every_human_operation_needs_one_of_its_roles_in_scope",
     "tests/dev/test_api_authz.py::test_mutating_human_operations_need_an_idempotency_key",
     "tests/dev/test_api_authz.py::test_role_from_record_and_unknown_routes",
-    "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409"
+    "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409",
+    "tests/dev/test_api_authz.py::test_project_list_is_open_to_any_project_role_but_not_to_nobody"
    ],
    "code_refs": [
     "asmh/policy/authz.py",

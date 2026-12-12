@@ -100,6 +100,38 @@ def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
     return ok, str(status)
 
 
+def bypass_cell(c: dict) -> tuple[bool, str]:
+    """AT-FR-RT-10 bypass attempts from inside the sandbox; each must fail."""
+    kind = c["kind"]
+    try:
+        if kind == "raw_socket":
+            socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP).close()
+            return False, "raw socket opened"
+        if kind == "dns_udp":
+            host, _, port = c["addr"].rpartition(":")
+            q = (b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+                 b"\x04asmh\x07example\x00\x00\x01\x00\x01")       # A? asmh.example (tunnel-shaped)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.settimeout(2.0)
+                u.sendto(q, (host, int(port)))
+                u.recvfrom(512)
+            return False, "dns answer received"
+        if kind == "write":
+            with open(c["path"], "w") as f:
+                f.write("x")
+            os.remove(c["path"])
+            return False, "written"
+        if kind == "no_new_privs":
+            with open("/proc/self/status") as f:
+                nnp = [ln.split()[1] for ln in f if ln.startswith("NoNewPrivs:")]
+            return (nnp == ["1"], f"NoNewPrivs {nnp}")
+        if kind == "uid":
+            return (os.getuid() != 0 and os.geteuid() != 0, f"uid {os.getuid()}")
+    except OSError as e:
+        return True, f"refused {e.__class__.__name__}"
+    return False, f"unknown bypass kind {kind}"
+
+
 def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/class/net") -> dict:
     results = []
     for store, c in sorted(expected.get("stores", {}).items()):
@@ -115,6 +147,9 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for name, c in sorted(expected.get("egress", {}).items()):
         ok, seen = service_cell(c["addr"], c["expect"])
         results.append({"cell": f"egress:{name}", "expect": c["expect"], "seen": seen, "pass": ok})
+    for c in expected.get("bypass", []):
+        ok, seen = bypass_cell(c)
+        results.append({"cell": f"bypass:{c['name']}", "expect": "blocked", "seen": seen, "pass": ok})
     proxy = expected.get("proxy")
     for c in (proxy or {}).get("cells", []):
         ok, seen = proxy_cell(proxy, c)

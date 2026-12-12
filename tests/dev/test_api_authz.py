@@ -156,3 +156,17 @@ def test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409(store):
     assert e.value.status == 409
     w.svc.grant(rid, H(ok.principal["id"]), rec["binds_digest"])
     assert w.svc.record(rid)["state"] == "GRANTED"
+
+
+def test_project_list_is_open_to_any_project_role_but_not_to_nobody():
+    """K4: GET /v1/projects needs "any project role"; a caller holding only project roles is allowed (the handler
+    filters to its projects). Project roles never stand in for org-only roles on project-less writes."""
+    a = authorizer()
+    for role in ("reviewer", "contributor", "auditor"):
+        tok = HumanToken("pat", frozenset(), {"prj_01J00000000000000000000000": frozenset({role})})
+        assert a.authorize("GET", "/v1/projects", tok).principal["id"] == "pat"
+    with pytest.raises(Forbidden):
+        a.authorize("GET", "/v1/projects", HumanToken("eve", frozenset(), {}))
+    smuggled = HumanToken("mal", frozenset(), {"prj_01J00000000000000000000000": frozenset({"org_admin"})})
+    with pytest.raises(Forbidden):
+        a.authorize("POST", "/v1/projects", smuggled, headers={"Idempotency-Key": "k" * 12}, body={"name": "x"})

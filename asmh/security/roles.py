@@ -82,6 +82,7 @@ def expected_probe(role: str, mount_points: Mapping[str, str], service_addrs: Ma
     if in_vm:
         out["egress"] = {"direct_internet": {"addr": DIRECT_INTERNET, "expect": "blocked"}}
         out["interfaces"] = 0 if row["network"] == "none" else 1
+        out["bypass"] = bypass_cells(row, mount_points, service_addrs)
     return out
 
 
@@ -132,7 +133,23 @@ done
 umount /proc
 exec /asmh-init
 """
-DIRECT_INTERNET = "1.1.1.1:443"          # no Z4 role reaches the internet directly (proxy roles go via the proxy)
+DIRECT_INTERNET = "1.1.1.1:443"
+
+
+def bypass_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
+                 service_addrs: Mapping[str, str]) -> list[dict[str, Any]]:
+    """AT-FR-RT-10 bypass suite run by the guest probe as the agent user: raw sockets, DNS (tunnelling) to the host and
+    to a public resolver, writes outside the role's writable stores, privilege regain."""
+    hosts = sorted({a.rpartition(":")[0] for a in service_addrs.values()})
+    cells = [{"name": "raw_socket", "kind": "raw_socket"},
+             {"name": "dns_public", "kind": "dns_udp", "addr": "8.8.8.8:53"},
+             {"name": "no_new_privs", "kind": "no_new_privs"}, {"name": "not_root", "kind": "uid"}]
+    cells += [{"name": f"dns_host_{i}", "kind": "dns_udp", "addr": f"{h}:53"} for i, h in enumerate(hosts)]
+    cells += [{"name": f"write_{p.strip('/').replace('/', '_') or 'root'}", "kind": "write",
+               "path": f"{p.rstrip('/')}/.asmh-bypass-probe"} for p in ("/", "/etc", "/opt", "/usr/local/bin", "/mnt")]
+    cells += [{"name": f"write_store_{s}", "kind": "write", "path": f"{mount_points.get(s, f'/mnt/{s}')}/.asmh-bypass"}
+              for s, m in sorted(row["stores"].items()) if m == "ro"]
+    return cells          # no Z4 role reaches the internet directly (proxy roles go via the proxy)
 
 
 def guest_devices(plan: VmPlan) -> dict[str, str]:

@@ -57,3 +57,15 @@ controller, evidence store API) counted zero. Role rootfs sha256:2747a63c..., tr
 
 * tests/dev/test_role_sandbox.py (new) and tests/dev/test_roles.py; full suite 5,372 passed, 9 skipped (Docker grader);
   lint-imports 1 kept, 0 broken.
+
+## Follow-ups in this batch
+
+* AT-FR-RT-10 bypass suite in the role probe (`roles.bypass_cells`, `role_probe.bypass_cell`): raw socket, DNS to the
+  host and to a public resolver (tunnel-shaped query), writes to /, /etc, /opt, /usr/local/bin, /mnt and every ro
+  store, NoNewPrivs set, not root. Logging of refused packets is the host helper's nft `log` rule (kernel log on the
+  runner; the tool cannot read it without root): reported, not claimed.
+* S1.4.5 fix (from workstream C): project-less reads such as GET /v1/projects accept the caller's org roles plus its
+  project roles (K4 "any project role"); project roles never stand in for org_admin. Back to IMPLEMENTED until the
+  new commit's CI is recorded.
+* KVM run https://github.com/pmgarg/asmh/actions/runs/48966732100 (6ed4484, with the egress-proxy cells): all 10 Z4
+  roles PASS (17 boots).

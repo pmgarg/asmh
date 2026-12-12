@@ -219,3 +219,19 @@ def test_proxy_cells_cover_both_proxy_classes():
         assert {"allowed", "denied", "unauthenticated"} <= names
     assert any(c["expect"] == "scrubbed" for c in tool.proxy_cells("proxy_only"))
     assert not any(c["expect"] == "scrubbed" for c in tool.proxy_cells("registry_proxy_only"))
+
+
+def test_bypass_suite_cells_cover_at_fr_rt_10(tmp_path):
+    from asmh.security.roles import bypass_cells
+    row = MATRIX["research_experiment"]
+    cells = bypass_cells(row, {}, {"broker": "172.31.9.1:18080"})
+    kinds = {c["kind"] for c in cells}
+    assert {"raw_socket", "dns_udp", "write", "no_new_privs", "uid"} <= kinds
+    assert {"dns_public", "dns_host_0", "write_root", "write_etc", "write_mnt"} <= {c["name"] for c in cells}
+    ro = {s for s, m in row["stores"].items() if m == "ro"}
+    assert {c["name"] for c in cells if c["name"].startswith("write_store_")} == {f"write_store_{s}" for s in ro}
+    ok, seen = role_probe.bypass_cell({"kind": "write", "path": str(tmp_path / "missing" / "x")})
+    assert ok and seen.startswith("refused")
+    ok, _ = role_probe.bypass_cell({"kind": "write", "path": str(tmp_path / "x")})
+    assert not ok                                                   # a successful write is a failed cell
+    assert role_probe.bypass_cell({"kind": "nonsense"})[0] is False
