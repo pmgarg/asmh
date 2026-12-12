@@ -17,9 +17,14 @@ the API process and the scheduler process run the same composition:
 
 Rules
 * Each guard predicate has exactly one owner; a predicate offered by two owners is refused at composition.
+* A guard or in-transaction effect name may be registered ONCE, whatever owner label offers it (mid-phase review
+  A08): a second registration is refused, even from the same workstream.
 * A predicate or in-transaction effect that no owner implements is LEFT OUT: the engine then refuses every
-  transition that needs it (fail closed). `standin_guards` / `standin_effects` exist only for the integration
-  checkpoint and tests, are recorded in `standins`, and can never replace an owned implementation.
+  transition that needs it (fail closed). This production composition takes NO stand-ins (review A08): it has no
+  parameter for them, `standins` is always empty, and waivers are never enabled from here (review A06: W01 stays
+  refused until trusted C14 records exist). The integration checkpoint's stand-in composition is a test-only
+  subclass in tests/dev/checkpoint_composition.py (not packaged); tests/dev/test_integration_flow.py checks that no
+  module under asmh/ subclasses ControlPlane or overrides its stand-in hook.
 * Gate state is evaluated only by GateService (C14.evaluator); the composition never writes gate records itself.
 """
 from __future__ import annotations
@@ -115,10 +120,7 @@ class ControlPlane:
     clock: Clock
     binds: Mapping[str, Callable] = field(default_factory=dict)
     review_jobs: Any = None
-    standin_guards: Mapping[str, Callable] = field(default_factory=dict)
-    standin_effects: Mapping[str, Callable] = field(default_factory=dict)
     lease_ttl: float = 300.0
-    waivers_enabled: bool = False
     # Environment ports (the process that runs the control plane supplies them; absent = fail closed):
     evidence_store_of: Callable[[str], Any] | None = None          # project -> B's EvidenceStore (T12, capabilities)
     current_versions_of: Callable[[str, Mapping], Any] | None = None   # (project, task data) -> CurrentVersions
@@ -140,8 +142,7 @@ class ControlPlane:
         self.replanner = Replanner(impact=self.trace_impact)
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results,
                                                 hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
-        self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
-                                              waivers_enabled=self.waivers_enabled)
+        self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
@@ -160,8 +161,9 @@ class ControlPlane:
                  ("D", self._verification_guards()))
         for owner, part in parts:
             for name, fn in part.items():
-                if name in self.owners and self.owners[name] != owner:
-                    raise ValidationError(f"guard {name} offered by {self.owners[name]} and {owner}: one owner each")
+                if name in guards:
+                    raise ValidationError(f"guard {name} offered twice ({self.owners[name]}, then {owner}): "
+                                          "one registration each")
                 self.owners[name], guards[name] = owner, fn
         effects: dict[str, Callable] = {}
         for part in (self.leases.effects(), self.lifecycle.effects(), self.task_effects.effects(),
@@ -171,14 +173,15 @@ class ControlPlane:
                 if name in effects:
                     raise ValidationError(f"in-transaction effect {name} has two owners")
                 effects[name] = fn
-        clash = (set(self.standin_guards) & set(guards)) | (set(self.standin_effects) & set(effects))
-        if clash:
-            raise ValidationError(f"stand-ins may not replace owned implementations: {sorted(clash)}")
         self.unowned_predicates = tuple(sorted(PREDICATES - set(guards)))
         self.unowned_effects = tuple(sorted(IN_TXN - set(effects)))
-        self.standins = tuple(sorted(set(self.standin_guards) | set(self.standin_effects)))
-        guards.update(self.standin_guards)
-        effects.update(self.standin_effects)
+        standin_guards, standin_effects = self._standin_parts()
+        clash = (set(standin_guards) & set(guards)) | (set(standin_effects) & set(effects))
+        if clash:
+            raise ValidationError(f"stand-ins may not replace owned implementations: {sorted(clash)}")
+        self.standins = tuple(sorted(set(standin_guards) | set(standin_effects)))
+        guards.update(standin_guards)
+        effects.update(standin_effects)
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
@@ -189,6 +192,11 @@ class ControlPlane:
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._gates: dict[str, GateService] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
+
+    def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
+        """Production: none. Only the test-only checkpoint composition (tests/dev/checkpoint_composition.py)
+        overrides this; no module under asmh/ may (checked by tests/dev/test_integration_flow.py)."""
+        return {}, {}
 
     # ------------------------------------------------------------------------------------------- D guards
     def book(self, project_id: str) -> DiagnosisBook:

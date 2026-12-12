@@ -24,12 +24,14 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import (Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
-                           new_id, thaw)
+                           ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
 from asmh.policy.api import Directory, HumanToken
 from asmh.arch.api import design_record_digest
 from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
+from tests.dev.checkpoint_composition import (USED_STANDINS, CheckpointControlPlane, standin,  # noqa: F401
+                                              standin_effect)
 from asmh.sched.composition import ControlPlane
 from asmh.sched.integration.githost import MergeAdapter
 from asmh.sched.leases import lease_of
@@ -61,22 +63,6 @@ FLOW_STANDINS = frozenset({
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
     "new_version_approved", "evidence.mark_stale"})
-USED_STANDINS: set[str] = set()
-
-
-def standin(name):
-    def guard(ctx):
-        USED_STANDINS.add(name)
-        return True
-    return guard
-
-
-def standin_effect(name):
-    def effect(ctx):
-        USED_STANDINS.add(name)
-    return effect
-
-
 
 
 class Clock:
@@ -152,7 +138,7 @@ class Platform:
         self.evidence = evidence
         if evidence is not None:
             cp_kw.update(evidence_store_of=lambda pid: evidence.store, current_versions_of=evidence.versions)
-        self.cp = ControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
+        self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
@@ -582,9 +568,45 @@ def test_production_composition_refuses_what_no_owner_implements(store):
 
 def test_stand_ins_can_never_replace_an_owned_implementation(store):
     with pytest.raises(Exception, match="stand-ins may not replace"):
-        ControlPlane(store, DIRECTORY, Clock(), standin_guards={"lease_token_current": standin("x")})
+        CheckpointControlPlane(store, DIRECTORY, Clock(), standin_guards={"lease_token_current": standin("x")})
     with pytest.raises(Exception, match="stand-ins may not replace"):
-        ControlPlane(store, DIRECTORY, Clock(), standin_effects={"lease.grant": standin_effect("x")})
+        CheckpointControlPlane(store, DIRECTORY, Clock(), standin_effects={"lease.grant": standin_effect("x")})
+
+
+def test_production_composition_takes_no_stand_ins_and_never_enables_waivers(store):
+    """Review A08/A06: the production ControlPlane has no stand-in or waiver switch at all."""
+    for kw in ({"standin_guards": {"budget_reserved": standin("x")}}, {"standin_effects": {"intent.create": None}},
+               {"waivers_enabled": True}):
+        with pytest.raises(TypeError):
+            ControlPlane(store, DIRECTORY, Clock(), **kw)
+    cp = ControlPlane(store, DIRECTORY, Clock())
+    assert cp.standins == () and cp.approval_guards.waivers_enabled is False
+
+
+def test_no_packaged_module_can_add_stand_ins_to_the_composition():
+    """Only tests/ may subclass ControlPlane or override its stand-in hook (review A08)."""
+    import ast
+    root = Path(__file__).resolve().parents[2] / "asmh"
+    offenders = []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and any(
+                    (isinstance(b, ast.Name) and b.id == "ControlPlane")
+                    or (isinstance(b, ast.Attribute) and b.attr == "ControlPlane") for b in node.bases):
+                offenders.append(f"{path.relative_to(root.parent)}:{node.lineno} subclasses ControlPlane")
+            if (isinstance(node, ast.FunctionDef) and node.name == "_standin_parts"
+                    and path.relative_to(root.parent).as_posix() != "asmh/sched/composition.py"):
+                offenders.append(f"{path.relative_to(root.parent)}:{node.lineno} defines _standin_parts")
+    assert offenders == []
+
+
+def test_a_guard_name_registered_twice_is_refused_whatever_the_owner_label(store):
+    """Review A08: a second registration of a name is refused even when the same workstream offers it."""
+    with pytest.raises(ValidationError, match="offered twice"):
+        ControlPlane(store, DIRECTORY, Clock(), runtime_guards={"change_needed": lambda ctx: True})     # C and C
+    with pytest.raises(ValidationError, match="offered twice"):
+        ControlPlane(store, DIRECTORY, Clock(), runtime_guards={"lease_token_current": lambda ctx: True})  # A, C
 
 
 def test_gate_evaluation_without_a_gate_service_fails_closed(store):
