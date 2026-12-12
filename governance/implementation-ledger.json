@@ -3333,20 +3333,20 @@
    ]
   },
   "S1.6.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
     "tests/dev/test_k1_shim.py",
     "tests/dev/test_k1_wiring.py",
-    "governance/handoffs/phase1-ws-c-batch-01.md"
+    "governance/handoffs/phase1-ws-c-batch-01.md",
+    "tests/dev/test_runflow.py",
+    "governance/handoffs/phase1-ws-c-batch-08.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-adapters",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-01.md",
-    "commit": "22a0ba3252da2c72880e7865f7e67984776b1892",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955024799"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-08.md"
    },
    "requirements": [
     "FR-RT-01",
@@ -3362,7 +3362,8 @@
     "asmh/adapters/endpoints.py",
     "asmh/adapters/shim.py",
     "asmh/adapters/manager.py",
-    "asmh/adapters/wiring.py"
+    "asmh/adapters/wiring.py",
+    "asmh/adapters/runflow.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_k1_contract.py::test_start_launches_a_real_runtime_and_acks",
@@ -3372,7 +3373,14 @@
     "tests/dev/test_k1_contract.py::test_permission_fails_closed",
     "tests/dev/test_k1_shim.py::test_full_run_path_heartbeat_permission_proposal_result",
     "tests/dev/test_k1_parity.py::test_operation_table_equals_k1_operations_yaml",
-    "tests/dev/test_k1_wiring.py::test_negotiate_then_start_through_the_dispatcher_reaches_running"
+    "tests/dev/test_k1_wiring.py::test_negotiate_then_start_through_the_dispatcher_reaches_running",
+    "tests/dev/test_runflow.py::test_the_runtime_predicates_are_c_implementations_not_stand_ins",
+    "tests/dev/test_runflow.py::test_request_to_running_through_negotiation_and_start",
+    "tests/dev/test_runflow.py::test_result_with_settled_proposal_moves_task_to_verifying",
+    "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
+    "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
+    "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
+    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease"
    ]
   },
   "S1.6.2": {
