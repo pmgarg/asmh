@@ -84,3 +84,7 @@ __all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "Ve
 from asmh.verify.obligations import resolved_observations  # noqa: E402
 
 __all__ += ["resolved_observations"]
+
+from asmh.verify.enforcement import DEFECT_GUARDS, DefectReportDesk, MonitorEnforcer  # noqa: E402
+
+__all__ += ["DEFECT_GUARDS", "DefectReportDesk", "MonitorEnforcer"]
