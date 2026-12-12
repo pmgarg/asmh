@@ -933,16 +933,26 @@
    "independent_review": null
   },
   "FR-VR-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "sanitizer is the B5 writer; the route that delivers reports (defect_report.deliver outbox effect) is wired when the verifier service lands (S1.9.1)"
   },
   "FR-VR-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "report cap and per-report audit record done; tier 2/3 access logging is S1.9.2"
   },
   "FR-VR-05": {
    "status": "NOT_STARTED",
@@ -993,10 +1003,15 @@
    "independent_review": null
   },
   "FR-VR-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "note": "pattern set shortcut-patterns/1; A-P06-5 post-release sampling and pattern promotion is later (knowledge promotion)"
   },
   "FR-VR-14": {
    "status": "NOT_STARTED",
@@ -1041,22 +1056,37 @@
    "independent_review": null
   },
   "FR-VR-21": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/diagnosis.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_diagnosis.py"
+   ],
+   "independent_review": null,
+   "note": "LLM classifier calibration is C13.9 (S1.17.13); rule and human labels work now"
   },
   "FR-VR-22": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/verify/jobs.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "note": "job ordering, proposal refusal and mount-plan check done; the sandbox manager (C19, WS-B) must call check_mount_plan before starting a job"
   },
   "FR-VR-23": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/verify/obligations.py"
+   ],
+   "evidence": [
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "note": "T12 guard wiring (obligations_complete, mandatory_obligations_pass) is WS-A S1.16.1 calling verification_outcome"
   },
   "FR-VR-24": {
    "status": "NOT_STARTED",
@@ -1155,40 +1185,71 @@
    "independent_review": null
   },
   "FR-GT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/evaluator.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "pure evaluator; gate.evaluate outbox handler wiring waits for the evidence store (E1.10, WS-B)"
   },
   "FR-GT-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "AST build rule instead of import-linter (see handoff)"
   },
   "FR-GT-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
    "independent_review": null
   },
   "FR-GT-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/evaluator.py",
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "note": "expiry decided at evaluation and by due_expiries; scheduling the job at next_expiry is a scheduler registration (WS-A sched) still to wire; S1.4.3 shares the AT"
   },
   "FR-GT-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "stale_on_change decides A04/W05; applying them in the same transaction as the change is the transition engine (WS-A) calling it"
   },
   "FR-GT-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "readiness checks done; release L03/L08 guards call them in phase 4 (release paths disabled, R31)"
   },
   "FR-RL-01": {
    "status": "NOT_STARTED",
@@ -1377,10 +1438,15 @@
    "note": "phase 0 bundle loader (S0.2.1); later stories of FR-AD-01 (check libraries, applicability rules at gate evaluation C14) not started"
   },
   "FR-AD-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/applicability.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "gate applicability rules versioned and recorded; extra checks, research and verification depth selection belong to other stories"
   },
   "FR-AD-03": {
    "status": "NOT_STARTED",
@@ -3349,54 +3415,335 @@
    ]
   },
   "S1.9.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-05.md",
+    "tests/dev/test_verify_service.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-01",
+    "FR-VR-05",
+    "FR-VR-07",
+    "FR-VR-14",
+    "FR-VR-15"
+   ],
+   "code_refs": [
+    "asmh/verify/service.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_service.py::test_freeze_is_exact_commit_read_only_and_tamper_evident",
+    "tests/dev/test_verify_service.py::test_separation",
+    "tests/dev/test_verify_service.py::test_level_selection_follows_c13_4",
+    "tests/dev/test_verify_service.py::test_regression_selection",
+    "tests/dev/test_verify_service.py::test_correct_candidate_passes_levels_1_and_2",
+    "tests/dev/test_verify_service.py::test_defect_fails_its_criterion_only",
+    "tests/dev/test_verify_service.py::test_syntax_error_fails_clean_rebuild",
+    "tests/dev/test_verify_service.py::test_hang_is_timeout_fail",
+    "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
+    "tests/dev/test_verify_service.py::test_builder_cannot_verify_own_run",
+    "tests/dev/test_verify_service.py::test_every_protected_exposure_is_logged"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-05",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-05.md"
+   },
+   "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)",
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "sign per-criterion verification evidence through asmh.thread.api EvidenceProducer(SigningService) and append to EvidenceStore; gate reads evidence_status/satisfies_gate",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "verify_candidate as the minimal-flow entry point on the checkpoint-2 base",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.9.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-04.md",
+    "tests/dev/test_verify_protected_store.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-02",
+    "FR-VR-04",
+    "FR-VR-06",
+    "FR-VR-12"
+   ],
+   "code_refs": [
+    "asmh/verify/protected_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
+    "tests/dev/test_verify_protected_store.py::test_agents_judges_and_unapproved_humans_never_read",
+    "tests/dev/test_verify_protected_store.py::test_in_process_runner_gets_one_criterion_only",
+    "tests/dev/test_verify_protected_store.py::test_every_access_logged_with_principal_purpose_digest_time",
+    "tests/dev/test_verify_protected_store.py::test_log_tampering_detected",
+    "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
+    "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
+    "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-04",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md",
+    "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
+   }
   },
   "S1.9.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-03",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-03",
+    "FR-VR-04"
+   ],
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_no_protected_content_leaks_across_the_eval_suite",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_cap_is_enforced_and_config_only_lowers_it",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_every_report_has_an_audit_record"
+   ]
   },
   "S1.9.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-03",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-13"
+   ],
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_each_of_the_seven_seeded_behaviours_is_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_more_variants_are_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_ordinary_engineering_work_is_not_flagged"
+   ]
   },
   "S1.9.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-04.md",
+    "tests/dev/test_verify_recovery.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-04",
+    "FR-VR-08"
+   ],
+   "code_refs": [
+    "asmh/verify/recovery.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
+    "tests/dev/test_verify_recovery.py::test_attempt_limit_enforced",
+    "tests/dev/test_verify_recovery.py::test_every_action_has_exactly_one_transition",
+    "tests/dev/test_verify_recovery.py::test_book_equals_reference_record_diagnosis",
+    "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
+    "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-04",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-04.md",
+    "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
+   },
+   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "RECOVERY_GUARDS (recovery_allows_retry, replan_class, attempts_exhausted) on T14-T16 incl. the bounded UNKNOWN re-diagnosis",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.9.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-10.md",
+    "tests/dev/test_verify_mutation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-05"
+   ],
+   "code_refs": [
+    "asmh/verify/mutation.py",
+    "asmh/verify/service.py",
+    "asmh/verify/policy.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
+    "tests/dev/test_verify_mutation.py::test_weak_suite_below_threshold_blocks_pass",
+    "tests/dev/test_verify_mutation.py::test_data_can_only_raise_the_mutation_threshold",
+    "tests/dev/test_verify_mutation.py::test_suite_failing_on_the_original_is_unverifiable_not_a_kill_count",
+    "tests/dev/test_verify_mutation.py::test_every_operator_is_generated_and_each_mutant_changes_one_site",
+    "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-10",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-10.md"
+   },
+   "note": "level 3 (mutation testing of the tier 2 suite, threshold enforced) implemented; level 4 semantic judge needs the calibrated_judge capability (phase 4) and rubric scoring S1.9.8 (CR-0007 owner decision): routes to HUMAN_REVIEW, run stays UNVERIFIABLE (handoff batch 10)"
   },
   "S1.9.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-11.md",
+    "tests/dev/test_verify_isolation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-16"
+   ],
+   "code_refs": [
+    "asmh/verify/isolation.py",
+    "asmh/verify/inproc_runner.py",
+    "asmh/verify/service.py",
+    "asmh/verify/protected_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_isolation.py::test_chk12_contract_check_passes",
+    "tests/dev/test_verify_isolation.py::test_executor_argv_conform_to_their_profiles",
+    "tests/dev/test_verify_isolation.py::test_drifted_containers_are_refused",
+    "tests/dev/test_verify_isolation.py::test_executor_refuses_before_docker_runs",
+    "tests/dev/test_verify_isolation.py::test_every_container_of_a_real_run_was_checked",
+    "tests/dev/test_verify_isolation.py::test_wrong_candidate_cannot_forge_a_pass",
+    "tests/dev/test_verify_isolation.py::test_trusted_runner_keeps_correct_candidates_passing",
+    "tests/dev/test_verify_isolation.py::test_candidate_sees_only_its_own_criterion_subset",
+    "tests/dev/test_verify_isolation.py::test_blackbox_correct_service_passes_and_wrong_one_fails",
+    "tests/dev/test_verify_isolation.py::test_blackbox_service_that_never_listens_is_not_a_pass",
+    "tests/dev/test_verify_isolation.py::test_blackbox_without_a_test_interface_is_unverifiable",
+    "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-11",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-11.md"
+   }
   },
   "S1.9.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-12.md",
+    "tests/dev/test_rubrics.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-17"
+   ],
+   "code_refs": [
+    "asmh/verify/rubrics.py",
+    "asmh/verify/manifest.py",
+    "asmh/gates/evaluator.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_rubrics.py::test_positive_score_without_evidence_is_refused_by_schema",
+    "tests/dev/test_rubrics.py::test_one_failing_mandatory_item_fails_whatever_the_weighted_score",
+    "tests/dev/test_rubrics.py::test_unverifiable_mandatory_item_is_a_failure",
+    "tests/dev/test_rubrics.py::test_weighted_score_counts_only_pass_items",
+    "tests/dev/test_rubrics.py::test_ties_take_the_lower_band_and_pass_needs_required_evidence_kind",
+    "tests/dev/test_rubrics.py::test_unusable_rubrics_are_refused",
+    "tests/dev/test_rubrics.py::test_claims_that_disagree_with_the_scores_are_refused",
+    "tests/dev/test_rubrics.py::test_unsupported_citations_reset_the_item",
+    "tests/dev/test_rubrics.py::test_before_phase_4_every_score_waits_for_a_human",
+    "tests/dev/test_rubrics.py::test_a_human_cannot_pass_what_the_evidence_fails",
+    "tests/dev/test_rubrics.py::test_derivation_equals_the_reference_on_random_rubrics"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-12",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-12.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "HeldEvidence filled from B's EvidenceStore (current, signed, controller-observed records) instead of the in-memory holder",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "rubric_score.submit proposal routed to RubricScorer.submit; human_review_decide through the API with B's role records",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.9.9": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-10.md",
+    "tests/dev/test_verifier_validation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-19"
+   ],
+   "code_refs": [
+    "asmh/verify/validation.py",
+    "asmh/verify/policy.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite",
+    "tests/dev/test_verifier_validation.py::test_a_broken_level_makes_the_verifier_invalid_and_its_levels_pending",
+    "tests/dev/test_verifier_validation.py::test_tally_counts_detection_at_the_seeded_level_and_unverifiable_known_good_as_false_alarm",
+    "tests/dev/test_verifier_validation.py::test_thresholds_from_data_never_loosen",
+    "tests/dev/test_verifier_validation.py::test_missing_mandatory_level_or_malformed_counts_fail_closed"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-10",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-10.md"
+   },
+   "note": "VALID on the public development suite (levels 1-3); the release report needs the Z6 held-out suite (never visible to builders) and the FNR threshold choice (LLD 0.05 TBC vs reference 0.10) confirmed (handoff batch 10)"
   },
   "S1.9.10": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_diagnosis.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-21"
+   ],
+   "code_refs": [
+    "asmh/verify/diagnosis.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_diagnosis.py::test_low_confidence_never_routes_to_repair",
+    "tests/dev/test_verify_diagnosis.py::test_conflicting_top_labels_are_unknown",
+    "tests/dev/test_verify_diagnosis.py::test_mapping_matches_reference_kernel",
+    "tests/dev/test_verify_diagnosis.py::test_diagnosis_record_schema_and_recheck"
+   ]
   },
   "S1.10.1": {
    "status": "CANDIDATE_READY",
@@ -3459,19 +3806,112 @@
    ]
   },
   "S1.11.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_evaluator.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-AD-02",
+    "FR-GT-01",
+    "FR-GT-02"
+   ],
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "asmh/gates/evaluator.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_evaluator.py::test_applicability_table",
+    "tests/dev/test_gate_evaluator.py::test_not_applicable_ignores_any_evidence_or_agent_claim",
+    "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
+    "tests/dev/test_gate_evaluator.py::test_mandatory_items_are_never_averaged_and_threshold_applies_to_scored_items",
+    "tests/dev/test_gate_evaluator.py::test_transition_mapping_follows_k2_gate_machine",
+    "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic"
+   ]
   },
   "S1.11.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-GT-03",
+    "FR-GT-04"
+   ],
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_waivers.py::test_waiver_on_each_non_waivable_item_is_rejected",
+    "tests/dev/test_gate_waivers.py::test_a_forged_active_waiver_on_a_non_waivable_item_never_waives",
+    "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
+    "tests/dev/test_gate_waivers.py::test_config_non_waivable_items_only_tighten",
+    "tests/dev/test_gate_waivers.py::test_waiver_record_schema_requires_fr_gt_04_fields"
+   ],
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "MaintenanceJobs.register('waiver_expiry', every_s, fn): D supplies an idempotent expiry fn (due_expiries then gate.evaluate)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.11.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-01.md",
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md",
+    "commit": "8510e1996811d95bce1dbcc1676b7dc38d2453a1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48954678887"
+   },
+   "requirements": [
+    "FR-GT-05",
+    "FR-GT-06"
+   ],
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
+    "tests/dev/test_gate_readiness.py::test_staging_ready_only_with_gates_scope_and_authorisation",
+    "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
+    "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
+    "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing"
+   ],
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "replace D's binds digest in asmh/gates/approvals.py with asmh.policy.api canonical_binds/binds_digest",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "stale_on_change in the same transaction as a version change (FR-GT-05)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.12.1": {
    "status": "CANDIDATE_READY",
@@ -3836,14 +4276,58 @@
    "independent_review": null
   },
   "S1.16.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-22"
+   ],
+   "code_refs": [
+    "asmh/verify/jobs.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_obligations_jobs.py::test_controller_orders_each_assurance_type",
+    "tests/dev/test_verify_obligations_jobs.py::test_job_ordered_by_anyone_else_is_refused",
+    "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_profile_matches_trust_zones",
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more"
+   ]
   },
   "S1.16.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_obligations_jobs.py"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-02",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-23"
+   ],
+   "code_refs": [
+    "asmh/verify/obligations.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_obligations_jobs.py::test_expected_set_is_every_compiled_obligation_covering_a_task_criterion",
+    "tests/dev/test_verify_obligations_jobs.py::test_frozen_obligations_are_never_dropped_or_weakened",
+    "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification",
+    "tests/dev/test_verify_obligations_jobs.py::test_candidate_reported_results_never_satisfy_tier2_obligations",
+    "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel"
+   ]
   },
   "S1.16.5": {
    "status": "NOT_STARTED",
@@ -3937,9 +4421,39 @@
    ]
   },
   "S1.17.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-06.md",
+    "tests/dev/test_integration_controller.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-12"
+   ],
+   "code_refs": [
+    "asmh/sched/integration/controller.py",
+    "asmh/sched/integration/githost.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
+    "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+    "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
+    "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
+    "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
+    "tests/dev/test_integration_controller.py::test_any_merge_check_failing_after_authorisation_stops_the_call",
+    "tests/dev/test_integration_controller.py::test_only_builders_request_and_checks_are_required"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-06",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-06.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "SourceProvenanceLog(engine).record(... gate_evidence ...) before moving a protected branch; GitHost.update_branch through guarded_update(ProtectedBranchGuard)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.17.2": {
    "status": "NOT_STARTED",
@@ -3975,9 +4489,50 @@
    ]
   },
   "S1.17.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-13.md",
+    "tests/dev/test_threat_model.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-28"
+   ],
+   "code_refs": [
+    "asmh/verify/threat_model.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_threat_model.py::test_web_saas_spec_is_blocked_without_a_current_reviewed_threat_model",
+    "tests/dev/test_threat_model.py::test_profile_check_also_requires_it_and_other_products_do_not",
+    "tests/dev/test_threat_model.py::test_review_needs_a_different_human_with_a_review_role",
+    "tests/dev/test_threat_model.py::test_a_newer_unreviewed_model_replaces_the_reviewed_one",
+    "tests/dev/test_threat_model.py::test_incomplete_models_are_refused",
+    "tests/dev/test_threat_model.py::test_altered_record_is_not_current",
+    "tests/dev/test_threat_model.py::test_derived_obligations_are_mandatory_security_gate_items",
+    "tests/dev/test_threat_model.py::test_asvs_chapters_follow_the_model",
+    "tests/dev/test_threat_model.py::test_records_persist"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-13",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-13.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "compose threat_model.spec_binds into the SPEC approval binds (ApprovalGuards / binds providers), so approval_current(SPEC) fails without a current reviewed threat model and goes stale when it changes",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "C",
+     "item": "threat-model submission and review through the API/CLI with B's role records; requirement-set digest from asmh.req",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "SECURITY gate built with with_threat_model_items in gate.evaluate",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.17.5": {
    "status": "CANDIDATE_READY",
@@ -4017,9 +4572,47 @@
    ]
   },
   "S1.17.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-13.md",
+    "tests/dev/test_test_plan.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-29"
+   ],
+   "code_refs": [
+    "asmh/verify/test_plan.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria",
+    "tests/dev/test_test_plan.py::test_nfrs_need_a_25010_characteristic_and_measurable_acceptance",
+    "tests/dev/test_test_plan.py::test_inputs_are_checked_and_the_plan_goes_stale_when_they_change",
+    "tests/dev/test_test_plan.py::test_profile_checks_must_match_the_executable_profile",
+    "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate",
+    "tests/dev/test_test_plan.py::test_check_results_are_never_assumed"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-13",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-13.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "risks from asmh.policy.risk RiskRegister entries",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "C",
+     "item": "NFRs with ISO 25010 characteristic and measurable acceptance from asmh.req",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "profile gate items fed by profile_gate_evidence_outcomes in gate.evaluate; browser/load environments reported by the runner",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.17.7": {
    "status": "CANDIDATE_READY",
@@ -4111,39 +4704,218 @@
    "independent_review": null
   },
   "S1.17.12": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-06.md",
+    "tests/dev/test_integration_controller.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-15"
+   ],
+   "code_refs": [
+    "asmh/verify/integration.py",
+    "asmh/sched/integration/githost.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_integration_controller.py::test_j03_a_branch_verification_without_merge_tree_integration_is_refused",
+    "tests/dev/test_integration_controller.py::test_j03_b_two_changes_that_pass_alone_fail_together",
+    "tests/dev/test_integration_controller.py::test_j03_c_moved_target_invalidates_integration_evidence",
+    "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
+    "tests/dev/test_integration_controller.py::test_j03_e_conflicting_candidate_is_never_authorised",
+    "tests/dev/test_integration_controller.py::test_j03_f_merged_result_differing_from_tested_tree_is_detected",
+    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-06",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-06.md"
+   }
   },
   "S1.17.13": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-09.md",
+    "tests/dev/test_judges.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-31"
+   ],
+   "code_refs": [
+    "asmh/verify/judges.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_judges.py::test_fa_j04_a_p_b_c_d_lifecycle",
+    "tests/dev/test_judges.py::test_fa_j04_e_f_p2_risk_class_breakdown",
+    "tests/dev/test_judges.py::test_weak_high_subset_backed_by_items_does_not_qualify_high_jobs",
+    "tests/dev/test_judges.py::test_rv12_rv13_old_data_or_re_registered_items_never_restore_authority",
+    "tests/dev/test_judges.py::test_rv11_revoked_set_is_refused_and_recorded",
+    "tests/dev/test_judges.py::test_rv18_failing_run_on_stale_items_is_recorded_and_suspends",
+    "tests/dev/test_judges.py::test_rv19_failing_run_with_abstentions_is_recorded",
+    "tests/dev/test_judges.py::test_rv16_a_failing_requalification_cannot_hide_under_a_respelled_identity",
+    "tests/dev/test_judges.py::test_records_persist_and_the_latest_still_decides_after_restart",
+    "tests/dev/test_judges.py::test_before_phase_4_every_judge_routes_to_human_review",
+    "tests/dev/test_judges.py::test_derive_calibration_equals_the_reference_on_random_reports"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-09",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-09.md"
+   }
   },
   "S1.17.14": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-09.md",
+    "tests/dev/test_registers.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-16"
+   ],
+   "code_refs": [
+    "asmh/verify/registers.py",
+    "asmh/verify/oracles.py",
+    "asmh/verify/journeys.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_registers.py::test_str11_store_provenance",
+    "tests/dev/test_registers.py::test_str12_policy_thresholds_are_never_loosened_by_data",
+    "tests/dev/test_registers.py::test_str13_registered_comparator_is_fail_closed",
+    "tests/dev/test_registers.py::test_every_comparator_has_a_probe",
+    "tests/dev/test_registers.py::test_no_unregistered_positive_decision_site",
+    "tests/dev/test_registers.py::test_the_scan_catches_a_planted_site",
+    "tests/dev/test_registers.py::test_every_registered_site_exists"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-09",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-09.md"
+   }
   },
   "S1.18.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-07.md",
+    "tests/dev/test_product_runtime.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-32",
+    "FR-VR-36"
+   ],
+   "code_refs": [
+    "asmh/verify/manifest.py",
+    "asmh/verify/product_runtime.py",
+    "asmh/verify/oracles.py",
+    "asmh/verify/product_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_runtime.py::test_apv01_cannot_start_caught",
+    "tests/dev/test_product_runtime.py::test_apv07_mock_hides_integration_failure_caught",
+    "tests/dev/test_product_runtime.py::test_apv08_packaged_release_differs_caught",
+    "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
+    "tests/dev/test_product_runtime.py::test_unit_tests_pass_on_every_variant",
+    "tests/dev/test_product_runtime.py::test_apv16_no_manifest_no_validation_and_stale_after_requirement_change",
+    "tests/dev/test_product_runtime.py::test_apv17_mandatory_criterion_without_obligation_refused",
+    "tests/dev/test_product_runtime.py::test_apv18_incomplete_manifest_refused",
+    "tests/dev/test_product_runtime.py::test_k08_new_version_never_narrows_silently",
+    "tests/dev/test_product_runtime.py::test_k07_unattested_or_candidate_suite_obligation_never_covers",
+    "tests/dev/test_product_runtime.py::test_oracle_evaluate_matches_reference",
+    "tests/dev/test_product_runtime.py::test_durable_state_rules_match_reference"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-07",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-07.md"
+   }
   },
   "S1.18.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-07.md",
+    "tests/dev/test_product_runtime.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-39"
+   ],
+   "code_refs": [
+    "asmh/verify/product_store.py",
+    "asmh/verify/product_runtime.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_runtime.py::test_coding_agent_reads_refused_and_logged",
+    "tests/dev/test_product_runtime.py::test_product_sandbox_has_no_route_to_the_signing_service",
+    "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
+    "tests/dev/test_product_runtime.py::test_sandbox_isolation_check_detects_violations"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-07",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-07.md"
+   }
   },
   "S1.18.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-08.md",
+    "tests/dev/test_product_validation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-33",
+    "FR-VR-35"
+   ],
+   "code_refs": [
+    "asmh/verify/journeys.py",
+    "asmh/verify/product_validation.py",
+    "asmh/verify/product_runtime.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_validation.py::test_seeded_defect_caught_by_journey_and_exploration_on_real_product",
+    "tests/dev/test_product_validation.py::test_correct_real_product_passes_full_release_candidate_session",
+    "tests/dev/test_product_validation.py::test_product_unit_tests_pass_on_every_ui_variant",
+    "tests/dev/test_product_validation.py::test_passing_session_is_a_bound_k5_record_and_evidence_is_protected",
+    "tests/dev/test_product_validation.py::test_defects_become_routed_tickets",
+    "tests/dev/test_product_validation.py::test_ticket_closes_only_on_later_pass_of_same_subject_with_qa_decision",
+    "tests/dev/test_product_validation.py::test_fixed_build_is_a_new_subject_and_defective_one_stays_blocked",
+    "tests/dev/test_product_validation.py::test_open_defect_not_replayed_makes_a_new_build_unverifiable"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-08",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-08.md"
+   },
+   "note": "evidence bundle has no screenshots yet: needs a real-browser adapter (BROWSER channel) in the runner image; journeys/exploration use the HTML form adapter (handoff batch 8)",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "CI build step for D's browser adapter image (screenshots)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.18.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-08.md",
+    "tests/dev/test_product_validation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-37"
+   ],
+   "code_refs": [
+    "asmh/verify/product_validation.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_validation.py::test_apv1_blocks_release_with_fun1_pass_and_failing_session",
+    "tests/dev/test_product_validation.py::test_six_assurance_kinds_are_reported_separately",
+    "tests/dev/test_product_validation.py::test_stale_manifest_requirements_or_environment_stop_counting",
+    "tests/dev/test_product_validation.py::test_merge_check_needs_current_pass_merge_tree_session",
+    "tests/dev/test_product_validation.py::test_apv16_and_disabled_stages_are_refused",
+    "tests/dev/test_product_validation.py::test_merge_candidate_compares_with_the_candidate_alone"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-08",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-08.md"
+   }
   },
   "S2.1.1": {
    "status": "NOT_STARTED",

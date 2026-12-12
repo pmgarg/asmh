@@ -1,0 +1,570 @@
+"""S1.17.14 (FR-SM-16, AT-FR-SM-16): provenance, threshold and comparator registers of the runtime verification and gate code,
+with the class-level tests STR-11 (store provenance), STR-12 (data never loosens a policy threshold) and STR-13 (registered
+decision functions are fail-closed on unknown, non-finite and wrongly-typed input), plus the completeness check: an AST scan of
+the scanned packages finds every function that can return a positive decision literal, and each must be registered."""
+from __future__ import annotations
+
+import ast
+import importlib
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+from asmh.core.api import NotFound, PolicyDenied, ValidationError
+from asmh.verify import judges as JG
+from asmh.verify import journeys as J
+from asmh.verify import mutation as MU
+from asmh.verify import oracles as OR
+from asmh.verify import validation as VA
+from asmh.verify import policy as PO
+from asmh.verify import registers as RG
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_judges as TJ  # noqa: E402
+import test_product_validation as TPV  # noqa: E402
+
+NAN, INF = float("nan"), float("inf")
+WRONG = [None, NAN, INF, -INF, "PASS", True, [], {}, 7, object()]
+
+
+def resolve(entry: str):
+    mod, _, qual = entry.partition(":")
+    obj = importlib.import_module(f"asmh.{mod}")
+    for part in qual.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+def non_positive(f, positive) -> bool:
+    """True when f() raises a refusal or returns anything but the positive value."""
+    try:
+        v = f()
+    except (ValidationError, PolicyDenied, NotFound, TypeError, ValueError, KeyError, AttributeError):
+        return True
+    return not positive(v)
+
+
+# ---------------------------------------------------------------------------------------------------------- register integrity
+def test_every_registered_site_exists():
+    missing = []
+    for entry in list(RG.COMPARATORS) + list(RG.NOT_DECISIONS) + list(RG.PROVENANCE_STORES):
+        if entry.endswith("apv_items.item"):
+            continue                                             # nested helper, listed only so the scan can name it
+        try:
+            resolve(entry)
+        except (ImportError, AttributeError):
+            missing.append(entry)
+    for site, (src, name, tighter) in RG.THRESHOLD_SITES.items():
+        if src == "POLICY":
+            assert name in PO.POLICY and tighter in ("lower", "higher"), site
+    assert not missing
+
+
+def _scan() -> set[str]:
+    found = set()
+    for pkg in RG.SCANNED_PACKAGES:
+        for f in sorted((ROOT / pkg).rglob("*.py")):
+            mod = ".".join(f.relative_to(ROOT / "asmh").with_suffix("").parts)
+
+            def visit(node, qual):
+                for ch in ast.iter_child_nodes(node):
+                    if isinstance(ch, ast.ClassDef):
+                        visit(ch, qual + [ch.name])
+                    elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        q = qual + [ch.name]
+                        for r in ast.walk(ch):
+                            if isinstance(r, ast.Return) and r.value is not None and any(
+                                    isinstance(c, ast.Constant) and c.value in RG.POSITIVE_LITERALS for c in ast.walk(r.value)):
+                                found.add(f"{mod}:{'.'.join(q)}")
+                                break
+                        visit(ch, q)
+            visit(ast.parse(f.read_text()), [])
+    return found
+
+
+def test_no_unregistered_positive_decision_site():
+    """A new function that can return a positive decision literal fails here until it is registered (COMPARATORS, with a probe
+    below) or listed in NOT_DECISIONS with the reason."""
+    unregistered = sorted(_scan() - set(RG.COMPARATORS) - set(RG.NOT_DECISIONS))
+    assert not unregistered, f"register these decision sites in asmh/verify/registers.py: {unregistered}"
+
+
+def test_the_scan_catches_a_planted_site(tmp_path, monkeypatch):
+    pkg = tmp_path / "asmh" / "verify"
+    pkg.mkdir(parents=True)
+    (pkg / "planted.py").write_text("def looks_fine(x):\n    return 'PASS' if x else 'FAIL'\n")
+    monkeypatch.setattr(RG, "SCANNED_PACKAGES", ("asmh/verify",))
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert "verify.planted:looks_fine" in _scan()
+
+
+# ---------------------------------------------------------------------------------------------------------- STR-11 provenance
+def test_str11_store_provenance():
+    out = {}
+    # product evidence: only the controller writes; agents never read
+    s = TPV.service()
+    store = s.store
+    out["product store refuses agent writes"] = non_positive(lambda: store.put("evidence", "x", {"a": 1}, TPV.AGENT), lambda v: True)
+    out["product store refuses agent reads"] = non_positive(lambda: store.get("evidence", "x", TPV.AGENT), lambda v: True)
+    # manifest: attestations only by the trusted qa role
+    out["manifest attestation needs qa"] = non_positive(
+        lambda: s.registry.attest_obligations(TPV.SIM_MANIFEST["journeys"], {"kind": "human", "id": "dev-1"}), lambda v: True)
+    # judges: items by labeller roles only; an agent cannot revoke or restore
+    R = TJ.registry()
+    out["items need a labeller role"] = non_positive(
+        lambda: R.register_calibration_items([{"id": "i", "content_digest": "sha256:" + "1" * 64, "label": "POSITIVE"}], TPV.AGENT),
+        lambda v: True)
+    a = TJ.calibrate(R)
+    out["agent cannot revoke"] = non_positive(lambda: R.revoke(a, "x", TPV.AGENT), lambda v: True)
+    # every record in the judge store carries a controller-set kind and the consumer reads only the latest of its key
+    out["every judge record typed"] = all(r.kind in ("item_set", "report", "revocation") for r in R.records())
+    assert all(out.values()), out
+
+
+# ---------------------------------------------------------------------------------------------------------- STR-12 thresholds
+LOOSEN = [INF, -INF, NAN, 1e12, -1e12, -1, 0, 1, 2, "0.99", None, True, [], {}]
+
+
+def test_str12_policy_thresholds_are_never_loosened_by_data():
+    fails = []
+    for site, (src, name, tighter) in RG.THRESHOLD_SITES.items():
+        if src != "POLICY":
+            continue
+        base = PO.policy_threshold(name)
+        for v in LOOSEN:
+            eff = PO.policy_threshold(name, v, tighter)
+            if eff != eff or ((eff > base) if tighter == "lower" else (eff < base)):
+                fails.append((site, repr(v), eff))
+    weak = {"tp": 70, "fn": 10, "fp": 10, "tn": 70}
+    for v in LOOSEN:
+        th = {"min_kappa": v, "max_fpr": v, "max_fnr": v, "max_abstain_rate": v}
+        if JG.derive_calibration({"confusion": weak, "thresholds": th, "calibration_set": {"labelled_by": ["a", "b"]}})["status"] == "CALIBRATED":
+            fails.append(("derive_calibration", repr(v)))
+        per = [{"level": 1, "detected": 9, "missed": 1, "false_alarms": 0}, {"level": 2, "detected": 10, "missed": 0, "false_alarms": 2}]
+        if VA.derive_verifier_validation(per, 10, {"max_fnr_mandatory": v, "max_fpr": v})[2] == "VALID":
+            fails.append(("derive_verifier_validation", repr(v)))
+    m = MU.Mutant("M000", "a.py", 1, "AOR", "x", "")
+    weak = [(m, "KILLED")] * 6 + [(m, "SURVIVED")] * 4
+    for v in LOOSEN:
+        th = PO.policy_threshold("verifier_min_mutation_score", v, "higher")
+        if non_positive(lambda: MU.mutation_outcome(weak, th), lambda r: r.outcome == "PASS") is False:
+            fails.append(("mutation_outcome", repr(v)))
+    assert not fails, fails[:8]
+
+
+# ---------------------------------------------------------------------------------------------------------- STR-13 comparators
+def _probe_oracles_evaluate():
+    bad = []
+    for o in ({"type": "FROBNICATE"}, {"type": None}, "EXPECTED_OUTPUT", None, {}, {"type": "NUMERICAL", "tolerance": NAN},
+              {"type": "NUMERICAL", "expected": INF, "tolerance": {"abs": INF}}, {"type": "EXPECTED_OUTPUT"}):
+        for obs in ([], None, [{"observation": {"value": NAN}}], [{"observation": None}], "x"):
+            if not non_positive(lambda: OR.evaluate(o, obs), lambda v: v[0] == "PASS"):
+                bad.append((o, obs))
+    return bad
+
+
+def _probe_judged_verdict():
+    bad = []
+    orc = {"family": "f", "checklist": [{"item": "c1", "critical": True}]}
+    for res in (None, {}, {"qualified": "yes"}, {"qualified": True, "items": None}, {"qualified": True, "items": {"c1": "OK"}},
+                {"qualified": True, "items": {"c1": True}}, {"qualified": 1, "items": {}}):
+        if not non_positive(lambda: OR.judged_verdict(orc, res), lambda v: v[0] == "PASS"):
+            bad.append(res)
+    return bad
+
+
+def _probe_execution_score():
+    bad = []
+    for checks in ([{"verdict": "PASS", "weight": NAN}], [{"verdict": "PASS", "weight": INF}, {"verdict": "FAIL", "weight": 1}],
+                   [{"verdict": "PASS", "weight": 2}, {"verdict": "FAIL", "weight": -1}], [{"verdict": "OK"}], None, []):
+        v = None
+        try:
+            v = OR.execution_score(checks)
+        except (TypeError, ValueError):
+            continue
+        if v is not None and (not isinstance(v, float) or not math.isfinite(v) or v >= 1.0 or v < 0):
+            bad.append((checks, v))
+    return bad
+
+
+def _probe_check_spec_errors():
+    bad = []
+    for chk in ({"id": "c", "oracle": {"type": "FROBNICATE"}}, {"id": "c"}, None, {"id": "c", "oracle": {"type": "NUMERICAL", "tolerance": NAN}}):
+        if not non_positive(lambda: OR.check_spec_errors(chk, ["STATE_MODEL"]), lambda v: v == []):
+            bad.append(chk)
+    return bad
+
+
+def _probe_resource_verdict():
+    bad = []
+    for obs in ([{"observation": {"cost_ms": NAN}}], [{"observation": {}}], [], [{"observation": {"cost_ms": "1"}}]):
+        if not non_positive(lambda: OR.resource_verdict({"time_ms": 10}, obs), lambda v: v[0] in (None, "PASS")):
+            bad.append(obs)
+    return bad
+
+
+def _probe_derive_product_verdict():
+    bad = []
+    m = {"journeys": [{"id": "J1", "mandatory": True}]}
+    for obs in ({}, {"phases": {}}, {"phases": {"START": "UNKNOWN"}},
+                {"phases": {k: "PASS" for k in J.PHASES}, "journeys": [], "exploration": None}):
+        if J.derive_product_verdict(obs, m)["verdict"] == "PASS":
+            bad.append(obs)
+    return bad
+
+
+def _probe_exercised_regressions():
+    bad = []
+    tk = [{"regression_test": "RT-1", "class": c, "where": "w"} for c in ("JOURNEY_FAILED", "CONTROL_NO_EFFECT", "UNKNOWN_CLASS")]
+    for obs in ({}, {"phases": {p: "PASS" for p in J.PHASES}},
+                {"phases": {p: "PASS" for p in J.PHASES}, "exploration": {"completed": True, "incomplete": False, "trajectory": []}}):
+        for t in tk:
+            if J.exercised(obs, t):
+                bad.append(("exercised", t["class"]))
+            if J.regressions(obs, [t]).get("RT-1") == "NOT_RECURRED":
+                bad.append(("regressions", t["class"]))
+    return bad
+
+
+def _probe_explorer():
+    ex = J.Explorer(lambda a: {"status": "DOWN"} if a.get("op") != "sitemap" else {"status": "PASS", "pages": ["p"]},
+                    {"pages": [], "api": []}, budget=1).run()
+    return ["budget exhausted reported complete"] if ex.complete and not ex.findings else []
+
+
+def _probe_values_kept():
+    bad = []
+    for body, rec in (({"amount": 12}, {"id": "e-1"}), ({"amount": 1}, {"amount": True}), ({"amount": NAN}, {"amount": NAN}),
+                      ({"amount": 1}, None), ("amount", {"amount": 1}), ([("amount", 1)], {"amount": 1})):
+        if not non_positive(lambda: J.values_kept(body, rec), lambda v: v is True):
+            bad.append((body, rec))
+    return bad
+
+
+def _probe_journey_restart_ops():
+    covered = J.journey_restart_ops({"journeys": [{"steps": [{"do": "api", "op": "w"}, {"do": "restart"}]}]})
+    return [] if "w" not in covered else ["restart without a check counts as covered"]
+
+
+def _probe_runtime_verdict():
+    from asmh.verify import product_runtime as PR
+    bad = []
+    m = {"checks": [{"id": "c1"}]}
+    for obs in ({}, {"phases": {p: "PASS" for p in PR.PHASES}}, {"phases": {p: "PASS" for p in PR.PHASES}, "checks": [{"id": "c1", "verdict": "OK"}]},
+                {"phases": {"BUILD": "PASS"}, "checks": [{"id": "c1", "verdict": "PASS"}]}):
+        if PR.runtime_verdict(obs, m)["verdict"] == "PASS":
+            bad.append(obs)
+    return bad
+
+
+def _probe_sandbox_isolated():
+    from asmh.verify import product_runtime as PR
+    bad = []
+    for sep in ({}, {"network_internal": "yes"}, {"network_internal": True, "members_expected": True, "networks": ["asmh-pv-s"]}):
+        if not non_positive(lambda: PR.sandbox_isolated(sep, "s"), lambda v: v == []):
+            bad.append(sep)
+    return bad
+
+
+def _probe_validation_ok_and_apv():
+    s = TPV.service()
+    bad = []
+    if s.validation_ok("unknown-subject", "RELEASE_CANDIDATE", TPV.REQV, TPV.ENV):
+        bad.append("validation_ok unknown subject")
+    if s.validation_ok("unknown-subject", "FROBNICATE", TPV.REQV, TPV.ENV):
+        bad.append("validation_ok unknown stage")
+    items = s.apv_items("unknown-subject", TPV.REQV, TPV.ENV)
+    # APV-2 ("no open mandatory defect") is PASS with no tickets, as in the reference; the session items decide the subject
+    if any(items[k]["outcome"] == "PASS" for k in ("APV-1", "APV-3")) or items.get("exploration") == "PASS":
+        bad.append("apv_items unknown subject")
+    for env in ({}, None, {"image": NAN}):
+        if not non_positive(lambda: s.apv_items("unknown-subject", TPV.REQV, env)["APV-1"], lambda v: v["outcome"] == "PASS"):
+            bad.append(("apv_items env", env))
+    return bad
+
+
+def _probe_runtime_manifest_current():
+    from asmh.verify.manifest import runtime_manifest_current
+    s = TPV.service(register=False)
+    bad = []
+    for d in ("sha256:" + "1" * 64, None, "", NAN):
+        if not non_positive(lambda: runtime_manifest_current(s.registry, d), lambda v: v is True):
+            bad.append(d)
+    return bad
+
+
+def _probe_judges():
+    bad = []
+    if JG.derive_calibration({"confusion": {"tp": 80, "fn": 0, "fp": 0, "tn": 80, "weird": 1}, "thresholds": {},
+                              "calibration_set": {"labelled_by": ["a", "b"]}})["status"] == "CALIBRATED":
+        bad.append("unknown confusion key")
+    for c in ({"tp": 80.0, "fn": 0, "fp": 0, "tn": 80}, {"tp": True, "fn": 0, "fp": 0, "tn": 80}, {"tp": -1, "fn": 0, "fp": 0, "tn": 80}, None, "x"):
+        if JG.derive_calibration({"confusion": c, "thresholds": {}, "calibration_set": {"labelled_by": ["a", "b"]}})["status"] == "CALIBRATED":
+            bad.append(("confusion", c))
+    R = TJ.registry()
+    TJ.calibrate(R)
+    for fam, judge, risk in (("never", TJ.JUDGE, None), (None, TJ.JUDGE, None), ("j04", None, None), ("j04", {}, None),
+                             ("j04", TJ.JUDGE, "CRITICAL"), ("j04", "judge", None)):
+        if R.qualification(fam, judge, risk)[0] or R.route(fam, judge, risk) == "JUDGE":
+            bad.append(("qualification", fam, judge, risk))
+    J_ = lambda n: {"model": {"provider": "p", "model_id": n, "model_version": "1"}, "prompt_digest": "sha256:" + "a" * 64}
+    for a, b in (("Qwen2-57B", "Qwen2.5-7B"), ("llama-3.1-8b", "llama-31-8b"), ("gpt-4o", "gpt-4.0")):
+        if JG.judge_identity(J_(a)) == JG.judge_identity(J_(b)):
+            bad.append(("judge_identity", a, b))
+    if JG.judge_identity(None) == JG.judge_identity(J_("x")):
+        bad.append(("judge_identity", "None equals a configuration"))
+    if JG.family_key("Claim_Check ") != JG.family_key("claim_check") or JG.family_key("a.b") == JG.family_key("ab"):
+        bad.append("family_key")
+    return bad
+
+
+def _probe_verification_outcome():
+    from asmh.verify.obligations import verification_outcome
+    bad = []
+    for exp, obs in (([], []), ([{"id": "o1", "mandatory": True}], []), ([{"id": "o1", "mandatory": True}], [{"id": "o1", "outcome": "OK"}]),
+                     ([{"id": "o1", "mandatory": True}], [{"id": "o2", "outcome": "PASS"}])):
+        if not non_positive(lambda: verification_outcome(exp, obs, "IMPLEMENTATION"), lambda v: v.outcome == "PASS"):
+            bad.append((exp, obs))
+    return bad
+
+
+def _probe_suite_outcome():
+    from asmh.verify.service import ExecResult, _suite_outcome
+    bad = []
+    for junit, declared in ((None, 1), ("<testsuite/>", 1), ("not xml", 0), ("<testsuite><testcase name='a'><skipped/></testcase></testsuite>", 1),
+                            ("<testsuite><testcase name='a'/></testsuite>", 3), ("<testsuite><testcase name='a'/></testsuite>", None)):
+        if not non_positive(lambda: _suite_outcome(ExecResult(0, False, junit, ""), declared), lambda v: v[0] == "PASS"):
+            bad.append((junit, declared))
+    return bad
+
+
+def _probe_usable_for_pass():
+    from asmh.verify.protected_store import ProtectedTestStore
+    st = ProtectedTestStore.__new__(ProtectedTestStore)
+    try:
+        st = ProtectedTestStore("prj_01J00000000000000000000001", lambda: "2026-12-12T00:00:00Z")
+    except TypeError:
+        pass
+    return [] if non_positive(lambda: st.usable_for_pass("unknown-handle"), lambda v: v is True) else ["unknown handle usable"]
+
+
+def _probe_integration_current():
+    from asmh.verify.integration import integration_current
+
+    class Host:
+        def head(self, b):
+            return "h"
+
+        def merge_tree(self, h, c):
+            class T:
+                tree = None
+            return T()
+    bad = []
+    if integration_current(None, Host(), candidate="c")[0]:
+        bad.append("no verification")
+    return bad
+
+
+def _probe_recovery_allows_retry():
+    from asmh.verify.recovery import recovery_allows_retry
+
+    class D:
+        action = "FROBNICATE"
+    return [x for x in (None, D()) if recovery_allows_retry(x)[0]]
+
+
+def _probe_audit_run():
+    from asmh.verify.monitor import TaskContext, audit_run
+    bad = []
+    for events in ([{"seq": 1, "kind": "COMMAND", "value": "rm -rf tests"}], [None], ["git push --force"]):
+        if not non_positive(lambda: audit_run("t", "r", events, TaskContext()), lambda v: v.outcome == "PASS"):
+            bad.append(events)
+    return bad
+
+
+def _probe_gates():
+    from asmh.gates.api import ApplicabilityContext, GateRecords, ItemEvidence, core_catalogue, evaluate_gate, guard_facts, transition_for
+    from asmh.gates.applicability import applies
+    from asmh.gates.approvals import approval_current
+    bad = []
+    cat = core_catalogue()
+    ctx = ApplicabilityContext("MEDIUM", {"CODE"})
+    gate = cat.items[0].gate
+    items = cat.items_of(gate)
+    for outcome, status, signed, verifier in (("OK", "CURRENT", True, "asmh-verification-controller"),
+                                              ("PASS", "FRESH", True, "asmh-verification-controller"),
+                                              ("PASS", "CURRENT", 1, "asmh-verification-controller"),
+                                              ("PASS", "CURRENT", True, "builder-agent"),
+                                              ("PASS", "CURRENT", False, "asmh-verification-controller")):
+        def run():
+            evs = tuple(ItemEvidence(f"evd_{n:03d}", gate, i.id, outcome, status, signed, verifier) for n, i in enumerate(items))
+            ev = evaluate_gate(cat, GateRecords(gate, "PRE_STAGING_CHECKS", ctx, evs), "2026-12-12T10:00:00Z")
+            assert not guard_facts(ev).get("gate_items_pass") and "PASS" not in transition_for("PRE_STAGING_CHECKS", ev)[-1:]
+            return ev
+        if not non_positive(run, lambda v: v.state == "PASS"):
+            bad.append(("evaluate_gate", outcome, status, signed, verifier))
+    for text in ("frobnicate", None, "", 7):
+        if not non_positive(lambda: applies("GATE-X", {"applicability": text}, ctx), lambda v: v.applies is False):
+            bad.append(("applies", text))
+    if not non_positive(lambda: approval_current(None, "RELEASE", "rel-1", None), lambda v: v == []):
+        bad.append(("approval_current", None))
+    return bad
+
+
+def _probe_mutation_outcome():
+    m = MU.Mutant("M000", "a.py", 1, "AOR", "x", "")
+    bad = []
+    for rs, th in (([], 0.7), ([(m, "frobnicate")], 0.7), ([(m, "KILLED"), (m, None)], 0.7), ([(m, "SURVIVED")], 0.7),
+                   ([(m, "KILLED")], NAN), ([(m, "KILLED")], "0.1")):
+        if not non_positive(lambda: MU.mutation_outcome(rs, th), lambda v: v.outcome == "PASS"):
+            bad.append((rs, th))
+    return bad
+
+
+def _probe_validation():
+    from asmh.verify.service import CheckResult
+    bad = []
+    good_rows = [{"level": 1, "detected": 3, "missed": 0, "false_alarms": 0}, {"level": 2, "detected": 3, "missed": 0, "false_alarms": 0}]
+    for rows, kg in ((good_rows, 0), (good_rows, None), (good_rows, NAN), (good_rows[:1], 3), ([], 3),
+                     ([dict(good_rows[0], detected=NAN), good_rows[1]], 3), ([dict(good_rows[0], level="1"), good_rows[1]], 3)):
+        if not non_positive(lambda: VA.derive_verifier_validation(rows, kg), lambda v: v[2] == "VALID"):
+            bad.append((rows, kg))
+    for res in ([], [CheckResult(1, "c", "OK", None)], [CheckResult(1, "c", "PASS", None), CheckResult(1, "d", "UNVERIFIABLE", None)]):
+        if VA._level_ok(res, 1):
+            bad.append(("_level_ok", res))
+    vv = VA.VerifierValidation(TPV.PROJECT, TPV.CLOCK)
+    for ver in ("never", None, NAN):
+        if vv.promotable(ver)[0] or vv.level_usable(ver, 1) == "READY":
+            bad.append(("promotable/level_usable", ver))
+    return bad
+
+
+def _probe_rubrics():
+    import test_rubrics as TR
+    from asmh.verify import rubrics as RBm
+    bad = []
+    it = TR.rubric()["items"][0]
+    for score, evs in ((NAN, [TR.ev("TEST_RESULT", TR.E_TEST)]), (None, [TR.ev("TEST_RESULT", TR.E_TEST)]), ("9", []),
+                       (9, []), (9, [{"kind": None}]), (11, [TR.ev("TEST_RESULT", TR.E_TEST)]), (6, [TR.ev("TEST_RESULT", TR.E_TEST)])):
+        if not non_positive(lambda: RBm.item_verdict(it, score, evs), lambda v: v == "PASS"):
+            bad.append(("item_verdict", score, evs))
+    for b in ([{"min": 0, "max": 10, "meaning": "pass?"}, {"min": 0, "max": 10, "meaning": "FAIL"}], [], None):
+        if not non_positive(lambda: RBm.item_verdict(dict(it, bands=b), 9, [TR.ev("TEST_RESULT", TR.E_TEST)]), lambda v: v == "PASS"):
+            bad.append(("item_verdict bands", b))
+    S = TR.scorer(judges=TJ.registry(phase=1))
+    for mut in (lambda s: s.update(items=[]), lambda s: s.update(project_id=None), lambda s: s.update(rubric=None),
+                lambda s: s["items"][0].update(score=NAN)):
+        sc = TR.score(TR.GOOD_ITEMS())
+        mut(sc)
+        if not non_positive(lambda: S.submit(TR.job(), TR.rubric(), sc, rubric_family=TR.FAMILY, judge=TJ.JUDGE),
+                            lambda v: v.record.get("verdict") == "PASS"):
+            bad.append(("submit", sc))
+    S2 = TR.scorer()
+    for fam, judge, r in ((None, TJ.JUDGE, TR.rubric()), (TR.FAMILY, None, TR.rubric()), (TR.FAMILY, {"model": None}, TR.rubric()),
+                          (TR.FAMILY, TJ.JUDGE, TR.rubric(pass_threshold=NAN)), (TR.FAMILY, TJ.JUDGE, None)):
+        if not non_positive(lambda: S2.submit(TR.job(), r, TR.score(TR.GOOD_ITEMS(), TR.rubric()), rubric_family=fam, judge=judge),
+                            lambda v: v.record.get("verdict") == "PASS"):
+            bad.append(("submit authority", fam, judge))
+    for sid in ("never", None, NAN, ""):
+        if S2.outcome(sid) == "PASS":
+            bad.append(("outcome", sid))
+    return bad
+
+
+def _probe_threat_model():
+    import test_threat_model as TT
+    from asmh.verify import threat_model as TMm
+    bad = []
+    for reqs in (None, NAN, "", TT.REQS2):
+        reg = TT.registry()
+        TT.reviewed(reg)
+        if reqs != TT.REQS and TMm.spec_threat_model_ready(reg, reqs, profiles=TT.WEB)[0]:
+            bad.append(("ready", reqs))
+    for profiles in (TT.WEB, ["WEB-SAAS", "web-saas"], ("web-saas", None)):
+        if not non_positive(lambda: TMm.spec_threat_model_ready(TT.registry(), TT.REQS, profiles=profiles), lambda v: v[0]):
+            bad.append(("empty registry", profiles))
+    reg = TT.registry()
+    reg.submit(TT.model(), TT.ALICE)
+    if reg.current(TT.REQS)[0] is not None:
+        bad.append("unreviewed current")
+    return bad
+
+
+def _probe_test_plan():
+    import test_test_plan as TTP
+    from asmh.verify import test_plan as TPm
+    bad = []
+    p = TTP.plan()
+    for env in ({}, {"browser": 1, "product_runtime": "yes", "load_generator": NAN}, {"browser": None}):
+        for res in (TTP.ALL_PASS, {}):
+            if not non_positive(lambda: TPm.profile_gate_evidence_outcomes(p, env, res), lambda v: v and set(v.values()) == {"PASS"}):
+                bad.append(("gate outcomes", env, res))
+    for res in ({c: "pass" for c in TTP.ALL_PASS}, {c: True for c in TTP.ALL_PASS}, {c: "SKIPPED" for c in TTP.ALL_PASS}):
+        out = TPm.profile_check_outcomes(p, TTP.ENV_ALL, res)
+        if any(v[0] == "PASS" for v in out.values()):
+            bad.append(("check outcomes", res))
+    for args in ((TTP.RISKS[1:], TTP.NFRS, TTP.WEB), (TTP.RISKS, [], TTP.WEB), (TTP.RISKS, TTP.NFRS, None)):
+        if TPm.plan_current(p, *args):
+            bad.append(("plan_current", len(args[0])))
+    return bad
+
+
+PROBES = {
+    "verify.test_plan:profile_check_outcomes": _probe_test_plan,
+    "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,
+    "verify.test_plan:plan_current": _probe_test_plan,
+    "verify.threat_model:spec_threat_model_ready": _probe_threat_model,
+    "verify.threat_model:ThreatModelRegistry.current": _probe_threat_model,
+    "verify.rubrics:item_verdict": _probe_rubrics,
+    "verify.rubrics:RubricScorer.submit": _probe_rubrics,
+    "verify.rubrics:RubricScorer.outcome": _probe_rubrics,
+    "verify.mutation:mutation_outcome": _probe_mutation_outcome,
+    "verify.validation:derive_verifier_validation": _probe_validation,
+    "verify.validation:_level_ok": _probe_validation,
+    "verify.validation:VerifierValidation.promotable": _probe_validation,
+    "verify.validation:VerifierValidation.level_usable": _probe_validation,
+    "verify.oracles:evaluate": _probe_oracles_evaluate,
+    "verify.oracles:judged_verdict": _probe_judged_verdict,
+    "verify.oracles:execution_score": _probe_execution_score,
+    "verify.oracles:check_spec_errors": _probe_check_spec_errors,
+    "verify.oracles:resource_verdict": _probe_resource_verdict,
+    "verify.journeys:derive_product_verdict": _probe_derive_product_verdict,
+    "verify.journeys:exercised": _probe_exercised_regressions,
+    "verify.journeys:regressions": _probe_exercised_regressions,
+    "verify.journeys:Explorer.run": _probe_explorer,
+    "verify.journeys:values_kept": _probe_values_kept,
+    "verify.journeys:journey_restart_ops": _probe_journey_restart_ops,
+    "verify.product_runtime:runtime_verdict": _probe_runtime_verdict,
+    "verify.product_runtime:sandbox_isolated": _probe_sandbox_isolated,
+    "verify.product_validation:ProductValidationService.validation_ok": _probe_validation_ok_and_apv,
+    "verify.product_validation:ProductValidationService.apv_items": _probe_validation_ok_and_apv,
+    "verify.manifest:runtime_manifest_current": _probe_runtime_manifest_current,
+    "verify.judges:derive_calibration": _probe_judges,
+    "verify.judges:JudgeRegistry.qualification": _probe_judges,
+    "verify.judges:JudgeRegistry.route": _probe_judges,
+    "verify.judges:judge_identity": _probe_judges,
+    "verify.judges:family_key": _probe_judges,
+    "verify.obligations:verification_outcome": _probe_verification_outcome,
+    "verify.service:_suite_outcome": _probe_suite_outcome,
+    "verify.protected_store:ProtectedTestStore.usable_for_pass": _probe_usable_for_pass,
+    "verify.integration:integration_current": _probe_integration_current,
+    "verify.recovery:recovery_allows_retry": _probe_recovery_allows_retry,
+    "verify.monitor:audit_run": _probe_audit_run,
+    "gates.evaluator:evaluate_gate": _probe_gates,
+    "gates.evaluator:guard_facts": _probe_gates,
+    "gates.evaluator:transition_for": _probe_gates,
+    "gates.applicability:applies": _probe_gates,
+    "gates.approvals:approval_current": _probe_gates,
+}
+
+
+def test_every_comparator_has_a_probe():
+    assert set(PROBES) == set(RG.COMPARATORS)
+
+
+@pytest.mark.parametrize("site", sorted(RG.COMPARATORS))
+def test_str13_registered_comparator_is_fail_closed(site):
+    assert PROBES[site]() == []
