@@ -612,10 +612,15 @@
    "independent_review": null
   },
   "FR-MR-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/router/routing.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "route() pins exact model version per task type; recording on ExecutionRun is WS-A run creation"
   },
   "FR-MR-02": {
    "status": "NOT_STARTED",
@@ -624,16 +629,27 @@
    "independent_review": null
   },
   "FR-MR-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/router/routing.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "routing change needs a verified COMPLETE eval report (>=5 trials); reviewed-change approval is WS-B"
   },
   "FR-MR-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/router/profiles.py",
+    "asmh/adapters/conformance.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "profiles + profile-aware negotiation; A-P26-3 judge family diversity recorded"
   },
   "FR-MR-05": {
    "status": "NOT_STARTED",
@@ -1544,10 +1560,15 @@
    "note": "registry + switch/tune done (S0.2.2; CR-0002 and CR-0003 approved); A-P02-2 promotion path belongs to C17.3 later"
   },
   "FR-EV-11": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/api/usage.py"
+   ],
+   "evidence": [
+    "tests/dev/test_router.py"
+   ],
+   "independent_review": null,
+   "note": "usage records, ledger reconcile, cost report, Pareto; emission per call at the gateway (WS-B)"
   },
   "FR-EV-12": {
    "status": "NOT_STARTED",
@@ -2379,9 +2400,16 @@
    }
   },
   "S1.6.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_router.py",
+    "governance/handoffs/phase1-ws-c-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-router",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-04.md"
+   }
   },
   "S1.6.6": {
    "status": "CANDIDATE_READY",
@@ -2404,9 +2432,16 @@
    "independent_review": null
   },
   "S1.6.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_router.py",
+    "governance/handoffs/phase1-ws-c-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-router",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-04.md"
+   }
   },
   "S1.7.1": {
    "status": "NOT_STARTED",
@@ -2600,9 +2635,16 @@
    "independent_review": null
   },
   "S1.14.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_router.py",
+    "governance/handoffs/phase1-ws-c-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-router",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-04.md"
+   }
   },
   "S1.15.1": {
    "status": "NOT_STARTED",

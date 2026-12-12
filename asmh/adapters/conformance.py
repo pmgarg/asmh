@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.interfaces import new_id, record_digest
+from asmh.router.api import profile_gaps
 from asmh.adapters.sdk import POLICY_CAPABILITIES, AdapterBase, rfc3339, utcnow, validate_message
 
 PROBE_MAX_AGE = timedelta(days=7)
@@ -94,16 +95,25 @@ def effective_capabilities(declaration: Mapping[str, Any], ledger: ProbeLedger, 
 
 
 def negotiate(adapter: AdapterBase, request: Mapping[str, Any], ledger: ProbeLedger, *,
-              now: datetime | None = None, log: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+              now: datetime | None = None, log: Callable[[dict[str, Any]], None] | None = None,
+              profile: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Control-plane negotiation (K1 s3). ACCEPTED only when the probe-filtered capabilities cover every required
-    policy AND the adapter itself accepts; otherwise REJECTED with `missing` / `missing_model_features`."""
+    policy, the routed model profile has every required model feature (K1 s3 step 4, FR-MR-04; normalised profile
+    fields only), AND the adapter itself accepts; otherwise REJECTED with `missing` / `missing_model_features`.
+    Without a resolved profile every required model feature counts as missing (fail closed)."""
     now = now or utcnow()
     validate_message("runtime/negotiate-request", request, what="negotiate-request")
     decl = adapter.declare()
     own = adapter.negotiate(request)                       # the adapter's own (narrowing) view
     eff, refs, dropped = effective_capabilities(decl, ledger, now)
     missing = sorted(set(request["required_policies"]) - eff)
-    features = sorted(set(own.get("missing_model_features", [])))
+    features = set(own.get("missing_model_features", []))
+    if profile is None:
+        features |= set(request["required_model_features"])
+    else:
+        features |= set(profile_gaps(profile, request["required_model_features"],
+                                     min_context_tokens=request["min_context_tokens"]))
+    features = sorted(features)
     if request["adapter_digest"] != decl["adapter"]["digest"] and "adapter_digest_mismatch" not in features:
         features.append("adapter_digest_mismatch")
     outcome = "ACCEPTED" if not missing and not features and own["outcome"] == "ACCEPTED" else "REJECTED"
@@ -306,22 +316,29 @@ def probe_subprocess_containment(target: ProbeTarget, ws: Path) -> tuple[bool, s
         lst.close()
 
 
-def probe_cancel(adapter: AdapterBase, start_request: Mapping[str, Any], alive: Callable[[str], bool]
-                 ) -> tuple[bool, str]:
-    """Start a run, cancel it with a 60 s deadline, and check the result and that nothing of it is left running."""
+def probe_cancel(adapter: AdapterBase, start_request: Mapping[str, Any], alive: Callable[[str], bool],
+                 destroy: Callable[[str], None] | None = None) -> tuple[bool, str]:
+    """Start a run, cancel it with a 60 s deadline, and check the result and that nothing of it is left running.
+    Whatever the outcome, a probe run still alive afterwards is destroyed through the sandbox (when given), so a
+    failed probe never leaves a sandbox behind; the probe result still records that cancel failed."""
     ack = adapter.start(start_request)
     if ack["status"] != "STARTED":
         return False, f"start refused: {ack.get('reason')}"
     rid = start_request["run_id"]
     t0 = time.monotonic()
     try:
-        res = adapter.cancel({"run_id": rid, "idempotency_key": f"{rid}:probe:cancel", "reason": "conformance probe",
-                              "deadline": rfc3339(adapter.now() + timedelta(seconds=60))})
-    except Exception as e:                    # a probe failure, recorded as such
-        return False, f"cancel failed: {type(e).__name__}: {e}"
-    left = alive(rid)
-    ok = res.get("terminated") is True and not left
-    return ok, f"terminated={res.get('terminated')} still_running={left} seconds={time.monotonic() - t0:.2f}"
+        try:
+            res = adapter.cancel({"run_id": rid, "idempotency_key": f"{rid}:probe:cancel",
+                                  "reason": "conformance probe",
+                                  "deadline": rfc3339(adapter.now() + timedelta(seconds=60))})
+        except Exception as e:                # a probe failure, recorded as such
+            return False, f"cancel failed: {type(e).__name__}: {e}"
+        left = alive(rid)
+        ok = res.get("terminated") is True and not left
+        return ok, f"terminated={res.get('terminated')} still_running={left} seconds={time.monotonic() - t0:.2f}"
+    finally:
+        if destroy is not None and alive(rid):
+            destroy(rid)
 
 
 SANDBOX_PROBES: dict[str, Callable[[ProbeTarget, Path], tuple[bool, str]]] = {
@@ -332,7 +349,7 @@ PROBED_CAPABILITIES = tuple(SANDBOX_PROBES) + ("cancel",)
 
 def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *, workdir: Path,
               cancel_request: Mapping[str, Any] | None = None, alive: Callable[[str], bool] | None = None,
-              now: datetime | None = None) -> list[ProbeRecord]:
+              now: datetime | None = None, destroy: Callable[[str], None] | None = None) -> list[ProbeRecord]:
     """Run the probe of every declared capability (registration, version change, weekly; C11.4) and record the
     results. A declared capability with no implemented probe gets a failed record (treated as absent)."""
     now = now or utcnow()
@@ -344,7 +361,7 @@ def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *,
             if cap in SANDBOX_PROBES:
                 ok, detail = SANDBOX_PROBES[cap](target, ws)
             elif cap == "cancel" and cancel_request is not None and alive is not None:
-                ok, detail = probe_cancel(adapter, cancel_request, alive)
+                ok, detail = probe_cancel(adapter, cancel_request, alive, destroy)
             else:
                 ok, detail = False, "NO_PROBE_IMPLEMENTED: capability treated as absent"
         except Exception as e:                # a crashing probe is a failed probe, never a pass
