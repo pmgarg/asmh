@@ -253,7 +253,7 @@ def test_fencing_token_must_match_the_current_lease(store):
     t, r = task_with_run(eng, "LEASED", "STARTING")
     with store.transaction() as u:
         cur = u.projections.get("task", t)
-        eng._write_entity(u, cmd("task", t, "", 0), "task", t, "LEASED", {**cur.data, "fencing_token": 5},
+        eng._write_entity(u, cmd("task", t, "", 0), "task", t, "LEASED", {**cur.data, "lease_token": 5},
                           cur.version, causation_id=None, note="lease fixture")
     with pytest.raises(Conflict, match="fencing"):
         eng.transition(cmd("task", t, "T04", 3, fencing_token=4))
