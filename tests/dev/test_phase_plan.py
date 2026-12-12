@@ -40,6 +40,7 @@ def test_missing_unknown_and_double_owned_are_caught():
 ])
 def test_candidate_stories_need_tests_handoff_and_own_branch(mutate, needle):
     led = copy.deepcopy(LEDGER)
+    led["stories"]["S1.1.1"]["status"] = "CANDIDATE_READY"    # the checks apply to candidates only
     mutate(led["stories"]["S1.1.1"])
     assert any(needle in e for e in cpp.check_plan(PLAN, led))
 
