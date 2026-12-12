@@ -1,0 +1,99 @@
+"""Integration verification of the exact merge tree (LLD C03.13; FR-TG-15; final audit J03; S1.17.12).
+
+Branch verification is not merge evidence. For a merge request the controller asks the host for Git's own merge of
+(current target revision, candidate). A conflict is recorded as CONFLICT. Otherwise the tree is materialised as a
+dangling prospective merge commit (parents: target revision, candidate; no branch moves) and verified like a
+candidate (asmh.verify.service): clean rebuild, the full suite of the merged tree, and level 2 protected tests of the
+task's criteria. The K5 `integration-verification` record binds target revision, candidate and tree.
+
+`integration_current` is what authorise_merge and the I01 recheck read: the record still names the live head, the
+candidate, and the tree Git computes now. `reconcile` compares the merged result with the tested tree after the MERGE
+(MATCH, or MISMATCH which blocks promotion and opens an incident).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Mapping
+
+from asmh.core.api import record_digest
+from asmh.schemas import k5
+from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService
+
+
+@dataclass(frozen=True)
+class IntegrationVerification:
+    record: dict              # K5 integration-verification
+    run_outcome: str | None   # VerifierService run outcome (None on conflict)
+    results: tuple = ()
+
+    @property
+    def outcome(self) -> str:
+        return self.record["outcome"]
+
+    @property
+    def digest(self) -> str:
+        return record_digest(self.record)
+
+
+def verify_merge_tree(host, service: VerifierService, *, project_id: str, version: int, created_at: str,
+                      merge_request: str, task_id: str, candidate: str, target_branch: str, plan: VerificationPlan,
+                      builder: Mapping, candidate_run: str | None, verifying_run: str) -> IntegrationVerification:
+    head = host.head(target_branch)
+    if head is None:
+        raise ValueError(f"target branch {target_branch!r} does not exist on the host")
+    mt = host.merge_tree(head, candidate)
+    base = {"artifact_type": "IntegrationVerification", "schema_version": "1.0.0-draft.3", "project_id": project_id,
+            "version": version, "created_at": created_at, "produced_by": {"principal": dict(CONTROLLER)},
+            "merge_request": merge_request, "task": task_id, "candidate": candidate, "target_branch": target_branch,
+            "target_revision": head, "parents": [head, candidate]}
+    if mt.tree is None:
+        rec = dict(base, tree=None, outcome="CONFLICT")
+        k5().validate("artifacts/integration-verification.schema.json", rec)
+        return IntegrationVerification(rec, None)
+    prospective = host.commit_tree(mt.tree, [head, candidate], f"prospective merge of {candidate[:12]} into "
+                                   f"{target_branch} at {head[:12]} (integration verification)\n")
+    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION"})
+    run = service.verify(repo=host.repo, commit=prospective, plan=full, builder=builder, candidate_run=candidate_run,
+                         verifying_run=verifying_run, impact_report=None)       # no impact report: FULL_SUITE
+    rec = dict(base, tree=mt.tree, outcome="PASS" if run.outcome == "PASS" else "FAIL")
+    k5().validate("artifacts/integration-verification.schema.json", rec)
+    return IntegrationVerification(rec, run.outcome, run.results)
+
+
+def integration_current(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, str]:
+    if iv is None:
+        return False, "J03: no integration verification of the exact merge tree (current target revision + candidate)"
+    r = iv.record
+    head = host.head(r["target_branch"])
+    if r["candidate"] != candidate:
+        return False, "J03: integration verification is for another candidate"
+    if r["target_revision"] != head:
+        return False, f"J03: target branch moved ({r['target_revision'][:12]} -> {str(head)[:12]}); the integration " \
+                      "evidence is stale, re-integrate"
+    if r["outcome"] != "PASS":
+        return False, f"J03: integration verification of the merge tree is {r['outcome']}"
+    now = host.merge_tree(head, candidate).tree
+    if now is None or now != r["tree"]:
+        return False, "J03: Git's merge tree differs from the tested tree"
+    return True, "current"
+
+
+@dataclass(frozen=True)
+class Reconciliation:
+    status: str                  # MATCH | MISMATCH
+    tested_tree: str
+    merged_tree: str | None
+    merge_commit: str | None
+
+
+def reconcile(host, *, target_branch: str, tested_tree: str, intent_id: str,
+              open_incident: Callable[[dict], None]) -> Reconciliation:
+    """After the MERGE: the merge commit named by the intent trailer must carry exactly the tested tree."""
+    mc = host.merge_commit_for(target_branch, intent_id)
+    merged = host.tree_of(mc) if mc else None
+    st = "MATCH" if merged == tested_tree else "MISMATCH"
+    rec = Reconciliation(st, tested_tree, merged, mc)
+    if st == "MISMATCH":
+        open_incident({"kind": "MERGE_TREE_MISMATCH", "target_branch": target_branch, "intent": intent_id,
+                       "tested_tree": tested_tree, "merged_tree": merged, "merge_commit": mc})
+    return rec

@@ -1,6 +1,53 @@
 """Public interface of C13 (LLD-C13).
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
+Implemented (phase 1, workstream D): obligation sets and completeness (S1.16.4), verification jobs and the
+TEST_AUTHORING profile (S1.16.3), diagnosis and recovery mapping (S1.9.10), defect-report sanitizer (S1.9.3),
+trajectory monitor (S1.9.4), protected test store (S1.9.2), failure classifier and recovery routing (S1.9.5),
+verifier service for levels 1 and 2 (S1.9.1), integration verification of the exact merge tree
+(S1.17.12).
+Implementation status per story is in governance/implementation-ledger.json and the workstream D handoffs.
 """
-__all__: list[str] = []
+from asmh.verify.obligations import (ObligationDerivation, VerificationOutcome, build_obligation_set,
+                                     check_obligation_set, derive_obligations, expected_obligations,
+                                     verification_outcome)
+from asmh.verify.jobs import (ASSURANCE, Mount, allowed_proposals, assurance_inputs_bundle, check_mount_plan,
+                              order_verification_job, profile_for, refuse_job_proposal)
+from asmh.verify.diagnosis import (DIAG_CONFIDENCE, DIAG_MARGIN, DIAG_TABLE, MAST_LABEL_ONLY, build_diagnosis,
+                                   check_diagnosis, map_diagnosis, rule_label)
+from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, SanitizedReport, leaks, sanitize
+from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, scan
+from asmh.verify.protected_store import AccessRecord, ProtectedTestStore, sr15_problems
+from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
+                                 RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
+                                 check_separation, freeze, select_levels, select_regression, snapshot_problems)
+from asmh.verify.integration import (IntegrationVerification, Reconciliation, integration_current, reconcile,
+                                     verify_merge_tree)
+from asmh.verify.service import CONTROLLER
+from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
+                                  DiagnosisBook, FailureFacts, RecordedDiagnosis, Route, canonical_labels,
+                                  classifier_accuracy, failure_key, repair_allowed, route, rule_labels)
+from asmh.verify import oracles
+from asmh.verify.manifest import (RegisteredManifest, RequirementsView, RuntimeManifestRegistry, obligation_digest,
+                                  require_active, runtime_manifest_current)
+from asmh.verify.product_runtime import (ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
+                                         sandbox_isolated)
+from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
+
+__all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set", "check_obligation_set",
+           "derive_obligations", "expected_obligations", "verification_outcome", "ASSURANCE", "Mount",
+           "allowed_proposals", "assurance_inputs_bundle", "check_mount_plan", "order_verification_job", "profile_for",
+           "refuse_job_proposal", "DIAG_CONFIDENCE", "DIAG_MARGIN", "DIAG_TABLE", "MAST_LABEL_ONLY", "build_diagnosis",
+           "check_diagnosis", "map_diagnosis", "rule_label",
+           "CapReached", "Observation", "ProtectedMaterial", "SanitizedReport", "leaks", "sanitize",
+           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "scan",
+           "AccessRecord", "ProtectedTestStore", "sr15_problems",
+           "ACTION_TRANSITION", "RECOVERY_GUARDS", "RULE_FAILURE_LABELS", "AccuracyReport", "DiagnosisBook",
+           "FailureFacts", "RecordedDiagnosis", "Route", "canonical_labels", "classifier_accuracy", "failure_key",
+           "repair_allowed", "route", "rule_labels",
+           "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
+           "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
+           "verify_merge_tree", "CONTROLLER",
+           "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
+           "runtime_manifest_current", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
+           "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session"]

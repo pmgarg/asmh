@@ -1,0 +1,433 @@
+"""Verifier service: frozen candidate, clean rebuild, levels 1 and 2, regression selection (LLD C13.1, C13.2, C13.4,
+C13.5, C08.3; FR-VR-01, FR-VR-05, FR-VR-07, FR-VR-14, FR-VR-15; S1.9.1).
+
+The controller part (this module) never executes candidate code and never imports it: it freezes the candidate as
+data (git archive of the exact commit, per-file digests), hands copies of the snapshot to an isolated executor,
+parses the executor's structured output strictly (JUnit XML) and computes outcomes itself.
+
+* `freeze` - read-only snapshot of one commit with file digests; `snapshot_problems` re-hashes it after verification
+  (the verifier never edits the candidate, FR-VR-14).
+* `check_separation` - the verifier identity is the controller, never the builder; no run verifies its own output
+  (FR-VR-01).
+* `select_levels` - C13.4. Levels 3 and 4 are required for HIGH/CRITICAL risk or security-relevant changes but are
+  delivered by S1.9.6; until then the service records them as NOT_RUN, which makes the run UNVERIFIABLE (never PASS).
+  Level 5 belongs to the release path, which is disabled until phase 4.
+* `select_regression` - FR-VR-07 over a K5 impact-analysis report: SELECTED -> affected tests; EXPANDED -> every test
+  of an affected component plus affected tests; FULL_SUITE, a missing or stale report, or a release -> all tests.
+* `DockerExecutor` - the isolated executor (C13.5 profile parameters): fresh container per step, network none,
+  read-only root, unprivileged user, no capabilities, no credentials, time and memory caps. The rebuild runs from a
+  fresh copy of the snapshot (no builder caches); each in-process criterion gets its own container holding only that
+  criterion's protected files (read-only) and a fresh copy of the candidate.
+* `VerifierService.verify` - the C13.2 pipeline for levels 1 and 2: rebuild, level 1 (the candidate's own tests that
+  regression selection picked), level 2 (protected tests per criterion), gaps for claims without PASS evidence. A
+  timeout is FAIL with class TIMEOUT; unparseable output is UNVERIFIABLE; a test file that executes fewer test cases
+  than it declares FAILS (A-P07-1). Results become controller-observed obligation observations for
+  `verification_outcome` (SR-10).
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import io
+import os
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Mapping, Protocol
+
+from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.schemas import k5
+
+CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
+WORST = {"FAIL": 3, "ERROR": 2, "UNVERIFIABLE": 1, "PASS": 0}
+RUNNER_IMAGE = os.environ.get("ASMH_EVAL_RUNNER_IMAGE", "asmh-eval-runner:dev")
+ISOLATION_FLAGS = ("--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                   "--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--ipc", "none",
+                   "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--user", "10001:10001", "--env-file", "/dev/null")
+BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
+        "sys.exit(pytest.main(sys.argv[2:]))")
+
+
+# ------------------------------------------------------------------ frozen candidate (FR-VR-14)
+@dataclass(frozen=True)
+class FrozenCandidate:
+    commit: str
+    tree: str
+    root: Path
+    files: Mapping[str, str]           # path -> sha256 digest (symlinks: digest of the link text)
+
+    @property
+    def digest(self) -> str:
+        return record_digest({"commit": self.commit, "tree": self.tree, "files": dict(self.files)})
+
+
+def _git(repo: Path, *args: str, binary: bool = False):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=120,
+                       env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+    if r.returncode != 0:
+        raise ValidationError(f"git {args[0]} failed: {r.stderr.decode(errors='replace')[:300]}")
+    return r.stdout if binary else r.stdout.decode().strip()
+
+
+def _hash_tree(root: Path) -> dict[str, str]:
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for n in sorted(filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]):
+            p = Path(dirpath) / n
+            rel = p.relative_to(root).as_posix()
+            data = os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
+            out[rel] = "sha256:" + hashlib.sha256(data).hexdigest()
+    return dict(sorted(out.items()))
+
+
+def freeze(repo: Path, commit: str, dest: Path) -> FrozenCandidate:
+    """Snapshot `commit` (a full 40-hex SHA) of `repo` into `dest`, read-only. Uncommitted work never enters."""
+    if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
+        raise ValidationError("the candidate must be named by a full commit SHA")
+    if _git(repo, "cat-file", "-t", commit) != "commit":
+        raise ValidationError(f"{commit} is not a commit")
+    tree = _git(repo, "rev-parse", f"{commit}^{{tree}}")
+    data = _git(repo, "archive", "--format=tar", commit, binary=True)
+    dest.mkdir(parents=True, exist_ok=False)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+        tf.extractall(dest, filter="data")
+    fc = FrozenCandidate(commit, tree, dest, _hash_tree(dest))
+    for dirpath, dirnames, filenames in os.walk(dest, topdown=False):
+        for n in filenames + dirnames:
+            p = Path(dirpath) / n
+            if not p.is_symlink():
+                p.chmod(p.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+    dest.chmod(0o555)
+    return fc
+
+
+def snapshot_problems(fc: FrozenCandidate) -> list[str]:
+    now = _hash_tree(fc.root)
+    if now == dict(fc.files):
+        return []
+    changed = sorted(set(now) ^ set(fc.files) | {k for k in now if k in fc.files and now[k] != fc.files[k]})
+    return [f"FR-VR-14: frozen candidate changed: {', '.join(changed[:10])}"]
+
+
+def _copy(fc: FrozenCandidate, to: Path) -> Path:
+    shutil.copytree(fc.root, to, symlinks=True)          # a candidate symlink is copied, never followed
+    for dirpath, dirnames, filenames in os.walk(to):
+        for n in dirnames + filenames:
+            p = Path(dirpath) / n
+            if not p.is_symlink():
+                p.chmod(0o777 if p.is_dir() else 0o666)
+    to.chmod(0o777)
+    return to
+
+
+# ------------------------------------------------------------------ identity separation (FR-VR-01)
+def check_separation(verifier: Mapping, *, builder: Mapping, candidate_run: str | None, verifying_run: str | None
+                     ) -> None:
+    if dict(verifier) != CONTROLLER:
+        raise PolicyDenied("only the verification controller verifies (FR-VR-01)")
+    if dict(builder) == dict(verifier):
+        raise PolicyDenied("the builder identity cannot verify its own candidate (FR-VR-01)")
+    if candidate_run is not None and candidate_run == verifying_run:
+        raise PolicyDenied("no run may verify its own output (FR-VR-01)")
+
+
+# ------------------------------------------------------------------ level selection (C13.4)
+RISKS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def select_levels(*, task_kind: str, risk_class: str, has_criteria: bool, security_relevant: bool = False,
+                  release_candidate: bool = False) -> tuple[int, ...]:
+    if risk_class not in RISKS:
+        raise ValidationError(f"unknown risk class {risk_class!r}")
+    if task_kind not in ("IMPLEMENTATION", "REPAIR") and not has_criteria:
+        return ()
+    lv = set()
+    if task_kind in ("IMPLEMENTATION", "REPAIR"):
+        lv.add(1)
+    if has_criteria:
+        lv.add(2)
+    if risk_class in ("HIGH", "CRITICAL") or security_relevant:
+        lv.add(3)
+    if risk_class in ("HIGH", "CRITICAL") or release_candidate:
+        lv.add(4)
+    if release_candidate:
+        lv.add(5)
+    return tuple(sorted(lv))
+
+
+# ------------------------------------------------------------------ regression selection (FR-VR-07, C08.3)
+@dataclass(frozen=True)
+class RegressionSelection:
+    scope: str                  # SELECTED | EXPANDED | FULL_SUITE
+    tests: tuple[str, ...]
+    reason: str
+
+
+def select_regression(report: Mapping | None, all_tests: Iterable[str], components: Mapping[str, str], *,
+                      candidate_commit: str, release: bool = False) -> RegressionSelection:
+    """`all_tests`: test files of the candidate; `components`: test file -> component."""
+    everything = tuple(sorted(set(all_tests)))
+    if release:
+        return RegressionSelection("FULL_SUITE", everything, "every release runs the full applicable suite")
+    if report is None:
+        return RegressionSelection("FULL_SUITE", everything, "no impact analysis available")
+    k5().validate("artifacts/impact-analysis-report.schema.json", dict(report))
+    if report["change"]["head_commit"] != candidate_commit:
+        return RegressionSelection("FULL_SUITE", everything, "impact report is for another candidate")
+    scope = report["verification_scope"]
+    if not report["index_fresh"] or scope == "FULL_SUITE" or report["closure"]["cost_limit_hit"]:
+        return RegressionSelection("FULL_SUITE", everything, f"impact scope {scope}, index fresh {report['index_fresh']}")
+    aff = report["affected"]
+    named = set(aff.get("tests") or ()) & set(everything)
+    if scope == "SELECTED" and report["completeness"] == "COMPLETE":
+        return RegressionSelection("SELECTED", tuple(sorted(named)), "complete impact analysis")
+    comps = set(aff.get("components") or ())
+    exp = named | {t for t in everything if components.get(t) in comps}
+    return RegressionSelection("EXPANDED", tuple(sorted(exp)), "approximate impact analysis: all tests of affected "
+                                                               "components")
+
+
+# ------------------------------------------------------------------ isolated execution
+@dataclass(frozen=True)
+class ExecResult:
+    exit_code: int | None
+    timed_out: bool
+    junit: str | None
+    log_tail: str
+
+
+class Executor(Protocol):
+    def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult: ...
+    def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
+               protected: Path | None = None) -> ExecResult: ...
+    def identity(self) -> dict: ...
+
+
+class ExecutorUnavailable(RuntimeError):
+    """No isolated executor: candidate code is never run elsewhere, and infrastructure trouble is never a FAIL."""
+
+
+@dataclass
+class DockerExecutor:
+    image: str = RUNNER_IMAGE
+
+    def identity(self) -> dict:
+        r = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", self.image], capture_output=True,
+                           text=True, timeout=60)
+        if r.returncode != 0 or not r.stdout.strip():
+            raise ExecutorUnavailable(f"isolated executor image {self.image} unavailable")
+        return {"image": self.image, "image_id": r.stdout.strip(), "flags": list(ISOLATION_FLAGS), "boot": BOOT}
+
+    def _run(self, mounts: list[str], argv: list[str], timeout_s: int, out: Path | None) -> ExecResult:
+        self.identity()
+        cmd = ["docker", "run", "--stop-timeout", "1", *ISOLATION_FLAGS, *mounts, "-w", "/ws",
+               "-e", "PYTHONHASHSEED=0", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+               "-e", "TZ=UTC", "-e", "HOME=/tmp", self.image, "timeout", "-s", "KILL", str(timeout_s), *argv]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 60,
+                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
+        except subprocess.TimeoutExpired:
+            return ExecResult(None, True, None, "host timeout")
+        junit = (out / "junit.xml").read_text(errors="replace") if out and (out / "junit.xml").exists() else None
+        tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
+        return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
+
+    def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult:
+        return self._run(["-v", f"{workspace}:/ws"], command, timeout_s, None)
+
+    def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
+               protected: Path | None = None) -> ExecResult:
+        out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
+        out.chmod(0o777)
+        try:
+            mounts = ["-v", f"{workspace}:/ws", "-v", f"{out}:/out"]
+            args = ["-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--import-mode=importlib",
+                    "--rootdir", "/ws", "--junitxml=/out/junit.xml"]
+            if protected is not None:
+                mounts += ["-v", f"{protected}:/protected:ro"]
+                args += ["--noconftest", "-c", "/dev/null"]
+            argv = ["python", "-P", "-s", "-c", BOOT, ":".join(f"/ws/{p}" for p in pythonpath), *args, *targets]
+            return self._run(mounts, argv, timeout_s, out)
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ result parsing (C13.5)
+def declared_tests(source: str) -> int:
+    """Test functions a pytest file declares (module-level and in Test* classes), counted as data, never run."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return 0
+    n = 0
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            n += 1
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            n += sum(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")
+                     for b in node.body)
+    return n
+
+
+def parse_junit(text: str | None) -> list[tuple[str, str, str]] | None:
+    """[(file-ish classname, name, PASS|FAIL|ERROR|SKIPPED)] or None when unparseable."""
+    if not text:
+        return None
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    out = []
+    for tc in root.iter("testcase"):
+        tags = {c.tag for c in tc}
+        st = "FAIL" if "failure" in tags else "ERROR" if "error" in tags else "SKIPPED" if "skipped" in tags \
+            else "PASS"
+        out.append((tc.get("classname", ""), tc.get("name", ""), st))
+    return out
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    level: int
+    check: str                     # "build", test file, or protected handle
+    outcome: str                   # PASS | FAIL | ERROR | UNVERIFIABLE
+    failure_class: str | None      # BUILD_ERROR | TEST_FAILED | TIMEOUT | NOT_RUN | ...
+    detail: str = ""
+    obligation_id: str | None = None
+    criterion: str | None = None
+
+
+def _suite_outcome(res: ExecResult, declared: int) -> tuple[str, str | None, str]:
+    if res.timed_out:
+        return "FAIL", "TIMEOUT", "time limit reached"
+    cases = parse_junit(res.junit)
+    if cases is None:
+        return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
+    ran = [c for c in cases if c[2] != "SKIPPED"]
+    if any(c[2] == "FAIL" for c in cases):
+        return "FAIL", "TEST_FAILED", "; ".join(f"{c[1]} failed" for c in cases if c[2] == "FAIL")[:500]
+    if any(c[2] == "ERROR" for c in cases):
+        return "FAIL", "CRASH", "error in test setup or collection"
+    if len(ran) < max(declared, 1):
+        return "FAIL", "TEST_FAILED", f"executed {len(ran)} of {declared} declared test cases (A-P07-1)"
+    return "PASS", None, f"{len(ran)} passed"
+
+
+# ------------------------------------------------------------------ the pipeline (C13.2, levels 1 and 2)
+@dataclass(frozen=True)
+class VerificationPlan:
+    task_id: str
+    task_kind: str
+    risk_class: str
+    criteria: tuple[str, ...]
+    build_command: tuple[str, ...]
+    pythonpath: tuple[str, ...] = (".",)
+    timeout_s: int = 300
+    security_relevant: bool = False
+    claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
+
+
+@dataclass(frozen=True)
+class VerificationRun:
+    candidate: FrozenCandidate
+    levels: tuple[int, ...]
+    regression: RegressionSelection
+    results: tuple[CheckResult, ...]
+    gaps: tuple[str, ...]
+    executor: Mapping
+    outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
+
+    def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
+        """K5 obligation-set observations, one per obligation (worst result), CONTROLLER_OBSERVED. `evidence_ids`:
+        obligation id -> id of the signed evidence record produced for it."""
+        per: dict[str, str] = {}
+        for r in self.results:
+            if r.obligation_id:
+                cur = per.get(r.obligation_id, "PASS")
+                per[r.obligation_id] = r.outcome if WORST[r.outcome] > WORST[cur] else cur
+        return [{"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": out, "current": True,
+                 "channel": "CONTROLLER_OBSERVED"} for o, out in sorted(per.items()) if o in evidence_ids]
+
+
+@dataclass
+class VerifierService:
+    executor: Executor
+    store: object                   # asmh.verify.protected_store.ProtectedTestStore
+    workdir: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="asmh-verify-")))
+
+    def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
+               candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
+               test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = ()
+               ) -> VerificationRun:
+        check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
+        ident = self.executor.identity()
+        base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
+        fc = freeze(repo, commit, base / "candidate")
+        levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
+                               security_relevant=plan.security_relevant)
+        results: list[CheckResult] = []
+        # clean rebuild from source (FR-VR-15)
+        b = self.executor.build(_copy(fc, base / "build"), list(plan.build_command), plan.timeout_s)
+        build_ok = not b.timed_out and b.exit_code == 0
+        results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
+                                   None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
+                                   b.log_tail[-300:]))
+        all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
+        reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit)
+        if 1 in levels and build_ok:
+            for t in reg.tests:
+                src = (fc.root / t).read_text(errors="replace")
+                res = self.executor.pytest(_copy(fc, base / f"l1-{len(results)}"), [t], list(plan.pythonpath),
+                                           plan.timeout_s)
+                o, fcls, d = _suite_outcome(res, declared_tests(src))
+                results.append(CheckResult(1, t, o, fcls, d))
+        if 2 in levels:
+            results += self._level2(fc, base, plan, build_ok, set(protected_handles))
+        for lv in levels:
+            if lv in (3, 4):
+                results.append(CheckResult(lv, f"level-{lv}", "UNVERIFIABLE", "NOT_RUN",
+                                           "levels 3 and 4 are delivered by S1.9.6"))
+            if lv == 5:
+                results.append(CheckResult(5, "level-5", "UNVERIFIABLE", "NOT_RUN",
+                                           "release verification is disabled until phase 4"))
+        passed = {r.criterion for r in results if r.criterion and r.outcome == "PASS"}
+        failed = {r.criterion for r in results if r.criterion and r.outcome != "PASS"}
+        gaps = tuple(sorted(f"unsupported claim: {c.get('text', '')!s:.200}" for c in plan.claims
+                            if c.get("criterion") not in passed or c.get("criterion") in failed))
+        problems = snapshot_problems(fc)
+        if problems:
+            raise ValidationError(problems[0])
+        outs = {r.outcome for r in results}
+        outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
+        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+
+    def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
+        out = []
+        for crit in plan.criteria:
+            files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
+            files = {h: b for h, b in files.items() if not handles or h in handles}
+            if not files:
+                out.append(CheckResult(2, crit, "UNVERIFIABLE", "NOT_RUN", "no current protected test for the "
+                                       "criterion", criterion=crit))
+                continue
+            for h, body in sorted(files.items()):
+                rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
+                if not build_ok:
+                    out.append(CheckResult(2, h, "FAIL", "BUILD_ERROR", "candidate did not build",
+                                           rec["obligation_id"], crit))
+                    continue
+                prot = base / f"prot-{h}"
+                prot.mkdir()
+                (prot / f"test_{h}.py").write_bytes(body)
+                for p in (prot, prot / f"test_{h}.py"):
+                    p.chmod(0o555 if p.is_dir() else 0o444)
+                res = self.executor.pytest(_copy(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py"],
+                                           list(plan.pythonpath), plan.timeout_s, protected=prot)
+                o, fcls, d = _suite_outcome(res, declared_tests(body.decode(errors="replace")))
+                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit))
+        return out
