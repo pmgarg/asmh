@@ -101,11 +101,18 @@ def _fire_listed(src, tid):
         w = World(InMemoryStateStore())
         t = w.task(src, rs, lease_token=1, lease_id="x#1", lease_expires=2000.0,
                    **({"suspended_from": SUSPENDED_FROM[tid]} if tid in SUSPENDED_FROM else {}))
+        if tid == "T19" and src == "VERIFYING":
+            w.put("task", t, src, {"verification_stop": {"by": "asmh-verification-controller",
+                                                         "run_id": w.get("task", t).data.get("current_run_id")}})
         if not pair_consistent("task", w.get("task", t), "execution_run",
                                w.get("execution_run", w.get("task", t).data.get("current_run_id", "")) if rs else None):
             continue
         try:
-            res = w.fire("task", t, tid, guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {})
+            if tid == "T19" and rs == "CANCELLING":     # confirmation arrives on the run (R11); T19 couples
+                w.fire("execution_run", w.get("task", t).data["current_run_id"], "R11")
+                res = w.get("task", t)
+            else:
+                res = w.fire("task", t, tid, guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {})
         except (Conflict, PreconditionFailed):
             continue
         if res.state == TASK_T[tid].to:
@@ -363,12 +370,44 @@ def test_resume_from_suspension_returns_to_where_it_was_suspended(store):
     assert w.get("task", t).state == "VERIFYING"
 
 
-def test_cancel_confirmation_needs_the_run_cancelled(store):
+@pytest.mark.parametrize("run_state", ["RUNNING", "CANCELLING", "STARTING", "RESUMING"])
+def test_cancel_of_a_live_run_is_refused_until_the_run_is_confirmed_cancelled(store, run_state):
+    """Review A02: CANCELLING is a request, not a confirmation."""
     w = World(store)
-    t = w.task("RUNNING", "RUNNING", lease_token=1)
-    with pytest.raises(PreconditionFailed):
+    t = w.task("RUNNING", run_state, lease_token=1)
+    with pytest.raises(PreconditionFailed, match="T19"):
         w.fire("task", t, "T19")
+    assert w.get("task", t).state == "RUNNING"
+
+
+def test_confirmed_run_cancellation_cancels_the_task_in_the_same_transaction(store):
+    """The adapter's confirmation (or the cancel-timeout path) applies R11; T19 couples in the same transaction."""
+    w = World(store)
+    t = w.task("RUNNING", "CANCELLING", lease_token=1)
     r = w.get("task", t).data["current_run_id"]
-    w.put("execution_run", r, "CANCELLING", {})
-    w.fire("task", t, "T19")
+    w.fire("execution_run", r, "R11")
+    assert w.get("execution_run", r).state == "CANCELLED" and w.get("task", t).state == "CANCELLED"
+
+
+@pytest.mark.parametrize("run_state", ["REQUESTED", "NEGOTIATING"])
+def test_a_run_that_never_started_is_cancelled_with_the_task(store, run_state):
+    w = World(store)
+    t = w.task("LEASED", run_state, lease_token=1)
+    w.fire("task", t, "T19")                                              # R16 couples: nothing was started
     assert w.get("task", t).state == "CANCELLED"
+    assert w.get("execution_run", w.get("task", t).data["current_run_id"]).state == "CANCELLED"
+
+
+def test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verification_job(store):
+    w = World(store)
+    t = w.task("VERIFYING", "COMPLETED", lease_token=1)
+    r = w.get("task", t).data["current_run_id"]
+    for stop in (None, {"by": "builder-1", "run_id": r}, {"by": "asmh-verification-controller", "run_id": "run_x"}):
+        if stop is not None:
+            w.put("task", t, "VERIFYING", {"verification_stop": stop})
+        with pytest.raises(PreconditionFailed, match="T19"):
+            w.fire("task", t, "T19")
+    w.put("task", t, "VERIFYING", {"verification_stop": {"by": "asmh-verification-controller", "run_id": r,
+                                                         "stopped_at": "2026-12-12T20:00:00Z"}})
+    w.fire("task", t, "T19")
+    assert w.get("task", t).state == "CANCELLED" and w.get("execution_run", r).state == "COMPLETED"

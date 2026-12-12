@@ -32,6 +32,8 @@ from typing import Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_digest, thaw
 
+VERIFICATION_CONTROLLER = "asmh-verification-controller"   # D's CONTROLLER identity (asmh.verify.jobs)
+
 # Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT; asmh_ref.predicates)
 RETRYABLE = frozenset({"TIMEOUT", "SANDBOX_OR_INFRA", "RUNTIME_EXCEPTION", "TEST_ASSERTION", "COMPILE_ERROR"})
 REPAIRABLE = frozenset({"TEST_ASSERTION", "COMPILE_ERROR", "INTERFACE_MISMATCH", "PASS_TO_PASS_BROKEN",
@@ -197,11 +199,31 @@ class TaskRunEffects:
 
     @staticmethod
     def run_cancelled(ctx: GuardContext):
-        run_id = ctx.entity.data.get("current_run_id")
+        """T19 (mid-phase review A02; K2 guard: "run reached CANCELLED (adapter confirmed, or cancel timeout passed
+        with lease and credentials revoked and sandbox destroyed); for VERIFYING the verification job was stopped").
+
+        * LEASED / RUNNING: the run is CANCELLED (R11 applied first, from the adapter's confirmation or the
+          cancel-timeout path), or it never started (REQUESTED / NEGOTIATING: R16 couples in the same transaction).
+          A run still CANCELLING is NOT confirmed and is refused; any other run state belongs to another path.
+        * VERIFYING: the COMPLETED run stays (INV-01..06), and the verification controller must have recorded that
+          it stopped the verification job of THIS run (`verification_stop` {by, run_id, stopped_at}); the
+          composition's obligation guards then refuse any later result for that run (no late T12/T13).
+        """
+        d = ctx.entity.data
+        run_id = d.get("current_run_id")
         run = ctx.view.projection("execution_run", run_id) if isinstance(run_id, str) else None
-        # A finished run (e.g. COMPLETED while the task is VERIFYING) has nothing left to cancel; asmh_ref accepts
-        # only a missing run there, which makes T19 from VERIFYING unreachable (INV-01..06 require the COMPLETED run).
-        return run is None or run.state == "CANCELLING" or run.state in RUN_TERMINAL, "run not cancelled"
+        if ctx.entity.state == "VERIFYING":
+            stop = d.get("verification_stop")
+            if not isinstance(stop, Mapping) or stop.get("by") != VERIFICATION_CONTROLLER:
+                return False, "verification job not stopped by the verification controller"
+            if stop.get("run_id") != run_id:
+                return False, f"verification stop is for run {stop.get('run_id')}, not the current run {run_id}"
+            return True, "verification job stopped"
+        if run is None:
+            return True, "no run was issued"
+        if run.state in ("CANCELLED", "REQUESTED", "NEGOTIATING"):
+            return True, f"run {run.state}"
+        return False, f"run {run.state}: cancellation not confirmed"
 
     @staticmethod
     def _class_in(kind: str, classes: frozenset):
