@@ -118,13 +118,15 @@
   "FR-CP-12": {
    "status": "IN_PROGRESS",
    "code_refs": [
+    "asmh/sched/project.py",
     "asmh/sched/scheduler.py"
    ],
    "evidence": [
+    "tests/dev/test_project_lifecycle.py",
     "tests/dev/test_scheduler.py"
    ],
    "independent_review": null,
-   "note": "allowed kinds per project state and hold respected by the scheduler; P transitions pending"
+   "note": "P01-P18 exercised from every source state; C03 predicates and effects real, other owners' predicates stubbed in tests and fail closed when unregistered"
   },
   "FR-CP-13": {
    "status": "IN_PROGRESS",
@@ -2186,16 +2188,16 @@
    }
   },
   "S1.2.8": {
-   "status": "IN_PROGRESS",
+   "status": "CANDIDATE_READY",
    "evidence": [
+    "tests/dev/test_project_lifecycle.py",
     "tests/dev/test_scheduler.py",
-    "governance/handoffs/phase1-ws-a-batch-05.md"
+    "governance/handoffs/phase1-ws-a-batch-06.md"
    ],
    "independent_review": null,
-   "note": "scheduler respects allowed kinds per project state and hold; P transitions and their guards not yet implemented or tested",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-06.md"
    }
   },
   "S1.2.9": {

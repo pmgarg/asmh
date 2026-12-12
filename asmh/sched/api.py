@@ -2,13 +2,16 @@
 
 Implemented so far: the lease manager with fencing tokens, heartbeats and reaper (S1.2.2; LLD C03.3, C03.11) and the
 scheduler with dependency, approval, authorisation (AUTH-1..4), kind-per-project-state, hold, intent and one-writer
-guards (S1.2.3, S1.2.7, S1.2.8 kinds; LLD C03.1, C03.2). Task graph, planner admission, invalidation fan-out and the
+guards (S1.2.3, S1.2.7; LLD C03.1, C03.2); the project lifecycle predicates, planning-task and cancel-all effects and
+the hold attribute (S1.2.8). Task graph, planner admission, invalidation fan-out and the
 capability register follow in E1.2.
 Implementation status is tracked per story in governance/implementation-ledger.json.
 """
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
+from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.scheduler import (Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, allowed_task_kinds,
-                                  critical_path, task_kinds)
+                                  criterion_requirement, critical_path, task_kinds)
 
 __all__ = ["EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
-           "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds"]
+           "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
+           "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement"]

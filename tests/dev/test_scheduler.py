@@ -18,6 +18,14 @@ PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in 
 IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"]
 
 
+def REF(req_id, version):
+    return {"id": req_id, "version": version}                    # K5 versionRef
+
+
+def AC(req_id, n):
+    return f"{req_id}.AC{n}"                                     # K5 criterionId
+
+
 def create_run(ctx):
     r = new_id("run")
     ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id}, 0)
@@ -49,10 +57,10 @@ class World:
                                    state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
                                    note="fixture")
 
-    def requirement(self, state="APPROVED", version=1, criteria=("AC-1",), stale=False):
+    def requirement(self, state="APPROVED", version=1, criteria=(1,), stale=False):
         r = new_id("req")
         self.eng.create("requirement", r, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"version": version, "acceptance_criteria": list(criteria), "stale": stale})
+                        data={"version": version, "criteria": [AC(r, n) for n in criteria], "stale": stale})
         self.set("requirement", r, state)
         return r
 
@@ -61,6 +69,7 @@ class World:
         role = role or {"IMPLEMENTATION": "builder", "REPAIR": "builder", "OPERATIONS": "builder",
                         "VERIFICATION_JOB": "verifier", "RESEARCH": "research"}.get(kind, "planner")
         basis = basis or ({"kind": "PROJECT_REQUEST"} if kind in ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING")
+                          else {"kind": "ASSURANCE_ORDER"} if kind == "VERIFICATION_JOB"
                           else {"kind": "APPROVED_REQUIREMENTS"})
         workspace = workspace or ("rw" if role == "builder" else "ro")
         self.eng.create("task", t, project_id=self.prj, actor=SVC, idempotency_key="c",
@@ -86,20 +95,24 @@ def test_specification_bound_task_needs_the_approved_current_version_and_its_cri
     w = World()
     w.set("project", w.prj, "IMPLEMENTATION")
     r = w.requirement(version=2)
-    ok = w.task("IMPLEMENTATION", refs=[f"{r}@2"], criteria=[f"{r}@2#AC-1"])
-    old_version = w.task("IMPLEMENTATION", refs=[f"{r}@1"], criteria=[f"{r}@1#AC-1"], tree="other1")
-    no_criteria = w.task("IMPLEMENTATION", refs=[f"{r}@2"], tree="other2")
-    foreign_criterion = w.task("IMPLEMENTATION", refs=[f"{r}@2"], criteria=[f"{r}@2#AC-9"], tree="other3")
+    other = w.requirement(version=1)
+    ok = w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[AC(r, 1)])
+    old_version = w.task("IMPLEMENTATION", refs=[REF(r, 1)], criteria=[AC(r, 1)], tree="other1")
+    no_criteria = w.task("IMPLEMENTATION", refs=[REF(r, 2)], tree="other2")
+    missing_criterion = w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[AC(r, 9)], tree="other3")
+    unreferenced_req = w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[AC(other, 1)], tree="other4")
+    legacy_ref_form = w.task("IMPLEMENTATION", refs=[f"{r}@2"], criteria=[AC(r, 1)], tree="other5")
     w.sched.tick()
     assert w.state("task", ok) == "LEASED"
-    assert {w.state("task", t) for t in (old_version, no_criteria, foreign_criterion)} == {"BLOCKED"}
+    assert {w.state("task", t) for t in (old_version, no_criteria, missing_criterion, unreferenced_req,
+                                         legacy_ref_form)} == {"BLOCKED"}
 
 
 def test_stale_or_unapproved_requirements_block_and_unblock():
     w = World()
     w.set("project", w.prj, "DESIGN")
     r = w.requirement(state="PROPOSED")
-    t = w.task("DESIGN", refs=[f"{r}@1"])
+    t = w.task("DESIGN", refs=[REF(r, 1)])
     w.sched.tick()
     assert w.state("task", t) == "BLOCKED"
     w.set("requirement", r, "APPROVED", stale=True)
@@ -149,7 +162,7 @@ def test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path(
     w = World()
     w.set("project", w.prj, "IMPLEMENTATION")
     r = w.requirement()
-    ref, crit = [f"{r}@1"], [f"{r}@1#AC-1"]
+    ref, crit = [REF(r, 1)], [AC(r, 1)]
     low = w.task("IMPLEMENTATION", refs=ref, criteria=crit, priority=5)
     high = w.task("IMPLEMENTATION", refs=ref, criteria=crit, priority=1)
     other_tree = w.task("IMPLEMENTATION", refs=ref, criteria=crit, priority=9, tree="feature-x")
@@ -163,14 +176,19 @@ def test_auth_rules_for_operations_verification_jobs_and_pre_specification():
     w = World()
     w.set("project", w.prj, "OPERATIONS")
     r = w.requirement()
-    ops_ok = w.task("OPERATIONS", basis={"kind": "INCIDENT", "ref": "inc-1"}, refs=[f"{r}@1"], tree="o1")
-    ops_bad = w.task("OPERATIONS", basis={"kind": "PROJECT_REQUEST"}, refs=[f"{r}@1"], tree="o2")
+    ops_ok = w.task("OPERATIONS", basis={"kind": "INCIDENT", "ref": "inc-1"}, refs=[REF(r, 1)], tree="o1")
+    ops_bad = w.task("OPERATIONS", basis={"kind": "PROJECT_REQUEST"}, refs=[REF(r, 1)], tree="o2")
     job_ok = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller")
     job_bad = w.task("VERIFICATION_JOB", created_by="planner")
+    job_wrong_role = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller", role="builder", tree="v")
+    job_wrong_basis = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller",
+                             basis={"kind": "PROJECT_REQUEST"})
+    ops_item_only = w.task("OPERATIONS", basis={"kind": "MAINTENANCE", "ref": "mi-1"}, affected_components=[w.prj],
+                           tree="o3")
     rw_planner = w.task("PLANNING", workspace="rw")
     w.sched.tick()
-    assert w.state("task", ops_ok) == "LEASED" and w.state("task", job_ok) == "LEASED"
-    assert {w.state("task", t) for t in (ops_bad, job_bad, rw_planner)} == {"BLOCKED"}
+    assert {w.state("task", t) for t in (ops_ok, job_ok, ops_item_only)} == {"LEASED"}
+    assert {w.state("task", t) for t in (ops_bad, job_bad, job_wrong_role, job_wrong_basis, rw_planner)} == {"BLOCKED"}
 
 
 # ------------------------------------------------------------------------------------- property: never lease
@@ -193,15 +211,15 @@ def oracle_may_lease(snap, t):
         return False
 
     def approved(ref):
-        rid, _, v = ref.partition("@")
-        rq = snap["requirement"].get(rid)
-        return rq is not None and rq["state"] == "APPROVED" and str(rq["data"]["version"]) == v and \
+        rq = snap["requirement"].get(ref["id"])
+        return rq is not None and rq["state"] == "APPROVED" and rq["data"]["version"] == ref["version"] and \
             not rq["data"]["stale"]
     k = d["kind"]
     if k in ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING"):
         return pj["data"].get("request_accepted") is True and d["workspace"] == "ro"
     if k == "VERIFICATION_JOB":
-        return d.get("created_by") == "asmh-verification-controller"
+        return d.get("created_by") == "asmh-verification-controller" and d["role"] == "verifier" and \
+            d["authorization_basis"].get("kind") == "ASSURANCE_ORDER"
     if k == "OPERATIONS":
         return d["authorization_basis"].get("kind") == "INCIDENT" and bool(d["requirement_refs"])
     if not d["requirement_refs"] or not all(approved(x) for x in d["requirement_refs"]):
@@ -210,9 +228,8 @@ def oracle_may_lease(snap, t):
         if not d["acceptance_criteria_refs"]:
             return False
         for c in d["acceptance_criteria_refs"]:
-            req_ref, _, ac = c.partition("#")
-            rid = req_ref.partition("@")[0]
-            if req_ref not in d["requirement_refs"] or ac not in snap["requirement"][rid]["data"]["acceptance_criteria"]:
+            rid = c.split(".AC")[0]
+            if rid not in {x["id"] for x in d["requirement_refs"]} or c not in snap["requirement"][rid]["data"]["criteria"]:
                 return False
     return True
 
@@ -247,13 +264,14 @@ task_spec = st.tuples(st.sampled_from(KINDS), st.lists(st.integers(0, 7), max_si
 def test_property_scheduler_never_leases_a_guarded_task(start, req_init, specs, steps):
     w = World()
     w.set("project", w.prj, start)
-    reqs = [w.requirement(state=a, version=v, stale=stale, criteria=["AC-1", "AC-2"]) for a, v, stale in req_init]
+    reqs = [w.requirement(state=a, version=v, stale=stale, criteria=[1, 2]) for a, v, stale in req_init]
     tasks = []
     for n, (kind, deps, rq, good_criterion, tree, controller) in enumerate(specs):
         deps = [tasks[d] for d in deps if d < len(tasks)]
         ver = 2 if rq == 2 else 1                                      # versions drawn independently above
-        ref = f"{reqs[rq]}@{ver}"
-        tasks.append(w.task(kind, deps=deps, refs=[ref], criteria=[f"{ref}#{'AC-1' if good_criterion else 'AC-7'}"],
+        ref = REF(reqs[rq], ver)
+        crit = AC(reqs[rq], 1) if good_criterion else AC(reqs[(rq + 1) % 3] if kind == "REPAIR" else reqs[rq], 7)
+        tasks.append(w.task(kind, deps=deps, refs=[ref], criteria=[crit],
                             tree=tree, created_by="asmh-verification-controller" if controller else "planner",
                             basis={"kind": "INCIDENT", "ref": "i"} if kind == "OPERATIONS" and controller else None))
     intents = {}
