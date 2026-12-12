@@ -22,7 +22,8 @@ from typing import Callable, Iterable
 
 import yaml
 
-from asmh.core.api import Command, GuardContext, PreconditionFailed, Conflict, TransitionEngine, thaw
+from asmh.core.api import (RUNTIME_PHASE, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
+                           TransitionEngine, refusal, thaw)
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
 VERIFICATION_CONTROLLER = "asmh-verification-controller"
@@ -64,7 +65,8 @@ def criterion_requirement(criterion) -> str | None:
 class SchedulerGuards:
     """The C03-owned guard predicates used by T01, T02 and T03."""
 
-    def __init__(self):
+    def __init__(self, enabled_phase: int = RUNTIME_PHASE):
+        self.enabled_phase = enabled_phase
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
         self.spec_bound = set(kinds["specification_bound"])
@@ -110,6 +112,9 @@ class SchedulerGuards:
                 return False, "AUTH-1: product workspace must be read-only"
             return True
         if kind == "OPERATIONS":                                            # AUTH-3
+            off = refusal("task", "LEASED", {"kind": kind}, "READY", self.enabled_phase)
+            if off:
+                return False, off                                           # R31: never READY, never leased
             if basis.get("kind") not in ("INCIDENT", "MAINTENANCE") or not basis.get("ref"):
                 return False, "AUTH-3: OPERATIONS needs an INCIDENT or MAINTENANCE item"
             if not d.get("requirement_refs") and not d.get("affected_components"):
@@ -269,5 +274,5 @@ class Scheduler:
         try:
             self.engine.transition(cmd)
             moved[cmd.transition_id].append(cmd.subject_id)
-        except (PreconditionFailed, Conflict):
+        except (PreconditionFailed, Conflict, PolicyDenied):
             pass                                           # state moved underneath us; the next tick re-evaluates

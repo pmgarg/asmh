@@ -15,6 +15,7 @@ from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, ch
 from asmh.core.store import (DuplicateEvent, EventRepository, IdempotencyRecord, IdempotencyRepository,  # noqa: F401
                              InMemoryStateStore, OutboxItem, OutboxRepository, Projection, ProjectionRepository,
                              SqliteStateStore, StateStore, UnitOfWork, projection)
+from asmh.core.enablement import DISABLED, RELEASE_INTENTS, RUNTIME_PHASE, refusal  # noqa: F401
 from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
                                    TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
 from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
@@ -29,7 +30,8 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "genesis_hash", "sign_checkpoint", "verify_chain", "DuplicateEvent", "EventRepository",
                            "IdempotencyRecord", "IdempotencyRepository", "InMemoryStateStore", "OutboxItem",
                            "OutboxRepository", "Projection", "ProjectionRepository", "SqliteStateStore", "StateStore",
-                           "UnitOfWork", "projection", "Command", "EffectContext", "GuardContext", "ReadView",
+                           "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
+                           "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
