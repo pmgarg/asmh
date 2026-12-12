@@ -115,6 +115,11 @@ def test_candidate_ready_needs_full_traceability():
         assert f"S1.2.4: {needle}" in errs
     e["candidate"].update(commit="a" * 40, ci_run="https://github.com/pmgarg/asmh/actions/runs/123")
     assert not [x for x in cpp.check_plan(PLAN, led) if x.startswith("S1.2.4")]
+    e["candidate"]["extra_runs"] = ["https://github.com/pmgarg/asmh/actions/runs/456"]    # e.g. the KVM run
+    assert not [x for x in cpp.check_plan(PLAN, led) if x.startswith("S1.2.4")]
+    e["candidate"]["extra_runs"] = ["see the runner"]
+    assert any("extra_runs must list" in x for x in cpp.check_plan(PLAN, led))
+    del e["candidate"]["extra_runs"]
     for bad, needle in [({"requirements": ["FR-TG-01"]}, "differ from the backlog"),
                         ({"acceptance_tests": ["tests/dev/test_planner_admission.py::test_nope"]}, "does not exist"),
                         ({"acceptance_tests": []}, "no acceptance_tests"),
