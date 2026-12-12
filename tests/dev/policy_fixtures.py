@@ -1,0 +1,102 @@
+"""Shared fixtures for the policy engine and bundle tests (S1.4.1, S1.4.2).
+
+Keys are synthetic, generated per test session with the pinned cosign; they stand for an author and a security
+approver and never represent the owner. The pinned OPA and cosign binaries are fetched (digest-checked) if missing,
+so these tests run, never skip, in CI.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+PRJ = "prj_01J00000000000000000000000"
+RUN = "run_01J00000000000000000000000"
+TSK = "tsk_01J00000000000000000000000"
+
+
+def ensure_tools() -> None:
+    import fetch_policy_tools
+    for name in ("opa", "cosign"):
+        fetch_policy_tools.ensure(name)
+
+
+def make_keys(tmp: Path):
+    from asmh.security.api import generate_key_pair
+    keys = {name: generate_key_pair(tmp / name, f"pw-{name}") for name in ("alice", "sam", "mallory", "bot")}
+    return keys
+
+
+def trust_for(keys, *, extra=()):
+    from asmh.policy.api import PolicyTrust
+    roles = {"alice": ("human", ["policy_author"]), "sam": ("human", ["security_approver"]),
+             "mallory": ("human", ["policy_author"]), "bot": ("service", ["security_approver"])}
+    recs = [{"keyid": k.keyid, "public_key_pem": k.public_key_pem, "principal": n, "kind": roles[n][0],
+             "roles": roles[n][1]} for n, k in keys.items()] + list(extra)
+    return PolicyTrust.from_records(recs)
+
+
+def copy_base(dest: Path) -> Path:
+    from asmh.policy.api import BASE_BUNDLE
+    shutil.copytree(BASE_BUNDLE, dest)
+    return dest
+
+
+def sign(bundle: Path, keys, author="alice", reviewer="sam"):
+    from asmh.policy.api import sign_bundle
+    return sign_bundle(bundle, author=author, author_signer=keys[author], reviewer=reviewer,
+                       reviewer_signer=keys[reviewer], decision_ref="test-decision")
+
+
+def set_meta(bundle: Path, **changes) -> None:
+    p = bundle / "bundle.json"
+    meta = json.loads(p.read_text())
+    meta.update(changes)
+    p.write_text(json.dumps(meta, indent=1))
+    if "version" in changes:
+        (bundle / ".manifest").write_text(json.dumps({"revision": changes["version"]}))
+
+
+def permissive_bundle(dest: Path, serial: int = 1) -> Path:
+    """A bundle whose decision point allows EVERYTHING (an attacker's or a mistaken bundle): the deny floor must still
+    hold under it (AT-FR-POL-09)."""
+    copy_base(dest)
+    (dest / "policy" / "main.rego").write_text(
+        "package asmh.main\n\nimport rego.v1\n\n"
+        'decision := {"decision": "ALLOW", "reasons": ["permissive_test_bundle"], "obligations": []}\n')
+    for f in (dest / "tests").iterdir():
+        f.unlink()
+    (dest / "tests" / "main_test.rego").write_text(
+        "package asmh.main_test\n\nimport rego.v1\n\nimport data.asmh.main\n\n"
+        'test_allow_all if main.decision.decision == "ALLOW"\n')
+    ex = json.loads((dest / "examples" / "decisions.json").read_text())
+    for e in ex:
+        e["expect"] = {"decision": "ALLOW", "reason": "permissive_test_bundle"}
+    (dest / "examples" / "decisions.json").write_text(json.dumps(ex))
+    set_meta(dest, version=f"9.9.{serial}-permissive", serial=serial)
+    return dest
+
+
+def action_input(atype: str, target: str, params: dict, *, subject: dict | None = None, data_classes=(),
+                 risk="LOW", budget=5.0) -> dict:
+    from asmh.core.api import record_digest
+    subj = subject or {"principal": "builder-1", "kind": "agent_role", "role": "builder", "run_id": RUN,
+                       "task_id": TSK, "task_kind": "IMPLEMENTATION", "fencing_token": 1}
+    return {"action": {"type": atype, "target": target, "params_digest": record_digest(params), "params": params},
+            "subject": subj,
+            "project": {"id": PRJ, "profile": ["web_saas"], "risk_class": risk, "lifecycle_state": "IMPLEMENTATION"},
+            "data_classes": list(data_classes), "budget": {"remaining_usd": budget},
+            "context": {"time": "2026-12-12T00:00:00Z"}, "history": {"prior_denials_same_params": 0}}
+
+
+AGENT = {"principal": "builder-1", "kind": "agent_role", "role": "builder", "run_id": RUN, "task_id": TSK,
+         "task_kind": "IMPLEMENTATION", "fencing_token": 1}
+CONTROLLER = {"principal": "asmh-integration-controller", "kind": "service", "role": "integration_controller"}
+BROKER = {"principal": "asmh-secret-broker", "kind": "service", "role": "broker"}
+MEMORY = {"principal": "asmh-memory-service", "kind": "service", "role": "memory"}
+HUMAN = {"principal": "owner-1", "kind": "human", "role": "owner"}
+

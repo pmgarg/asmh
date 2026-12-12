@@ -1,0 +1,11 @@
+# Autonomy policy matrix for the Web/SaaS profile (LLD C04.4 typical defaults; FR-POL-11). Tighten-only: ASK and DENY
+# rows only. Compiled into a policy bundle's data.json with asmh.policy.autonomy.compile_into before the bundle is
+# signed. The "* x deploy -> ASK (RELEASE)" default is not needed in phase 1: deploy is DENY in the base bundle (R31).
+profile: web-saas
+version: 1
+rows:
+  - {id: impl-dep-add-high, task_kind: IMPLEMENTATION, action_type: dep.add, risk_class: HIGH, decision: ASK,
+     required_role: security_approver}
+  - {id: impl-dep-add-critical, task_kind: IMPLEMENTATION, action_type: dep.add, risk_class: CRITICAL, decision: DENY}
+  - {id: discovery-no-merge, task_kind: DISCOVERY, action_type: git.merge, risk_class: "*", decision: DENY}
+  - {id: research-no-dep-add, task_kind: RESEARCH, action_type: dep.add, risk_class: "*", decision: DENY}

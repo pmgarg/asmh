@@ -1,0 +1,179 @@
+"""Content-addressed artifact store and append-only evidence store (S1.12.2; FR-DT-03; LLD C18.1; K3 sections 2, 4).
+
+ArtifactStore: write-once by SHA-256 digest. `put(bytes)` stores under its digest; writing the same bytes again is a
+no-op returning the same digest; nothing can replace a stored object (the path is created exclusively and made
+read-only), and `get` re-hashes on read, so a modified file is detected and refused rather than served.
+
+EvidenceStore: append-only SQLite (WAL, synchronous=FULL). Rows are DSSE envelopes keyed by record id, with an index
+(evidence_id, subject, outcome) for evidence and (revocation_id, evidence_id) for revocations. Only VERIFIED envelopes
+are appended (the caller passes the verifier). Inserting an id that exists is refused (a byte-identical repeat is a
+no-op); UPDATE and DELETE are blocked by triggers. Revocation is a new row, never a change to the evidence row.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import threading
+from pathlib import Path
+from typing import Any, Mapping
+
+from asmh.core.api import Conflict, NotFound, ValidationError, canonical_json
+
+_HEX = set("0123456789abcdef")
+
+
+class ArtifactStore:
+    def __init__(self, root: str | os.PathLike):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+
+    def _path(self, digest: str) -> Path:
+        if not (isinstance(digest, str) and digest.startswith("sha256:") and len(digest) == 71
+                and set(digest[7:]) <= _HEX):
+            raise ValidationError(f"not a sha256 digest: {digest!r}")
+        h = digest[7:]
+        return self.root / h[:2] / h
+
+    def put(self, data: bytes) -> str:
+        if not isinstance(data, (bytes, bytearray)):
+            raise ValidationError("artifacts are stored as bytes")
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        p = self._path(digest)
+        p.parent.mkdir(exist_ok=True)
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        except FileExistsError:
+            self.get(digest)                    # existing object must still match its digest
+            return digest
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            os.unlink(p)
+            raise
+        return digest
+
+    def get(self, digest: str) -> bytes:
+        p = self._path(digest)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            raise NotFound(f"artifact {digest} not found")
+        if not stat.S_ISREG(st.st_mode):
+            raise Conflict(f"artifact {digest} is not a regular file")
+        data = p.read_bytes()
+        if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
+            raise Conflict(f"artifact {digest} was modified on disk (content no longer matches its digest)")
+        return data
+
+    def exists(self, digest: str) -> bool:
+        return self._path(digest).exists()
+
+    def overwrite(self, digest: str, data: bytes) -> None:
+        """There is no overwrite: every attempt is refused (FR-DT-03)."""
+        raise Conflict(f"artifact {digest} is write-once; overwrite refused")
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS evidence (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  record_id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('EVIDENCE','REVOCATION')),
+  evidence_id TEXT NOT NULL,
+  subject_key TEXT NOT NULL,
+  outcome TEXT,
+  signer TEXT NOT NULL,
+  payload_digest TEXT NOT NULL,
+  envelope TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS evidence_by_subject ON evidence(subject_key, kind);
+CREATE INDEX IF NOT EXISTS evidence_by_evidence ON evidence(evidence_id, kind);
+CREATE TRIGGER IF NOT EXISTS evidence_no_update BEFORE UPDATE ON evidence
+  BEGIN SELECT RAISE(ABORT, 'evidence store is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence
+  BEGIN SELECT RAISE(ABORT, 'evidence store is append-only'); END;
+"""
+
+
+def subject_key(record: Mapping[str, Any]) -> str:
+    """Index key of what evidence is about: requirement criterion or gate item, plus scope."""
+    s = record["subject"]
+    if "requirement" in s:
+        r = s["requirement"]
+        about = f"req:{r['id']}@{r['version']}#{r.get('criterion_id', '')}"
+    elif "gate_item" in s:
+        about = f"gate:{s['gate_item']['gate']}/{s['gate_item']['item']}"
+    else:
+        about = "commit:" + s["source_commit"]
+    return f"{record['scope']}|{about}"
+
+
+class EvidenceStore:
+    def __init__(self, path: str | os.PathLike, verifier: Any):
+        self.verifier = verifier
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=FULL")
+        self._conn.executescript(_SCHEMA)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def _insert(self, row: tuple) -> None:
+        record_id, envelope = row[0], row[-1]
+        with self._lock:
+            cur = self._conn.execute("SELECT envelope FROM evidence WHERE record_id = ?", (record_id,)).fetchone()
+            if cur is not None:
+                if cur[0] == envelope:
+                    return                                     # byte-identical repeat: no-op
+                raise Conflict(f"record {record_id} already stored; evidence is append-only (overwrite refused)")
+            self._conn.execute("INSERT INTO evidence (record_id, kind, evidence_id, subject_key, outcome, signer, "
+                               "payload_digest, envelope) VALUES (?,?,?,?,?,?,?,?)", row)
+
+    def append_evidence(self, envelope: Mapping[str, Any]) -> str:
+        v = self.verifier.verify_evidence(envelope)
+        rec = v.record
+        env_text = canonical_json(envelope).decode("utf-8")
+        self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
+                      v.signer_identity, v.payload_digest, env_text))
+        return rec["id"]
+
+    def append_revocation(self, envelope: Mapping[str, Any]) -> str:
+        v = self.verifier.verify_revocation(envelope)
+        rec = v.record
+        if self._row(rec["evidence_id"], "EVIDENCE") is None:
+            raise NotFound(f"revocation names unknown evidence {rec['evidence_id']}")
+        self._insert((rec["revocation_id"], "REVOCATION", rec["evidence_id"], "", None, v.signer_identity,
+                      v.payload_digest, canonical_json(envelope).decode("utf-8")))
+        return rec["revocation_id"]
+
+    def _row(self, evidence_id: str, kind: str):
+        return self._conn.execute("SELECT envelope FROM evidence WHERE evidence_id = ? AND kind = ? ORDER BY seq "
+                                  "LIMIT 1", (evidence_id, kind)).fetchone()
+
+    def get(self, evidence_id: str) -> Mapping[str, Any]:
+        """The evidence record, re-verified on every read (a tampered row is rejected, not served)."""
+        row = self._row(evidence_id, "EVIDENCE")
+        if row is None:
+            raise NotFound(f"evidence {evidence_id} not found")
+        return self.verifier.verify_evidence(json.loads(row[0])).record
+
+    def revoked_ids(self) -> set[str]:
+        out = set()
+        for (env,) in self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'REVOCATION'"):
+            out.add(self.verifier.verify_revocation(json.loads(env)).record["evidence_id"])
+        return out
+
+    def by_subject(self, record_like: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        key = subject_key(record_like)
+        rows = self._conn.execute("SELECT envelope FROM evidence WHERE subject_key = ? AND kind = 'EVIDENCE' "
+                                  "ORDER BY seq", (key,)).fetchall()
+        return [self.verifier.verify_evidence(json.loads(e)).record for (e,) in rows]
