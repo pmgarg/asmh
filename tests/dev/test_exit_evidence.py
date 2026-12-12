@@ -1,7 +1,7 @@
 """Review 05 IR21: phase exit evidence is trusted only when signed by an ACTIVE INDEPENDENT_VERIFIER key, owner-
 confirmed, bound to the exact candidate (git commit + tree) and the obligation; builder identities never qualify."""
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -24,12 +24,12 @@ def entry(c, status="ACTIVE"):
     return {"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm, "status": status}
 
 
-def signed(c, obligation="FR-EV-01", candidate=CAND, outcome="PASS"):
+def signed(c, obligation="FR-EV-01", candidate=CAND, outcome="PASS", now=None):
     rec = prepare_evidence(ref=f"ev:{obligation}", obligation_id=obligation, candidate=candidate, outcome=outcome,
                            observations=OBS, verifier=c, rationale="checked the jobs")
     phrase = "SIGN " + __import__("asmh.core.api", fromlist=["record_digest"]).record_digest(
         {k: v for k, v in rec.items() if k not in ("owner_confirmation", "signature")}).split(":", 1)[1][:16]
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return sign_evidence(rec, c, lambda summary: phrase, now=now)
 
 
@@ -103,3 +103,100 @@ def test_exit_decision_with_signed_evidence_for_the_exact_candidate():
     assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, forged))["status"] != "CRITERIA_MET"
     other = phase_exit_decision(rep, candidate_ref("d" * 40, "b" * 40), SignedEvidenceResolver(trust, recs))
     assert other["status"] == "CRITERIA_NOT_MET" and any("another candidate" in r for r in other["reasons"])
+
+
+# ---------------------------------------------------------------- final re-review IR21: confirmation is signed
+def _ts(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _setup():
+    v = cred("independent-reviewer", INDEPENDENT_VERIFIER)
+    return v, ReviewerTrust(ReviewerRegister([entry(v)]), [v])
+
+
+def test_confirmation_metadata_and_verification_time_are_inside_the_signature():
+    v, trust = _setup()
+    old = signed(v, now=_ts(datetime.now(timezone.utc) - timedelta(days=60)))
+    assert SignedEvidenceResolver(trust, [old]).resolve("ev:FR-EV-01").trusted
+    fresh = _ts(datetime.now(timezone.utc))
+    oc = old["owner_confirmation"]
+    tampered = [
+        {**old, "owner_confirmation": {**oc, "confirmed_at": fresh}},           # refresh stale evidence
+        {**old, "owner_confirmation": {**oc, "confirmed": False}},
+        {**old, "owner_confirmation": {**oc, "phrase": "SIGN 0000000000000000"}},
+        {**old, "owner_confirmation": {**oc, "record_body_digest": "sha256:" + "0" * 64}},
+        {**old, "owner_confirmation": {**oc, "method": "added later"}},
+        {**old, "owner_confirmation": None},
+        {k: val for k, val in old.items() if k != "owner_confirmation"},
+    ]
+    for t in tampered:
+        got = SignedEvidenceResolver(trust, [t]).resolve("ev:FR-EV-01")
+        assert not got.trusted and got.verified_at.year == 1970, t["owner_confirmation"]
+
+
+def test_a_confirmation_cannot_be_moved_onto_another_record():
+    v, trust = _setup()
+    a = signed(v, obligation="FR-EV-01")
+    b = signed(v, obligation="FR-EV-02", now=_ts(datetime.now(timezone.utc) - timedelta(days=60)))
+    swapped = {**b, "owner_confirmation": a["owner_confirmation"]}
+    assert not SignedEvidenceResolver(trust, [swapped]).resolve("ev:FR-EV-02").trusted
+    swapped_sig = {**b, "owner_confirmation": a["owner_confirmation"], "signature": a["signature"]}
+    assert not SignedEvidenceResolver(trust, [swapped_sig]).resolve("ev:FR-EV-02").trusted
+
+
+def test_stale_signed_evidence_does_not_meet_the_exit_criteria():
+    v, trust = _setup()
+    ids: list[str] = []
+    rep = _report(ids)
+    stale = [signed(v, obligation=i, now=_ts(datetime.now(timezone.utc) - timedelta(days=60))) for i in ids]
+    res = SignedEvidenceResolver(trust, stale)
+    assert all(res.resolve(f"ev:{i}").trusted for i in ids)               # authentic, only old
+    d = phase_exit_decision(rep, CAND, res)
+    assert d["status"] == "CRITERIA_NOT_MET" and any("stale" in r for r in d["reasons"])
+    refreshed = [{**r, "owner_confirmation": {**r["owner_confirmation"],
+                                              "confirmed_at": _ts(datetime.now(timezone.utc))}} for r in stale]
+    d = phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, refreshed))
+    assert d["status"] == "CRITERIA_NOT_MET" and any("provenance not verified" in r for r in d["reasons"])
+
+
+def test_future_or_malformed_verification_time_is_refused():
+    v, trust = _setup()
+    future = signed(v, now=_ts(datetime.now(timezone.utc) + timedelta(hours=2)))
+    assert not SignedEvidenceResolver(trust, [future]).resolve("ev:FR-EV-01").trusted
+    rec = prepare_evidence(ref="ev:x", obligation_id="FR-EV-01", candidate=CAND, outcome="PASS", observations=OBS,
+                           verifier=v, rationale="r")
+    for bad in ("2026-12-12 10:00:00", "2026-12-12T10:00:00+04:00", "yesterday"):
+        with pytest.raises(ValidationError):
+            sign_evidence(rec, v, lambda s: "unused", now=bad)
+    # the resolver's clock is injectable, so the boundary is tested without sleeping
+    t0 = datetime.now(timezone.utc)
+    ok = signed(v, now=_ts(t0))
+    assert SignedEvidenceResolver(trust, [ok], now=t0).resolve("ev:FR-EV-01").trusted
+    assert not SignedEvidenceResolver(trust, [ok], now=t0 - timedelta(hours=1)).resolve("ev:FR-EV-01").trusted
+
+
+def test_signed_records_cannot_be_signed_again_and_old_format_is_not_trusted():
+    v, trust = _setup()
+    rec = signed(v)
+    with pytest.raises(ValidationError):
+        sign_evidence({**rec, "signature": None}, v, lambda s: "unused")
+    from asmh.core.api import record_digest
+    from asmh.evals.admission import _mac
+    body = {k: val for k, val in rec.items() if k not in ("owner_confirmation", "signature")}
+    v1 = {**rec, "format": "asmh-exit-evidence/1", "signature": _mac(v._key, {**body, "format":
+                                                                               "asmh-exit-evidence/1"})}
+    assert not SignedEvidenceResolver(trust, [v1]).resolve("ev:FR-EV-01").trusted
+    assert record_digest(body)  # body digest is what the owner confirmed
+
+
+def test_a_validly_signed_confirmation_must_name_this_exact_body():
+    """Even a record signed with the real key is untrusted when its confirmation names another body (e.g. a signer
+    tool that confirmed one record and signed another)."""
+    from asmh.evals.admission import _mac
+    v, trust = _setup()
+    rec = signed(v)
+    for field, value in (("phrase", "SIGN 0000000000000000"), ("record_body_digest", "sha256:" + "0" * 64)):
+        bad = {**rec, "owner_confirmation": {**rec["owner_confirmation"], field: value}, "signature": None}
+        bad["signature"] = _mac(v._key, {k: val for k, val in bad.items() if k != "signature"})
+        assert not SignedEvidenceResolver(trust, [bad]).resolve("ev:FR-EV-01").trusted, field
