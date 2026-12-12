@@ -238,25 +238,103 @@ def test_argument_order_does_not_hide_a_loop():
 
 
 # ------------------------------------------------------------------------------------ S1.17.8 warm-start
+# The baseline's evidence is real: signed by the verification controller's key through B's signing service, stored
+# in B's append-only evidence store (re-verified on every read) and judged CURRENT against the versions in force; the
+# baseline commit is checked out from a real git repository into a fresh worktree.
 
-BASE = VerifiedBaseline(project_id="prj_01JF0000000000000000000000", commit="a" * 40,
-                        config_digest="sha256:" + "1" * 64, build_artifacts={"wheel": "sha256:" + "2" * 64},
-                        evidence=("sha256:" + "3" * 64,), capability_register_digest="sha256:" + "4" * 64)
+PRJ_W = "prj_01JF0000000000000000000000"
 
 
-def test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation():
-    s = start_increment(BASE, verify_evidence=lambda d: True)
-    assert s.workspace_commit == "a" * 40 and s.conversation == () and s.continuation == "NONE"
-    assert s.baseline_digest == BASE.digest() and BASE.digest() in s.context_items[0].text
+def _git(cwd, *a):
+    import os as _os
+    import subprocess as _sp
+    env = {k: v for k, v in _os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.invalid")
+    return _sp.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+@pytest.fixture
+def warm(tmp_path, identity_keys):
+    from asmh.security.api import SignerKeyRegister, SigningService
+    from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, EvidenceVerifier
+    from tests.dev.test_evidence import APPROVER, TRUST, record
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "app.py").write_text("def health():\n    return 200\n")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-q", "-m", "verified increment 1")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    (repo / "app.py").write_text("def health():\n    return 500\n")
+    _git(repo, "commit", "-qam", "unverified work after the baseline")
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
+    verifier = EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys()),
+                                security_approvers=[APPROVER])
+    store = EvidenceStore(tmp_path / "evidence.db", verifier, project_id=PRJ_W)
+    rec = record(id="evd_01JF0000000000000000000001", project_id=PRJ_W)
+    rec["subject"]["source_commit"] = c1
+    eid = store.append_evidence(EvidenceProducer(signer).produce(rec))
+    cur = CurrentVersions(requirements={rec["subject"]["requirement"]["id"]: rec["subject"]["requirement"]["version"]},
+                          source_commit=c1, artifact_digests=frozenset(rec["subject"]["artifact_digests"]),
+                          suites={rec["test_suite"]["suite_id"]: rec["test_suite"]["digest"]},
+                          environment_digest=rec["environment_digest"],
+                          policy_bundle_digest=rec["policy_bundle"]["digest"])
+    base = VerifiedBaseline(project_id=PRJ_W, commit=c1, config_digest="sha256:" + "1" * 64,
+                            build_artifacts={"wheel": "sha256:" + "2" * 64}, evidence=(eid,),
+                            capability_register_digest="sha256:" + "4" * 64)
+    yield {"repo": repo, "store": store, "cur": cur, "base": base, "signer": signer, "eid": eid, "c1": c1,
+           "record": rec}
+    store.close()
+
+
+def test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation(warm, tmp_path):
+    w = warm
+    s = start_increment(w["base"], evidence_store=w["store"], current=w["cur"], repo=w["repo"],
+                        workspace=tmp_path / "ws1")
+    assert s.workspace_commit == w["c1"] and s.conversation == () and s.continuation == "NONE"
+    assert (tmp_path / "ws1" / "app.py").read_text() == "def health():\n    return 200\n"   # the BASELINE tree
+    assert _git(tmp_path / "ws1", "rev-parse", "HEAD") == w["c1"] and not _git(tmp_path / "ws1", "status",
+                                                                                "--porcelain")
+    assert s.baseline_digest == w["base"].digest() and s.evidence == (w["eid"],)
     b = build(base_items() + list(s.context_items))
     assert any(i["kind"] == "EVIDENCE_SUMMARY" for i in b.manifest["items"])
 
 
-def test_unverified_or_evidence_free_baseline_is_refused():
-    with pytest.raises(PreconditionFailed):
-        start_increment(BASE, verify_evidence=lambda d: False)
+def test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start(warm, tmp_path):
     import dataclasses
+    from asmh.thread.api import sign_revocation
+    w = warm
+    go = lambda base, cur=w["cur"], ws="x": start_increment(base, evidence_store=w["store"], current=cur,  # noqa: E731
+                                                              repo=w["repo"], workspace=tmp_path / ws)
+    with pytest.raises(PreconditionFailed):                    # versions moved on: the evidence is STALE
+        go(w["base"], dataclasses.replace(w["cur"], source_commit="b" * 40), "a")
+    with pytest.raises(PreconditionFailed):                    # unknown record
+        go(dataclasses.replace(w["base"], evidence=("evd_01JF00000000000000000000ZZ",)), ws="b")
+    with pytest.raises(PreconditionFailed):                    # the baseline names another commit than the evidence
+        head = _git(w["repo"], "rev-parse", "HEAD")
+        go(dataclasses.replace(w["base"], commit=head), dataclasses.replace(w["cur"], source_commit=head), "c")
+    with pytest.raises(PreconditionFailed):                    # another project's baseline
+        go(dataclasses.replace(w["base"], project_id="prj_01JF0000000000000000000009"), ws="d")
+    w["store"].append_revocation(sign_revocation(w["signer"], "asmh-verification-controller", w["eid"],
+                                                 "SUITE_DEFECT", {"id": "asmh-verification-controller",
+                                                                  "kind": "service"}))
+    with pytest.raises(PreconditionFailed) as e:               # revoked after the fact
+        go(w["base"], ws="e")
+    assert "REVOKED" in str(e.value.extensions["failed"])
+    assert not any((tmp_path / n).exists() for n in "abcde")   # nothing was checked out for a refused baseline
+
+
+def test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused(warm, tmp_path):
+    import dataclasses
+    w = warm
     with pytest.raises(PreconditionFailed):
-        start_increment(dataclasses.replace(BASE, evidence=()), verify_evidence=lambda d: True)
+        start_increment(dataclasses.replace(w["base"], evidence=()), evidence_store=w["store"], current=w["cur"],
+                        repo=w["repo"], workspace=tmp_path / "a")
     with pytest.raises(ValidationError):
-        start_increment(dataclasses.replace(BASE, commit="HEAD"), verify_evidence=lambda d: True)
+        start_increment(dataclasses.replace(w["base"], commit="HEAD"), evidence_store=w["store"], current=w["cur"],
+                        repo=w["repo"], workspace=tmp_path / "b")
+    (tmp_path / "used").mkdir()
+    with pytest.raises(PreconditionFailed, match="fresh workspace"):
+        start_increment(w["base"], evidence_store=w["store"], current=w["cur"], repo=w["repo"],
+                        workspace=tmp_path / "used")

@@ -166,8 +166,14 @@ class Runtime:
             verdict = self.loop.observe_tool_call(name, args)
             if verdict.action == "SUSPEND":
                 self.suspended = verdict.reason
-                threading.Thread(target=self._kill_pi, daemon=True).start()
-                return {"isError": True, "text": f"[asmh: run suspended ({verdict.reason})]"}
+        if verdict.action == "SUSPEND":
+            if verdict.reason == "LOOP_DETECTED":
+                try:        # the call still goes to the control plane, whose own monitor persists the suspension
+                    self.shim.request_permission(name, args)
+                except Exception:       # noqa: BLE001 - never executed either way; the run is stopping
+                    pass
+            threading.Thread(target=self._kill_pi, daemon=True).start()
+            return {"isError": True, "text": f"[asmh: run suspended ({verdict.reason})]"}
         args_digest = "sha256:" + hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
         t0 = time.time()
         try:

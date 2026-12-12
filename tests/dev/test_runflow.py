@@ -8,19 +8,22 @@ The runtime is the K1 test ProcessAdapter (real process groups); probe evidence 
 conformance tests. Only the predicates and effects no owner implements yet are stand-ins (named, from the probe)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
-from asmh.adapters.runflow import (EngineRunDirectory, EngineRunSink, RequestBuilder, RunLauncher, RuntimeCatalogue,
-                                   RuntimeGuards)
+from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
+                               RuntimeCatalogue, RuntimeGuards)
+from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
-from asmh.core.api import Command, InMemoryStateStore, PreconditionFailed, SqliteStateStore, new_id, thaw
-from asmh.sched.composition import ControlPlane
+from asmh.core.api import Command, InMemoryStateStore, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
+from asmh.sched.leases import lease_of
 from tests.dev.k1_support import BUNDLE, BUNDLE_DIGEST, COMMIT, POLICY_BUNDLE, ProcessAdapter, Sandbox, declaration
-from tests.dev.test_integration_flow import (DIRECTORY, SVC, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
-                                             USED_STANDINS, standin, standin_effect,
+from tests.dev.test_integration_flow import (DIRECTORY, SVC, CheckpointControlPlane, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
+                                             USED_STANDINS, standin, standin_effect, _workspace,
                                              to_implementation)
 
 MINE = ("runtime_negotiable", "run_result_valid", "proposals_settled")
@@ -35,10 +38,18 @@ def _rec(decl, cap, passed=True):
                        decl["runtime"]["version"], passed, "2026-12-12T08:00:00Z", "test")
 
 
+class AllowAll:
+    """Policy decider for these tests (the policy engine is B's; its own tests cover it)."""
+
+    def decide(self, run, request):
+        return {"decision_id": new_id("pol"), "decision": "ALLOW", "reasons": ["test"],
+                "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
+
+
 class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
-    def __init__(self, store, clock, *, probes_for=None):
+    def __init__(self, store, clock, workspace=None, *, probes_for=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.clock_dt = lambda: self.clock.at
         self.adapter = ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
@@ -46,10 +57,12 @@ class RunPlatform(Platform):
         decl = self.adapter.declare()
         self.probes = ProbeLedger([_rec(decl, c) for c in (probes_for if probes_for is not None else CAPS)])
         self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock_dt)
-        guards = {n: standin(n) for n in UNOWNED_GUARDS if n not in MINE}
-        guards.update(RuntimeGuards(self.catalogue).guards())
-        self.cp = ControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs, standin_guards=guards,
-                               standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
+        self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
+                                         runtime_guards=RuntimeGuards(self.catalogue).guards(),
+                                         runtime_for=lambda task: self.catalogue.select(task).runtime,
+                                         workspace_of=lambda run: workspace,
+                                         standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
+                                         standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
@@ -66,7 +79,10 @@ class RunPlatform(Platform):
         self.launcher = RunLauncher(self.eng, self.catalogue)
         self.tokens: dict[str, str] = {}
         self.sink = EngineRunSink(self.eng)
-        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=None, clock=self.clock_dt,
+        self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
+            run_id=run, context_bundle_digest=BUNDLE_DIGEST))
+        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor),
+                               clock=self.clock_dt,
                                runs=EngineRunDirectory(store, authenticate=self.tokens.get,
                                                        policy_bundle=lambda r: POLICY_BUNDLE, clock=self.clock_dt))
 
@@ -80,7 +96,7 @@ def plat(request, tmp_path):
     clock = Clock()                    # one clock for the store (outbox due times), engine, leases and adapter
     s = (InMemoryStateStore(clock=clock.dt) if request.param == "memory"
          else SqliteStateStore(tmp_path / "s.db", clock=clock.dt))
-    p = RunPlatform(s, clock)
+    p = RunPlatform(s, clock, _workspace(tmp_path))
     yield p
     p.close()
     s.close()
@@ -130,7 +146,8 @@ def test_the_runtime_predicates_are_c_implementations_not_stand_ins(plat):
     USED_STANDINS.clear()
     started(plat)
     assert not USED_STANDINS & set(MINE)                       # T03 ran C's runtime_negotiable, not a stand-in
-    assert set(MINE) <= set(UNOWNED_GUARDS)                     # until A composes RuntimeGuards in ControlPlane
+    assert set(MINE) <= set(UNOWNED_GUARDS)                     # the default composition has no runtime port
+    assert all(plat.owners[n] == "C" for n in MINE)            # composed through ControlPlane(runtime_guards=)
 
 
 def test_request_to_running_through_negotiation_and_start(plat):
@@ -228,3 +245,40 @@ def test_launcher_refuses_when_no_runtime_can_be_selected(plat):
     assert run not in plat.launcher.requested(plat.prj)
     plat.launcher.launch(run)                                                 # not REQUESTED any more: no-op
     assert plat.state("execution_run", run) == "RUNNING"
+
+
+def permission(p, run, tool, params):
+    return post(p, run, "permission", {"tool": tool, "params": params, "params_digest": record_digest(params)})
+
+
+def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth(plat):
+    """S1.8.3 integrated: the control plane's own monitor on the B2 permission path. The 3rd identical call leaves
+    a hash-chained record:loop_warning; the 4th is denied and the task is SUSPENDED by a persisted K2 T07 (run R05
+    coupled), with the lease released and an escalation opened. T07's checkpoint_current is A's real guard: the
+    monitor writes the run checkpoint (A's CheckpointStore, workspace snapshot) through its port first."""
+    impl, run, tok = started(plat)
+    USED_STANDINS.clear()
+    decisions = [permission(plat, run, "shell", {"cmd": "pytest -q"}).body["decision"] for _ in range(3)]
+    assert decisions == ["ALLOW", "ALLOW", "ALLOW"]
+    (warn,) = plat.listing("record:loop_warning")
+    assert warn.data["run_id"] == run and warn.data["count"] == 3 and warn.data["task_id"] == impl
+    assert plat.state("task", impl) == "RUNNING"
+    fourth = permission(plat, run, "shell", {"cmd": "pytest -q"})
+    assert fourth.status == 200 and fourth.body["decision"] == "DENY" and fourth.body["reasons"] == ["LOOP_DETECTED"]
+    t = plat.proj("task", impl)
+    assert t.state == "SUSPENDED" and plat.state("execution_run", run) == "SUSPENDED"
+    assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
+    with plat.store.read() as u:
+        ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
+              and e.type == "task.transitioned" and "T07" in json.dumps(thaw(e.envelope))]
+    assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
+    assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
+    assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+    assert USED_STANDINS == set() and "checkpoint_current" not in UNOWNED_GUARDS     # no stand-in on this path
+
+
+def test_loop_monitor_ignores_varied_calls(plat):
+    impl, run, tok = started(plat)
+    for n in range(6):
+        assert permission(plat, run, "read_file", {"path": f"f{n}.py"}).body["decision"] == "ALLOW"
+    assert plat.listing("record:loop_warning") == [] and plat.state("task", impl) == "RUNNING"
