@@ -189,3 +189,33 @@ def test_tool_builds_role_rootfs_store_and_job_images(tmp_path):
     out2.mkdir()
     with pytest.raises(RuntimeError, match="/mnt"):
         tool.make_role_rootfs(bad, out2)
+
+
+@pytest.mark.parametrize("role", ["builder", "research_experiment"])
+def test_probe_proxy_cells_against_the_real_proxy_without_a_vm(role, tmp_path):
+    """The egress-proxy boot's cells, run on the host against the tool's ProbeProxy (the registry cell needs the
+    internet and is exercised on the KVM runner only)."""
+    tool = _tool()
+    pp = tool.ProbeProxy(role, "127.0.0.1", 0)
+    try:
+        tok = tmp_path / "run-token"
+        tok.write_text(pp.token)
+        cells = [c for c in tool.proxy_cells(MATRIX[role]["network"]) if c["name"] != "registry_connect"]
+        expected = {"role": role, "proxy": {"addr": f"127.0.0.1:{pp.srv.server_address[1]}", "token_file": str(tok),
+                                            "redaction_marker": tool.REDACTED.decode(), "cells": cells}}
+        rep = role_probe.run(expected)
+        assert rep["verdict"] == "PASS", rep
+        reached = pp.secret in "".join(pp.echo.seen)
+        assert reached == (MATRIX[role]["network"] == "proxy_only")
+        assert pp.secret not in json.dumps(rep) and pp.secret not in json.dumps(pp.log)
+    finally:
+        pp.close()
+
+
+def test_proxy_cells_cover_both_proxy_classes():
+    tool = _tool()
+    for net in ("proxy_only", "registry_proxy_only"):
+        names = {c["expect"] for c in tool.proxy_cells(net)}
+        assert {"allowed", "denied", "unauthenticated"} <= names
+    assert any(c["expect"] == "scrubbed" for c in tool.proxy_cells("proxy_only"))
+    assert not any(c["expect"] == "scrubbed" for c in tool.proxy_cells("registry_proxy_only"))

@@ -2632,9 +2632,41 @@
    "independent_review": null
   },
   "S1.5.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_egress_proxy.py",
+    "tests/dev/test_role_sandbox.py",
+    "governance/handoffs/phase1-ws-b-batch-05c.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05c.md"
+   },
+   "requirements": [
+    "NFR-SE-01",
+    "NFR-SE-03",
+    "FR-RT-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_egress_proxy.py::test_no_token_or_wrong_audience_is_refused",
+    "tests/dev/test_egress_proxy.py::test_allowlisted_forward_is_logged_with_run_id",
+    "tests/dev/test_egress_proxy.py::test_default_deny_and_deny_floor",
+    "tests/dev/test_egress_proxy.py::test_allowlist_is_per_project",
+    "tests/dev/test_egress_proxy.py::test_classes_without_proxy_route_get_nothing",
+    "tests/dev/test_egress_proxy.py::test_registry_class_reaches_only_registries",
+    "tests/dev/test_egress_proxy.py::test_connect_tunnel_is_not_intercepted_and_refuses_credentials",
+    "tests/dev/test_egress_proxy.py::test_credential_injected_at_proxy_and_never_returned",
+    "tests/dev/test_egress_proxy.py::test_credential_misuse_is_refused_before_the_vault_is_read",
+    "tests/dev/test_egress_proxy.py::test_redirect_is_returned_not_followed",
+    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm"
+   ],
+   "code_refs": [
+    "asmh/security/egress_proxy.py",
+    "asmh/security/broker.py",
+    "tools/role_sandbox.py",
+    "asmh/security/probes/role_probe.py"
+   ]
   },
   "S1.5.3": {
    "status": "CANDIDATE_READY",

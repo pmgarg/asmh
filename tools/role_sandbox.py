@@ -44,6 +44,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(ROOT / "tools"))
 import bench_env  # noqa: E402
+from asmh.core.interfaces import new_id  # noqa: E402
+from asmh.security.broker import CredentialGrant, SecretBroker  # noqa: E402
+from asmh.security.egress_proxy import REDACTED, EgressProxy, _default_resolve, _default_tls  # noqa: E402
+from asmh.security.identity import WorkloadIdentityIssuer  # noqa: E402
 from asmh.security.roles import (ROLE_INIT, ROLE_INIT_PATH, check_role_vm_config, expected_probe,  # noqa: E402
                                  guest_devices, plan_vm, probe_boots, role_matrix,
                                  role_vm_config)
@@ -55,8 +59,89 @@ ALLOWED_PORT = bench_env.GATEWAY_PORT                      # the one port the he
 SERVICES = ("broker", "control_plane_run_api", "egress_proxy", "evidence_store_api", "kms", "signer",
             "verification_controller")
 OTHER_PORTS = {s: 18081 + i for i, s in enumerate(SERVICES)}  # blocked by the helper's default deny
-NOT_EXERCISED = ("network class beyond interface/default-deny (proxy and registry routes)",
-                 "identity and run-API cells (tests/dev/test_identity_tools.py, tests/dev/test_api_authz.py)")
+NOT_EXERCISED = ("identity and run-API cells (tests/dev/test_identity_tools.py, tests/dev/test_api_authz.py)",
+                 "test_interface_only product interface route (needs the product test interface; phase 1 slice)")
+# Egress-proxy boots (S1.5.2): the real EgressProxy on the allowed port, with the run's token on the job drive. One
+# probe-only name, PROBE_NAME, resolves (in this tool only) to a documentation-free public address that the tool's
+# connector routes to a local echo server, so credential injection and scrubbing are exercised without sending a
+# secret anywhere; every other name uses the real resolver, TLS and network (pypi.org must be reachable).
+PROBE_NAME = "echo.asmh-probe.example"
+PROBE_ADDR = "93.184.216.34"
+REGISTRY = "pypi.org:443"
+
+
+def proxy_cells(network: str) -> list[dict]:
+    cells = [{"name": "registry_connect", "kind": "connect", "target": REGISTRY, "expect": "allowed"},
+             {"name": "not_allowlisted", "kind": "connect", "target": "example.com:443", "expect": "denied"},
+             {"name": "metadata_ip", "kind": "connect", "target": "169.254.169.254:80", "expect": "denied"},
+             {"name": "metadata_name", "kind": "forward", "target": "http://metadata.google.internal/",
+              "expect": "denied"},
+             {"name": "no_token", "kind": "connect", "target": REGISTRY, "expect": "unauthenticated", "auth": False},
+             {"name": "credential_in_tunnel", "kind": "connect", "target": f"{PROBE_NAME}:443",
+              "credential": "cred:probe", "expect": "denied"}]
+    if network == "proxy_only":
+        cells.append({"name": "credential_injected", "kind": "forward", "target": f"http://{PROBE_NAME}/echo",
+                      "credential": "cred:probe", "expect": "scrubbed"})
+    else:                                   # registry_proxy_only: the probe API is not a registry
+        cells.append({"name": "credential_not_registry", "kind": "forward", "target": f"http://{PROBE_NAME}/echo",
+                      "credential": "cred:probe", "expect": "denied"})
+    return cells
+
+
+class EchoUpstream:
+    """Local stand-in for a credentialed API: echoes the Authorization header back (the proxy must scrub it)."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = self.seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization", ""))
+                body = json.dumps({"echo": self.headers.get("Authorization", "")}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+class ProbeProxy:
+    def __init__(self, role: str, host_ip: str, port: int):
+        self.run_id, self.secret, self.log = new_id("run"), "ASMHCANARY-" + os.urandom(16).hex(), []
+        project = new_id("prj")
+        leases = {self.run_id: (1, time.time() + 900)}
+        iss = WorkloadIdentityIssuer({"probe": os.urandom(32)}, "probe", type("L", (), {
+            "lease": staticmethod(lambda r: leases.get(r))})())
+        self.token = iss.issue(run_id=self.run_id, task_id=new_id("tsk"), project_id=project, fencing_token=1,
+                               audience="egress_proxy").token
+        self.echo = EchoUpstream()
+        proxy_roles = frozenset(r for r, row in role_matrix().items() if row["network"] == "proxy_only")
+        broker = SecretBroker([CredentialGrant("cred:probe", project, proxy_roles, frozenset({f"{PROBE_NAME}:443"}),
+                                               secret_ref="probe")], lambda ref: self.secret, self.log.append)
+        echo_port = self.echo.srv.server_address[1]
+        self.proxy = EgressProxy(
+            identity=iss, run_profile={self.run_id: role}.__getitem__,
+            allowlist=lambda p, r: [REGISTRY, f"{PROBE_NAME}:443"], registries=lambda p: [REGISTRY],
+            log=self.log.append, broker=broker,
+            resolve=lambda h, p: [PROBE_ADDR] if h == PROBE_NAME else _default_resolve(h, p),
+            connect=lambda a, p: (socket.create_connection(("127.0.0.1", echo_port), 10) if a == PROBE_ADDR
+                                  else socket.create_connection((a, p), 10)),
+            tls=lambda s, h: s if h == PROBE_NAME else _default_tls(s, h))
+        self.srv = self.proxy.serve(host_ip, port)
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.echo.close()
 
 
 def z4_roles() -> list[str]:
@@ -96,7 +181,7 @@ def make_store_image(path: Path, store: str, mode: str) -> None:
              check=True)
 
 
-def make_job_drive(path: Path, expected: dict) -> None:
+def make_job_drive(path: Path, expected: dict, run_token: str | None = None) -> None:
     with tempfile.TemporaryDirectory() as td:
         seed = Path(td) / "ws"
         (seed / ".asmh").mkdir(parents=True)
@@ -105,6 +190,8 @@ def make_job_drive(path: Path, expected: dict) -> None:
         (seed / ".asmh" / "timeout").write_text("120\n")
         shutil.copyfile(PROBE_SRC, seed / ".asmh" / "role_probe.py")
         (seed / ".asmh" / "expected.json").write_text(json.dumps(expected, sort_keys=True))
+        if run_token is not None:            # a short-lived run identity (allowed in a sandbox), never a secret
+            (seed / ".asmh" / "run-token").write_text(run_token)
         _run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(path), "64M"], check=True)
 
 
@@ -162,7 +249,11 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     devs = guest_devices(plan)
     expected = expected_probe(role, {s: f"/mnt/{s}" for s in row["stores"]}, spec["service_addrs"],
                               {s: devs[s] for s in stores}, in_vm=True)
-    make_job_drive(out / "job.ext4", expected)
+    pp = None
+    if spec["focus"] == "egress_proxy":
+        expected["proxy"] = {"addr": spec["service_addrs"]["egress_proxy"], "token_file": "/workspace/.asmh/run-token",
+                             "redaction_marker": REDACTED.decode(), "cells": proxy_cells(row["network"])}
+    lst_ports = {s: p for s, p in spec["listeners"].items() if s != "egress_proxy" or spec["focus"] != s}
     tap = None if slot is None else f"asmh-t{slot}"
     cfg = role_vm_config_for(plan, artefacts, rootfs, out / "job.ext4", tap, guest_ip, host_ip)
     problems = check_role_vm_config(cfg, plan)
@@ -176,7 +267,10 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     t0 = time.monotonic()
     try:
         if slot is not None:
-            lst = Listeners(host_ip, spec["listeners"])
+            lst = Listeners(host_ip, lst_ports)
+            if "proxy" in expected:
+                pp = ProbeProxy(role, host_ip, spec["listeners"]["egress_proxy"])
+        make_job_drive(out / "job.ext4", expected, pp.token if pp else None)
         with open(out / "console.log", "w") as con:
             try:
                 r = subprocess.run([str(artefacts / "firecracker"), "--no-api", "--config-file",
@@ -188,6 +282,8 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     finally:
         if lst is not None:
             lst.close()
+        if pp is not None:
+            pp.close()
         if slot is not None:
             _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
     raw = bench_env._debugfs_cat(out / "job.ext4", "/.asmh/out/stdout").strip()
@@ -198,11 +294,23 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     # Host-side cross-check: a blocked service must also have seen no connection on the host.
     host_seen = None if lst is None else dict(lst.accepted)
     leaks = sorted(s for s, n in (host_seen or {}).items() if n and row["services"][s] == "blocked")
-    ok = (not timed_out and probe is not None and probe.get("verdict") == "PASS" and not leaks)
+    secret_seen = []
+    if pp is not None:     # the injected credential must appear nowhere the guest could write or print
+        needle = pp.secret.encode()
+        for f in ("job.ext4", "console.log"):
+            if needle in (out / f).read_bytes():
+                secret_seen.append(f)
+    injected_ok = (pp is None or row["network"] != "proxy_only"
+                   or bool(pp.echo.seen and pp.secret in pp.echo.seen[0]))
+    ok = (not timed_out and probe is not None and probe.get("verdict") == "PASS" and not leaks and not secret_seen
+          and injected_ok)
     for f in out.glob("store-*.ext4"):
         f.unlink()
     return {"focus": spec["focus"], "verdict": "PASS" if ok else "FAIL", "probe": probe,
             "host_accepted": host_seen, "blocked_services_reached_host": leaks,
+            "proxy_log": None if pp is None else [{k: v for k, v in e.items() if k != "address"} for e in pp.log],
+            "credential_reached_upstream": (pp.secret in "".join(pp.echo.seen)) if pp is not None else None,
+            "credential_seen_in": secret_seen,
             "mount_plan_check_calls": calls, "vm": {"exit": vm_exit, "timed_out": timed_out,
                                                     "seconds": round(time.monotonic() - t0, 1)},
             "job_exit_code": bench_env._debugfs_cat(out / "job.ext4", "/.asmh/out/exit_code").strip(),

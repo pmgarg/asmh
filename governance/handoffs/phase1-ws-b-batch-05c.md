@@ -1,4 +1,4 @@
-# Handoff: phase 1 workstream B, batch 5c (in-VM role probe), WORK IN PROGRESS
+# Handoff: phase 1 workstream B, batch 5c (in-VM role probe, egress proxy, secret broker), WORK IN PROGRESS
 
 Stories: S1.4.4 (role permission matrix, AT-FR-POL-07), S1.5.1 (per-role sandboxes, NFR-SE-01, FR-RT-10), and the
 in-VM half of S1.5.6 (no Z4 role reaches the signer). Status stays IN_PROGRESS until the KVM run below is green and
@@ -21,6 +21,23 @@ recorded under candidate.extra_runs.
   own other port in every boot, with a host-side count of accepted connections as a second check. The rootfs is a
   debugfs-edited COPY of the trial rootfs (digest in summary.json).
 
+## S1.5.2 egress proxy and secret broker (IMPLEMENTED)
+
+* `asmh/security/egress_proxy.py` EgressProxy: run token required (audience egress_proxy, lease re-checked), profile
+  from the control plane, egress only for proxy_only (policy allow-list per project and role) and registry_proxy_only
+  (project registries); every other class refused. `EgressPolicy.decide_resolved` (allow-list, metadata floor, every
+  resolved address public), connects to the checked address, never follows redirects, logs every request with the run
+  ID. CONNECT tunnels are not intercepted and refuse credential handles. Credentialed requests: absolute-form http://
+  from the guest, the proxy ORIGINATES TLS (certificate verified for the name), injects one header from the broker,
+  forces identity encoding and scrubs the secret from response body and headers. No interception CA in the guest.
+* `asmh/security/broker.py` SecretBroker / CredentialGrant: handle -> (project, roles, hosts, header); refusals happen
+  before the vault is read; logs handle uses without values.
+* In-VM: for roles that route to the egress proxy, the egress-proxy boot runs the real proxy on the allowed port with
+  a run token on the job drive; probe cells: registry allowed, non-allow-listed / metadata IP / metadata name denied,
+  no token 407, credential in a tunnel denied, credential injected and scrubbed (proxy_only) or denied (registry
+  class). The host then searches the job drive and console for the injected canary secret (must be absent) and checks
+  the upstream did receive it.
+
 ## KVM run
 
 https://github.com/pmgarg/asmh/actions/runs/48964987794 (commit bf8cebf, owner's runner, no model spend): all 10 Z4
@@ -30,8 +47,8 @@ controller, evidence store API) counted zero. Role rootfs sha256:2747a63c..., tr
 
 ## Not exercised by this run (reported, never counted as passed)
 
-* Per-class network rules beyond default deny (proxy_only, registry_proxy_only, test_interface_only, none_external):
-  the helper allows one port only; a per-class firewall needs a helper change reviewed and installed by the owner.
+* test_interface_only product-interface route (needs the product test interface); none_external is covered (no proxy
+  egress, only the control-plane API).
 * Identity and run-API cells: covered by tests/dev/test_identity_tools.py and tests/dev/test_api_authz.py.
 * Verification profiles use a probe-only mount check (mounts, network, identity must equal the profile); real
   verification jobs must still call workstream D's `check_mount_plan`.

@@ -58,6 +58,48 @@ def service_cell(addr: str, expect: str, timeout: float = 3.0) -> tuple[bool, st
     return (reached == (expect == "reachable"), "reached" if reached else "unreachable")
 
 
+def _proxy_request(addr: str, request: str, timeout: float = 15.0) -> tuple[int, bytes]:
+    host, _, port = addr.rpartition(":")
+    with socket.create_connection((host, int(port)), timeout=timeout) as s:
+        s.sendall(request.encode())
+        data = b""
+        while True:
+            try:
+                chunk = s.recv(65536)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            data += chunk
+            if request.startswith("CONNECT") and b"\r\n\r\n" in data:
+                break
+    line = data.split(b"\r\n", 1)[0].split()
+    return (int(line[1]) if len(line) > 1 and line[1].isdigit() else 0), data
+
+
+def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
+    """One request through the egress proxy. expect: allowed (200), denied (403), unauthenticated (407), or
+    scrubbed (200 and the proxy's redaction marker in place of the injected credential)."""
+    headers = []
+    if c.get("auth", True):
+        with open(proxy["token_file"]) as f:
+            headers.append(f"Proxy-Authorization: Bearer {f.read().strip()}")
+    if c.get("credential"):
+        headers.append(f"X-ASMH-Credential: {c['credential']}")
+    if c["kind"] == "connect":
+        req = f"CONNECT {c['target']} HTTP/1.1\r\nHost: {c['target']}\r\n"
+    else:
+        host = c["target"].split("/")[2]
+        req = f"GET {c['target']} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
+    try:
+        status, body = _proxy_request(proxy["addr"], req + "".join(h + "\r\n" for h in headers) + "\r\n")
+    except OSError as e:
+        return False, f"error {e.__class__.__name__}"
+    want = {"allowed": 200, "denied": 403, "unauthenticated": 407, "scrubbed": 200}[c["expect"]]
+    ok = status == want and (c["expect"] != "scrubbed" or proxy["redaction_marker"].encode() in body)
+    return ok, str(status)
+
+
 def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/class/net") -> dict:
     results = []
     for store, c in sorted(expected.get("stores", {}).items()):
@@ -73,6 +115,10 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for name, c in sorted(expected.get("egress", {}).items()):
         ok, seen = service_cell(c["addr"], c["expect"])
         results.append({"cell": f"egress:{name}", "expect": c["expect"], "seen": seen, "pass": ok})
+    proxy = expected.get("proxy")
+    for c in (proxy or {}).get("cells", []):
+        ok, seen = proxy_cell(proxy, c)
+        results.append({"cell": f"proxy:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
     if "interfaces" in expected:
         seen_if = interfaces(net_sysfs)
         results.append({"cell": "network:interfaces", "expect": expected["interfaces"], "seen": seen_if,
