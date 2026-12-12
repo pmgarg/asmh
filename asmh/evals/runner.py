@@ -121,6 +121,7 @@ class TrialResult:
     status: str = "OK"
     detail: str = ""
     environment_digest: str | None = None  # digest of the benchmark environment the trial actually ran in
+    metrics: Mapping[str, Any] | None = None   # review 05 IR19: multi-step and project metrics (scoring.py)
 
 
 class TrialExecutor(Protocol):
@@ -300,7 +301,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                             or spend < 0:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"invalid spend {spend!r}"})
-                        tr = TrialResult(tr.outcomes, 0.0, tr.status, tr.detail, tr.environment_digest)
+                        tr = TrialResult(tr.outcomes, 0.0, tr.status, tr.detail, tr.environment_digest, tr.metrics)
                     elif spend > allocation + _EPS:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"spend {spend} above reservation {allocation}"})
@@ -321,7 +322,9 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                 scores.append(score)
                 r.trials.append({"task": task, "trial": k, "status": tr.status, "score": score,
                                  "reserved_usd": allocation, "spend_usd": tr.spend_usd, "detail": tr.detail,
-                                 "environment_digest": tr.environment_digest})
+                                 "environment_digest": tr.environment_digest,
+                                 "outcomes": dict(sorted((tr.outcomes or {}).items())),
+                                 "metrics": thaw(tr.metrics) if tr.metrics is not None else None})
             if scores:
                 r.per_task[task] = fmean(scores)
         results[c.id] = r
@@ -361,9 +364,34 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
             "mandatory_controls_digest": record_digest(c.mandatory_controls()),
             "n_tasks": len(r.per_task), "n_trials": len(r.trials), "mean": fmean(vals) if vals else None,
             "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
-            "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials})
+            "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials,
+            "metrics_summary": metrics_summary(r.trials)})
     report["report_digest"] = record_digest(report)
     return report
+
+
+_RATE_KEYS = ("strict_sequence_success", "final_state_success", "recovered")
+_PROJECT_KEYS = ("BUILD_SUCCESS", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS")
+
+
+def metrics_summary(trials: list[dict]) -> dict | None:
+    """Review 05 IR19: per configuration, the share of trials with strict whole-sequence success, final-state
+    success and recovery; mean per-step success and cumulative-regression rates; the five project metrics (share
+    of trials where an applicable obligation held; trials where it does not apply are not counted)."""
+    ms = [t["metrics"] for t in trials if t.get("metrics")]
+    if not ms:
+        return None
+    out: dict[str, Any] = {"n_trials_with_metrics": len(ms)}
+    for k in _RATE_KEYS:
+        out[k + "_rate"] = fmean(1.0 if m["sequence"][k] else 0.0 for m in ms)
+    out["per_step_success_rate"] = fmean(m["sequence"]["per_step_success_rate"] for m in ms)
+    out["cumulative_regression_rate"] = fmean(m["sequence"]["cumulative_regression_rate"] for m in ms)
+    out["trials_with_regression"] = sum(1 for m in ms if m["sequence"]["cumulative_regression"])
+    out["REQUIREMENT_COVERAGE"] = fmean(m["project"]["REQUIREMENT_COVERAGE"] for m in ms)
+    for k in _PROJECT_KEYS:
+        vals = [m["project"][k] for m in ms if m["project"][k] is not None]
+        out[k] = {"rate": fmean(1.0 if v else 0.0 for v in vals) if vals else None, "applicable": len(vals)}
+    return out
 
 
 # Keys a report carries outside its digest: the digest itself, the sealed-set binding written after the digest
@@ -399,6 +427,20 @@ def render_markdown(report: dict) -> str:
         ci = "-" if c["ci95"] is None else f"[{c['ci95'][0]:.4f}, {c['ci95'][1]:.4f}]"
         lines.append(f"| {c['id']} | {c['role']} | {c['n_tasks']} | {c['n_trials']} | {mean} | {ci} | "
                      f"{c['spend_usd']:.2f} | {c['infra_failures']} |")
+    if any(c.get("metrics_summary") for c in report["configurations"]):
+        lines += ["", "Multi-step and project metrics (share of trials; review 05 IR19):", "",
+                  "| Configuration | Strict sequence | Final state | Recovered | Per-step | Regression rate | "
+                  "Build | Interface | Repo integration | Complete product |", "|---|---|---|---|---|---|---|---|---|---|"]
+        for c in report["configurations"]:
+            m = c.get("metrics_summary")
+            if not m:
+                continue
+            f = lambda k: "-" if m[k]["rate"] is None else f"{m[k]['rate']:.2f} ({m[k]['applicable']})"  # noqa: E731
+            lines.append(f"| {c['id']} | {m['strict_sequence_success_rate']:.2f} | {m['final_state_success_rate']:.2f} "
+                         f"| {m['recovered_rate']:.2f} | {m['per_step_success_rate']:.2f} | "
+                         f"{m['cumulative_regression_rate']:.2f} | {f('BUILD_SUCCESS')} | "
+                         f"{f('PUBLIC_INTERFACE_COMPATIBILITY')} | {f('REPO_INTEGRATION')} | "
+                         f"{f('COMPLETE_PRODUCT_SUCCESS')} |")
     lines += ["", f"Paired comparisons ({report['test_method']}):", "",
               "| Candidate | Baseline | Mean difference | Corrected 95% interval | p | p (Holm) | Verdict |",
               "|---|---|---|---|---|---|---|"]
