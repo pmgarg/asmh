@@ -68,7 +68,9 @@ def _unknown(labels, rule):
 
 
 def map_diagnosis(labels: Iterable[Mapping], *, contract_unmeetable: bool = False,
-                  verifier_missed: bool = False) -> dict:
+                  verifier_missed: bool = False, classifier_calibrated: bool = True) -> dict:
+    """`classifier_calibrated=False`: LLM_CLASSIFIER labels are recorded but never drive recovery (C13.27 round 4,
+    RV25-P25-d: the diagnosis classifier needs a current calibration of judge family failure_diagnosis)."""
     labels = list(labels)
     if any(not isinstance(l, Mapping) or not valid_confidence(l.get("confidence")) for l in labels):
         return _unknown(labels, "INVALID_INPUT")
@@ -78,8 +80,9 @@ def map_diagnosis(labels: Iterable[Mapping], *, contract_unmeetable: bool = Fals
     if det:
         chosen, why = min(det, key=lambda l: (_row(l["label"])[0], l["label"])), "RULE_FIRST"
     else:
-        llm = sorted((l for l in labels if l.get("source") == "LLM_CLASSIFIER" and _row(l.get("label"))
-                      and l.get("evidence")), key=lambda l: (-float(l["confidence"]), l["label"]))
+        llm = sorted((l for l in labels if classifier_calibrated and l.get("source") == "LLM_CLASSIFIER"
+                      and _row(l.get("label")) and l.get("evidence")),
+                     key=lambda l: (-float(l["confidence"]), l["label"]))
         if llm and float(llm[0]["confidence"]) >= DIAG_CONFIDENCE:
             top = llm[0]
             cls = _row(top["label"])[1]
@@ -110,8 +113,12 @@ def rule_label(kind: str, evidence: list[str]) -> dict:
 
 
 def build_diagnosis(*, project_id: str, version: int, created_at: str, task_id: str, labels: list[Mapping],
-                    run_id: str | None = None, contract_unmeetable: bool = False, verifier_missed: bool = False) -> dict:
-    m = map_diagnosis(labels, contract_unmeetable=contract_unmeetable, verifier_missed=verifier_missed)
+                    run_id: str | None = None, contract_unmeetable: bool = False, verifier_missed: bool = False,
+                    classifier_calibrated: bool = True, previous_unknown: bool = False) -> dict:
+    m = map_diagnosis(labels, contract_unmeetable=contract_unmeetable, verifier_missed=verifier_missed,
+                      classifier_calibrated=classifier_calibrated)
+    if m["recovery_class"] == "UNKNOWN" and previous_unknown:
+        m = dict(m, recovery_action="ESCALATE", mapping_rule="UNKNOWN_REPEATED")
     prod = {"principal": {"id": "asmh-verification-controller", "kind": "service"}, "task_id": task_id}
     rec = {"artifact_type": "Diagnosis", "schema_version": "1.0.0-draft.3", "project_id": project_id,
            "version": version, "created_at": created_at, "produced_by": prod, "task_id": task_id,
@@ -124,10 +131,14 @@ def build_diagnosis(*, project_id: str, version: int, created_at: str, task_id: 
     return rec
 
 
-def check_diagnosis(rec: Mapping, *, contract_unmeetable: bool = False) -> list[str]:
-    """Recompute the mapping on a record; any disagreement is refused (FR-VR-21)."""
+def check_diagnosis(rec: Mapping, *, contract_unmeetable: bool = False, classifier_calibrated: bool = True,
+                    previous_unknown: bool = False) -> list[str]:
+    """Recompute the mapping on a record; any disagreement is refused (FR-VR-21). `previous_unknown`: the task's
+    previous diagnosis was UNKNOWN, so a second UNKNOWN escalates (C13.27 round 4)."""
     k5().validate("artifacts/diagnosis.schema.json", dict(rec))
-    m = map_diagnosis(rec["labels"], contract_unmeetable=contract_unmeetable)
+    m = map_diagnosis(rec["labels"], contract_unmeetable=contract_unmeetable, classifier_calibrated=classifier_calibrated)
+    if m["recovery_class"] == "UNKNOWN" and previous_unknown:
+        m = dict(m, recovery_action="ESCALATE", mapping_rule="UNKNOWN_REPEATED")
     e = [f"FR-VR-21: {k}={rec[k]!r} but the mapping gives {m[k]!r}" for k in ("recovery_class", "recovery_action")
          if rec[k] != m[k]]
     if rec["recovery_class"] == "UNKNOWN" and rec["recovery_action"] not in ("DIAGNOSE", "ESCALATE"):

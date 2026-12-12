@@ -1,0 +1,238 @@
+"""Protected test store (tier 2) with access logging and critical-test review (LLD C13.3, C13.14; K3 section 8;
+SR-15; FR-VR-02, FR-VR-04, FR-VR-06, FR-VR-12; S1.9.2).
+
+The store lives in Z3 (one per project). It holds admitted protected tests (K5 `protected-test` records plus their
+bodies, content-addressed) and derives the `protected-suite-manifest`. Every operation names a principal and a purpose
+and is logged, allowed or refused (FR-VR-04); the log is append-only and hash-chained so a removed or edited entry is
+detected.
+
+Tier visibility matrix (K3 section 8):
+
+| Principal | admit | read a test body | read the manifest | get one criterion's subset |
+|---|---|---|---|---|
+| verification controller (service) | yes (only path for writes) | yes | yes | yes, for an in-process run |
+| approved human reviewer (role in `reviewer_roles`) | no | yes | yes | no |
+| any agent role (builder, planner, semantic judge, test author, ...) | no | no | no | no |
+| any other service | no | no | no | no |
+
+Admission is SR-15: complete executable contract (preconditions, trigger, expected, assertions, cleanup; tolerance for
+WITHIN_TOLERANCE), the author never saw candidate code (authoring from a TEST_AUTHORING job), the criterion belongs to
+an APPROVED requirement version and to the obligation, the polarity matches the obligation, and the body digest
+matches the stored body. Status is derived (agents may set only PROPOSED). For critical requirements a GRANTED,
+current TEST_REVIEW approval is needed before the test counts toward a PASS (FR-VR-06). A new requirement version
+makes that requirement's tests STALE until re-reviewed.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, Mapping
+
+from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, canonical_json,
+                           record_digest)
+from asmh.schemas import k5
+
+CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
+DEFAULT_REVIEWER_ROLES = frozenset({"owner", "reviewer", "qa"})
+
+
+def sr15_problems(test: Mapping, obligation: Mapping | None, approved_criteria: Iterable[str] | None) -> list[str]:
+    e = []
+    c = test.get("contract") or {}
+    for k in ("trigger", "expected", "assertions", "cleanup", "preconditions"):
+        if k not in c:
+            e.append(f"SR-15: contract lacks {k}")
+    if not c.get("assertions"):
+        e.append("SR-15: no assertions")
+    if any(a.get("operator") == "WITHIN_TOLERANCE" and not a.get("tolerance") for a in c.get("assertions", [])):
+        e.append("SR-15: WITHIN_TOLERANCE without tolerance")
+    if (test.get("authoring") or {}).get("saw_candidate") is not False:
+        e.append("SR-15: author saw candidate code")
+    if obligation is not None:
+        if test.get("criterion") not in obligation.get("criteria", []):
+            e.append("SR-15: test criterion not in its obligation")
+        if (obligation.get("contract") or {}).get("polarity") == "NEGATIVE" and c.get("polarity") != "NEGATIVE":
+            e.append("SR-15: obligation requires a negative scenario")
+    if approved_criteria is not None and test.get("criterion") not in set(approved_criteria):
+        e.append("SR-15: criterion not in an APPROVED requirement version")
+    return e
+
+
+@dataclass
+class _Entry:
+    record: dict
+    body: bytes
+    handle: str
+    critical: bool = False
+    reviewed_by: str | None = None          # TEST_REVIEW approval id
+    stale: bool = False
+
+
+@dataclass(frozen=True)
+class AccessRecord:
+    seq: int
+    principal: str
+    action: str
+    purpose: str
+    suite_digest: str
+    target: str
+    allowed: bool
+    at: str
+    prev: str
+    hash: str
+
+
+@dataclass
+class ProtectedTestStore:
+    project_id: str
+    clock: object                                   # callable -> RFC 3339 string
+    # trusted role records (B's role store), never roles claimed in the request
+    human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
+    reviewer_roles: frozenset[str] = DEFAULT_REVIEWER_ROLES
+    _tests: dict[str, _Entry] = field(default_factory=dict)
+    _log: list[AccessRecord] = field(default_factory=list)
+
+    # ------------------------------------------------------------------ access control and logging
+    def _who(self, principal: Mapping) -> str:
+        return f"{principal.get('kind')}:{principal.get('id')}"
+
+    def _record(self, principal, action, purpose, target, allowed):
+        prev = self._log[-1].hash if self._log else "sha256:" + "0" * 64
+        body = {"seq": len(self._log) + 1, "principal": self._who(principal), "action": action, "purpose": purpose,
+                "suite_digest": self.suite_digest(), "target": target, "allowed": allowed, "at": self.clock()}
+        h = "sha256:" + hashlib.sha256((prev + canonical_json(body).decode()).encode()).hexdigest()
+        self._log.append(AccessRecord(prev=prev, hash=h, **body))
+
+    def _role(self, principal: Mapping) -> str:
+        """-> 'controller' | 'reviewer' | 'none'. Human roles come from trusted records, not from the request."""
+        if dict(principal) == CONTROLLER:
+            return "controller"
+        if principal.get("kind") == "human" and set(self.human_roles(str(principal.get("id")))) & self.reviewer_roles:
+            return "reviewer"
+        return "none"
+
+    def _gate(self, principal, action, purpose, target, allowed_roles):
+        if not purpose or not str(purpose).strip():
+            self._record(principal, action, "(none)", target, False)
+            raise ValidationError("every protected store access needs a purpose (FR-VR-04)")
+        role = self._role(principal)
+        ok = role in allowed_roles
+        self._record(principal, action, purpose, target, ok)
+        if not ok:
+            raise PolicyDenied(f"{self._who(principal)} may not {action} the protected test store (tier 2)")
+
+    def access_log(self) -> tuple[AccessRecord, ...]:
+        return tuple(self._log)
+
+    def verify_log(self) -> list[str]:
+        p, prev = [], "sha256:" + "0" * 64
+        for i, r in enumerate(self._log, 1):
+            body = {"seq": r.seq, "principal": r.principal, "action": r.action, "purpose": r.purpose,
+                    "suite_digest": r.suite_digest, "target": r.target, "allowed": r.allowed, "at": r.at}
+            h = "sha256:" + hashlib.sha256((prev + canonical_json(body).decode()).encode()).hexdigest()
+            if r.seq != i or r.prev != prev or r.hash != h:
+                p.append(f"access log entry {i} altered or out of order")
+            prev = r.hash
+        return p
+
+    # ------------------------------------------------------------------ writes (controller only)
+    def admit(self, principal: Mapping, test: Mapping, body: bytes, *, obligation: Mapping,
+              approved_criteria: Iterable[str], critical: bool, purpose: str = "protected_test.submit") -> str:
+        """Admit a PROPOSED test. Non-critical tests become ACCEPTED; a critical one stays PROPOSED until a GRANTED
+        TEST_REVIEW is recorded (reference kernel commit_protected_test_submit). Returns the opaque handle."""
+        self._gate(principal, "admit", purpose, test.get("obligation_id", "?"), {"controller"})
+        if test.get("status") not in ("PROPOSED", None):
+            raise ValidationError("agents may set only status PROPOSED (SR-15 derived field)")
+        rec = dict(test, status="PROPOSED")
+        problems = sr15_problems(rec, obligation, approved_criteria)
+        if problems:
+            raise PolicyDenied("protected test refused", issues=problems)
+        k5().validate("artifacts/protected-test.schema.json", rec)
+        if rec["criterion"].split(".")[0] != rec["requirement"]["id"]:
+            problems.append("criterion belongs to another requirement than the test names")
+        if rec.get("obligation_id") != obligation.get("id"):
+            problems.append("SR-15: unknown obligation for this test")
+        if rec["body"]["content_digest"] != bytes_digest(body):
+            problems.append("body digest does not match the submitted body")
+        if problems:
+            raise PolicyDenied("protected test refused", issues=problems)
+        handle = "t_" + record_digest({"p": self.project_id, "r": rec})[7:19]
+        if handle in self._tests:
+            raise Conflict(f"protected test {handle} already admitted (append-only)")
+        rec["status"] = "PROPOSED" if critical else "ACCEPTED"
+        self._tests[handle] = _Entry(rec, bytes(body), handle, critical=critical)
+        return handle
+
+    def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW"):
+        """Bind a GRANTED TEST_REVIEW approval to a critical test (FR-VR-06). The caller has already checked that the
+        approval is current (C04, asmh.gates approval_current)."""
+        self._gate(principal, "record_review", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        if not e.critical:
+            raise ValidationError("TEST_REVIEW applies to tests of critical requirements only")
+        if approval.get("kind") != "TEST_REVIEW" or approval.get("state") != "GRANTED":
+            raise PolicyDenied("a critical test needs a GRANTED TEST_REVIEW approval")
+        if (approval.get("approver") or {}).get("kind") != "human":
+            raise PolicyDenied("TEST_REVIEW must be decided by a human")
+        if approval.get("subject") not in (None, handle):
+            raise PolicyDenied("TEST_REVIEW approval is bound to another test")
+        e.reviewed_by = approval["id"]
+        e.stale = False
+        e.record["status"] = "ACCEPTED"
+
+    def requirement_changed(self, principal: Mapping, requirement_id: str, new_version: int) -> list[str]:
+        """A new requirement version makes its tests STALE until re-reviewed (C13.3)."""
+        self._gate(principal, "mark_stale", "requirement.new_version", requirement_id, {"controller"})
+        out = []
+        for h, e in self._tests.items():
+            r = e.record["requirement"]
+            if r["id"] == requirement_id and r["version"] != new_version:
+                e.stale, e.reviewed_by = True, None
+                if e.critical:
+                    e.record["status"] = "PROPOSED"
+                out.append(h)
+        return sorted(out)
+
+    # ------------------------------------------------------------------ reads
+    def _entry(self, handle: str) -> _Entry:
+        if handle not in self._tests:
+            raise NotFound(f"no protected test {handle}")
+        return self._tests[handle]
+
+    def read_body(self, principal: Mapping, handle: str, *, purpose: str) -> bytes:
+        self._gate(principal, "read_body", purpose, handle, {"controller", "reviewer"})
+        return self._entry(handle).body
+
+    def criterion_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
+        """The test files of ONE criterion, copied for one in-process run (C13.1, ISO-2); the exposure is logged."""
+        self._gate(principal, "criterion_subset", purpose, criterion, {"controller"})
+        return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
+                and e.record["mode"] == "IN_PROCESS"}
+
+    def status(self, handle: str) -> str:
+        e = self._entry(handle)
+        return "STALE" if e.stale else e.record["status"]
+
+    def usable_for_pass(self, handle: str) -> bool:
+        """Counts toward protected_suite_ready (P07) only when current, ACCEPTED and, if critical, reviewed."""
+        e = self._entry(handle)
+        return not e.stale and e.record["status"] == "ACCEPTED" and (not e.critical or e.reviewed_by is not None)
+
+    def suite_digest(self) -> str:
+        return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
+
+    def manifest(self, principal: Mapping, *, suite_id: str, version: int, created_at: str, purpose: str) -> dict:
+        self._gate(principal, "manifest", purpose, suite_id, {"controller", "reviewer"})
+        live = {h: e for h, e in sorted(self._tests.items()) if not e.stale}
+        if not live:
+            raise NotFound("no current protected tests")
+        reqs = sorted({(e.record["requirement"]["id"], e.record["requirement"]["version"]) for e in live.values()})
+        m = {"artifact_type": "ProtectedSuiteManifest", "schema_version": "1.0.0-draft.3",
+             "project_id": self.project_id, "version": version, "created_at": created_at,
+             "produced_by": {"principal": dict(CONTROLLER)}, "suite_id": suite_id, "digest": self.suite_digest(),
+             "requirement_versions": [{"id": i, "version": v} for i, v in reqs],
+             "tests": [{"handle": h, "criterion": e.record["criterion"], "mode": e.record["mode"],
+                        "interface": e.record["interface"], "file_digest": bytes_digest(e.body),
+                        "critical_reviewed": e.reviewed_by is not None} for h, e in live.items()]}
+        k5().validate("artifacts/protected-suite-manifest.schema.json", m)
+        return m
