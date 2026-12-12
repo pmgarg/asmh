@@ -94,7 +94,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: TLA+ tools (pinned release, digest checked by run_formal.py)
-        run: curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+        run: curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
       - name: Model check (TLC)
         run: uv run --frozen python tools/run_formal.py --jar "$RUNNER_TEMP/tla2tools.jar" --json formal-tlc.json
       - name: Model-to-kernel conformance

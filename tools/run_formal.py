@@ -6,7 +6,7 @@ make TLC report an invariant violation (the model checker finds it). Writes a JS
 violated invariant per fault.
 
   run_formal.py --jar tla2tools.jar [--json out.json]
-The jar is verified against TLA2TOOLS_SHA256 (TLA+ tools v1.8.0 release) before use.
+The jar is verified against TLA2TOOLS_SHA256 (TLA+ tools v1.7.4 stable release; v1.8.0 is a rolling nightly whose jar changes) before use.
 """
 import argparse
 import hashlib
@@ -20,8 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAL = ROOT / "asmh/verify/formal"
-TLA2TOOLS_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-TLA2TOOLS_SHA256 = "f2f243b0a8207e164e7291ef14d0c1fae7be9c7ff00f3b613a72fc407ac4e22a"
+TLA2TOOLS_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+TLA2TOOLS_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
 MODELS = {
     "Lease": {"constants": "Workers = {w1, w2}\nTTL = 2\nMaxClock = 4\nMaxToken = 3\nMaxSends = 3",
