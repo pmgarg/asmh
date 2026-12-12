@@ -2755,9 +2755,35 @@
    ]
   },
   "S1.5.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_signer_endpoint.py",
+    "governance/handoffs/phase1-ws-b-batch-07.md",
+    "https://github.com/pmgarg/asmh/actions/runs/48968116586"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+   },
+   "requirements": [
+    "FR-RL-05"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_signer_endpoint.py::test_signs_for_the_identity_of_the_connection_only",
+    "tests/dev/test_signer_endpoint.py::test_unmapped_caller_is_refused_and_logged",
+    "tests/dev/test_signer_endpoint.py::test_garbage_requests_are_refused",
+    "tests/dev/test_signer_endpoint.py::test_socket_directory_must_be_closed_to_others",
+    "tests/dev/test_signer_endpoint.py::test_keys_are_useless_without_the_kms",
+    "tests/dev/test_signer_endpoint.py::test_no_run_identity_for_the_signer_or_kms_audience",
+    "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked"
+   ],
+   "code_refs": [
+    "asmh/security/signer_server.py",
+    "asmh/security/signer.py",
+    "asmh/security/privacy.py",
+    "tools/role_sandbox.py"
+   ]
   },
   "S1.5.7": {
    "status": "CANDIDATE_READY",

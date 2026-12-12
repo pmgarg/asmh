@@ -45,3 +45,7 @@ __all__ += ["Kms", "ProtectedStore", "probe_tls", "tls13_server_context", "backu
 from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
 
 __all__ += ["ModelInventory", "validate_profile"]
+from asmh.security.signer_server import (SignerKms, SignerServer, load_key, provision_keys,  # noqa: F401,E402
+                                         sign_via_socket)
+
+__all__ += ["SignerKms", "SignerServer", "load_key", "provision_keys", "sign_via_socket"]

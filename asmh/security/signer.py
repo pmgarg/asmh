@@ -6,9 +6,8 @@ accepts (`trust-zones.yaml` services.signer.accepts_identities: asmh-verificatio
 asmh-lifecycle-manager) and only for the requester's own identity; any other request is refused and logged. Every
 signature is logged with requester, key id, payload type and payload digest.
 
-Phase 1 limits (recorded in the handoff): keys are cosign key files held by this process, not a KMS; the request
-identity is the authenticated caller identity the control plane passes in (mTLS, network unreachability from Z4
-sandboxes and the KMS are S1.5.6 / S1.5.7).
+The request identity is the authenticated caller identity: `asmh.security.signer_server.SignerServer` (S1.5.6) derives
+it from the connection's peer credential and keeps the keys encrypted with KMS-held passwords.
 """
 from __future__ import annotations
 

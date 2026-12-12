@@ -1,6 +1,6 @@
 # Handoff: phase 1 workstream B, batch 7 (AI governance; risk, supplier and configuration management)
 
-Stories S1.17.3 (FR-POL-12) and S1.17.5 (FR-POL-13), IMPLEMENTED (candidate commit and CI recorded in the ledger once
+Stories S1.17.3 (FR-POL-12), S1.17.5 (FR-POL-13) and S1.5.6 (FR-RL-05), IMPLEMENTED (candidate commit and CI recorded in the ledger once
 green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## S1.17.3 `asmh/security/ai_governance.py` (+ `model_routes.RoutedGateway(inventory=...)`)
@@ -38,6 +38,19 @@ green). Branch phase1/ws-b-policy. No self-acceptance.
   (recomputed satisfaction, claimed value must match), all eight dimensions with evidence and finite values; tie ->
   HUMAN_TIEBREAK; none -> NO_ELIGIBLE_ALTERNATIVE. The C10 design controller (compare_architectures) should call it.
 
+## S1.5.6 `asmh/security/signer_server.py`
+
+* Keys: each accepted identity's cosign private key is encrypted with a password that only the KMS releases, and the
+  KMS (`SignerKms`) serves only the `signer` identity (trust-zones services.kms). A copied key file cannot sign; a
+  different KMS cannot unlock it. The password is fetched per signature, never stored.
+* Endpoint: Unix socket in a directory closed to others; identity = SO_PEERCRED uid mapped to a service identity.
+  Requests carry exactly payload_type + payload_b64: no requester field, no bearer token. Unmapped callers are refused
+  and logged by SigningService.
+* Identity from sandboxes: run identities cannot be issued for the signer or KMS audience (WorkloadIdentityIssuer).
+  Network from sandboxes: every Z4 role has signer and KMS blocked (matrix test) and the KVM role-sandbox runs
+  (48968116586 on 359a414: all 10 roles PASS, signer/KMS cells blocked guest-side and zero host-side accepts).
+* Production: an external KMS and mTLS service identities replace the local SQLite KMS and the uid map (same API).
+
 ## Integration notes (composition, workstream A)
 
 * The suppliers registers are optional constructor arguments so existing callers keep working; the composition root
@@ -46,4 +59,4 @@ green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## Checks
 
-* tests/dev/test_ai_governance.py (5), tests/dev/test_risk_supplier_baseline.py (14); full regression before push.
+* tests/dev/test_ai_governance.py (5), tests/dev/test_risk_supplier_baseline.py (14), tests/dev/test_signer_endpoint.py (7); full regression before push.
