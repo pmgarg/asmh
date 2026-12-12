@@ -3925,6 +3925,34 @@
      "with": "A",
      "item": "verify_candidate as the minimal-flow entry point on the checkpoint-2 base",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "composition root: VerificationController(engine, VerifierService, EvidencePublisher, clock).verify_task as the T12 producer (appends signed evidence, then records obligation_set as the controller); T12 guard evidence_current_signed is B's asmh.thread.api.evidence_guards",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-15",
+      "code": [
+       "asmh/verify/flow.py:VerificationController"
+      ],
+      "tests": [
+       "tests/dev/test_verify_flow.py"
+      ]
+     }
+    },
+    {
+     "with": "C",
+     "item": "RequirementsService passes project_id=task['project_id'] to JobPort.order_review (the subject requirement is not stored yet when the review is ordered); ControlPlane review_jobs=asmh.verify.api.ReviewJobService(engine, clock, budget)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-15",
+      "code": [
+       "asmh/verify/flow.py:ReviewJobService"
+      ],
+      "tests": [
+       "tests/dev/test_verify_flow.py"
+      ]
+     }
     }
    ]
   },
@@ -5058,14 +5086,16 @@
      "item": "compose threat_model.spec_binds into the SPEC approval binds (ApprovalGuards / binds providers), so approval_current(SPEC) fails without a current reviewed threat model and goes stale when it changes",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
      "wired": {
-      "branch": "phase1/ws-d-batch-14",
+      "branch": "phase1/ws-d-batch-15",
       "code": [
-       "asmh/verify/threat_model.py:spec_binds -> {artifact_digests: [digest]}"
+       "asmh/verify/threat_model.py:spec_binds_provider",
+       "asmh/verify/threat_model.py:requirements_digest",
+       "asmh/verify/threat_model.py:ThreatModelRegistry.from_view"
       ],
       "tests": [
-       "tests/dev/test_threat_model.py::test_spec_binds_compose_with_the_shared_canonical_binds"
+       "tests/dev/test_threat_model.py::test_spec_binds_provider_computes_the_project_requirements_digest_from_the_view"
       ],
-      "note": "binds are in B's canonical form; adding them to the SPEC subject's binds provider is still the composition root's step"
+      "note": "A composes compose_binds(requirement_binds, spec_binds_provider(profiles_of)) for subject type requirement"
      }
     },
     {

@@ -469,15 +469,21 @@ class VerificationRun:
     outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
 
     def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
-        """K5 obligation-set observations, one per obligation (worst result), CONTROLLER_OBSERVED. `evidence_ids`:
-        obligation id -> id of the signed evidence record produced for it."""
+        """K5 obligation-set observations, one per obligation (worst result) of this run's candidate. `evidence_ids`:
+        obligation id -> id of the signed evidence record produced for it. Channel (LLD C13.3): a result produced in
+        the candidate's process is CANDIDATE_REPORTED (it never satisfies an obligation that requires controller
+        observation); black-box and controller-decided results are CONTROLLER_OBSERVED."""
         per: dict[str, str] = {}
+        inproc: set[str] = set()
         for r in self.results:
             if r.obligation_id:
                 cur = per.get(r.obligation_id, "PASS")
                 per[r.obligation_id] = r.outcome if WORST[r.outcome] > WORST[cur] else cur
+                if r.profile == "candidate_in_process":
+                    inproc.add(r.obligation_id)
         return [{"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": out, "current": True,
-                 "channel": "CONTROLLER_OBSERVED"} for o, out in sorted(per.items()) if o in evidence_ids]
+                 "channel": "CANDIDATE_REPORTED" if o in inproc else "CONTROLLER_OBSERVED",
+                 "candidate": self.candidate.commit} for o, out in sorted(per.items()) if o in evidence_ids]
 
 
 @dataclass
