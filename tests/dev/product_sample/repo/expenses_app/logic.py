@@ -1,11 +1,14 @@
 """Request handling independent of the HTTP server (unit-tested)."""
+import html
 from pathlib import Path
 
 from expenses_app import ledger_client
 
-SITEMAP = {"api": [{"name": "create_expense", "kind": "create", "entity": "expense", "required": ["amount", "payer"]},
-                   {"name": "list_expenses", "kind": "list", "entity": "expense"}],
-           "pages": ["expenses"]}
+SITEMAP = {"api": [{"name": "create_expense", "kind": "create", "entity": "expense", "required": ["amount", "payer"],
+                    "http": {"method": "POST", "path": "/api/expenses"}},
+                   {"name": "list_expenses", "kind": "list", "entity": "expense",
+                    "http": {"method": "GET", "path": "/api/expenses", "list_field": "items"}}],
+           "pages": ["expenses"], "routes": {"expenses": "/"}}
 
 
 def validate(body) -> str | None:
@@ -33,5 +36,6 @@ def dependencies(ledger=ledger_client) -> dict:
     return {"dependencies": {"ledger": "UP" if ledger.ping() else "DOWN"}}
 
 
-def home_page() -> str:
-    return (Path(__file__).parent / "templates" / "index.html").read_text()
+def home_page(records=()) -> str:
+    rows = "".join(f'<tr data-record-id="{int(r["id"])}"><td>{html.escape(r["payer"])}</td><td>{r["amount"]}</td></tr>' for r in records)
+    return (Path(__file__).parent / "templates" / "index.html").read_text().replace("{{rows}}", rows)

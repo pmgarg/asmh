@@ -34,7 +34,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/expenses":
                 return self._send(200, {"items": STORE.list()})
             if self.path == "/":
-                return self._send(200, logic.home_page(), "text/html")
+                return self._send(200, logic.home_page(STORE.list()), "text/html")
             return self._send(404, {"error": "not found"})
         except Exception as e:          # report, never hide: the product answers 500 with the error class
             return self._send(500, {"error": type(e).__name__})

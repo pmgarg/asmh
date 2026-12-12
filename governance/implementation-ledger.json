@@ -3248,14 +3248,62 @@
    }
   },
   "S1.18.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-08.md",
+    "tests/dev/test_product_validation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-33",
+    "FR-VR-35"
+   ],
+   "code_refs": [
+    "asmh/verify/journeys.py",
+    "asmh/verify/product_validation.py",
+    "asmh/verify/product_runtime.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_validation.py::test_seeded_defect_caught_by_journey_and_exploration_on_real_product",
+    "tests/dev/test_product_validation.py::test_correct_real_product_passes_full_release_candidate_session",
+    "tests/dev/test_product_validation.py::test_product_unit_tests_pass_on_every_ui_variant",
+    "tests/dev/test_product_validation.py::test_passing_session_is_a_bound_k5_record_and_evidence_is_protected",
+    "tests/dev/test_product_validation.py::test_defects_become_routed_tickets",
+    "tests/dev/test_product_validation.py::test_ticket_closes_only_on_later_pass_of_same_subject_with_qa_decision",
+    "tests/dev/test_product_validation.py::test_fixed_build_is_a_new_subject_and_defective_one_stays_blocked",
+    "tests/dev/test_product_validation.py::test_open_defect_not_replayed_makes_a_new_build_unverifiable"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-08",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-08.md"
+   },
+   "note": "evidence bundle has no screenshots yet: needs a real-browser adapter (BROWSER channel) in the runner image; journeys/exploration use the HTML form adapter (handoff batch 8)"
   },
   "S1.18.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-08.md",
+    "tests/dev/test_product_validation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-37"
+   ],
+   "code_refs": [
+    "asmh/verify/product_validation.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_product_validation.py::test_apv1_blocks_release_with_fun1_pass_and_failing_session",
+    "tests/dev/test_product_validation.py::test_six_assurance_kinds_are_reported_separately",
+    "tests/dev/test_product_validation.py::test_stale_manifest_requirements_or_environment_stop_counting",
+    "tests/dev/test_product_validation.py::test_merge_check_needs_current_pass_merge_tree_session",
+    "tests/dev/test_product_validation.py::test_apv16_and_disabled_stages_are_refused",
+    "tests/dev/test_product_validation.py::test_merge_candidate_compares_with_the_candidate_alone"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-08",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-08.md"
+   }
   },
   "S2.1.1": {
    "status": "NOT_STARTED",

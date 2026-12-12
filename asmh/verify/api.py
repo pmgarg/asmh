@@ -32,6 +32,8 @@ from asmh.verify.manifest import (RegisteredManifest, RequirementsView, RuntimeM
 from asmh.verify.product_runtime import (ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
                                          sandbox_isolated)
 from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
+from asmh.verify import journeys
+from asmh.verify.product_validation import ASSURANCE_KINDS, ProductValidationService, assurance_report, defect_key
 
 __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set", "check_obligation_set",
            "derive_obligations", "expected_obligations", "verification_outcome", "ASSURANCE", "Mount",
@@ -50,4 +52,5 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
-           "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session"]
+           "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session",
+           "journeys", "ASSURANCE_KINDS", "ProductValidationService", "assurance_report", "defect_key"]

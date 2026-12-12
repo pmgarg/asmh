@@ -428,7 +428,7 @@ def test_unit_tests_pass_on_every_variant(tmp_path, variant):
     r = DockerExecutor().pytest(ws, ["tests/unit_checks.py"], ["."], 120)
     assert r.exit_code == 0, r.log_tail
     cases = parse_junit(r.junit)
-    assert cases is not None and len(cases) == 4 and all(c[2] == "PASS" for c in cases), cases
+    assert cases is not None and len(cases) == 5 and all(c[2] == "PASS" for c in cases), cases
 
 
 @needs_grader

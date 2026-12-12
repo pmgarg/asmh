@@ -383,3 +383,25 @@ def execution_score(checks) -> float | None:
     """P10 §3.3: weighted pass fraction in [0, 1]; diagnostic only (the gate needs every mandatory obligation)."""
     tot = sum(float(c.get("weight", 1)) for c in checks or [])
     return round(sum(float(c.get("weight", 1)) for c in checks or [] if c.get("verdict") == "PASS") / tot, 4) if tot else None
+
+
+def criteria_partition(obs, manifest) -> dict:
+    """P01 §3.4.3 / App. A.4: disjoint partition of the covered mandatory criteria into VERIFIED (every covering obligation ran in this
+    session and PASSED) and GAP (with reasons); the planner hand-off lists them as preservation constraints and update targets."""
+    res = {}
+    for items in ((obs or {}).get("journeys") or [], (obs or {}).get("checks") or []):
+        for r in items:
+            if isinstance(r, dict):
+                res[r.get("id")] = r
+    claims: dict[str, list] = {}
+    for items in (manifest.get("journeys") or [], manifest.get("checks") or []):
+        for j in items:
+            if not isinstance(j, dict) or not j.get("mandatory", True):
+                continue
+            for c in j.get("criteria") or []:
+                claims.setdefault(c, []).append(j.get("id"))
+    ver, gaps = [], []
+    for c, ids in sorted(claims.items()):
+        why = [f"{i}: {(res.get(i) or {}).get('verdict', 'MISSING')}" for i in ids if (res.get(i) or {}).get("verdict") != "PASS"]
+        (gaps.append({"criterion": c, "reasons": why}) if why else ver.append(c))
+    return {"verified": ver, "gaps": gaps, "planner_handoff": {"preservation_constraints": ver, "update_targets": [g["criterion"] for g in gaps]}}

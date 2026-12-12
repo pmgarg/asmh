@@ -37,3 +37,8 @@ def test_dependencies_report():
 
 def test_sitemap_declares_operations():
     assert {o["name"] for o in logic.SITEMAP["api"]} == {"create_expense", "list_expenses"}
+
+
+def test_home_page_lists_records():
+    page = logic.home_page([{"id": 3, "payer": "<b>", "amount": 1.0}])
+    assert 'data-record-id="3"' in page and "&lt;b&gt;" in page and 'id="add-expense"' in page

@@ -25,7 +25,9 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import uuid
+from html.parser import HTMLParser
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
@@ -150,9 +152,11 @@ class ProductSandbox:
         op = action.get("op")
         t0 = time.monotonic()
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
-                   "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap}.get(op)
+                   "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
+                   "db": self._db}.get(op)
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
-        obs.setdefault("t_ms", round((time.monotonic() - t0) * 1000, 3))
+        if op in ("build", "install", "start"):
+            obs.setdefault("t_ms", round((time.monotonic() - t0) * 1000, 3))
         self.log.append({"action": dict(action), "observation": obs})
         return obs
 
@@ -263,7 +267,7 @@ class ProductSandbox:
         _docker("restart", "-t", "2", self._product, timeout=90)
         self._launch()
         o = self._wait_started()
-        return {"status": "UP" if o.get("status") == "PASS" and not o.get("ready_timeout") else "DOWN", **o}
+        return {**o, "status": "PASS" if o.get("status") == "PASS" and not o.get("ready_timeout") else "FAIL"}
 
     def _probe(self, a) -> dict:
         what, r = a.get("what"), self._readiness()
@@ -299,6 +303,8 @@ class ProductSandbox:
     def _api(self, a) -> dict:
         if self._product is None:
             return {"status": "DOWN", "code": None}
+        if a.get("name") is not None and a.get("path") is None:
+            return self._named(str(a["name"]), a.get("body"))
         path = str(a.get("path") or "/")
         if not path.startswith("/"):
             return {"status": "UNKNOWN", "error": "api path must start with /"}
@@ -310,7 +316,153 @@ class ProductSandbox:
     def _sitemap(self, _a) -> dict:
         o = self._http(self._url(self._readiness().get("sitemap_path", "/sitemap")))
         b = o.get("body") if isinstance(o.get("body"), dict) else {}
-        return {"api": list(b.get("api") or []), "pages": list(b.get("pages") or [])}
+        self._served = b
+        return {"api": [x for x in b.get("api") or [] if isinstance(x, dict)], "pages": [x for x in b.get("pages") or [] if isinstance(x, str)]}
+
+    # ------------------------------------------------------------------ operations by name, pages and controls (S1.18.3)
+    def _binding(self, name: str) -> dict | None:
+        """HTTP binding of an operation: the APPROVED manifest's first, then what the running product serves (a floor, not a limit)."""
+        for src in (((self.manifest.get("interfaces") or {}).get("api") or []), (getattr(self, "_served", {}) or {}).get("api") or []):
+            for o in src:
+                if isinstance(o, Mapping) and o.get("name") == name and isinstance(o.get("http"), Mapping):
+                    return dict(o, http=dict(o["http"]))
+        return None
+
+    def _named(self, name: str, body) -> dict:
+        """An operation called by name through its HTTP binding; the answer is reduced to the protocol of the expected-state model
+        (create -> id, list/search -> items + records, get/read -> record), ids as strings. Nothing else is passed on, so a part
+        of the product's answer that the model does not compare can never be mistaken for a compared one."""
+        op = self._binding(name)
+        if op is None:
+            return {"code": 404, "error": f"no HTTP binding for operation {name!r}"}
+        h, kind = op["http"], op.get("kind")
+        path = str(h.get("path") or "/")
+        body = dict(body) if isinstance(body, Mapping) else body
+        if "{id}" in path:
+            rid = (body or {}).pop("id", None) if isinstance(body, dict) else None
+            if rid is None:
+                return {"code": 400, "error": "operation needs an id"}
+            path = path.replace("{id}", urllib.parse.quote(str(rid), safe=""))
+        method = str(h.get("method") or ("GET" if kind in ("list", "get", "read", "search", "health") else "POST")).upper()
+        if method == "GET" and isinstance(body, dict) and body:
+            path += "?" + urllib.parse.urlencode(body)
+            body = None
+        raw = self._http(self._url(path), method, body if method != "GET" else None)
+        if raw.get("status") == "DOWN":
+            return {"status": "DOWN", "code": None}
+        code, b, idf = raw.get("code"), raw.get("body"), str(h.get("id_field") or "id")
+        if code is None or code >= 400:
+            return {"code": code, "error": (b or {}).get("error") if isinstance(b, dict) else raw.get("text", "")[:200]}
+        if kind in ("list", "search"):
+            items = _dig(b, h.get("list_field") or "items")
+            if not isinstance(items, list) or not all(isinstance(r, dict) and idf in r for r in items):
+                return {"code": code, "error": "list answer has no records"}
+            recs = {str(r[idf]): r for r in items}
+            return {"code": code, "items": sorted(recs), "records": recs}
+        if kind in ("get", "read"):
+            rec = _dig(b, h.get("record_field")) if h.get("record_field") else b
+            return {"code": code, "record": rec} if isinstance(rec, dict) else {"code": code, "error": "detail answer has no record"}
+        out = {"code": code}
+        if isinstance(b, dict) and b.get(idf) is not None:
+            out["id"] = str(b[idf])
+        return out
+
+    def _page_routes(self) -> dict:
+        r = dict((self.manifest.get("interfaces") or {}).get("page_routes") or {})
+        for k, v in ((getattr(self, "_served", {}) or {}).get("routes") or {}).items():
+            r.setdefault(k, v)
+        return r
+
+    def _render(self, page: str):
+        route = self._page_routes().get(page)
+        if not isinstance(route, str) or not route.startswith("/"):
+            return None, {"status": "FAIL", "error": f"page {page!r} has no route"}
+        raw = self._http(self._url(route))
+        if raw.get("status") == "DOWN":
+            return None, {"status": "DOWN"}
+        if (raw.get("code") or 0) >= 400:
+            return None, {"status": "FAIL", "code": raw.get("code")}
+        doc = _HtmlPage()
+        doc.feed(raw.get("text") or "")
+        return doc, None
+
+    def _page(self, a) -> dict:
+        """A rendered page as the user sees it: its controls (forms: id, fields, the operation their action calls) and the record
+        ids it displays (elements with data-record-id)."""
+        if self._product is None:
+            return {"status": "DOWN"}
+        doc, err = self._render(str(a.get("page")))
+        if err:
+            return err
+        out = {"status": "PASS", "controls": [{"id": f["id"], "kind": "form", "op": self._op_for(f), "fields": list(f["fields"])}
+                                              for f in doc.forms if f.get("id")]}
+        if doc.rows:
+            out["rows"] = list(doc.rows)
+        return out
+
+    def _op_for(self, form) -> str | None:
+        act_, meth = form.get("action"), str(form.get("method") or "GET").upper()
+        if not act_:
+            return None
+        for src in (((self.manifest.get("interfaces") or {}).get("api") or []), (getattr(self, "_served", {}) or {}).get("api") or []):
+            for o in src:
+                h = o.get("http") if isinstance(o, Mapping) else None
+                if isinstance(h, Mapping) and h.get("path") == act_ and str(h.get("method") or "POST").upper() == meth:
+                    return o.get("name")
+        return None
+
+    def _click(self, a) -> dict:
+        """Submit a control the way its page does: the form's own action and method with the given field values (JSON). A form
+        with no action issues no request (network empty); the adapter records the request it saw."""
+        if self._product is None:
+            return {"status": "DOWN"}
+        cid = a.get("control")
+        page = next((p for p, ctl in ((self.manifest.get("interfaces") or {}).get("pages") or {}).items()
+                     if any(isinstance(c, Mapping) and c.get("id") == cid for c in ctl or [])), None)
+        pages = [page] if page else []
+        pages += [p for p in self._page_routes() if p not in pages]
+        form = None
+        for p in pages:
+            doc, err = self._render(p)
+            if err and err.get("status") == "DOWN":
+                return {"status": "DOWN"}
+            form = next((f for f in (doc.forms if doc else []) if f.get("id") == cid), None)
+            if form:
+                break
+        if form is None:
+            return {"status": "PASS", "network": [], "error": "no such control"}
+        if not form.get("action"):
+            return {"status": "PASS", "network": []}
+        body = {k: v for k, v in (a.get("body") or {}).items() if k in form["fields"]} if isinstance(a.get("body"), Mapping) else {}
+        for f in form["fields"]:
+            if f not in body and isinstance(a.get("body"), Mapping) and a["body"]:
+                body[f] = ""                                   # a field the user left empty is sent empty, as a browser would
+        raw = self._http(self._url(form["action"]), str(form.get("method") or "POST").upper(), body)
+        if raw.get("status") == "DOWN":
+            return {"status": "DOWN", "network": [{"op": self._op_for(form), "code": None}], "crash": not self._alive()}
+        resp = {"code": raw.get("code")}
+        b = raw.get("body")
+        if isinstance(b, dict) and b.get("id") is not None:
+            resp["id"] = str(b["id"])
+        return {"status": "PASS" if (raw.get("code") or 500) < 400 else "FAIL", "network": [{"op": self._op_for(form), "code": raw.get("code")}],
+                "response": resp}
+
+    def _db(self, a) -> dict:
+        """Read-only white-box view of the durable store (controller only; corroborates, never passes a criterion alone)."""
+        st = ((self.manifest.get("environment") or {}).get("store") or {}) if isinstance(self.manifest.get("environment"), Mapping) else {}
+        ent = (st.get("entities") or {}).get(a.get("entity")) if isinstance(st.get("entities"), Mapping) else None
+        if st.get("kind") != "sqlite" or not isinstance(ent, Mapping) or self._product is None:
+            return {"status": "FAIL", "error": "no readable durable store declared for this entity"}
+        q = {"path": st.get("path"), "table": ent.get("table"), "id": ent.get("id", "id")}
+        r = _docker("exec", self._product, "python", "-I", "-c", _DB, json.dumps(q), timeout=60)
+        try:
+            out = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"status": "FAIL", "error": "store read failed"}
+        if out.get("error"):
+            return {"status": "FAIL", "error": out["error"]}
+        recs = {str(k): v for k, v in out["records"].items()}
+        return {"status": "PASS", "rows": sorted(recs), "records": recs}
 
     def _tail(self) -> str:
         r = _docker("exec", self._product, "sh", "-c", f"tail -c 2000 {LOG_FILE} 2>/dev/null", timeout=30)
@@ -338,6 +490,56 @@ class ProductSandbox:
                 "mounts": mounts, "docker_socket": any("docker.sock" in str(m["dest"]) for m in mounts),
                 "writable_mounts": [m["dest"] for m in mounts if m["rw"]],
                 "networks": sorted((p.get("NetworkSettings") or {}).get("Networks") or {})}
+
+
+_DB = r"""
+import json, os, sqlite3, sys
+q = json.loads(sys.argv[1])
+if not os.path.exists(q["path"]):
+    print(json.dumps({"records": {}})); sys.exit(0)
+try:
+    db = sqlite3.connect("file:" + q["path"] + "?mode=ro", uri=True); db.row_factory = sqlite3.Row
+    tbl = q["table"]
+    if not tbl.replace("_", "").isalnum(): raise ValueError("table name")
+    rows = [dict(r) for r in db.execute(f'SELECT * FROM "{tbl}"')]
+    print(json.dumps({"records": {str(r[q["id"]]): r for r in rows}}))
+except Exception as e:
+    print(json.dumps({"error": type(e).__name__}))
+"""
+
+
+def _dig(obj, path):
+    cur = obj
+    for p in str(path or "").split(".") if path else []:
+        if not isinstance(cur, dict) or p not in cur:
+            return None
+        cur = cur[p]
+    return cur
+
+
+class _HtmlPage(HTMLParser):
+    """Forms (id, action, method, input/select/textarea names) and displayed record ids (data-record-id) of a rendered page."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms: list[dict] = []
+        self.rows: list[str] = []
+        self._form: dict | None = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if a.get("data-record-id") is not None:
+            self.rows.append(str(a["data-record-id"]))
+        if tag == "form":
+            self._form = {"id": a.get("id"), "action": a.get("action"), "method": a.get("method") or "GET", "fields": []}
+            self.forms.append(self._form)
+        elif tag in ("input", "select", "textarea") and self._form is not None and a.get("name") \
+                and a.get("type") not in ("submit", "button"):
+            self._form["fields"].append(a["name"])
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._form = None
 
 
 def _q(s) -> str:
