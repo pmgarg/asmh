@@ -139,7 +139,8 @@ def test_regrade_reuses_retained_single_step_attempts_only_with_provenance(tmp_p
     old = pb.run_comparison(spec_, OldRun(), verifier)
     old["pipeline_baseline"] = {"upstream": "anthropic"}
     (tmp_path / "old.json").write_text(json.dumps(old))
-    a = SimpleNamespace(run_dir=run_dir, report=tmp_path / "old.json", out=tmp_path / "re", cache=tmp_path / "cache")
+    a = SimpleNamespace(run_dir=run_dir, report=tmp_path / "old.json", out=tmp_path / "re", cache=tmp_path / "cache",
+                        parallel=2)
     assert pb.regrade(a) == 0
     rep = json.loads((tmp_path / "re" / "report.json").read_text())
     cfg = {c["id"]: c for c in rep["configurations"]}
@@ -149,3 +150,39 @@ def test_regrade_reuses_retained_single_step_attempts_only_with_provenance(tmp_p
         == old["report_digest"]
     assert all(t["reserved_usd"] == old["configurations"][0]["trials"][0]["reserved_usd"]
                for c in rep["configurations"] for t in c["trials"])
+
+
+@needs_grader
+def test_parallel_trials_hold_distinct_slots_and_match_the_serial_report(tmp_path, real_policy_register):
+    """Owner request 2026-12-12: up to N trials at once. No two running VM sessions share a network slot, and the
+    report equals the serial one (apart from the recorded degree of parallelism)."""
+    import threading
+    import time
+    lock, live, used, clash = threading.Lock(), set(), set(), []
+    inner = fake_session({"best_of_n", "sequential_refinement"}, {"harness_scaling"})
+
+    def session(artefacts, rootfs, out, slot, *rest, **kw):
+        with lock:
+            clash.extend([slot] if slot in live else [])
+            live.add(slot)
+            used.add(slot)
+        try:
+            time.sleep(0.05)
+            return inner(artefacts, rootfs, out, slot, *rest, **kw)
+        finally:
+            with lock:
+                live.discard(slot)
+
+    reports = []
+    for par, out in ((1, "serial"), (3, "parallel")):
+        ex = pb.VmExecutor(tmp_path, tmp_path, tmp_path / out, "m-small", Price(1.0, 5.0), "anthropic",
+                           tmp_path / "cache", session=session, parallel=par)
+        spec_, verifier = pb.build_spec([TASK], "m-small", 1.0, 5, "api.anthropic.com",
+                                        pb.environment_digest(ENV, ex.grader))
+        reports.append(pb.run_comparison(spec_, ex, verifier, parallel=par))
+    serial, par = reports
+    assert not clash and used == {2, 3, 4}
+    assert par.pop("parallel_trials") == 3
+    for r in (serial, par):
+        r.pop("report_digest"), r.pop("spec_digest"), r.pop("admissions")     # fresh ephemeral admission keys
+    assert par == serial

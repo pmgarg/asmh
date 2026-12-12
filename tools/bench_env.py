@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -321,10 +322,25 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     return 0 if ok else 1
 
 
+_ROOTFS_DIGESTS: dict = {}
+_ROOTFS_LOCK = threading.Lock()
+
+
+def _rootfs_digest(rootfs: Path) -> str:
+    """The read-only root image's digest, hashed once per (path, size, mtime) instead of per VM session (1.2 GB;
+    the image is attached read-only, so the guest cannot change it)."""
+    st = os.stat(rootfs)
+    key = (str(rootfs), st.st_size, st.st_mtime_ns)
+    with _ROOTFS_LOCK:
+        if key not in _ROOTFS_DIGESTS:
+            _ROOTFS_DIGESTS[key] = file_sha256(str(rootfs))
+        return _ROOTFS_DIGESTS[key]
+
+
 def session_environment(rootfs: Path) -> BenchmarkEnvironment:
     """The benchmark environment of every agent VM session (its digest is pre-registered in the comparison spec)."""
     return BenchmarkEnvironment(firecracker_sha256=f"sha256:{FC_BINARY_SHA256}",
-                                kernel_sha256=f"sha256:{PINS['vmlinux'][1]}", rootfs_sha256=file_sha256(str(rootfs)),
+                                kernel_sha256=f"sha256:{PINS['vmlinux'][1]}", rootfs_sha256=_rootfs_digest(rootfs),
                                 vcpu=2, mem_mib=2048, workspace_gib=2, wall_clock_s=3600)
 
 

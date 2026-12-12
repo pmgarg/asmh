@@ -35,6 +35,10 @@ on:
         description: "calibrate (one plain sample per task, measures cost) or run (the full baseline)"
         required: false
         default: "calibrate"
+      parallel:
+        description: "Trials at once for run and regrade (1-4; each trial holds its own network slot and microVM)"
+        required: false
+        default: "3"
 permissions:
   contents: read
 concurrency:
@@ -98,13 +102,16 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.regrade_run != ''
         env:
           RUN: ${{ inputs.regrade_run }}
+          PAR: ${{ inputs.parallel }}
         timeout-minutes: 300
         run: |
           case "$RUN" in *[!0-9]*) echo "regrade_run must be a run id"; exit 2;; esac
+          case "$PAR" in [1-4]) ;; *) echo "parallel must be 1..4"; exit 2;; esac
           SRC="$HOME/asmh-runs/baseline-$RUN"
           OUT="$HOME/asmh-runs/regrade-${{ github.run_id }}"
           uv run --frozen python tools/scan_retained_snapshots.py --run-dir "$SRC"
-          uv run --frozen python tools/pipeline_baseline.py regrade --run-dir "$SRC" --report "$SRC/report.json" --out "$OUT"
+          uv run --frozen python tools/pipeline_baseline.py regrade --run-dir "$SRC" --report "$SRC/report.json" --out "$OUT" \
+            --parallel "$PAR"
           bash tools/print_baseline_report.sh "$OUT/report.json"
       - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
@@ -112,13 +119,17 @@ jobs:
           BUDGET: ${{ inputs.baseline_budget_usd }}
           ARGS: ${{ inputs.baseline_args }}
           MODE: ${{ inputs.baseline_mode }}
+          PAR: ${{ inputs.parallel }}
         timeout-minutes: 1380
         run: |
           case "$MODE" in calibrate|run) ;; *) echo "baseline_mode must be calibrate or run"; exit 2;; esac
+          case "$PAR" in [1-4]) ;; *) echo "parallel must be 1..4"; exit 2;; esac
           OUT="$HOME/asmh-runs/baseline-${{ github.run_id }}"
+          EXTRA=""
+          [ "$MODE" = run ] && EXTRA="--parallel $PAR"
           # shellcheck disable=SC2086
           uv run --frozen python tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
-            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS $EXTRA
           [ "$MODE" = run ] || exit 0
           bash tools/print_baseline_report.sh "$OUT/report.json"
       - name: Print an earlier CR-0006 baseline report (no spend)

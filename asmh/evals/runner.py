@@ -249,7 +249,13 @@ def _sealed_set(spec: ComparisonSpec, admitted: Mapping[str, TaskAdmission], set
 
 
 def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: AdmissionVerifier | None = None, *,
-                   sets=None, set_credential: str | None = None) -> dict:
+                   sets=None, set_credential: str | None = None, parallel: int = 1) -> dict:
+    """`parallel` > 1 runs up to that many trials at once (the executor must be thread-safe). Reservations are taken
+    before a trial starts and released at settlement, so concurrent trials never hold more than the matched budget;
+    the first rule violation stops new trials (trials already running are still recorded, with their spend); results
+    are recorded in the canonical configuration/task/trial order, so the report does not depend on timing."""
+    if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= MAX_PARALLEL_TRIALS:
+        raise ValidationError(f"parallel must be an integer 1..{MAX_PARALLEL_TRIALS}")
     admitted_by_task = preflight(spec, verifier)
     sealed_id = _sealed_set(spec, admitted_by_task, sets, set_credential)
     reservation = None
@@ -259,7 +265,7 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: Admi
             sets.abort_final(set_credential, reservation, "reserved tasks differ from the comparison")
             raise PolicyDenied(f"{sealed_id} tasks changed; reservation aborted (set retired)")
     try:
-        report = _run_reserved(spec, executor, admitted_by_task, reservation)
+        report = _run_reserved(spec, executor, admitted_by_task, reservation, parallel)
     except BaseException as e:
         if reservation is not None:
             sets.abort_final(set_credential, reservation, f"run failed: {type(e).__name__}: {e}")
@@ -273,27 +279,110 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: Admi
     return report
 
 
+
+MAX_PARALLEL_TRIALS = 8
+_NO_RESERVATION = TrialResult({}, 0.0, "BUDGET_EXHAUSTED", "no reservation left in the matched budget")
+
+
+def _breaks_rule(spec: ComparisonSpec, tr: TrialResult, allocation: float, admitted: tuple[str, ...]) -> bool:
+    """The fail-stop conditions of the settlement loop, checked as soon as a trial returns."""
+    if tr.status not in TRIAL_STATUS:
+        return True
+    spend = tr.spend_usd
+    if isinstance(spend, bool) or not isinstance(spend, (int, float)) or not math.isfinite(spend) or spend < 0 \
+            or spend > allocation + _EPS:
+        return True
+    if tr.status == "OK" and _graded_score(tr, admitted)[1]:
+        return True
+    return spec.environment_digest is not None and tr.environment_digest != spec.environment_digest
+
+
+def _execute_trials(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_task: Mapping[str, TaskAdmission],
+                    n_trials: int, parallel: int) -> dict:
+    """Start the trials in canonical order, at most `parallel` at once. A trial starts only if its configuration's
+    matched budget still covers its allocation after the spend settled so far AND the allocations of its running
+    trials; otherwise it is recorded as BUDGET_EXHAUSTED without running. After the first rule violation or executor
+    error no trial starts; running ones finish and are returned (an error is re-raised after they finish)."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    out: dict = {}
+    settled = {c.id: c.optimisation_spend_usd for c in spec.configurations}
+    held = {c.id: 0.0 for c in spec.configurations}
+    state: dict[str, Any] = {"stop": False, "error": None}
+
+    def settle(key, c, allocation, admitted, get):
+        held[c.id] -= allocation
+        try:
+            tr = get()
+        except BaseException as e:                       # noqa: BLE001 - re-raised once running trials finish
+            state["stop"] = True
+            state["error"] = state["error"] or e
+            return
+        out[key] = tr
+        s = tr.spend_usd
+        if not isinstance(s, bool) and isinstance(s, (int, float)) and math.isfinite(s) and s >= 0:
+            settled[c.id] += s
+        if _breaks_rule(spec, tr, allocation, admitted):
+            state["stop"] = True
+
+    pool = ThreadPoolExecutor(max_workers=parallel) if parallel > 1 else None
+    running: dict = {}
+    try:
+        for c in spec.configurations:
+            allocation = c.trial_budget_usd / n_trials
+            for task in spec.tasks:
+                admitted = admitted_by_task[task].admitted_tests
+                for k in range(1, spec.trials + 1):
+                    while len(running) >= parallel:
+                        done, _ = wait(running, return_when=FIRST_COMPLETED)
+                        for f in sorted(done, key=lambda f: running[f][0]):
+                            settle(*running.pop(f), f.result)
+                    if state["stop"]:
+                        raise StopIteration
+                    key = (c.id, task, k)
+                    if c.total_budget_usd - settled[c.id] - held[c.id] + _EPS < allocation:
+                        out[key] = _NO_RESERVATION
+                        continue
+                    held[c.id] += allocation
+                    if pool is None:
+                        settle(key, c, allocation, admitted,
+                               lambda: executor.run(c, task, k, allocation, admitted))
+                    else:
+                        running[pool.submit(executor.run, c, task, k, allocation, admitted)] = \
+                            (key, c, allocation, admitted)
+    except StopIteration:
+        pass
+    finally:
+        if pool is not None:
+            for f in list(running):
+                wait([f])
+                settle(*running.pop(f), f.result)
+            pool.shutdown(wait=True)
+    if state["error"] is not None:
+        raise state["error"]
+    return out
+
 def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_task: Mapping[str, TaskAdmission],
-                  reservation=None) -> dict:
+                  reservation=None, parallel: int = 1) -> dict:
     spec_digest = spec.digest()
     n_trials = len(spec.tasks) * spec.trials
     results: dict[str, ConfigurationResult] = {}
     violations: list[dict] = []
     env_violations: list[dict] = []
+    ran = _execute_trials(spec, executor, admitted_by_task, n_trials, parallel)
     for c in spec.configurations:
         r = ConfigurationResult(c.id, c.role, spend_usd=c.optimisation_spend_usd)
         allocation = c.trial_budget_usd / n_trials
         for task in spec.tasks:
             scores = []
             for k in range(1, spec.trials + 1):
-                if violations or env_violations:
+                if (c.id, task, k) not in ran:          # not started: an earlier trial broke a rule (fail-stop)
                     break
-                remaining = c.total_budget_usd - r.spend_usd
-                if remaining + _EPS < allocation:
+                tr = ran[(c.id, task, k)]
+                if tr is _NO_RESERVATION:
                     tr = TrialResult({}, 0.0, "BUDGET_EXHAUSTED", "no reservation left in the matched budget")
                 else:
                     admitted = admitted_by_task[task].admitted_tests
-                    tr = executor.run(c, task, k, allocation, admitted)
                     if tr.status not in TRIAL_STATUS:
                         raise ValidationError(f"executor returned unknown status {tr.status}")
                     spend = tr.spend_usd
@@ -347,6 +436,8 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
         "test_method": "paired sign-flip, Holm-corrected; intervals Bonferroni-corrected",
         "configurations": [], "comparisons": [],
     }
+    if parallel > 1:                           # serial reports stay byte-identical to earlier ones
+        report["parallel_trials"] = parallel
     complete = not violations and not env_violations and all(len(r.per_task) == len(spec.tasks) for r in results.values())
     if complete:
         cand = results[spec.candidate]

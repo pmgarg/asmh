@@ -467,3 +467,81 @@ def test_environment_digest_recorded_and_bound_into_spec_digest():
     assert spec(environment_digest="sha256:" + "1" * 64).digest() != spec().digest()
     with pytest.raises(ValidationError):
         run(spec(environment_digest="md5:x"), Table(RATES))
+
+
+# ---------------------------------------------------------------- parallel trials (owner request 2026-12-12)
+class SlowTable(Table):
+    """Thread-safe Table whose trials take a random short time, so completion order differs from start order."""
+    def __init__(self, *a, overspend=None, raise_at=None, **kw):
+        import threading
+        super().__init__(*a, **kw)
+        self.lock, self.live, self.peak = threading.Lock(), 0, 0
+        self.overspend, self.raise_at = overspend, raise_at
+
+    def run(self, c, task, trial, budget, admitted):
+        import random
+        import time
+        with self.lock:
+            self.live += 1
+            self.peak = max(self.peak, self.live)
+        try:
+            time.sleep(random.uniform(0, 0.004))
+            if (c.id, task, trial) == self.raise_at:
+                with self.lock:
+                    self.started_at_raise = len(self.calls)
+                raise RuntimeError("provider key found in guest output")
+            tr = super().run(c, task, trial, budget, admitted)
+            if (c.id, task, trial) == self.overspend:
+                tr = TrialResult(tr.outcomes, budget * 3, tr.status, tr.detail, tr.environment_digest)
+                with self.lock:
+                    self.started_at_overspend_return = len(self.calls)
+            return tr
+        finally:
+            with self.lock:
+                self.live -= 1
+
+
+@pytest.mark.parametrize("parallel", [2, 3, 8])
+def test_parallel_trials_give_the_serial_report(parallel):
+    serial = run_comparison(spec(), Table(RATES, infra={("asmh", "task-00", 1)}), VERIFIER)
+    ex = SlowTable(RATES, infra={("asmh", "task-00", 1)})
+    par = run_comparison(spec(), ex, VERIFIER, parallel=parallel)
+    assert 1 < ex.peak <= parallel and len(ex.calls) == 4 * 12 * 5
+    assert par.pop("parallel_trials") == parallel
+    par.pop("report_digest"), serial.pop("report_digest")
+    assert par == serial                                   # same trials, same order, same numbers
+
+
+def test_parallel_overspend_stops_new_trials_and_records_running_ones():
+    ex = SlowTable(RATES, overspend=("asmh", "task-01", 2))
+    rep = run_comparison(spec(), ex, VERIFIER, parallel=3)
+    assert rep["status"] == "INVALID" and any("above reservation" in v["reason"] for v in rep["budget_violations"])
+    started = len(ex.calls)
+    # Trials already running when the violating trial returns finish and are recorded; once the runner has seen the
+    # violation nothing new starts. The runner sees it at its next wake-up, so at most parallel - 1 more trials can
+    # start between the return and that wake-up (each freed slot is refilled once before the stop check).
+    assert started < 4 * 12 * 5 and started <= ex.started_at_overspend_return + 3 - 1
+    recorded = sum(c["n_trials"] for c in rep["configurations"])
+    assert recorded == started                               # every started trial is reported with its spend
+    assert sum(c["spend_usd"] for c in rep["configurations"]) == pytest.approx(started - 1 + 3)
+
+
+def test_parallel_executor_error_is_raised_after_running_trials_finish():
+    ex = SlowTable(RATES, raise_at=("asmh", "task-00", 3))
+    with pytest.raises(RuntimeError, match="provider key"):
+        run_comparison(spec(), ex, VERIFIER, parallel=3)
+    assert ex.live == 0 and len(ex.calls) <= ex.started_at_raise + 3 - 1     # see the overspend test
+
+
+def test_parallel_reservations_never_exceed_the_matched_budget():
+    # budget for exactly 60 trials at 1.0 each; every trial spends its whole allocation
+    ex = SlowTable(RATES, spend=1.0)
+    rep = run_comparison(spec(), ex, VERIFIER, parallel=8)
+    assert all(c["spend_usd"] <= c["total_budget_usd"] + 1e-9 for c in rep["configurations"])
+    assert rep["status"] == "COMPLETE"
+
+
+@pytest.mark.parametrize("bad", [0, 9, True, 2.0])
+def test_parallel_bound(bad):
+    with pytest.raises(ValidationError):
+        run_comparison(spec(), Table(RATES), VERIFIER, parallel=bad)
