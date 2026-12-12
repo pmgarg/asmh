@@ -111,6 +111,7 @@ def test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates(tmp_path):
     p = platform(tmp_path / "s.db")
     _, impl = IF.to_implementation(p)
     verifying(p, impl)
+    DefectReportDesk(p.eng, p.clock.iso).deliver(impl, observation(p, impl), MAT)     # T13 needs the failure's report
     p.fire("task", impl, "T13", IF.VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
     p.controller_record(impl, last_failure={"attempt": 1, "candidate": IF.C1, "observed": ["MYSTERY"]})
     d1 = p.book.record(FailureFacts(impl, 1, IF.C1, ("MYSTERY",)))               # no rule label: UNKNOWN
@@ -120,6 +121,7 @@ def test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates(tmp_path):
     # restart: a new control plane (and so a new diagnosis book) over the same database
     p2 = IF.Platform(SqliteStateStore(tmp_path / "s.db"), clock=p.clock)
     p2.prj = p.prj
+    DefectReportDesk(p2.eng, p2.clock.iso).deliver(impl, observation(p2, impl), MAT)
     p2.fire("task", impl, "T13", IF.VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
     p2.controller_record(impl, last_failure={"attempt": 2, "candidate": IF.C2, "observed": ["MYSTERY"]})
     d2 = p2.book.record(FailureFacts(impl, 2, IF.C2, ("MYSTERY",)))
