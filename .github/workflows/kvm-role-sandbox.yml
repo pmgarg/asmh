@@ -25,7 +25,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Role sandbox tool present on this commit
         id: tool
-        run: if [ -f tools/role_sandbox.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "tools/role_sandbox.py not on this commit: nothing to run"; fi
+        run: |
+          if [ -f tools/role_sandbox.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "tools/role_sandbox.py is not on this commit, nothing to run"; fi
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         if: steps.tool.outputs.present == 'true'
       - run: uv sync --frozen
