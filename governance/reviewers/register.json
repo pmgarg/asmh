@@ -1,4 +1,14 @@
 {
- "entries": [],
+ "entries": [
+  {
+   "algorithm": "HMAC-SHA256",
+   "identity": "chatgpt-relevance-reviewer",
+   "key_id": "hmac-sha256:d6d4d83bdff9b8022431704539758128",
+   "provisioned_at": "2026-12-12T10:22:45Z",
+   "registered_by": "owner (pasted in thread 2026-12-12 10:22 UTC); key generated on the owner's machine, never seen by the builder",
+   "role": "RELEVANCE_REVIEWER",
+   "status": "ACTIVE"
+  }
+ ],
  "format": "asmh-reviewer-register/1"
 }

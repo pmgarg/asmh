@@ -1,0 +1,175 @@
+"""S1.9.7 runtime isolation checks (CHK-12 at run time): every container the verifier starts is checked against the
+trust-zone profile it claims BEFORE it runs. CHK-12 proves the profile table obeys ISO-1..4; this module proves the
+actual `docker run` argv obeys the profile, so a drifted flag tuple, an extra mount or a widened capability is a refusal,
+never a weaker run (fail closed: PolicyDenied, the controller records UNVERIFIABLE).
+
+Profiles (design/baseline/05-contracts/trust-zones.yaml):
+  candidate_build       frozen candidate only, no network (stricter than registry_proxy_only), no protected store
+  candidate_own_tests   level 1: the candidate's own tests, candidate code throughout; no protected store, no network
+  candidate_in_process  frozen candidate + ONE per-criterion test subset ro + the trusted runner ro, network none,
+                        result directory written by the trusted runner (ISO-2 exception); only CAP_SETUID/CAP_SETGID
+  candidate_blackbox    frozen candidate ro, network = a per-run internal network (test_interface_only), no protected
+  blackbox_driver       the controller's test driver (Z3 side): protected subset ro + result directory, same network
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from asmh.core.api import PolicyDenied
+
+PROFILES = ("candidate_build", "candidate_own_tests", "candidate_in_process", "candidate_blackbox", "blackbox_driver")
+UNTRUSTED = frozenset({"candidate_build", "candidate_own_tests", "candidate_in_process", "candidate_blackbox"})
+# container target -> required mode ("rw" / "ro") per profile
+MOUNTS = {
+    "candidate_build": {"/ws": "rw"},
+    "candidate_own_tests": {"/ws": "rw", "/out": "rw"},
+    "candidate_in_process": {"/ws": "rw", "/protected": "ro", "/runner/inproc_runner.py": "ro", "/out": "rw"},
+    "candidate_blackbox": {"/ws": "ro"},
+    "blackbox_driver": {"/protected": "ro", "/out": "rw"},
+}
+REQUIRED_MOUNTS = {"candidate_build": {"/ws"}, "candidate_own_tests": {"/ws", "/out"},
+                   "candidate_in_process": {"/ws", "/protected", "/runner/inproc_runner.py"},
+                   "candidate_blackbox": {"/ws"}, "blackbox_driver": {"/protected", "/out"}}
+CAP_ADD = {"candidate_in_process": {"SETUID", "SETGID"}}
+USERS = {"candidate_in_process": "0:0"}                       # the trusted runner drops the candidate side to 10001
+DEFAULT_USER = "10001:10001"
+ENV_ALLOWED = frozenset({"PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "TZ", "HOME",
+                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S"})
+ENV_DRIVER_ONLY = frozenset({"ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S"})
+FORBIDDEN_FLAGS = ("--privileged", "--pid", "--uts", "--userns", "--device", "--volumes-from", "--mount",
+                   "--add-host", "--dns", "--link", "--publish", "-p", "--publish-all", "-P", "--security-opt=seccomp",
+                   "--cgroupns", "--gpus", "--runtime", "--sysctl", "--group-add", "--env-file=")
+REQUIRED_PAIRS = (("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"))
+REQUIRED_PRESENT = ("--read-only", "--memory", "--pids-limit")
+# flags whose next argv element is their value
+VALUED = frozenset({"--network", "--cap-drop", "--cap-add", "--security-opt", "--memory", "--memory-swap", "--cpus",
+                    "--pids-limit", "--ipc", "--tmpfs", "--user", "--env-file", "-v", "--volume", "-w", "--workdir",
+                    "-e", "--env", "--name", "--label", "--network-alias", "--stop-timeout", "--pid", "--uts",
+                    "--userns", "--device", "--volumes-from", "--mount", "--add-host", "--dns", "--link", "--publish",
+                    "-p", "--cgroupns", "--gpus", "--runtime", "--sysctl", "--group-add", "--entrypoint"})
+
+
+@dataclass(frozen=True)
+class RunSpec:
+    options: tuple[tuple[str, str | None], ...]     # (flag, value) in order
+    image: str
+    command: tuple[str, ...]
+
+
+def parse_run(argv: list[str] | tuple[str, ...]) -> RunSpec:
+    """Split a `docker run ...` argv into options, image and command. Unknown option shapes are refused."""
+    a = list(argv)
+    if a[:2] != ["docker", "run"]:
+        raise PolicyDenied(f"not a docker run invocation: {a[:2]!r}")
+    i, opts = 2, []
+    while i < len(a):
+        t = a[i]
+        if not t.startswith("-"):
+            return RunSpec(tuple(opts), t, tuple(a[i + 1:]))
+        if "=" in t and t.startswith("--"):
+            k, v = t.split("=", 1)
+            opts.append((k, v))
+            i += 1
+        elif t in VALUED:
+            if i + 1 >= len(a):
+                raise PolicyDenied(f"docker option {t} has no value")
+            opts.append((t, a[i + 1]))
+            i += 2
+        elif t in ("--rm", "-d", "--detach", "--read-only", "--init", "-i", "-t", "--privileged", "--publish-all",
+                   "-P"):
+            opts.append((t, None))
+            i += 1
+        else:
+            raise PolicyDenied(f"unrecognised docker option {t!r}: refused rather than guessed")
+    raise PolicyDenied("docker run without an image")
+
+
+def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """Every way the argv departs from the profile (empty = conforms)."""
+    if profile not in PROFILES:
+        return [f"unknown isolation profile {profile!r}"]
+    try:
+        spec = parse_run(argv)
+    except PolicyDenied as e:
+        return [str(e)]
+    p: list[str] = []
+    opts = spec.options
+    flags = [k for k, _ in opts]
+    vals = lambda k: [v for f, v in opts if f == k]  # noqa: E731
+    for f in FORBIDDEN_FLAGS:
+        if f.endswith("="):
+            if any(k == f[:-1] and v != "/dev/null" for k, v in opts):
+                p.append(f"{f[:-1]} other than /dev/null")
+        elif "=" in f:
+            k, v = f.split("=", 1)
+            if any(fk == k and (fv or "").startswith(v) for fk, fv in opts):
+                p.append(f"forbidden option {f}")
+        elif f in flags:
+            p.append(f"forbidden option {f}")
+    for k, v in REQUIRED_PAIRS:
+        if v not in vals(k):
+            p.append(f"missing {k} {v}")
+    for k in REQUIRED_PRESENT:
+        if k not in flags:
+            p.append(f"missing {k}")
+    if vals("--env-file") != ["/dev/null"]:
+        p.append("environment must start empty (--env-file /dev/null exactly once)")
+    for k in ("--ipc",):
+        if vals(k) != ["none"]:
+            p.append(f"{k} must be none")
+    users = vals("--user")
+    want_user = USERS.get(profile, DEFAULT_USER)
+    if users != [want_user]:
+        p.append(f"user must be {want_user}, got {users!r}")
+    caps = set(vals("--cap-add"))
+    if not caps <= CAP_ADD.get(profile, set()):
+        p.append(f"capabilities beyond the profile: {sorted(caps - CAP_ADD.get(profile, set()))}")
+    nets = vals("--network") + vals("--net")
+    if profile in ("candidate_build", "candidate_own_tests", "candidate_in_process"):
+        if nets != ["none"]:
+            p.append(f"network must be none, got {nets!r}")
+    else:
+        if len(nets) != 1 or nets[0] in ("host", "bridge", "default", "none") or nets[0].startswith("container:") \
+                or nets[0] not in internal_networks:
+            p.append(f"network must be one per-run internal network, got {nets!r}")
+    for v in vals("-e") + vals("--env"):
+        name = (v or "").split("=", 1)[0]
+        if "=" not in (v or ""):
+            p.append(f"environment variable {name!r} inherited from the host")
+        elif name not in ENV_ALLOWED or (name in ENV_DRIVER_ONLY and profile != "blackbox_driver"):
+            p.append(f"environment variable {name!r} not allowed for {profile}")
+    seen: dict[str, str] = {}
+    for v in vals("-v") + vals("--volume"):
+        parts = (v or "").split(":")
+        if len(parts) not in (2, 3):
+            p.append(f"mount {v!r} must be host:container[:mode]")
+            continue
+        src, dst, mode = parts[0], parts[1], (parts[2] if len(parts) == 3 else "rw")
+        if "docker.sock" in src or src in ("/", "/var/run", "/run", "/proc", "/sys", "/dev") or not src.startswith("/"):
+            p.append(f"mount source {src!r} forbidden")
+        allowed = MOUNTS[profile]
+        if dst not in allowed:
+            p.append(f"mount target {dst!r} not in the {profile} profile")
+        elif allowed[dst] == "ro" and mode != "ro":
+            p.append(f"mount {dst} must be read-only")
+        elif mode not in ("ro", "rw"):
+            p.append(f"mount mode {mode!r} not allowed")
+        if dst in seen:
+            p.append(f"mount target {dst} twice")
+        seen[dst] = mode
+    missing = REQUIRED_MOUNTS[profile] - set(seen)
+    if missing:
+        p.append(f"profile mounts missing: {sorted(missing)}")
+    if profile in UNTRUSTED and profile != "candidate_in_process" and "/protected" in seen:
+        p.append("ISO-1: an untrusted profile mounts the protected store")
+    for t in vals("--tmpfs"):
+        if not (t or "").startswith("/tmp:"):
+            p.append(f"tmpfs {t!r} outside /tmp")
+    return p
+
+
+def enforce(argv, profile: str, *, internal_networks=frozenset()) -> None:
+    """Refuse (PolicyDenied) a container whose argv departs from its profile. Called before every docker run."""
+    p = problems(argv, profile, internal_networks=internal_networks)
+    if p:
+        raise PolicyDenied(f"isolation profile {profile} violated: " + "; ".join(p))

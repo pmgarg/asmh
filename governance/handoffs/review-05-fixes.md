@@ -80,7 +80,7 @@ low-cost scaling point, not a scaling curve.
 | Run | What | Result | Spend |
 |---|---|---|---|
 | [48933278735](https://github.com/pmgarg/asmh/actions/runs/48933278735) | owner's runner at 279e7af: microVM probes, grader attack probes (5 passed), snapshot scan, regrade of run 48878798478 | COMPLETE, see below | 0 |
-| [48933288088](https://github.com/pmgarg/asmh/actions/runs/48933288088) | multi-step rerun (boltons-strutils-releases, expense-approval, notes-saas, rate-limiter) with the corrected executor, cap USD 3 | running | pending |
+| [48933288088](https://github.com/pmgarg/asmh/actions/runs/48933288088) | multi-step rerun (boltons-strutils-releases, expense-approval, notes-saas, rate-limiter) with the corrected executor, cap USD 3 | COMPLETE, see below | USD 1.12 |
 
 **Snapshot exposure scan** (`candidates/review-05/snapshot-scan.json`): 250 retained snapshots of the five tasks that
 were graded locally, 1,440 agent-changed files. host_credentials 0, network 0, environment 0, injection_fixture 0,
@@ -96,6 +96,26 @@ sha256:cb93f7dd.... Scores: 0 of 140 trial scores changed; means on these 7 task
 sequential_refinement 0.857, harness_scaling 0.829; trials_with_regression 0; build success 1.0.
 tenacity-backoff-incident stays 0 in every configuration (open item from CR-0006). The four multi-step tasks are
 excluded from the regrade (their original guests saw all steps at once) and are rerun instead.
+
+**Multi-step rerun** (`candidates/review-05/multistep-report.json`, file SHA-256 ded9698d..., recovered byte for byte
+from the job log and checked; report digest verifies, sha256:10e4336a...; status COMPLETE): the four multi-step tasks
+x 4 configurations x 5 trials = 80 trials on claude-haiku-5-5, each trial in its own microVM, every step graded in the
+isolated grader with cumulative regression of the earlier steps' tests, later steps' instructions withheld until their
+stage. Environment digest sha256:885e580c...; budget violations 0, environment violations 0, budget refusals 0, infra
+failures 0; spend USD 1.12 of the USD 3 cap (USD 0.75 per configuration).
+
+| Configuration | Mean (95% CI) | boltons | expense | notes-saas | rate-limiter | Trials with a regression | Spend |
+|---|---|---|---|---|---|---|---|
+| plain_agent | 0.90 (0.80-1.00) | 1.0 | 1.0 | 0.8 | 0.8 | 1 of 20 | 0.169 |
+| best_of_n | 0.85 (0.70-1.00) | 0.6 | 1.0 | 1.0 | 0.8 | 0 of 20 | 0.310 |
+| sequential_refinement | 0.90 (0.80-1.00) | 1.0 | 1.0 | 0.8 | 0.8 | 1 of 20 | 0.173 |
+| harness_scaling | 0.80 (0.65-0.95) | 0.6 | 1.0 | 0.8 | 0.8 | 1 of 20 | 0.469 |
+
+Strict-sequence success equals final-state success in every configuration (recovered rate 0); build success and
+public-interface compatibility 1.0. Combined with the regrade of the 7 single-step tasks, the trial-weighted means over
+all 11 public tasks (55 trials each) are plain 0.873, best_of_n 0.764, sequential_refinement 0.873, harness_scaling
+0.818. These are CR-0006 descriptive pipeline numbers on public dev tasks with a cheap model, not phase 1 baselines;
+the full-budget remeasurement stays S1.15.2.
 
 **Exact-candidate CI** (`candidates/review-05/observe-7f73558.json`): `git:7f73558...:e99d7081...`, 36 check runs,
 all success or skipped (skipped: the dispatch-only runner workflow). The owner's observation of the merged commit

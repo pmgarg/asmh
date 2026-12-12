@@ -1,0 +1,309 @@
+"""Product validation sessions, defect tickets and the APV gate items (S1.18.3, S1.18.4; FR-VR-32 to FR-VR-39; LLD C13.23/C13.24).
+
+:class:`ProductValidationService` is the verification controller's ``validate_product(subject, stage)``:
+
+* refuses without a CURRENT runtime manifest (APV-16) and refuses STAGING and PRODUCTION_HEALTH while release and deployment are
+  disabled at runtime (phase 1, R31: no CONFIRMED staging or production deployment can exist);
+* runs the exact subject in a fresh product sandbox: lifecycle, journeys, checks and exploration sharing one expected-state model
+  (:func:`asmh.verify.journeys.validate`); at RELEASE_CANDIDATE also the development build (PACKAGING_DIFFERENCE), at
+  MERGE_CANDIDATE also the candidate alone against the merge tree (REGRESSION_AFTER_INTEGRATION);
+* replays every OPEN mandatory defect it can (K09) and records a regression check of every earlier ticket; a defect not re-checked
+  leaves the session UNVERIFIABLE, never PASS;
+* records a K5 ``product-validation-session`` bound to artifact, environment, configuration, manifest, requirements and session,
+  and the evidence bundle (trajectory with API responses, page snapshots and store reads, logs, comparisons, observed sandbox
+  separation) in the :class:`ProductEvidenceStore`; each defect becomes a K5 ``defect-ticket`` with a stable project-level
+  identity (class, place, criteria), a regression test id and a root-cause route.
+
+A ticket closes only on a LATER PASS session of the same stage on the SAME subject in which it did not recur, with a decision by a
+human with the QA, reviewer or owner role and a reason; a fixed build is a different subject. APV-1, APV-2 (FUNCTIONALITY) and
+APV-3 (OPERATIONS) are derived from current sessions and open tickets, never from gate snapshots; the six assurance kinds are
+reported separately.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, Mapping
+
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, refusal
+from asmh.schemas import k5
+from asmh.verify import journeys as J
+from asmh.verify import oracles as OR
+from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
+from asmh.verify.product_runtime import ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
+from asmh.verify.product_store import ProductEvidenceStore
+from asmh.verify.service import CONTROLLER, FrozenCandidate
+
+STAGES = ("INCREMENT", "MERGE_CANDIDATE", "RELEASE_CANDIDATE", "STAGING", "PRODUCTION_HEALTH")
+CLOSE_ROLES = frozenset({"qa", "reviewer", "owner"})
+ASSURANCE_KINDS = ("CODE_VERIFICATION", "AUTOMATED_TEST_EXECUTION", "INTERACTIVE_EXPLORATORY_VERIFICATION",
+                   "COMPLETE_PRODUCT_VALIDATION", "STAKEHOLDER_ACCEPTANCE", "OPERATIONAL_VERIFICATION")
+
+
+def digest(obj) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(obj)).hexdigest()
+
+
+def defect_key(d: Mapping) -> str:
+    """K09: stable project-level identity of a defect (class, place, criteria), not bound to the first artifact."""
+    return digest({"class": d["class"], "where": str(d.get("where") or "").replace(" (invalid input)", ""),
+                   "criteria": sorted(d.get("criteria", []))})
+
+
+@dataclass
+class Ticket:
+    id: str
+    record: dict
+    status: str = "OPEN"              # OPEN | CLOSED
+    order: int = 0
+
+
+@dataclass
+class Session:
+    id: str
+    record: dict
+    order: int
+    manifest_digest: str
+    environment: str
+
+    @property
+    def verdict(self) -> str:
+        return self.record["verdict"]
+
+
+@dataclass
+class ProductValidationService:
+    project_id: str
+    clock: Callable[[], str]
+    registry: RuntimeManifestRegistry
+    store: ProductEvidenceStore
+    services: Mapping[str, ServiceSpec]
+    human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
+    image: str | None = None
+    judge: Callable | None = None
+    runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
+    sessions: list[Session] = field(default_factory=list)
+    tickets: dict[str, Ticket] = field(default_factory=dict)
+    _seq: int = 0
+
+    # ------------------------------------------------------------------ one sandboxed run
+    def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
+        if self.runner is not None:
+            return self.runner(snapshot, manifest, packaged)
+        kw = {"image": self.image} if self.image else {}
+        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, **kw) as sb:
+            obs = J.validate(manifest, sb.act, self.judge)
+            v = J.derive_product_verdict(obs, manifest)
+            sep = sb.separation()
+            problems = sandbox_isolated(sep, sb.session)
+            if problems:
+                v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
+                     "reasons": v["reasons"] + [f"product sandbox separation NOT_RUN: {p}" for p in problems]}
+            return obs, v, sep, sb.artifact, list(sb.log)
+
+    def _refuse_stage(self, stage: str) -> None:
+        if stage not in STAGES:
+            raise ValidationError(f"unknown validation stage {stage!r}")
+        if stage in ("STAGING", "PRODUCTION_HEALTH"):
+            kind = "DEPLOY_STAGING" if stage == "STAGING" else "DEPLOY_CANARY"
+            why = refusal("side_effect_intent", "PENDING", {"kind": kind}, None)
+            raise PolicyDenied(f"FR-VR-37: {stage} validation needs a CONFIRMED deployment of exactly these artifacts; "
+                               f"{why or 'deployment evidence is not wired in this phase'}")
+
+    # ------------------------------------------------------------------ validate_product(subject, stage)
+    def validate(self, snapshot: FrozenCandidate, stage: str, req: RequirementsView, *, environment: Mapping,
+                 subject: str | None = None, candidate_alone: FrozenCandidate | None = None) -> Session:
+        self._refuse_stage(stage)
+        ma = require_active(self.registry, req.digest)
+        m = ma.manifest
+        subject = subject or snapshot.commit
+        obs, v, sep, artifact, log = self._run(snapshot, m, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
+        defects = J.defects_from(obs)
+        extra, comps = {}, set()
+        if stage in ("RELEASE_CANDIDATE", "STAGING"):
+            _, dv, _, dart, _ = self._run(snapshot, m, packaged=False)
+            extra["development_build"] = {"artifact": dart, **dv}
+            defects += compare_sessions(dv, v, "PACKAGING")
+            comps.add("packaging")
+        if stage == "MERGE_CANDIDATE":
+            if candidate_alone is None:
+                raise ValidationError("MERGE_CANDIDATE validation compares the merge tree with the candidate alone")
+            _, bv, _, _, _ = self._run(candidate_alone, m, packaged=False)
+            extra["candidate_alone"] = bv
+            defects += compare_sessions(bv, v, "INTEGRATION")
+            comps.add("integration")
+        verdict = v["verdict"] if v["verdict"] != "PASS" or not any(d.get("mandatory", True) for d in defects) else "FAIL"
+        earlier = [dict(t.record, id=t.id) for t in sorted(self.tickets.values(), key=lambda t: t.order)]
+        regs = J.regressions(obs, earlier, comps)
+        replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
+            (c == "PACKAGING_DIFFERENCE" and "packaging" in comps) or (c == "REGRESSION_AFTER_INTEGRATION" and "integration" in comps)  # noqa: E731
+        not_replayed = sorted(t["regression_test"] for t in earlier if self.tickets[t["id"]].status == "OPEN" and t.get("mandatory", True)
+                              and subject not in t.get("affected", [t["subject"]]) and replayable(t.get("class"))
+                              and regs.get(t["regression_test"]) == "NOT_CHECKED")
+        reasons = list(v["reasons"])
+        if verdict == "PASS" and not_replayed and obs["phases"].get("START") == "PASS":
+            verdict = "UNVERIFIABLE"
+            reasons.append(f"regression replay: NOT_RUN for {not_replayed[:5]}")
+        self._seq += 1
+        sid = f"pvs-{self._seq}"
+        tickets = self._tickets(sid, subject, stage, defects)
+        if verdict == "PASS":
+            for t in earlier:
+                tk = self.tickets[t["id"]]
+                if tk.status == "OPEN" and regs.get(t["regression_test"]) == "NOT_RECURRED" and subject not in tk.record.get("affected", []):
+                    fx = tk.record.setdefault("verified_fixed_in", [])
+                    if subject not in fx:
+                        fx.append(subject)
+        ex = obs.get("exploration") or {}
+        evidence = {"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
+                    "journeys": obs.get("journeys"), "checks": obs.get("checks"), "exploration": ex, "comparisons": extra,
+                    "separation": sep}
+        ev_digest = digest(evidence)
+        rec = {"artifact_type": "ProductValidationSession", "schema_version": "1.0.0-draft.3", "project_id": self.project_id,
+               "version": 1, "created_at": self.clock(), "produced_by": {"principal": dict(CONTROLLER)}, "session": sid, "stage": stage,
+               "runtime": "PRODUCT_SANDBOX", "coding_agent_access": False,
+               "sandbox": {"fresh": True, "network": "DENY_EXCEPT_DECLARED", "install_script": m["install"]["script"]},
+               "binding": {"artifact": subject, "environment": digest(dict(environment)), "configuration": digest(m.get("environment")),
+                           "manifest": {"artifact_id": ma.id, "digest": ma.digest, "version": ma.version},
+                           "requirements_digest": ma.record["requirements_digest"], "session": sid},
+               "phases": obs["phases"],
+               "journeys": [{k: j[k] for k in ("id", "criteria", "verdict", "reason")} for j in obs["journeys"]],
+               "checks": [{k: c[k] for k in ("id", "criteria", "oracle", "verdict", "reason", "white_box", "source", "weight", "failure_class")
+                           if k in c} for c in obs.get("checks") or []],
+               "state_model": bool(obs.get("state_model")),
+               "execution_score": OR.execution_score(obs.get("checks")),
+               "failure_classes": sorted({c["failure_class"] for c in obs.get("checks") or [] if c.get("failure_class")}
+                                         | ({"BUILD_ERROR"} if obs["phases"].get("BUILD") == "FAIL" else set())),
+               "exploration": {"completed": bool(ex.get("completed")), "incomplete": bool(ex.get("incomplete", not ex)),
+                               "budget": int(ex.get("budget") or 0), "actions": len(ex.get("trajectory") or []),
+                               "trajectory_digest": digest(ex.get("trajectory"))},
+               "evidence_digest": ev_digest, "verdict": verdict, "reasons": reasons, "defect_tickets": tickets,
+               "comparisons": extra, "regressions": regs, "claims": OR.criteria_partition(obs, m)}
+        k5().validate("artifacts/product-validation-session.schema.json", rec)
+        self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
+        self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
+        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)))
+        self.sessions.append(s)
+        return s
+
+    def _tickets(self, sid: str, subject: str, stage: str, defects: list[dict]) -> list[str]:
+        out = []
+        for n, d in enumerate(defects, 1):
+            key = defect_key(d)
+            same = next((t for t in self.tickets.values() if t.status == "OPEN" and t.record.get("defect_key") == key), None)
+            if same is not None:
+                if subject not in same.record["affected"]:
+                    same.record["affected"].append(subject)
+                same.record["occurrences"].append({"session": sid, "subject": subject, "stage": stage, "reproduction": d.get("reproduction")})
+                out.append(same.id)
+                continue
+            tid = f"dt-{sid}-{n}"
+            rec = {"artifact_type": "DefectTicket", "schema_version": "1.0.0-draft.3", "project_id": self.project_id, "version": 1,
+                   "created_at": self.clock(), "produced_by": {"principal": dict(CONTROLLER)}, "session": sid, "subject": subject,
+                   "stage": stage, "class": d["class"], "where": d.get("where"), "reproduction": d.get("reproduction"),
+                   "criteria": list(d.get("criteria", [])), "regression_test": f"RT-{sid}-{n}",
+                   "route": d.get("route") or J.route_defect(d["class"]), "mandatory": d.get("mandatory", True), "defect_key": key,
+                   "affected": [subject], "verified_fixed_in": [],
+                   "occurrences": [{"session": sid, "subject": subject, "stage": stage}]}
+            k5().validate("artifacts/defect-ticket.schema.json", rec)
+            self.tickets[tid] = Ticket(tid, rec, "OPEN", len(self.tickets) + 1)
+            out.append(tid)
+        return out
+
+    # ------------------------------------------------------------------ currency, tickets and closing
+    def current(self, subject: str, stage: str, req: RequirementsView, environment: Mapping) -> Session | None:
+        """The latest session of this exact subject and stage, only while its manifest, requirements and environment are current."""
+        ma = self.registry.active(req.digest)
+        if ma is None:
+            return None
+        s = next((x for x in reversed(self.sessions) if x.record["stage"] == stage and x.record["binding"]["artifact"] == subject), None)
+        if s and s.manifest_digest == ma.digest and s.record["binding"]["requirements_digest"] == req.digest \
+                and s.environment == digest(dict(environment)):
+            return s
+        return None
+
+    def open_mandatory_defects(self, subject: str | None = None) -> list[str]:
+        return [t.id for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
+                and (subject is None or subject in t.record.get("affected", [t.record["subject"]]))]
+
+    def validation_ok(self, subject: str, stage: str, req: RequirementsView, environment: Mapping) -> bool:
+        s = self.current(subject, stage, req, environment)
+        return bool(s and s.verdict == "PASS" and not self.open_mandatory_defects(subject))
+
+    def close_ticket(self, ticket_id: str, principal: Mapping, reason: str) -> Ticket:
+        t = self.tickets.get(ticket_id)
+        if t is None or t.status != "OPEN":
+            raise ValidationError("not an OPEN defect ticket")
+        r = t.record
+        born = next(s.order for s in self.sessions if s.id == r["session"])
+        later = [s for s in self.sessions if s.record["stage"] == r["stage"] and s.record["binding"]["artifact"] == r["subject"]
+                 and s.verdict == "PASS" and s.order > born and (s.record.get("regressions") or {}).get(r["regression_test"]) == "NOT_RECURRED"]
+        if not later:
+            raise ValidationError("FR-VR-38: a defect ticket closes only on a later PASS session of the same stage and subject in which "
+                                  "the defect did not recur")
+        roles = set(self.human_roles(str(principal.get("id")))) if isinstance(principal, Mapping) and principal.get("kind") == "human" else set()
+        if not CLOSE_ROLES & roles or not str(reason or "").strip():
+            raise PolicyDenied("FR-VR-38: closing a defect ticket on the same artifact needs a QA, reviewer or owner decision with a "
+                               "reason; a fixed build is a new subject")
+        t.status = "CLOSED"
+        r.update(closed_by=later[-1].id, closed_by_human={"kind": "human", "id": str(principal["id"])}, close_reason=str(reason))
+        return t
+
+    # ------------------------------------------------------------------ gate items and guards (FR-VR-37)
+    def apv_items(self, subject: str, req: RequirementsView, environment: Mapping) -> dict:
+        """Outcome of APV-1, APV-2 (FUNCTIONALITY) and APV-3 (OPERATIONS) for the release subject, re-derived now."""
+        rc = self.current(subject, "RELEASE_CANDIDATE", req, environment)
+        st = self.current(subject, "STAGING", req, environment)
+        open_ = self.open_mandatory_defects(subject)
+        def item(s, label):
+            if s is None:
+                return {"outcome": "UNVERIFIABLE", "session": None, "reason": f"no CURRENT {label} session of this subject"}
+            return {"outcome": "PASS" if s.verdict == "PASS" else ("FAIL" if s.verdict == "FAIL" else "UNVERIFIABLE"),
+                    "session": s.id, "reason": "; ".join(s.record["reasons"][:3])}
+        explo = "NOT_RUN" if rc is None else ("FAIL" if any(r.startswith("exploration finding") for r in rc.record["reasons"])
+                                              else "UNVERIFIABLE" if any(r.startswith("exploration") for r in rc.record["reasons"])
+                                              else "PASS")
+        return {"exploration": explo, "APV-1": item(rc, "RELEASE_CANDIDATE"),
+                "APV-2": {"outcome": "FAIL" if open_ else "PASS", "tickets": open_, "reason": f"{len(open_)} OPEN mandatory defect(s)"},
+                "APV-3": item(st, "STAGING")}
+
+    def product_evidence_current(self, subject: str, req: RequirementsView, environment: Mapping) -> tuple[bool, list[str]]:
+        """RV14-APV-a: CURRENT PASS RELEASE_CANDIDATE and STAGING sessions, the latest session of every stage run on the subject
+        PASS, and no OPEN mandatory defect ticket."""
+        why = []
+        for stage in ("RELEASE_CANDIDATE", "STAGING"):
+            s = self.current(subject, stage, req, environment)
+            if s is None or s.verdict != "PASS":
+                why.append(f"{stage}: {'no current session' if s is None else s.verdict}")
+        for stage in STAGES:
+            last = next((x for x in reversed(self.sessions) if x.record["stage"] == stage and x.record["binding"]["artifact"] == subject), None)
+            if last is not None and last.verdict != "PASS":
+                why.append(f"latest {stage} session {last.id} is {last.verdict}")
+        if self.open_mandatory_defects(subject):
+            why.append(f"OPEN mandatory defects {self.open_mandatory_defects(subject)}")
+        return not why, why
+
+    def merge_check(self, req: RequirementsView, environment: Mapping) -> Callable[[str, str], tuple]:
+        """The integration controller's ``product_validation`` merge check (RV12-APV-d): once a manifest exists, a CURRENT PASS
+        MERGE_CANDIDATE session of the exact merge tree with no OPEN mandatory ticket on it; returns (ok, reason, session ref)."""
+        def check(task_id: str, tree: str) -> tuple:
+            if self.registry.latest_active() is None:
+                return False, "no runtime manifest (K04: a runnable increment cannot merge without one)", None
+            s = self.current(tree, "MERGE_CANDIDATE", req, environment)
+            if s is None:
+                return False, f"no CURRENT MERGE_CANDIDATE product validation of tree {tree}", None
+            if s.verdict != "PASS" or self.open_mandatory_defects(tree):
+                return False, f"merge-tree session {s.id} is {s.verdict}; open defects {self.open_mandatory_defects(tree)}", None
+            return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
+        return check
+
+
+def assurance_report(*, code_verification: str | None, automated_tests: str | None, product: Mapping[str, dict],
+                     stakeholder_acceptance: str | None, operational: str | None) -> dict:
+    """S1.18.4: the six assurance kinds side by side in the release evidence, never merged into one verdict. Interactive
+    exploratory verification and complete product validation both come from the product sessions but are reported apart."""
+    apv1 = (product or {}).get("APV-1") or {}
+    return {"CODE_VERIFICATION": code_verification or "NOT_RUN", "AUTOMATED_TEST_EXECUTION": automated_tests or "NOT_RUN",
+            "INTERACTIVE_EXPLORATORY_VERIFICATION": (product or {}).get("exploration", "NOT_RUN"),
+            "COMPLETE_PRODUCT_VALIDATION": apv1.get("outcome", "NOT_RUN"),
+            "STAKEHOLDER_ACCEPTANCE": stakeholder_acceptance or "NOT_RUN", "OPERATIONAL_VERIFICATION": operational or "NOT_RUN"}

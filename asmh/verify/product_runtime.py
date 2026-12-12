@@ -1,0 +1,629 @@
+"""Separate product runtime and lifecycle checks (S1.18.1, S1.18.2; FR-VR-32, FR-VR-36, FR-VR-39; LLD C13.23).
+
+The verification controller validates the EXACT subject in a product sandbox of its own:
+
+* BUILD runs the manifest's build command on the frozen candidate snapshot in the isolated runner (no network) and records the
+  artifact digest; the development build skips packaging and uses the source snapshot itself;
+* INSTALL runs the install script COMMITTED in the frozen revision in a FRESH product container (P09 §2.1);
+* START launches the product, READY and HEALTH probe it, DEPENDENCIES checks every dependency the manifest declares PLUS every one
+  the running product reports (RV12-APV-a);
+* the product container and its dependencies sit on a per-session INTERNAL Docker network (DENY_EXCEPT_DECLARED: the only peers are
+  the declared dependencies; no route to the signing service, the control plane or the internet); it runs as an unprivileged user,
+  all capabilities dropped, no Docker socket, no mount of any agent workspace;
+* a separate adapter container on the same network drives the product through its public interface (API calls, restart) and only the
+  controller writes observations.
+
+``act(action) -> observation`` is the adapter contract the oracles and session logic use (same shape as the reference kernel's
+``SimProduct.act``). Dependency services come from the controller's environment configuration (:class:`ServiceSpec`), never from
+the manifest, which is untrusted data.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import uuid
+from html.parser import HTMLParser
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Mapping
+
+from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, _copy
+
+PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
+PRODUCT_USER = "10001:10001"
+INSTALL_ROOT = "/tmp/product"
+LOG_FILE = "/tmp/product.log"
+PID_FILE = "/tmp/product.pid"
+HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m",
+             "--user", PRODUCT_USER)
+_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
+
+# HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
+_HTTP = r"""
+import json, sys, time, urllib.request, urllib.error
+r = json.loads(sys.argv[1]); t0 = time.monotonic()
+data = None if r.get("body") is None else json.dumps(r["body"]).encode()
+req = urllib.request.Request(r["url"], data=data, method=r.get("method", "GET"), headers={"Content-Type": "application/json"})
+out = {}
+try:
+    with urllib.request.urlopen(req, timeout=r.get("timeout", 5)) as resp:
+        out["code"], raw = resp.status, resp.read()
+except urllib.error.HTTPError as e:
+    out["code"], raw = e.code, e.read()
+except Exception as e:
+    out["code"], raw, out["status"] = None, b"", "DOWN"; out["error"] = type(e).__name__
+out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
+text = raw.decode("utf-8", "replace")
+try: out["body"] = json.loads(text)
+except Exception: out["text"] = text[:4000]
+print(json.dumps(out))
+"""
+
+
+def _docker(*args: str, timeout: int = 120, check: bool = False, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    r = subprocess.run(["docker", *args], capture_output=True, timeout=timeout, env=_ENV, input=stdin)
+    if check and r.returncode != 0:
+        raise ExecutorUnavailable(f"docker {args[0]} failed: {r.stderr.decode(errors='replace')[-500:]}")
+    return r
+
+
+def file_digest(p: Path) -> str:
+    h = hashlib.sha256()
+    if p.is_dir():
+        for f in sorted(x for x in p.rglob("*") if x.is_file()):
+            h.update(f.relative_to(p).as_posix().encode() + b"\0" + hashlib.sha256(f.read_bytes()).digest())
+    else:
+        h.update(p.read_bytes())
+    return "sha256:" + h.hexdigest()
+
+
+@dataclass(frozen=True)
+class ServiceSpec:
+    """A dependency service the controller's environment provides (trusted configuration, not the manifest)."""
+    name: str
+    image: str
+    command: tuple[str, ...]
+    port: int
+    health_path: str = "/health"
+    files: Path | None = None            # read-only directory mounted at /svc
+
+
+@dataclass
+class ProductSandbox:
+    """One fresh product runtime for one session. Use as a context manager; ``act`` is the adapter."""
+    snapshot: FrozenCandidate
+    manifest: Mapping
+    services: Mapping[str, ServiceSpec]
+    packaged: bool = True
+    image: str = RUNNER_IMAGE
+    session: str = field(default_factory=lambda: "pvs-" + uuid.uuid4().hex[:12])
+    _work: Path | None = None
+    _net: str | None = None
+    _product: str | None = None
+    _adapter: str | None = None
+    _deps: dict[str, str] = field(default_factory=dict)
+    artifact: str | None = None
+    artifact_path: Path | None = None
+    log: list[dict] = field(default_factory=list)
+
+    # ------------------------------------------------------------------ setup and teardown
+    def __enter__(self) -> "ProductSandbox":
+        if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
+            raise ExecutorUnavailable(f"product runtime image {self.image} unavailable")
+        self._work = Path(tempfile.mkdtemp(prefix="asmh-pv-"))
+        self._net = f"asmh-pv-{self.session}"
+        _docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", self._net, check=True)
+        self._adapter = self._run_idle("adapter", [])
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        for c in [self._product, self._adapter, *self._deps.values()]:
+            if c:
+                _docker("rm", "-f", c, timeout=60)
+        if self._net:
+            _docker("network", "rm", self._net, timeout=60)
+        if self._work:
+            shutil.rmtree(self._work, ignore_errors=True)
+        self._product = self._adapter = self._net = None
+        self._deps = {}
+
+    def _run_idle(self, role: str, mounts: list[str], alias: str | None = None, image: str | None = None,
+                  command: tuple[str, ...] = ("sleep", "infinity"), env: Mapping[str, str] | None = None) -> str:
+        name = f"asmh-pv-{self.session}-{role}"
+        args = ["run", "-d", "--name", name, "--network", self._net, "--label", f"asmh.product-session={self.session}",
+                "--label", f"asmh.role={role}", *HARDENING, *mounts]
+        if alias:
+            args += ["--network-alias", alias]
+        for k, v in (env or {}).items():
+            args += ["-e", f"{k}={v}"]
+        _docker(*args, image or self.image, *command, check=True)
+        return name
+
+    # ------------------------------------------------------------------ adapter contract
+    def act(self, action: Mapping) -> dict:
+        op = action.get("op")
+        t0 = time.monotonic()
+        handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
+                   "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
+                   "db": self._db}.get(op)
+        obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
+        if op in ("build", "install", "start"):
+            obs.setdefault("t_ms", round((time.monotonic() - t0) * 1000, 3))
+        self.log.append({"action": dict(action), "observation": obs})
+        return obs
+
+    def _readiness(self) -> Mapping:
+        r = self.manifest.get("readiness")
+        return r if isinstance(r, Mapping) else {}
+
+    def _url(self, path: str) -> str:
+        return f"http://product:{int(self._readiness().get('port', 8080))}{path}"
+
+    def _http(self, url: str, method: str = "GET", body=None, timeout: float = 5) -> dict:
+        r = _docker("exec", self._adapter, "python", "-I", "-c", _HTTP,
+                    json.dumps({"url": url, "method": method, "body": body, "timeout": timeout}), timeout=int(timeout) + 30)
+        try:
+            return json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
+
+    def _build(self, _a) -> dict:
+        b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}
+        if not self.packaged:
+            self.artifact_path = _copy(self.snapshot, self._work / "dev")
+            self.artifact = "dev:" + self.snapshot.digest
+            return {"status": "PASS", "artifact": self.artifact}
+        cmd, out = b.get("command"), b.get("artifact")
+        if not isinstance(cmd, list) or not all(isinstance(x, str) for x in cmd) or not isinstance(out, str) \
+                or out.startswith("/") or ".." in out.split("/"):
+            return {"status": "FAIL", "error": "build needs a command list and a relative artifact path"}
+        ws = _copy(self.snapshot, self._work / "build")
+        ws.chmod(0o777)
+        for d in ws.rglob("*"):
+            if d.is_dir():
+                d.chmod(0o777)
+        r = _docker("run", "--rm", "--network", "none", *HARDENING, "-v", f"{ws}:/ws", "-w", "/ws", "-e", "HOME=/tmp",
+                    self.image, "timeout", "-s", "KILL", str(int(b.get("timeout_s", 300))), *cmd, timeout=int(b.get("timeout_s", 300)) + 60)
+        art = ws / out
+        if r.returncode != 0 or not art.is_file():
+            return {"status": "FAIL", "exit": r.returncode, "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+        dist = self._work / "artifact"
+        dist.mkdir()
+        self.artifact_path = dist / art.name
+        shutil.copy2(art, self.artifact_path)
+        self.artifact = file_digest(self.artifact_path)
+        return {"status": "PASS", "artifact": self.artifact}
+
+    def _install(self, _a) -> dict:
+        if self.artifact_path is None:
+            return {"status": "NOT_RUN"}
+        script = (self.manifest.get("install") or {}).get("script")
+        src = _copy(self.snapshot, self._work / "src")
+        if not isinstance(script, str) or not (src / script).is_file():
+            return {"status": "FAIL", "error": f"install script {script!r} is not committed in the frozen revision"}
+        arg = "/src" if not self.packaged else f"/artifact/{self.artifact_path.name}"
+        mounts = ["-v", f"{src}:/src:ro"] + ([] if not self.packaged else ["-v", f"{self.artifact_path.parent}:/artifact:ro"])
+        for name in self._dependency_names():
+            spec = self.services.get(name)
+            if spec is not None and name not in self._deps:
+                m = ["-v", f"{spec.files}:/svc:ro"] if spec.files else []
+                self._deps[name] = self._run_idle(f"dep-{name}", m, alias=name, image=spec.image, command=spec.command)
+        self._product = self._run_idle("product", mounts, alias="product")
+        r = _docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
+        return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
+                "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+
+    def _start_env(self) -> dict:
+        s = self.manifest.get("startup") if isinstance(self.manifest.get("startup"), Mapping) else {}
+        env = {str(k): str(v) for k, v in (s.get("env") or {}).items()}
+        env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+        return env
+
+    def _launch(self) -> None:
+        s = self.manifest.get("startup") if isinstance(self.manifest.get("startup"), Mapping) else {}
+        cmd = " ".join(_q(x) for x in s.get("command") or [])
+        envs = []
+        for k, v in self._start_env().items():
+            envs += ["-e", f"{k}={v}"]
+        _docker("exec", "-d", "-w", INSTALL_ROOT, *envs, self._product, "sh", "-c",
+                f"echo $$ > {PID_FILE}; exec {cmd} >> {LOG_FILE} 2>&1", timeout=60)
+
+    def _alive(self) -> bool:
+        r = _docker("exec", self._product, "sh", "-c", f"test -s {PID_FILE} && kill -0 $(cat {PID_FILE})", timeout=30)
+        return r.returncode == 0
+
+    def _wait_started(self) -> dict:
+        timeout = float(self._readiness().get("timeout_s", 20))
+        path = self._readiness().get("ready_path", "/ready")
+        end = time.monotonic() + timeout
+        time.sleep(0.3)
+        while time.monotonic() < end:
+            if not self._alive():
+                return {"status": "FAIL", "crash": True, "tail": self._tail()}
+            if self._http(self._url(path), timeout=2).get("code") == 200:
+                return {"status": "PASS"}
+            time.sleep(0.3)
+        return {"status": "PASS" if self._alive() else "FAIL", "ready_timeout": True}
+
+    def _start(self, _a) -> dict:
+        s = self.manifest.get("startup") if isinstance(self.manifest.get("startup"), Mapping) else {}
+        if self._product is None or not isinstance(s.get("command"), list) or not s["command"]:
+            return {"status": "FAIL", "error": "no product container or no startup command"}
+        self._launch()
+        return self._wait_started()
+
+    def _restart(self, _a) -> dict:
+        """Restart the product process (the container's disk is kept): durable state must survive."""
+        if self._product is None:
+            return {"status": "DOWN"}
+        _docker("restart", "-t", "2", self._product, timeout=90)
+        self._launch()
+        o = self._wait_started()
+        return {**o, "status": "PASS" if o.get("status") == "PASS" and not o.get("ready_timeout") else "FAIL"}
+
+    def _probe(self, a) -> dict:
+        what, r = a.get("what"), self._readiness()
+        if self._product is None:
+            return {"status": "FAIL"}
+        if what in ("ready", "health"):
+            o = self._http(self._url(r.get(f"{what}_path", f"/{what}")))
+            return {"status": "PASS" if o.get("code") == 200 else "FAIL", "code": o.get("code")}
+        if what == "dependencies":
+            o = self._http(self._url(r.get("dependencies_path", "/dependencies")))
+            deps = (o.get("body") or {}).get("dependencies") if isinstance(o.get("body"), dict) else None
+            return {"dependencies": sorted(deps) if isinstance(deps, dict) else [], "report": deps if isinstance(deps, dict) else {}}
+        if what == "dependency":
+            return self._dependency(str(a.get("name")))
+        return {"status": "UNKNOWN"}
+
+    def _dependency(self, name: str) -> dict:
+        """PASS only when the product itself reports the dependency UP and the controller reaches it from the product network."""
+        report = self._probe({"what": "dependencies"}).get("report") or {}
+        spec = self.services.get(name)
+        if spec is None:
+            return {"status": "UNKNOWN", "reason": f"the environment provides no service {name!r}"}
+        reach = self._http(f"http://{name}:{spec.port}{spec.health_path}", timeout=3).get("code") == 200
+        state = report.get(name)
+        if state is None:
+            return {"status": "UNKNOWN", "reason": f"the product does not report dependency {name!r}", "reachable": reach}
+        ok = str(state).upper() == "UP" and reach
+        return {"status": "PASS" if ok else "FAIL", "reported": state, "reachable": reach}
+
+    def _dependency_names(self) -> list[str]:
+        return sorted({d.get("name") for d in self.manifest.get("dependencies") or [] if isinstance(d, Mapping) and d.get("name")})
+
+    def _api(self, a) -> dict:
+        if self._product is None:
+            return {"status": "DOWN", "code": None}
+        if a.get("name") is not None and a.get("path") is None:
+            return self._named(str(a["name"]), a.get("body"))
+        path = str(a.get("path") or "/")
+        if not path.startswith("/"):
+            return {"status": "UNKNOWN", "error": "api path must start with /"}
+        o = self._http(self._url(path), str(a.get("method") or "GET").upper(), a.get("body"))
+        if o.get("status") == "DOWN" and not self._alive():
+            o["crash"] = True
+        return o
+
+    def _sitemap(self, _a) -> dict:
+        o = self._http(self._url(self._readiness().get("sitemap_path", "/sitemap")))
+        b = o.get("body") if isinstance(o.get("body"), dict) else {}
+        self._served = b
+        return {"api": [x for x in b.get("api") or [] if isinstance(x, dict)], "pages": [x for x in b.get("pages") or [] if isinstance(x, str)]}
+
+    # ------------------------------------------------------------------ operations by name, pages and controls (S1.18.3)
+    def _binding(self, name: str) -> dict | None:
+        """HTTP binding of an operation: the APPROVED manifest's first, then what the running product serves (a floor, not a limit)."""
+        for src in (((self.manifest.get("interfaces") or {}).get("api") or []), (getattr(self, "_served", {}) or {}).get("api") or []):
+            for o in src:
+                if isinstance(o, Mapping) and o.get("name") == name and isinstance(o.get("http"), Mapping):
+                    return dict(o, http=dict(o["http"]))
+        return None
+
+    def _named(self, name: str, body) -> dict:
+        """An operation called by name through its HTTP binding; the answer is reduced to the protocol of the expected-state model
+        (create -> id, list/search -> items + records, get/read -> record), ids as strings. Nothing else is passed on, so a part
+        of the product's answer that the model does not compare can never be mistaken for a compared one."""
+        op = self._binding(name)
+        if op is None:
+            return {"code": 404, "error": f"no HTTP binding for operation {name!r}"}
+        h, kind = op["http"], op.get("kind")
+        path = str(h.get("path") or "/")
+        body = dict(body) if isinstance(body, Mapping) else body
+        if "{id}" in path:
+            rid = (body or {}).pop("id", None) if isinstance(body, dict) else None
+            if rid is None:
+                return {"code": 400, "error": "operation needs an id"}
+            path = path.replace("{id}", urllib.parse.quote(str(rid), safe=""))
+        method = str(h.get("method") or ("GET" if kind in ("list", "get", "read", "search", "health") else "POST")).upper()
+        if method == "GET" and isinstance(body, dict) and body:
+            path += "?" + urllib.parse.urlencode(body)
+            body = None
+        raw = self._http(self._url(path), method, body if method != "GET" else None)
+        if raw.get("status") == "DOWN":
+            return {"status": "DOWN", "code": None}
+        code, b, idf = raw.get("code"), raw.get("body"), str(h.get("id_field") or "id")
+        if code is None or code >= 400:
+            return {"code": code, "error": (b or {}).get("error") if isinstance(b, dict) else raw.get("text", "")[:200]}
+        if kind in ("list", "search"):
+            items = _dig(b, h.get("list_field") or "items")
+            if not isinstance(items, list) or not all(isinstance(r, dict) and idf in r for r in items):
+                return {"code": code, "error": "list answer has no records"}
+            recs = {str(r[idf]): r for r in items}
+            return {"code": code, "items": sorted(recs), "records": recs}
+        if kind in ("get", "read"):
+            rec = _dig(b, h.get("record_field")) if h.get("record_field") else b
+            return {"code": code, "record": rec} if isinstance(rec, dict) else {"code": code, "error": "detail answer has no record"}
+        out = {"code": code}
+        if isinstance(b, dict) and b.get(idf) is not None:
+            out["id"] = str(b[idf])
+        return out
+
+    def _page_routes(self) -> dict:
+        r = dict((self.manifest.get("interfaces") or {}).get("page_routes") or {})
+        for k, v in ((getattr(self, "_served", {}) or {}).get("routes") or {}).items():
+            r.setdefault(k, v)
+        return r
+
+    def _render(self, page: str):
+        route = self._page_routes().get(page)
+        if not isinstance(route, str) or not route.startswith("/"):
+            return None, {"status": "FAIL", "error": f"page {page!r} has no route"}
+        raw = self._http(self._url(route))
+        if raw.get("status") == "DOWN":
+            return None, {"status": "DOWN"}
+        if (raw.get("code") or 0) >= 400:
+            return None, {"status": "FAIL", "code": raw.get("code")}
+        doc = _HtmlPage()
+        doc.feed(raw.get("text") or "")
+        return doc, None
+
+    def _page(self, a) -> dict:
+        """A rendered page as the user sees it: its controls (forms: id, fields, the operation their action calls) and the record
+        ids it displays (elements with data-record-id)."""
+        if self._product is None:
+            return {"status": "DOWN"}
+        doc, err = self._render(str(a.get("page")))
+        if err:
+            return err
+        out = {"status": "PASS", "controls": [{"id": f["id"], "kind": "form", "op": self._op_for(f), "fields": list(f["fields"])}
+                                              for f in doc.forms if f.get("id")]}
+        if doc.rows:
+            out["rows"] = list(doc.rows)
+        return out
+
+    def _op_for(self, form) -> str | None:
+        act_, meth = form.get("action"), str(form.get("method") or "GET").upper()
+        if not act_:
+            return None
+        for src in (((self.manifest.get("interfaces") or {}).get("api") or []), (getattr(self, "_served", {}) or {}).get("api") or []):
+            for o in src:
+                h = o.get("http") if isinstance(o, Mapping) else None
+                if isinstance(h, Mapping) and h.get("path") == act_ and str(h.get("method") or "POST").upper() == meth:
+                    return o.get("name")
+        return None
+
+    def _click(self, a) -> dict:
+        """Submit a control the way its page does: the form's own action and method with the given field values (JSON). A form
+        with no action issues no request (network empty); the adapter records the request it saw."""
+        if self._product is None:
+            return {"status": "DOWN"}
+        cid = a.get("control")
+        page = next((p for p, ctl in ((self.manifest.get("interfaces") or {}).get("pages") or {}).items()
+                     if any(isinstance(c, Mapping) and c.get("id") == cid for c in ctl or [])), None)
+        pages = [page] if page else []
+        pages += [p for p in self._page_routes() if p not in pages]
+        form = None
+        for p in pages:
+            doc, err = self._render(p)
+            if err and err.get("status") == "DOWN":
+                return {"status": "DOWN"}
+            form = next((f for f in (doc.forms if doc else []) if f.get("id") == cid), None)
+            if form:
+                break
+        if form is None:
+            return {"status": "PASS", "network": [], "error": "no such control"}
+        if not form.get("action"):
+            return {"status": "PASS", "network": []}
+        body = {k: v for k, v in (a.get("body") or {}).items() if k in form["fields"]} if isinstance(a.get("body"), Mapping) else {}
+        for f in form["fields"]:
+            if f not in body and isinstance(a.get("body"), Mapping) and a["body"]:
+                body[f] = ""                                   # a field the user left empty is sent empty, as a browser would
+        raw = self._http(self._url(form["action"]), str(form.get("method") or "POST").upper(), body)
+        if raw.get("status") == "DOWN":
+            return {"status": "DOWN", "network": [{"op": self._op_for(form), "code": None}], "crash": not self._alive()}
+        resp = {"code": raw.get("code")}
+        b = raw.get("body")
+        if isinstance(b, dict) and b.get("id") is not None:
+            resp["id"] = str(b["id"])
+        return {"status": "PASS" if (raw.get("code") or 500) < 400 else "FAIL", "network": [{"op": self._op_for(form), "code": raw.get("code")}],
+                "response": resp}
+
+    def _db(self, a) -> dict:
+        """Read-only white-box view of the durable store (controller only; corroborates, never passes a criterion alone)."""
+        st = ((self.manifest.get("environment") or {}).get("store") or {}) if isinstance(self.manifest.get("environment"), Mapping) else {}
+        ent = (st.get("entities") or {}).get(a.get("entity")) if isinstance(st.get("entities"), Mapping) else None
+        if st.get("kind") != "sqlite" or not isinstance(ent, Mapping) or self._product is None:
+            return {"status": "FAIL", "error": "no readable durable store declared for this entity"}
+        q = {"path": st.get("path"), "table": ent.get("table"), "id": ent.get("id", "id")}
+        r = _docker("exec", self._product, "python", "-I", "-c", _DB, json.dumps(q), timeout=60)
+        try:
+            out = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"status": "FAIL", "error": "store read failed"}
+        if out.get("error"):
+            return {"status": "FAIL", "error": out["error"]}
+        recs = {str(k): v for k, v in out["records"].items()}
+        return {"status": "PASS", "rows": sorted(recs), "records": recs}
+
+    def _tail(self) -> str:
+        r = _docker("exec", self._product, "sh", "-c", f"tail -c 2000 {LOG_FILE} 2>/dev/null", timeout=30)
+        return r.stdout.decode(errors="replace")
+
+    def _logs(self, _a) -> dict:
+        return {"lines": self._tail().splitlines()[-50:]} if self._product else {"lines": []}
+
+    # ------------------------------------------------------------------ separation evidence (FR-VR-39)
+    def separation(self) -> dict:
+        """Observed (docker inspect), not declared: the product container's network is internal and private to this session, it
+        runs unprivileged with no capabilities, no Docker socket and only the read-only frozen snapshot and artifact mounted."""
+        def inspect(c):
+            r = _docker("inspect", c, timeout=60)
+            return json.loads(r.stdout)[0] if r.returncode == 0 else {}
+        net = json.loads(_docker("network", "inspect", self._net, timeout=60).stdout or "[{}]")[0]
+        p = inspect(self._product) if self._product else {}
+        mounts = [{"dest": m.get("Destination"), "rw": m.get("RW")} for m in p.get("Mounts") or []]
+        hc = p.get("HostConfig") or {}
+        members = sorted(c.get("Name") for c in (net.get("Containers") or {}).values())
+        allowed = sorted([f"asmh-pv-{self.session}-product", f"asmh-pv-{self.session}-adapter"]
+                         + [f"asmh-pv-{self.session}-dep-{n}" for n in self._deps])
+        return {"network_internal": bool(net.get("Internal")), "network_members": members, "members_expected": members == allowed,
+                "user": (p.get("Config") or {}).get("User"), "cap_drop": hc.get("CapDrop"), "privileged": hc.get("Privileged"),
+                "mounts": mounts, "docker_socket": any("docker.sock" in str(m["dest"]) for m in mounts),
+                "writable_mounts": [m["dest"] for m in mounts if m["rw"]],
+                "networks": sorted((p.get("NetworkSettings") or {}).get("Networks") or {})}
+
+
+_DB = r"""
+import json, os, sqlite3, sys
+q = json.loads(sys.argv[1])
+if not os.path.exists(q["path"]):
+    print(json.dumps({"records": {}})); sys.exit(0)
+try:
+    db = sqlite3.connect("file:" + q["path"] + "?mode=ro", uri=True); db.row_factory = sqlite3.Row
+    tbl = q["table"]
+    if not tbl.replace("_", "").isalnum(): raise ValueError("table name")
+    rows = [dict(r) for r in db.execute(f'SELECT * FROM "{tbl}"')]
+    print(json.dumps({"records": {str(r[q["id"]]): r for r in rows}}))
+except Exception as e:
+    print(json.dumps({"error": type(e).__name__}))
+"""
+
+
+def _dig(obj, path):
+    cur = obj
+    for p in str(path or "").split(".") if path else []:
+        if not isinstance(cur, dict) or p not in cur:
+            return None
+        cur = cur[p]
+    return cur
+
+
+class _HtmlPage(HTMLParser):
+    """Forms (id, action, method, input/select/textarea names) and displayed record ids (data-record-id) of a rendered page."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms: list[dict] = []
+        self.rows: list[str] = []
+        self._form: dict | None = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if a.get("data-record-id") is not None:
+            self.rows.append(str(a["data-record-id"]))
+        if tag == "form":
+            self._form = {"id": a.get("id"), "action": a.get("action"), "method": a.get("method") or "GET", "fields": []}
+            self.forms.append(self._form)
+        elif tag in ("input", "select", "textarea") and self._form is not None and a.get("name") \
+                and a.get("type") not in ("submit", "button"):
+            self._form["fields"].append(a["name"])
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._form = None
+
+
+def _q(s) -> str:
+    s = str(s)
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+def sandbox_isolated(sep: Mapping, session: str) -> list[str]:
+    """Problems with the observed separation (empty -> isolated as FR-VR-39 requires)."""
+    p = []
+    if not sep.get("network_internal"):
+        p.append("product network is not internal")
+    if not sep.get("members_expected"):
+        p.append(f"unexpected containers on the product network: {sep.get('network_members')}")
+    if sep.get("networks") != [f"asmh-pv-{session}"]:
+        p.append(f"product container joined other networks: {sep.get('networks')}")
+    if sep.get("user") != PRODUCT_USER:
+        p.append("product runs as a privileged user")
+    if sep.get("cap_drop") != ["ALL"] or sep.get("privileged"):
+        p.append("product container keeps capabilities")
+    if sep.get("docker_socket") or sep.get("writable_mounts"):
+        p.append("product container has a Docker socket or a writable host mount")
+    return p
+
+
+# ------------------------------------------------------------------ lifecycle, checks and comparison
+def run_lifecycle(act: Callable[[dict], dict], manifest: Mapping) -> dict:
+    """Build, install, start, readiness, health and every dependency (declared plus reported), through act() only; a later phase runs
+    only after the earlier one PASSED (same order and semantics as the reference kernel)."""
+    ph = {}
+    ph["BUILD"] = act({"op": "build"}).get("status", "UNKNOWN")
+    ph["INSTALL"] = act({"op": "install"}).get("status", "UNKNOWN") if ph["BUILD"] == "PASS" else "NOT_RUN"
+    ph["START"] = act({"op": "start"}).get("status", "UNKNOWN") if ph["INSTALL"] == "PASS" else "NOT_RUN"
+    ph["READY"] = act({"op": "probe", "what": "ready"}).get("status", "UNKNOWN") if ph["START"] == "PASS" else "NOT_RUN"
+    ph["HEALTH"] = act({"op": "probe", "what": "health"}).get("status", "UNKNOWN") if ph["READY"] == "PASS" else "NOT_RUN"
+    if ph["HEALTH"] == "PASS":
+        declared = {d["name"] for d in manifest.get("dependencies") or [] if isinstance(d, Mapping) and d.get("name")}
+        names = sorted(declared | set(act({"op": "probe", "what": "dependencies"}).get("dependencies") or []))
+        deps = [act({"op": "probe", "what": "dependency", "name": n}).get("status", "UNKNOWN") for n in names]
+        ph["DEPENDENCIES"] = "FAIL" if "FAIL" in deps else ("PASS" if all(x == "PASS" for x in deps) else "UNKNOWN")
+    else:
+        ph["DEPENDENCIES"] = "NOT_RUN"
+    return ph
+
+
+def runtime_verdict(obs: Mapping, manifest: Mapping) -> dict:
+    """Verdict over the parts of a session this module runs (lifecycle and checks): PASS only if every phase PASSED and every
+    mandatory check of the manifest ran and PASSED; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE. The
+    full session verdict (journeys and exploration, S1.18.3) adds to these reasons and never removes one."""
+    reasons = []
+    ph = obs.get("phases") or {}
+    for p in PHASES:
+        if ph.get(p) != "PASS":
+            reasons.append(f"phase {p}: {ph.get(p, 'MISSING')}")
+    ran = {c.get("id"): c for c in obs.get("checks") or []}
+    for c in manifest.get("checks") or []:
+        if not c.get("mandatory", True):
+            continue
+        r = ran.get(c.get("id"))
+        if r is None:
+            reasons.append(f"check {c.get('id')}: MISSING")
+        elif r.get("verdict") != "PASS":
+            reasons.append(f"check {c.get('id')}: {'NOT_RUN (UNVERIFIABLE)' if r.get('verdict') == 'UNVERIFIABLE' else r.get('verdict')} "
+                           f"{r.get('reason', '')}")
+    definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
+    return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons}
+
+
+def compare_sessions(baseline: Mapping, candidate: Mapping, kind: str) -> list[dict]:
+    """PACKAGING (development build vs packaged release) or INTEGRATION (candidate alone vs merged tree): anything that passed in the
+    baseline and does not pass in the candidate is a mandatory defect, with both sessions' reasons as reproduction."""
+    if baseline["verdict"] == "PASS" and candidate["verdict"] != "PASS":
+        return [{"class": "PACKAGING_DIFFERENCE" if kind == "PACKAGING" else "REGRESSION_AFTER_INTEGRATION", "where": kind.lower(),
+                 "reproduction": {"baseline": list(baseline["reasons"]), "candidate": list(candidate["reasons"])}, "mandatory": True,
+                 "route": "IMPLEMENTATION_REPAIR"}]
+    return []
+
+
+def lifecycle_defects(phases: Mapping) -> list[dict]:
+    out = []
+    if phases.get("START") == "FAIL":
+        out.append({"class": "START_FAILURE", "where": "startup", "route": "IMPLEMENTATION_REPAIR", "mandatory": True,
+                    "reproduction": [{"op": "build"}, {"op": "install"}, {"op": "start"}]})
+    if phases.get("DEPENDENCIES") == "FAIL":
+        out.append({"class": "DEPENDENCY_UNREACHABLE", "where": "dependencies", "route": "ARCHITECTURE_REDESIGN", "mandatory": True,
+                    "reproduction": [{"op": "probe", "what": "dependency"}]})
+    return out
