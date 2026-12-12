@@ -19,7 +19,8 @@ subject (requirements, releases, tasks, intents); a subject type without a provi
 
 Owner decision 2026-12-11: waivers and legal exceptions are unauthorised until C14, so W01 is refused unless the
 composition root passes `waivers_enabled=True` (which needs a recorded owner decision). Denying and revoking stay open.
-Release intents are refused at I01 (risk R31: release paths stay disabled until phase 4).
+Release intents are refused at I01 and STAGING_DEPLOY/RELEASE approvals cannot be requested while
+asmh.core.enablement keeps release paths off (risk R31).
 """
 from __future__ import annotations
 
@@ -31,7 +32,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (Command, Conflict, EffectContext, GuardContext, NotFound, Projection, ReadView,
+from asmh.core.api import (DISABLED, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+                           PolicyDenied, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
 
@@ -51,7 +53,7 @@ BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event")
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
                  "ROLLBACK": "deploy"}
-RELEASE_INTENTS = frozenset({"DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL"})
+RELEASE_APPROVAL_KINDS = frozenset({"STAGING_DEPLOY", "RELEASE"})   # decide releases: refused while releases are off
 CONTROL_PLANE = {"id": "asmh-control-plane", "kind": "service"}
 CLOCK = {"id": "asmh-clock", "kind": "service"}
 
@@ -294,9 +296,11 @@ class ApprovalGuards:
         return False, f"policy {d['decision']} {d['reasons']} on {atype} {intent['target']}"
 
     def intent_authorization_current(self, ctx: GuardContext):
-        kind = thaw(ctx.entity.data).get("kind")
-        if kind in RELEASE_INTENTS:
-            return False, "release paths are disabled until phase 4 (risk R31)"
+        data = thaw(ctx.entity.data)
+        kind = data.get("kind")
+        off = refusal("side_effect_intent", ctx.entity.state, data, ctx.entity.state)   # one list: asmh.core
+        if off:
+            return False, off
         if kind == "MERGE":
             if self.merge_binding_current is None:
                 return False, "MERGE intent without a controller merge-binding check (fail closed)"
@@ -399,6 +403,9 @@ class ApprovalService:
             role = required_role or ("owner" if "owner" in roles else sorted(roles)[0])
             if role not in roles:
                 raise ValidationError(f"{kind} approvals are decided by {sorted(roles)}, not {role}")
+            phase, what = DISABLED["release"]
+            if kind in RELEASE_APPROVAL_KINDS and RUNTIME_PHASE < phase:
+                raise PolicyDenied(f"{kind} approvals decide {what}, disabled until phase {phase} (R31)")
         else:
             role = waiver.get("authority")
             if role not in WAIVER_AUTHORITIES:

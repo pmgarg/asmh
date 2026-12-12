@@ -12,7 +12,7 @@ Status: CANDIDATE_READY (builder handoff; no self-acceptance). Branch `phase1/ws
 | AT | Test |
 |---|---|
 | AT-FR-POL-05 ask flow: grant, deny, expiry; expiry denies | `test_at_fr_pol_05_ask_flow_grant`, `test_at_fr_pol_05_ask_flow_deny_and_expiry_deny`, `test_at_fr_pol_05_deny_and_expiry_and_expired_cannot_be_granted`, `test_granted_approval_past_expiry_is_not_current` |
-| AT-FR-POL-06 self-approval and agent approval denied for every approval type | `test_at_fr_pol_06_self_approval_refused_for_every_kind` (11 kinds), `..._author_approval_refused_for_every_kind` (11), `..._agent_and_service_approval_refused_for_every_kind` (11 kinds x 3 identities incl. an agent claiming `kind: human`), `test_guard_inputs_cannot_impersonate_a_human`, `test_release_reviewer_cannot_approve_the_release` |
+| AT-FR-POL-06 self-approval and agent approval denied for every approval type | `test_at_fr_pol_06_self_approval_refused_for_every_kind` (11 kinds), `..._author_approval_refused_for_every_kind` (11), `..._agent_and_service_approval_refused_for_every_kind` (11 kinds x 3 identities incl. an agent claiming `kind: human`), `test_guard_inputs_cannot_impersonate_a_human`, `test_reviewer_rule_applies_to_release_records`, `test_release_approvals_cannot_be_requested_while_releases_are_off` |
 | AT-FR-POL-08 scope widening and retry-after-deny denied; third denial suspends the run | `test_at_fr_pol_08_grant_covers_only_its_scope`, `test_at_fr_pol_08_third_denial_suspends_the_run`, `test_at_fr_pol_05_ask_flow_deny_and_expiry_deny` (retry after a denied approval), batch 1 `test_caller_cannot_hide_prior_denials_and_retry_after_deny` |
 | AT-FR-GT-04 waiver records approver, authority, reason, risk, controls, expiry; at expiry the gate returns to FAIL | `test_at_fr_gt_04_enabled_waiver_records_everything_and_expires` (W03 records `gate.evaluate` in the outbox; the gate's return to FAIL is WS-D's evaluator), `test_non_waivable_or_unknown_items_are_denied_by_rule`, `test_waivers_are_unauthorised_until_c14` |
 
@@ -56,7 +56,9 @@ Status: CANDIDATE_READY (builder handoff; no self-acceptance). Branch `phase1/ws
   kernel used the RELEASE roles.
 * **Waivers stay unauthorised until C14** (owner decision 2026-12-11): W01 fails unless the composition root passes
   `waivers_enabled=True`, which needs a recorded owner decision. Deny and revoke stay available.
-* **Release intents are refused at I01** (risk R31, release paths disabled until phase 4). MERGE needs a controller
+* **Release paths stay off at runtime** (risk R31; owner review item 5): I01 refuses every intent that
+  `asmh.core.enablement.refusal` refuses (DEPLOY_*, ROLLBACK, PUBLISH; one list owned by workstream A), and
+  STAGING_DEPLOY / RELEASE approvals cannot be requested until the release capability is enabled (phase 4). MERGE needs a controller
   merge-binding check to be wired (fail closed until then).
 * **Base bundle 1.0.0-phase1.2:** the high-risk dependency ASK now requests an `ASK` approval for `security_approver`
   (was `ESCALATION`, which only owners decide, so no one could have granted it). Serial unchanged (unsigned dev bundle;

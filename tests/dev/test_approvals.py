@@ -13,6 +13,7 @@ import pytest
 
 from asmh.core.interfaces import (Conflict, PolicyDenied, PreconditionFailed, Unavailable, ValidationError, new_id,
                                   record_digest)
+from asmh.core.api import RELEASE_INTENTS
 from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine, rebuild
@@ -22,6 +23,8 @@ from asmh.policy.api import (APPROVER_ROLES, ApprovalGuards, ApprovalRequired, A
 from tests.dev.policy_fixtures import HUMAN, PRJ, RUN, action_input
 
 K2 = k2()
+RELEASE_KINDS = ("RELEASE", "STAGING_DEPLOY")
+OPEN_KINDS = sorted(set(APPROVER_ROLES) - set(RELEASE_KINDS))      # release approvals are off until phase 4 (R31)
 ALL_PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
 IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"]
 SVC = {"id": "asmh-control-plane", "kind": "service"}
@@ -142,7 +145,7 @@ def test_grant_records_the_human_decision_and_validates_against_k5(w):
     assert rebuild(w.store) == live                                    # decisions are events: rebuild reproduces
 
 
-@pytest.mark.parametrize("kind", sorted(APPROVER_ROLES))
+@pytest.mark.parametrize("kind", OPEN_KINDS)
 def test_at_fr_pol_06_self_approval_refused_for_every_kind(w, kind):
     ap = approver_for(kind)
     w.binds["task"]["tsk_x"] = {}
@@ -153,7 +156,7 @@ def test_at_fr_pol_06_self_approval_refused_for_every_kind(w, kind):
     assert w.svc.record(rid)["state"] == "REQUESTED"
 
 
-@pytest.mark.parametrize("kind", sorted(APPROVER_ROLES))
+@pytest.mark.parametrize("kind", OPEN_KINDS)
 def test_at_fr_pol_06_author_approval_refused_for_every_kind(w, kind):
     ap = approver_for(kind)
     w.binds["task"]["tsk_y"] = {}
@@ -163,7 +166,7 @@ def test_at_fr_pol_06_author_approval_refused_for_every_kind(w, kind):
         w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
 
 
-@pytest.mark.parametrize("kind", sorted(APPROVER_ROLES))
+@pytest.mark.parametrize("kind", OPEN_KINDS)
 @pytest.mark.parametrize("who", [{"id": "builder-1", "kind": "agent_role"}, {"id": "builder-1", "kind": "human"},
                                  {"id": "asmh-integration-controller", "kind": "service"}])
 def test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind(w, kind, who):
@@ -183,7 +186,7 @@ def test_guard_inputs_cannot_impersonate_a_human(w):
         w.engine.transition(forged)
 
 
-@pytest.mark.parametrize("kind,who,ok", [("RELEASE", "quinn", False), ("RELEASE", "rita", True),
+@pytest.mark.parametrize("kind,who,ok", [("REVIEW", "rita", False), ("REVIEW", "quinn", True),
                                          ("POLICY_CHANGE", "olivia", False), ("POLICY_CHANGE", "sec", True),
                                          ("TEST_REVIEW", "quinn", True), ("SPEC", "quinn", False)])
 def test_required_role_is_enforced(w, kind, who, ok):
@@ -204,10 +207,23 @@ def test_required_role_must_belong_to_the_kind(w):
         w.ask("POLICY_CHANGE", required_role="owner")
 
 
-def test_release_reviewer_cannot_approve_the_release(w):
+@pytest.mark.parametrize("kind", RELEASE_KINDS)
+def test_release_approvals_cannot_be_requested_while_releases_are_off(w, kind):
     w.binds["release"]["rel_2"] = {}
-    rid, _ = w.ask("RELEASE", subject=("release", "rel_2"), requested_by=SVC, reviewers=["rita"],
-                   required_role="release_manager")
+    with pytest.raises(PolicyDenied, match="R31"):
+        w.ask(kind, subject=("release", "rel_2"), requested_by=SVC, reviewers=["rita"])
+
+
+def test_reviewer_rule_applies_to_release_records(w):
+    """The RELEASE reviewer rule of separation_of_duties, exercised on a record written directly (requests for
+    RELEASE are refused at runtime until phase 4, but the guard must already hold)."""
+    w.binds["release"]["rel_3"] = {}
+    rid, _ = w.ask("REVIEW", subject=("release", "rel_3"), requested_by=SVC, reviewers=["rita"])
+    p = w.state("approval", rid)
+    with w.store.transaction() as u:
+        w.engine._write_entity(u, Command("approval", rid, "", p.version, SVC, "", PRJ), "approval", rid, "REQUESTED",
+                               {**dict(p.data), "kind": "RELEASE", "required_role": "release_manager"}, p.version,
+                               causation_id=None, note="test fixture")
     with guard_fails("reviewed"):
         w.svc.grant(rid, H("rita"), w.svc.record(rid)["binds_digest"])
 
@@ -486,13 +502,13 @@ def test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes(ba
     n = len(list(store.iter_events()))
 
     class Ctx:
-        entity = type("E", (), {"data": {"kind": "TICKET", "target": "t", "params": {}, "params_digest":
+        entity = type("E", (), {"state": "INTENDED", "data": {"kind": "TICKET", "target": "t", "params": {}, "params_digest":
                                          record_digest({})}})()
         command = type("C", (), {"project_id": PRJ})()
         view = None
     assert w.g.policy_allow_current(Ctx())[1].startswith("no K6 action type")
     assert w.g.intent_authorization_current(Ctx()) == (True, "")
-    for kind in ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL"):
+    for kind in RELEASE_INTENTS:
         Ctx.entity.data = {"kind": kind}
         assert "R31" in w.g.intent_authorization_current(Ctx())[1]
     Ctx.entity.data = {"kind": "MERGE"}

@@ -2497,7 +2497,7 @@
    ]
   },
   "S1.4.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md"
@@ -2506,8 +2506,7 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-03.md",
-    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390"
    },
    "requirements": [
     "FR-POL-05",
@@ -2523,7 +2522,8 @@
     "tests/dev/test_approvals.py::test_guard_inputs_cannot_impersonate_a_human",
     "tests/dev/test_approvals.py::test_required_role_is_enforced",
     "tests/dev/test_approvals.py::test_required_role_must_belong_to_the_kind",
-    "tests/dev/test_approvals.py::test_release_reviewer_cannot_approve_the_release",
+    "tests/dev/test_approvals.py::test_release_approvals_cannot_be_requested_while_releases_are_off",
+    "tests/dev/test_approvals.py::test_reviewer_rule_applies_to_release_records",
     "tests/dev/test_approvals.py::test_stale_expected_binds_digest_is_409",
     "tests/dev/test_approvals.py::test_subject_changed_while_reading_refuses_the_grant_and_marks_it_stale",
     "tests/dev/test_approvals.py::test_grant_stops_counting_when_the_subject_changes",
