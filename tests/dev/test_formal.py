@@ -52,7 +52,7 @@ def test_conformance_logic_fails_both_ways():
 
 
 def test_jar_is_pinned():
-    assert re.fullmatch(r"[0-9a-f]{64}", RUN.TLA2TOOLS_SHA256) and RUN.TLA2TOOLS_URL.endswith("v1.8.0/tla2tools.jar")
+    assert re.fullmatch(r"[0-9a-f]{64}", RUN.TLA2TOOLS_SHA256) and RUN.TLA2TOOLS_URL.endswith("v1.7.4/tla2tools.jar")   # stable release, owner card 2026-12-12
 
 
 def test_revocation_fault_is_modelled_and_mapped_to_kernel_regressions():
