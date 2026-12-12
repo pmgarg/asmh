@@ -84,3 +84,4 @@ and `asmh/ops` disabled until phases 4 and 6).
 | WS-A 2 | S1.1.2 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-02.md |
 | WS-A 3 | S1.1.5, S1.1.4 | S1.1.5 CANDIDATE_READY; S1.1.4 IN_PROGRESS (sandbox-manager mount refusal is workstream B) | governance/handoffs/phase1-ws-a-batch-03.md |
 | WS-A 4 | S1.2.2, S1.3.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-04.md |
+| WS-A 5 | S1.2.3 (+ S1.2.7, S1.2.8 parts) | S1.2.3 CANDIDATE_READY; S1.2.7, S1.2.8 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-05.md |
