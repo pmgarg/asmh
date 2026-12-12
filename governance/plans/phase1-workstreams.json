@@ -1,5 +1,5 @@
 {
- "_doc": "Phase 1 workstream plan (owner decision 2026-12-12 07:58 UTC, 'Start phase 1 now'). Every phase 1 backlog story has exactly one owning workstream. A workstream branch phase1/ws-<a|b|c|d|exit>-* may change only its own packages, the shared paths, and the extra paths of its own stories; anything else goes through the owning workstream or a reviewed edit of this file. Checked by tools/check_phase_plan.py in CI.",
+ "_doc": "Phase 1 workstream plan (owner decision 2026-12-12 07:58 UTC, 'Start phase 1 now'). Every phase 1 backlog story has exactly one owning workstream. A workstream branch phase1/ws-<a|b|c|d|exit>-* may change only its own packages, the shared paths, and the extra paths of its own stories; anything else goes through the owning workstream or a reviewed edit of this file. Checked by tools/check_phase_plan.py in CI. Amended 2026-12-12 per the owner's independent review (items 1, 3, 4, 9, 10).",
  "phase": 1,
  "authorised_phases": [
   0,
@@ -11,10 +11,9 @@
    "title": "Core state, transitions, scheduler, durability (C02, C03)",
    "packages": [
     "asmh/core/",
-    "asmh/sched/",
-    ".github/workflows/"
+    "asmh/sched/"
    ],
-   "packages_note": "Owner decision 2026-12-12 09:17 UTC (card): workstream A also owns the CI workflows; other workstreams ask A for CI changes."
+   "packages_note": "A owns the core interfaces (asmh/core/api.py, asmh/core/interfaces/), project build files and CI (owner decision 2026-12-12 09:17 UTC; review 2026-12-12 09:34 UTC item 1). A changes CI and the other protected files only on governance/* branches, which the owner reviews and merges."
   },
   "B": {
    "title": "Policy, approvals, sandbox and identity, evidence, digital thread, privacy (C04, C18, C19)",
@@ -50,11 +49,11 @@
  },
  "shared_paths": [
   "tests/",
-  "governance/",
-  "candidates/",
   "tools/",
-  "asmh/core/api.py",
-  "asmh/__init__.py"
+  "candidates/",
+  "governance/handoffs/",
+  "governance/PROGRESS.md",
+  "governance/implementation-ledger.json"
  ],
  "forbidden_paths": {
   "design/": "frozen baseline",
@@ -400,5 +399,113 @@
   "S1.18.4": {
    "ws": "D"
   }
- }
+ },
+ "integration_owner": "A",
+ "shared_rule": "Review item 1: in the shared paths a workstream branch may ADD files; it may change or delete only files that path_owners assigns to it (handoffs are owned by their name phase1-ws-<x>-*). Existing shared files without an owner belong to the integration owner. The ledger is checked by content: a workstream changes only its own stories, never acceptance or independent-review fields, risks or phase reviews.",
+ "owned_files": {
+  "A": [
+   "asmh/core/api.py",
+   "asmh/core/interfaces/",
+   "asmh/__init__.py",
+   "pyproject.toml",
+   "uv.lock",
+   ".importlinter"
+  ]
+ },
+ "path_owners": {
+  "tests/dev/jcs_reference.py": "B",
+  "tests/dev/k1_support.py": "C",
+  "tests/dev/policy_fixtures.py": "B",
+  "tests/dev/scripted_model.py": "C",
+  "tests/dev/test_api_authz.py": "B",
+  "tests/dev/test_approvals.py": "B",
+  "tests/dev/test_autonomy.py": "B",
+  "tests/dev/test_context_manager.py": "C",
+  "tests/dev/test_enablement.py": "A",
+  "tests/dev/test_event_log_integrity.py": "A",
+  "tests/dev/test_evidence.py": "B",
+  "tests/dev/test_gate_evaluator.py": "D",
+  "tests/dev/test_gate_readiness.py": "D",
+  "tests/dev/test_gate_waivers.py": "D",
+  "tests/dev/test_identity_tools.py": "B",
+  "tests/dev/test_integration_controller.py": "D",
+  "tests/dev/test_k1_conformance.py": "C",
+  "tests/dev/test_k1_contract.py": "C",
+  "tests/dev/test_k1_parity.py": "C",
+  "tests/dev/test_k1_shim.py": "C",
+  "tests/dev/test_k1_wiring.py": "C",
+  "tests/dev/test_leases.py": "A",
+  "tests/dev/test_model_budget.py": "A",
+  "tests/dev/test_model_routes.py": "B",
+  "tests/dev/test_phase_plan.py": "A",
+  "tests/dev/test_pi_adapter.py": "C",
+  "tests/dev/test_planner_admission.py": "A",
+  "tests/dev/test_policy_bundles.py": "B",
+  "tests/dev/test_policy_engine.py": "B",
+  "tests/dev/test_policy_floor.py": "B",
+  "tests/dev/test_project_lifecycle.py": "A",
+  "tests/dev/test_requirements.py": "C",
+  "tests/dev/test_router.py": "C",
+  "tests/dev/test_sandbox_state_mounts.py": "B",
+  "tests/dev/test_scheduler.py": "A",
+  "tests/dev/test_side_effects.py": "A",
+  "tests/dev/test_state_store.py": "A",
+  "tests/dev/test_store_placement.py": "A",
+  "tests/dev/test_telemetry.py": "C",
+  "tests/dev/test_telemetry_redaction.py": "B",
+  "tests/dev/test_transitions.py": "A",
+  "tests/dev/test_verify_diagnosis.py": "D",
+  "tests/dev/test_verify_obligations_jobs.py": "D",
+  "tests/dev/test_verify_protected_store.py": "D",
+  "tests/dev/test_verify_recovery.py": "D",
+  "tests/dev/test_verify_recovery_persist.py": "D",
+  "tests/dev/test_verify_sanitizer_monitor.py": "D",
+  "tests/dev/test_verify_service.py": "D",
+  "tools/build_pi_image.sh": "C",
+  "tools/check_gate_state_writers.py": "D",
+  "tools/check_phase_plan.py": "A",
+  "tools/fetch_policy_tools.py": "B",
+  "tools/gen_policy_data.py": "B",
+  "tools/gen_tool_registry.py": "B",
+  "tools/model_budget.py": "A"
+ },
+ "path_owners_note": "Assigned 2026-12-12 from the files each workstream branch added; the integration owner extends it at each daily integration checkpoint (governance/* branch).",
+ "protected_paths": [
+  ".github/",
+  "governance/plans/",
+  "governance/change-requests/",
+  "governance/policies/",
+  "governance/reviewers/",
+  "governance/reviews/",
+  "governance/standing-instructions.md",
+  "governance/exit-reports/",
+  "acceptance/",
+  "evidence/",
+  "implementation/",
+  "tools/check_phase_plan.py",
+  "tools/check_protected_paths.py",
+  "asmh/core/contracts/approved-policies.json",
+  "governance/budget/"
+ ],
+ "protected_note": "Review item 4: ownership plan, phase authorisation, CI enforcement, acceptance records, policies and risk decisions are never changed on a workstream branch; changes go on a governance/* branch reviewed and merged by the owner.",
+ "branch_patterns": {
+  "workstream": "^phase1/ws-(a|b|c|d|exit)-[a-z0-9][a-z0-9.-]*$",
+  "governance": "^governance/[a-z0-9][a-z0-9.-]*$"
+ },
+ "story_states": {
+  "IN_PROGRESS": "work started",
+  "IMPLEMENTED": "code and tests on the workstream branch; traceability may be incomplete",
+  "CANDIDATE_READY": "traceability complete: requirements, acceptance tests, code refs, candidate commit and CI run of that commit (review item 3)",
+  "ACCEPTED": "independent verification recorded by someone other than the builder; never set on a workstream branch"
+ },
+ "traceability_fields": {
+  "requirements": "requirement ids of the story, exactly as in the backlog",
+  "acceptance_tests": "pytest node ids path::test_name that prove the story's acceptance criterion",
+  "code_refs": "implementation files",
+  "candidate.commit": "full SHA of the commit that contains the implementation and its tests",
+  "candidate.ci_run": "URL of the GitHub Actions run on that commit with the python job green",
+  "candidate.branch": "phase1/ws-<x>-* branch",
+  "candidate.handoff": "handoff file"
+ },
+ "delivery_note": "Review item 10: 2026-12-31 is a delivery checkpoint, not a claim of production readiness. Phase 7 (multi-node, PostgreSQL, Temporal) is a designed extension; later-phase limitations and open risks (R31 and others) stay visible in PROGRESS.md."
 }

@@ -11,6 +11,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push (or PR update) on the same branch cancels the superseded run, except on main, where every commit keeps
+# its full run. A candidate's ledger ci_run must be the completed run of its exact commit, so record the latest one.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
 env:
   UV_FROZEN: "1"
 jobs:
@@ -28,6 +33,8 @@ jobs:
         run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
       - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
         run: python3 -I tools/check_phase_plan.py
+      - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
+        run: python3 -I tools/model_budget.py lint
       - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
         if: github.event_name == 'pull_request'
         env:
@@ -54,6 +61,8 @@ jobs:
         run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
       - name: Build the offline runner image (the isolated grader; review 05 IR18)
         run: bash tools/build_runner_image.sh
+      - name: Pi runtime image for workstream C tests (S1.6.2; pinned Node and npm lockfile, hash-checked)
+        run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1" }
         run: uv run --frozen python tools/run_tests.py
@@ -114,7 +123,10 @@ jobs:
         if: always()
         with: { name: contract-validator, path: "validator.*" }
   contract-validator-full:
-    if: github.event_name != 'pull_request'
+    # Review 2026-12-12 item 2: a PR into main runs the full validator on GitHub's merge ref (the exact merge result of
+    # the PR head with current main); stacked PRs between workstream branches keep the fast checks. Branch protection
+    # "require branches to be up to date" keeps that merge result current at promotion.
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
