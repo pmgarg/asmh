@@ -58,4 +58,4 @@ control is mocked. A run with a real model needs the self-hosted runner (the key
 ## Checks (local, 2026-12-12)
 
 * `pytest tests/dev/test_pi_adapter.py`: 15 passed (about 19 s with the image built). K1 and context suites after
-  the container adapter change: 189 passed. Full regression: see the commit message of the batch commit.
+  the container adapter change: 189 passed. Full regression `tools/run_tests.py` on the branch head (C stack + `governance/phase1-controls` + `phase1/ws-a-core` 3332230): 5,117 passed, 0 failed, 0 skipped (6 min 54 s). After checkpoint 1, the K1 wiring fixtures give the task the lease token and the run copies it (LLD C02.2).
