@@ -4452,7 +4452,18 @@
     {
      "with": "A",
      "item": "stale_on_change in the same transaction as a version change (FR-GT-05)",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-16",
+      "code": [
+       "asmh/gates/service.py:stale_mark",
+       "asmh/gates/service.py:GateService.record (binds)"
+      ],
+      "tests": [
+       "tests/dev/test_gate_service.py::test_stale_mark_runs_in_the_same_transaction_as_the_version_change"
+      ],
+      "note": "A composes Replanner(marks=[asmh.gates.api.stale_mark]) (S1.2.5)"
+     }
     }
    ]
   },
