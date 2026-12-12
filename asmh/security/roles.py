@@ -65,15 +65,24 @@ class VmPlan:
     probe: Mapping[str, Any] = field(default_factory=dict)
 
 
-def expected_probe(role: str, mount_points: Mapping[str, str], service_addrs: Mapping[str, str]) -> dict[str, Any]:
-    """What the guest probe must observe: every mounted store at its mount point with its mode, every other store's
-    mount point absent, every blocked service unreachable, every reachable one reachable."""
+def expected_probe(role: str, mount_points: Mapping[str, str], service_addrs: Mapping[str, str],
+                   devices: Mapping[str, str] | None = None, *, in_vm: bool = False) -> dict[str, Any]:
+    """What the guest probe must observe: every mounted store at its mount point with its mode (and, in a VM, its
+    block device's read-only flag), every other store's mount point absent, every blocked service unreachable, every
+    reachable one reachable; in a VM also: no direct internet, and a network interface only if the class has one."""
     row = role_matrix()[role]
-    return {"role": role,
-            "stores": {s: {"path": mount_points.get(s, f"/mnt/{s}"), "mode": m} for s, m in row["stores"].items()},
-            "services": {s: {"addr": service_addrs[s], "expect": v} for s, v in row["services"].items()
-                         if s in service_addrs},
-            "network": row["network"]}
+    stores = {s: {"path": mount_points.get(s, f"/mnt/{s}"), "mode": m} for s, m in row["stores"].items()}
+    for s, dev in (devices or {}).items():
+        if stores.get(s, {}).get("mode") in ("ro", "rw"):
+            stores[s]["device"] = dev
+    out = {"role": role, "stores": stores,
+           "services": {s: {"addr": service_addrs[s], "expect": v} for s, v in row["services"].items()
+                        if s in service_addrs},
+           "network": row["network"]}
+    if in_vm:
+        out["egress"] = {"direct_internet": {"addr": DIRECT_INTERNET, "expect": "blocked"}}
+        out["interfaces"] = 0 if row["network"] == "none" else 1
+    return out
 
 
 def plan_vm(role: str, host_paths: Mapping[str, str], *, state_dirs: tuple[str, ...] = (),
@@ -101,3 +110,109 @@ def plan_vm(role: str, host_paths: Mapping[str, str], *, state_dirs: tuple[str, 
         raise ValidationError("limits are vcpu, mem_mib and disk_gib, positive integers")
     drives = tuple({"drive_id": s, "path_on_host": host_paths[s], "is_read_only": m == "ro"} for s, m in mounts)
     return VmPlan(role, drives, tuple(p["routes"]), p["network"], p["identity"], lim)
+
+
+# ---- in-VM role probe (KVM runner part of S1.4.4 / S1.5.1 / S1.5.6) -------------------------------------------------
+# The trial rootfs's init (evals/trial-rootfs/init.sh, PID 1) mounts only the job drive. A role VM boots this pre-init
+# first: it mounts every store drive of the role at /mnt/<store> (ro drives read-only; Firecracker also marks the
+# block device read-only, which the probe checks separately), then hands over to the trial init unchanged.
+ROLE_INIT_PATH = "/asmh-role-init"
+ROLE_INIT = """#!/bin/sh
+# ASMH role-sandbox pre-init (S1.5.1): attach the role's store drives named on the kernel command line
+# (asmh.store=<dev>:<store>:<ro|rw>), then run the trial init.
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs -o mode=0755,size=1m mnt /mnt
+for spec in $(tr ' ' '\\n' < /proc/cmdline | sed -n 's/^asmh\\.store=//p'); do
+  dev=${spec%%:*}; rest=${spec#*:}; store=${rest%%:*}; mode=${rest#*:}
+  mkdir -p "/mnt/$store"
+  if [ "$mode" = rw ]; then mount -t ext4 -o rw "/dev/$dev" "/mnt/$store"
+  else mount -t ext4 -o ro,noload "/dev/$dev" "/mnt/$store"; fi
+done
+umount /proc
+exec /asmh-init
+"""
+DIRECT_INTERNET = "1.1.1.1:443"          # no Z4 role reaches the internet directly (proxy roles go via the proxy)
+
+
+def guest_devices(plan: VmPlan) -> dict[str, str]:
+    """Firecracker attaches the root drive as vda, then the other drives in config order: job drive vdb, stores
+    from vdc in the plan's order."""
+    return {d["drive_id"]: f"vd{chr(ord('c') + i)}" for i, d in enumerate(plan.drives)}
+
+
+def role_vm_config(plan: VmPlan, *, kernel: str, rootfs: str, job_drive: str, base_boot_args: str,
+                   tap: str | None = None, guest_ip: str | None = None, host_ip: str | None = None,
+                   guest_mac: str = "06:00:ac:10:00:02") -> dict[str, Any]:
+    if len(plan.drives) > 20:
+        raise ValidationError("too many store drives for one VM")
+    devs = guest_devices(plan)
+    args = base_boot_args.replace(" init=/asmh-init", f" init={ROLE_INIT_PATH}")
+    if f"init={ROLE_INIT_PATH}" not in args:
+        raise ValidationError("base boot args must name init=/asmh-init")
+    args += "".join(f" asmh.store={devs[d['drive_id']]}:{d['drive_id']}:{'ro' if d['is_read_only'] else 'rw'}"
+                    for d in plan.drives)
+    if (plan.network == "none") != (tap is None):
+        raise PolicyDenied(f"role {plan.role}: network class {plan.network} "
+                           f"{'must not have' if plan.network == 'none' else 'needs'} a network interface")
+    if tap is not None:
+        args += f" ip={guest_ip}::{host_ip}:255.255.255.252::eth0:off"
+    cfg: dict[str, Any] = {
+        "boot-source": {"kernel_image_path": kernel, "boot_args": args},
+        "drives": [{"drive_id": "rootfs", "path_on_host": rootfs, "is_root_device": True, "is_read_only": True},
+                   {"drive_id": "job", "path_on_host": job_drive, "is_root_device": False, "is_read_only": False}]
+                  + [{**d, "is_root_device": False} for d in plan.drives],
+        "machine-config": {"vcpu_count": plan.limits["vcpu"], "mem_size_mib": plan.limits["mem_mib"], "smt": False},
+    }
+    if tap is not None:
+        cfg["network-interfaces"] = [{"iface_id": "eth0", "guest_mac": guest_mac, "host_dev_name": tap}]
+    return cfg
+
+
+def check_role_vm_config(cfg: Mapping[str, Any], plan: VmPlan, state_dirs: tuple[str, ...] = ()) -> list[str]:
+    """Independent re-check of a role VM config against its plan (defence against later edits)."""
+    out = []
+    drives = list(cfg.get("drives") or [])
+    out += state_mount_problems([d.get("path_on_host", "") for d in drives], state_dirs)
+    if "mmds-config" in cfg:
+        out.append("MMDS (metadata service) must not be configured")
+    if "vsock" in cfg:
+        out.append("no vsock channel in a role sandbox")
+    roots = [d for d in drives if d.get("is_root_device")]
+    if len(roots) != 1 or not roots[0].get("is_read_only") or drives[:1] != roots:
+        out.append("exactly one read-only root drive, first")
+    want = {d["drive_id"]: bool(d["is_read_only"]) for d in plan.drives}
+    got = {d.get("drive_id"): bool(d.get("is_read_only")) for d in drives if d.get("drive_id") not in ("rootfs", "job")}
+    if got != want:
+        out.append(f"store drives {got} differ from the role plan {want}")
+    rw = [d.get("drive_id") for d in drives if not d.get("is_read_only")]
+    if set(rw) - {"job"} != {s for s, ro in want.items() if not ro}:
+        out.append("writable drives must be the job drive and the plan's rw stores only")
+    nics = cfg.get("network-interfaces") or []
+    if plan.network == "none" and nics:
+        out.append("network class none: no network interface allowed")
+    if plan.network != "none" and len(nics) != 1:
+        out.append("exactly one network interface (default-deny tap) required")
+    return out
+
+
+def probe_boots(role: str, host_ip: str, allowed_port: int, other_ports: Mapping[str, int]) -> list[dict[str, Any]]:
+    """The boots needed to exercise every service cell of a role when the host firewall admits ONE guest->host port
+    (tools/host/asmh-bench-net): each reachable service gets its own boot with its listener on the allowed port; every
+    blocked service listens on its own other port in every boot (the default-deny firewall must stop it). Returns
+    [{"focus": service or None, "listeners": {service: port}, "expected_services": {...}}]."""
+    row = role_matrix()[role]
+    reachable = sorted(s for s, v in row["services"].items() if v == "reachable")
+    blocked = sorted(s for s, v in row["services"].items() if v == "blocked")
+    if set(blocked) - set(other_ports):
+        raise ValidationError(f"no host port for blocked services {sorted(set(blocked) - set(other_ports))}")
+    if allowed_port in {other_ports[s] for s in blocked}:
+        raise ValidationError("a blocked service may not listen on the allowed port")
+    boots = []
+    for focus in (reachable or [None]):
+        listeners = {s: other_ports[s] for s in blocked}
+        if focus is not None:
+            listeners[focus] = allowed_port
+        boots.append({"focus": focus, "listeners": listeners,
+                      "service_addrs": {s: f"{host_ip}:{p}" for s, p in listeners.items()}})
+    return boots
