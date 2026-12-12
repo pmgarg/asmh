@@ -2238,7 +2238,11 @@
     "tests/dev/test_task_run_machines.py::test_every_terminal_cause_escalates_and_blocks_dependants",
     "tests/dev/test_task_run_machines.py::test_failure_class_guards_read_the_trigger_fact"
    ],
-   "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS); backoff timing of T14 (min(2^attempt*30 s, 15 min), full jitter) is the scheduler's next step"
+   "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS); backoff timing of T14 (min(2^attempt*30 s, 15 min), full jitter) is the scheduler's next step",
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-10.md"
+   }
   },
   "S1.2.2": {
    "status": "CANDIDATE_READY",
@@ -2457,7 +2461,11 @@
     "tests/dev/test_task_run_machines.py::test_unresumable_suspended_run_is_superseded_by_a_restart",
     "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease"
    ],
-   "note": "resume vs restart decision and restart runs done; restart FROM a checkpoint needs S1.3.1 checkpoints"
+   "note": "resume vs restart decision and restart runs done; restart FROM a checkpoint needs S1.3.1 checkpoints",
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-10.md"
+   }
   },
   "S1.4.1": {
    "status": "NOT_STARTED",

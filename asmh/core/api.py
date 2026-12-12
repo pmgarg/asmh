@@ -19,6 +19,7 @@ from asmh.core.enablement import DISABLED, RELEASE_INTENTS, RUNTIME_PHASE, refus
 from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
                                    TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
 from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
+from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, recover_intents, submit_intent)
 from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
@@ -36,4 +37,4 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
                            "submit_intent", "AccessFinding", "audit_store_access", "is_under_any",
-                           "prepare_state_dir", "require_safe_store"]
+                           "prepare_state_dir", "require_safe_store", "K2Model", "k2"]
