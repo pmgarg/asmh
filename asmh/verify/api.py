@@ -42,6 +42,10 @@ from asmh.verify.mutation import MAX_MUTANTS, Mutant, MutationResult, generate_m
 from asmh.verify.validation import (SEEDING_METHODS, SuiteCandidate, VerifierValidation, derive_verifier_validation,
                                     tally)
 
+from asmh.verify import isolation
+from asmh.verify.rubrics import (EvidenceFact, HeldEvidence, JudgeJob, RubricScorer, ScoreRecord, rubric_digest,
+                                 rubric_problems)
+
 __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set", "check_obligation_set",
            "derive_obligations", "expected_obligations", "verification_outcome", "ASSURANCE", "Mount",
            "allowed_proposals", "assurance_inputs_bundle", "check_mount_plan", "order_verification_job", "profile_for",
@@ -64,4 +68,5 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "CALIBRATED_JUDGE_FROM_PHASE", "POLICY", "POLICY_VERSION", "JudgeRecord", "JudgeRegistry", "derive_calibration",
            "judge_identity", "policy_threshold", "registers", "policy", "MAX_MUTANTS", "Mutant", "MutationResult",
            "generate_mutants", "mutation_outcome", "SEEDING_METHODS", "SuiteCandidate", "VerifierValidation",
-           "derive_verifier_validation", "tally"]
+           "derive_verifier_validation", "tally", "isolation", "EvidenceFact", "HeldEvidence", "JudgeJob", "RubricScorer",
+           "ScoreRecord", "rubric_digest", "rubric_problems"]

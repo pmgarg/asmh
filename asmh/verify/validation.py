@@ -77,7 +77,8 @@ def derive_verifier_validation(per_level: Iterable[Mapping], known_good: int, th
     th = dict(thresholds or {}) if isinstance(thresholds, Mapping) else {}
     max_fnr = policy_threshold("verifier_max_fnr_mandatory", th.get("max_fnr_mandatory"))
     max_fpr = policy_threshold("verifier_max_fpr", th.get("max_fpr"))
-    out, ok = [], type(known_good) is int and known_good >= 1
+    good_ok = type(known_good) is int and known_good >= 1        # an empty known-good set never qualifies a verifier
+    out, ok = [], good_ok
     seen = set()
     for row in per_level:
         lv = row.get("level")
@@ -85,8 +86,8 @@ def derive_verifier_validation(per_level: Iterable[Mapping], known_good: int, th
         if not all(type(x) is int and x >= 0 for x in (d, m, f)) or type(lv) is not int:
             raise ValidationError(f"verifier validation: malformed per-level counts {dict(row)!r}")
         seen.add(lv)
-        fnr = m / (d + m) if d + m else 1.0
-        fpr = f / known_good if ok else 1.0
+        fnr = m / (d + m) if d + m else 1.0                      # no seeded sample at a level: nothing shown, worst case
+        fpr = f / known_good if good_ok else 1.0                 # per-level rate, reported as measured
         if (lv in set(mandatory_levels) | {r.get("level") for r in per_level if r.get("detected", 0) + r.get("missed", 0)}
                 and fnr > max_fnr) or fpr > max_fpr:
             ok = False

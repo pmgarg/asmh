@@ -113,13 +113,26 @@ def test_low_confidence_never_routes_to_repair():
 
 
 # ------------------------------------------------------------------ binding and repeated UNKNOWN
-def test_second_consecutive_unknown_escalates_and_known_resets():
+def test_second_consecutive_unknown_escalates():
     b = book()
     assert b.record(facts(failures=())).action == "DIAGNOSE"
     d2 = b.record(facts(failures=(), attempt=2))
     assert d2.action == "ESCALATE" and d2.result["mapping_rule"] == "UNKNOWN_REPEATED"
     assert b.record(facts(attempt=3)).action == "REPAIR"
-    assert b.record(facts(failures=(), attempt=4)).action == "DIAGNOSE"
+
+
+def test_unknown_rediagnosis_is_bounded_even_when_alternating():
+    """Owner direction 2026-12-12: UNKNOWN re-diagnosis is bounded per task and escalates when exhausted; a known
+    diagnosis in between does not reset the budget (UNKNOWN, REPAIR, UNKNOWN escalates)."""
+    from asmh.verify.recovery import MAX_UNKNOWN_DIAGNOSES
+    assert MAX_UNKNOWN_DIAGNOSES == 2
+    b = book()
+    assert b.record(facts(failures=())).action == "DIAGNOSE" and b.unknown_count(TASK) == 1
+    assert b.record(facts(attempt=2)).action == "REPAIR" and b.unknown_count(TASK) == 1
+    d = b.record(facts(failures=(), attempt=3), submitted=[lbl("MODEL_CAPABILITY", 0.9)], submitter=AGENT)
+    assert d.action == "ESCALATE" and d.result["mapping_rule"] == "UNKNOWN_REPEATED" and b.unknown_count(TASK) == 2
+    assert d.record["recovery_action"] == "ESCALATE"
+    assert book().record(facts(failures=())).action == "DIAGNOSE"          # the budget is per task
 
 
 def test_unknown_escalation_record_is_consistent():

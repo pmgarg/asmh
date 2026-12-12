@@ -8,7 +8,9 @@ Three parts, all deterministic:
    architect role in the trusted role records -> HUMAN; any other submitter is refused. Classifier labels drive
    recovery only while the diagnosis classifier (judge family `failure_diagnosis`) holds a current calibration.
 2. Diagnosis binding. A diagnosis is bound to the failure it diagnoses (`failure_key`: task, attempt, candidate,
-   observed failure classes). A later failure needs a new diagnosis. A second consecutive UNKNOWN escalates.
+   observed failure classes). A later failure needs a new diagnosis. A second consecutive UNKNOWN escalates, and so
+   does the MAX_UNKNOWN_DIAGNOSES-th UNKNOWN of a task even when other diagnoses came between (owner direction
+   2026-12-12: UNKNOWN re-diagnosis is bounded and escalates when exhausted; it cannot alternate forever).
 3. Routing. Every recovery action has exactly one transition out of FAILED_RETRYABLE (A-R4-4): RETRY, REPAIR,
    DIAGNOSE, SWITCH_MODEL_OR_STRATEGY -> T14; REPLAN, RESEARCH, REDESIGN -> T16; ESCALATE, SUSPEND -> T15. With a
    current diagnosis, the diagnosis alone decides; the transition's failure class is used only for an undiagnosed
@@ -99,6 +101,9 @@ class FailureFacts:
         return failure_key(self.task_id, self.attempt, self.candidate, self.observed_failures)
 
 
+MAX_UNKNOWN_DIAGNOSES = 2       # per task, consecutive or not (controller record)
+
+
 @dataclass(frozen=True)
 class RecordedDiagnosis:
     result: dict              # recovery_class, recovery_action, mapping_rule (+ label, recorded)
@@ -127,6 +132,7 @@ class DiagnosisBook:
     engine: object = None
     _current: dict[str, RecordedDiagnosis] = field(default_factory=dict)
     _history: list[RecordedDiagnosis] = field(default_factory=list)
+    _unknowns: dict[str, int] = field(default_factory=dict)
 
     def record(self, facts: FailureFacts, *, submitted: Iterable = (), submitter: Mapping | None = None,
                classifier_calibrated: bool = False, contract_unmeetable: bool = False,
@@ -137,9 +143,11 @@ class DiagnosisBook:
         labels = canonical_labels(submitted, submitter, self.human_roles) + rule_labels(facts.observed_failures)
         prev = self._load(facts.task_id)
         prev_unknown = prev is not None and prev.recovery_class == "UNKNOWN"
+        n_unknown = self.unknown_count(facts.task_id)
+        exhausted = prev_unknown or n_unknown + 1 >= MAX_UNKNOWN_DIAGNOSES
         m = map_diagnosis(labels, contract_unmeetable=contract_unmeetable, verifier_missed=verifier_missed,
                           classifier_calibrated=classifier_calibrated)
-        if m["recovery_class"] == "UNKNOWN" and prev_unknown:
+        if m["recovery_class"] == "UNKNOWN" and exhausted:
             m = dict(m, recovery_action="ESCALATE", mapping_rule="UNKNOWN_REPEATED")
         well_formed = bool(labels) and all(valid_confidence(l["confidence"]) and l["evidence"]
                                            and l["label"] in DIAGNOSIS_LABELS for l in labels)
@@ -149,16 +157,27 @@ class DiagnosisBook:
                                   created_at=self.clock(), task_id=facts.task_id, labels=labels,
                                   run_id=facts.run_id, contract_unmeetable=contract_unmeetable,
                                   verifier_missed=verifier_missed, classifier_calibrated=classifier_calibrated,
-                                  previous_unknown=prev_unknown)
+                                  previous_unknown=exhausted if m["recovery_class"] == "UNKNOWN" else prev_unknown)
             if (rec["recovery_class"], rec["recovery_action"]) != (m["recovery_class"], m["recovery_action"]):
                 raise ValidationError("diagnosis record disagrees with the recovery mapping")
         d = RecordedDiagnosis(m, rec, facts.key, tuple(labels), classifier_calibrated)
-        self._save(facts.task_id, d)
+        if m["recovery_class"] == "UNKNOWN":
+            n_unknown += 1
+        self._unknowns[facts.task_id] = n_unknown
+        self._save(facts.task_id, d, n_unknown)
         self._current[facts.task_id] = d
         self._history.append(d)
         return d
 
-    def _save(self, task_id: str, d: RecordedDiagnosis) -> None:
+    def unknown_count(self, task_id: str) -> int:
+        """UNKNOWN diagnoses recorded for the task so far (persisted on the task with `engine`)."""
+        if self.engine is None:
+            return self._unknowns.get(task_id, 0)
+        with self.engine.store.read() as u:
+            t = u.projections.get("task", task_id)
+        return int(thaw(t.data).get("unknown_diagnoses", 0)) if t is not None else 0
+
+    def _save(self, task_id: str, d: RecordedDiagnosis, n_unknown: int = 0) -> None:
         if self.engine is None:
             return
         with self.engine.store.read() as u:
@@ -167,7 +186,7 @@ class DiagnosisBook:
             raise ValidationError(f"no task {task_id} to diagnose")
         self.engine.record_data("task", task_id, {"current_diagnosis": {
             "result": d.result, "record": d.record, "failure_key": d.failure_key, "labels": list(d.labels),
-            "classifier_calibrated": d.classifier_calibrated}}, expected_version=t.version,
+            "classifier_calibrated": d.classifier_calibrated}, "unknown_diagnoses": n_unknown}, expected_version=t.version,
             project_id=self.project_id, actor=CONTROLLER, note="diagnosis.recorded")
 
     def _load(self, task_id: str) -> RecordedDiagnosis | None:

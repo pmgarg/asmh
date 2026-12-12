@@ -2647,7 +2647,19 @@
     "branch": "phase1/ws-d-batch-05",
     "handoff": "governance/handoffs/phase1-ws-d-batch-05.md"
    },
-   "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)"
+   "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)",
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "sign per-criterion verification evidence through asmh.thread.api EvidenceProducer(SigningService) and append to EvidenceStore; gate reads evidence_status/satisfies_gate",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "verify_candidate as the minimal-flow entry point on the checkpoint-2 base",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.9.2": {
    "status": "CANDIDATE_READY",
@@ -2761,7 +2773,14 @@
     "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
    },
-   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)"
+   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "RECOVERY_GUARDS (recovery_allows_retry, replan_class, attempts_exhausted) on T14-T16 incl. the bounded UNKNOWN re-diagnosis",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.9.6": {
    "status": "IN_PROGRESS",
@@ -2828,12 +2847,49 @@
    }
   },
   "S1.9.8": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
-    "governance/change-requests/CR-0007.md"
+    "governance/handoffs/phase1-ws-d-batch-12.md",
+    "tests/dev/test_rubrics.py"
    ],
    "independent_review": null,
-   "note": "held: LLD C13.7 rule 4 and SR-07/reference kernel disagree on the weighted score (CR-0007 PROPOSED, owner decision card posted 2026-12-12)"
+   "requirements": [
+    "FR-VR-17"
+   ],
+   "code_refs": [
+    "asmh/verify/rubrics.py",
+    "asmh/verify/manifest.py",
+    "asmh/gates/evaluator.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_rubrics.py::test_positive_score_without_evidence_is_refused_by_schema",
+    "tests/dev/test_rubrics.py::test_one_failing_mandatory_item_fails_whatever_the_weighted_score",
+    "tests/dev/test_rubrics.py::test_unverifiable_mandatory_item_is_a_failure",
+    "tests/dev/test_rubrics.py::test_weighted_score_counts_only_pass_items",
+    "tests/dev/test_rubrics.py::test_ties_take_the_lower_band_and_pass_needs_required_evidence_kind",
+    "tests/dev/test_rubrics.py::test_unusable_rubrics_are_refused",
+    "tests/dev/test_rubrics.py::test_claims_that_disagree_with_the_scores_are_refused",
+    "tests/dev/test_rubrics.py::test_unsupported_citations_reset_the_item",
+    "tests/dev/test_rubrics.py::test_before_phase_4_every_score_waits_for_a_human",
+    "tests/dev/test_rubrics.py::test_a_human_cannot_pass_what_the_evidence_fails",
+    "tests/dev/test_rubrics.py::test_derivation_equals_the_reference_on_random_rubrics"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-12",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-12.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "HeldEvidence filled from B's EvidenceStore (current, signed, controller-observed records) instead of the in-memory holder",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "rubric_score.submit proposal routed to RubricScorer.submit; human_review_decide through the API with B's role records",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.9.9": {
    "status": "IN_PROGRESS",
@@ -2957,6 +3013,13 @@
     "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
     "tests/dev/test_gate_waivers.py::test_config_non_waivable_items_only_tighten",
     "tests/dev/test_gate_waivers.py::test_waiver_record_schema_requires_fr_gt_04_fields"
+   ],
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "MaintenanceJobs.register('waiver_expiry', every_s, fn): D supplies an idempotent expiry fn (due_expiries then gate.evaluate)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
    ]
   },
   "S1.11.3": {
@@ -2985,6 +3048,18 @@
     "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
     "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
     "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing"
+   ],
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "replace D's binds digest in asmh/gates/approvals.py with asmh.policy.api canonical_binds/binds_digest",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "stale_on_change in the same transaction as a version change (FR-GT-05)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
    ]
   },
   "S1.12.1": {
@@ -3172,7 +3247,14 @@
    "candidate": {
     "branch": "phase1/ws-d-batch-06",
     "handoff": "governance/handoffs/phase1-ws-d-batch-06.md"
-   }
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "SourceProvenanceLog(engine).record(... gate_evidence ...) before moving a protected branch; GitHost.update_branch through guarded_update(ProtectedBranchGuard)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.17.2": {
    "status": "NOT_STARTED",
@@ -3403,7 +3485,14 @@
     "branch": "phase1/ws-d-batch-08",
     "handoff": "governance/handoffs/phase1-ws-d-batch-08.md"
    },
-   "note": "evidence bundle has no screenshots yet: needs a real-browser adapter (BROWSER channel) in the runner image; journeys/exploration use the HTML form adapter (handoff batch 8)"
+   "note": "evidence bundle has no screenshots yet: needs a real-browser adapter (BROWSER channel) in the runner image; journeys/exploration use the HTML form adapter (handoff batch 8)",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "CI build step for D's browser adapter image (screenshots)",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.18.4": {
    "status": "IMPLEMENTED",

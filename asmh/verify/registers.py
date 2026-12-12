@@ -87,6 +87,9 @@ THRESHOLD_SITES = {
     "gates.evaluator:evaluate_gate.threshold": ("HUMAN_APPROVED", None, None),     # human-maintained gate catalogue
     "verify.recovery:classifier_accuracy.threshold": ("OWNER_PENDING", None, None),   # AT-FR-VR-08: value not yet set by the owner
     "verify.product_runtime:application-runtime-manifest.resource_budgets": ("HUMAN_APPROVED", None, None),  # declared (R13)
+    "verify.rubrics:derive.pass_threshold": ("RUBRIC_ARTIFACT", None, None),   # versioned rubric, K5 [0, 1]; mandatory never averaged
+    "verify.rubrics:PASSING_SCORE": ("CONTROLLER_RECORD", None, None),
+    "verify.recovery:MAX_UNKNOWN_DIAGNOSES": ("CONTROLLER_RECORD", None, None),  # owner direction 2026-12-12         # reference rounds 5-6 passing-claim score
 }
 
 # ------------------------------------------------------------------------------------------------ type 7: fail-open comparators
@@ -123,6 +126,9 @@ COMPARATORS = {
     "verify.validation:_level_ok": True,
     "verify.validation:VerifierValidation.promotable": True,
     "verify.validation:VerifierValidation.level_usable": "READY",
+    "verify.rubrics:item_verdict": "PASS",
+    "verify.rubrics:RubricScorer.submit": "verdict PASS",
+    "verify.rubrics:RubricScorer.outcome": "PASS",
     "gates.evaluator:evaluate_gate": "PASS",
     "gates.evaluator:guard_facts": "gate_items_pass",
     "gates.evaluator:transition_for": "to PASS",
@@ -132,6 +138,7 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
     "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
     "verify.oracles:_numerical": "as above",
     "verify.oracles:_property": "as above",

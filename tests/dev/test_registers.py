@@ -442,7 +442,42 @@ def _probe_validation():
     return bad
 
 
+def _probe_rubrics():
+    import test_rubrics as TR
+    from asmh.verify import rubrics as RBm
+    bad = []
+    it = TR.rubric()["items"][0]
+    for score, evs in ((NAN, [TR.ev("TEST_RESULT", TR.E_TEST)]), (None, [TR.ev("TEST_RESULT", TR.E_TEST)]), ("9", []),
+                       (9, []), (9, [{"kind": None}]), (11, [TR.ev("TEST_RESULT", TR.E_TEST)]), (6, [TR.ev("TEST_RESULT", TR.E_TEST)])):
+        if not non_positive(lambda: RBm.item_verdict(it, score, evs), lambda v: v == "PASS"):
+            bad.append(("item_verdict", score, evs))
+    for b in ([{"min": 0, "max": 10, "meaning": "pass?"}, {"min": 0, "max": 10, "meaning": "FAIL"}], [], None):
+        if not non_positive(lambda: RBm.item_verdict(dict(it, bands=b), 9, [TR.ev("TEST_RESULT", TR.E_TEST)]), lambda v: v == "PASS"):
+            bad.append(("item_verdict bands", b))
+    S = TR.scorer(judges=TJ.registry(phase=1))
+    for mut in (lambda s: s.update(items=[]), lambda s: s.update(project_id=None), lambda s: s.update(rubric=None),
+                lambda s: s["items"][0].update(score=NAN)):
+        sc = TR.score(TR.GOOD_ITEMS())
+        mut(sc)
+        if not non_positive(lambda: S.submit(TR.job(), TR.rubric(), sc, rubric_family=TR.FAMILY, judge=TJ.JUDGE),
+                            lambda v: v.record.get("verdict") == "PASS"):
+            bad.append(("submit", sc))
+    S2 = TR.scorer()
+    for fam, judge, r in ((None, TJ.JUDGE, TR.rubric()), (TR.FAMILY, None, TR.rubric()), (TR.FAMILY, {"model": None}, TR.rubric()),
+                          (TR.FAMILY, TJ.JUDGE, TR.rubric(pass_threshold=NAN)), (TR.FAMILY, TJ.JUDGE, None)):
+        if not non_positive(lambda: S2.submit(TR.job(), r, TR.score(TR.GOOD_ITEMS(), TR.rubric()), rubric_family=fam, judge=judge),
+                            lambda v: v.record.get("verdict") == "PASS"):
+            bad.append(("submit authority", fam, judge))
+    for sid in ("never", None, NAN, ""):
+        if S2.outcome(sid) == "PASS":
+            bad.append(("outcome", sid))
+    return bad
+
+
 PROBES = {
+    "verify.rubrics:item_verdict": _probe_rubrics,
+    "verify.rubrics:RubricScorer.submit": _probe_rubrics,
+    "verify.rubrics:RubricScorer.outcome": _probe_rubrics,
     "verify.mutation:mutation_outcome": _probe_mutation_outcome,
     "verify.validation:derive_verifier_validation": _probe_validation,
     "verify.validation:_level_ok": _probe_validation,

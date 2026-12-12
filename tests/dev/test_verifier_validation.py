@@ -151,3 +151,21 @@ def test_suite_needs_both_kinds_and_known_seeding_methods():
         SuiteCandidate("s", "SEEDED", "TYPO", 1, lambda: None)
     with pytest.raises(ValidationError):
         SuiteCandidate("s", "SEEDED", "MUTATION", 9, lambda: None)
+
+
+def test_per_level_counts_and_rates_are_reported_and_empty_sets_never_qualify():
+    per = [{"level": 1, "detected": 4, "missed": 1, "false_alarms": 0},   # level 1 fails FNR (20%)
+           {"level": 2, "detected": 5, "missed": 0, "false_alarms": 1}]
+    rows, _, status = derive_verifier_validation(per, 10)
+    assert status == "INVALID"
+    assert [(r["level"], r["detected"] + r["missed"], r["false_alarms"], r["fnr"], r["fpr"]) for r in rows] == [
+        (1, 5, 0, 0.2, 0.0), (2, 5, 1, 0.0, 0.1)]                      # each level's own rates, not a failure marker
+    empty_level = [{"level": 1, "detected": 0, "missed": 0, "false_alarms": 0},
+                   {"level": 2, "detected": 5, "missed": 0, "false_alarms": 0}]
+    assert derive_verifier_validation(empty_level, 10)[2] == "INVALID"    # no seeded sample at a mandatory level
+    good = [{"level": 1, "detected": 5, "missed": 0, "false_alarms": 0}, {"level": 2, "detected": 5, "missed": 0, "false_alarms": 0}]
+    assert derive_verifier_validation(good, 10)[2] == "VALID"
+    assert derive_verifier_validation(good, 0)[2] == "INVALID"            # no known-good sample
+    assert derive_verifier_validation([], 10)[2] == "INVALID"
+    with pytest.raises(ValidationError):
+        VerifierValidation(PROJECT, lambda: "2026-12-12T10:00:00Z").validate("v-empty", [])
