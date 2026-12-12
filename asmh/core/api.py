@@ -1,8 +1,8 @@
 """Public interface of C02 (LLD-C02).
 
 Exports the core interfaces (LLD-0.2, LLD-0.3), configuration handling (LLD-0.4) and the state store with its
-hash-chained event log (S1.1.1, S1.1.3; LLD C02.1). The transition function, outbox dispatcher and side-effect
-executor follow in the next E1.1 stories.
+hash-chained event log (S1.1.1, S1.1.3; LLD C02.1) and the atomic transition function with rebuild and recovery
+(S1.1.2; LLD C02.2, C02.3, C02.7). The outbox dispatcher and side-effect executor follow in S1.1.5.
 """
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
@@ -14,6 +14,8 @@ from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, ch
 from asmh.core.store import (DuplicateEvent, EventRepository, IdempotencyRecord, IdempotencyRepository,  # noqa: F401
                              InMemoryStateStore, OutboxItem, OutboxRepository, Projection, ProjectionRepository,
                              SqliteStateStore, StateStore, UnitOfWork, projection)
+from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
+                                   TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
 
 __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_overrides", "config_model", "loosening",
                            "snapshot", "validate_config", "validate_partial", "FrozenDict", "freeze", "thaw",
@@ -21,4 +23,6 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "genesis_hash", "sign_checkpoint", "verify_chain", "DuplicateEvent", "EventRepository",
                            "IdempotencyRecord", "IdempotencyRepository", "InMemoryStateStore", "OutboxItem",
                            "OutboxRepository", "Projection", "ProjectionRepository", "SqliteStateStore", "StateStore",
-                           "UnitOfWork", "projection"]
+                           "UnitOfWork", "projection", "Command", "EffectContext", "GuardContext", "ReadView",
+                           "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
+                           "recover"]

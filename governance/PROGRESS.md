@@ -80,4 +80,5 @@ and `asmh/ops` disabled until phases 4 and 6).
 
 | Batch | Stories | State | Handoff |
 |---|---|---|---|
-| WS-A 1 | S1.1.1, S1.1.3 | CANDIDATE_READY on `phase1/ws-a-core` (stacked on PR 17) | governance/handoffs/phase1-ws-a-batch-01.md |
+| WS-A 1 | S1.1.1, S1.1.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18, stacked on PR 17) | governance/handoffs/phase1-ws-a-batch-01.md |
+| WS-A 2 | S1.1.2 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-02.md |

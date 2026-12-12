@@ -1,0 +1,438 @@
+"""Atomic transition function, projections rebuild and recovery (S1.1.2; LLD C02.2, C02.3, C02.7 steps 1-2;
+FR-CP-01, FR-CP-02, FR-SM-01, FR-SM-03, FR-CP-09, FR-SM-09, INV-17).
+
+`TransitionEngine.transition(cmd)` is the only way an entity changes state. In ONE store transaction it:
+
+1. returns the stored response when `(subject, idempotency_key)` was already committed for the same request, and
+   raises Conflict when the key was used for a different request;
+2. plans the primary K2 transition and, after each applied transition, the coupled partner transitions (INV-17): for
+   every coupled machine whose entity is in a `from` state of a coupled transition, the first such transition whose
+   guard holds is applied too; if none applies the transaction commits only if the pair is still consistent
+   (INV-01..06), otherwise it aborts;
+3. checks the source state, the expected version (primary only) and the fencing token, and evaluates every `pre`
+   predicate through the guard registry (an unregistered predicate fails closed);
+4. appends a hash-chained event per applied transition carrying the full after-state of the entity, writes the
+   projection from that event, runs the `in_txn` effects through their registered owners and records every `outbox`
+   effect in the outbox (never performed here, INV-10).
+
+Anything that fails rolls the whole transaction back; the refusal itself is then recorded as a `request.rejected`
+event in a separate transaction (FR-SM-01 "rejected and logged").
+
+Every projection change is an event, so `rebuild()` reproduces the projections from the log alone and `recover()`
+(on start) verifies the chain, enters read-only mode on failure, and rebuilds projections that are behind the log.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping
+
+from asmh.core.eventlog import EventDraft
+from asmh.core.frozen import FrozenDict, freeze, thaw
+from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError,
+                                  is_id, record_digest)
+from asmh.core.statemachines import K2Model, Transition, base_name, k2
+from asmh.core.store import Projection, StateStore, projection
+
+EVENT_TYPE = {"task": "task.transitioned", "execution_run": "run.transitioned", "project": "project.transitioned",
+              "release": "release.transitioned", "side_effect_intent": "intent.transitioned",
+              "approval": "approval.decided", "waiver": "waiver.decided", "gate": "gate.state_changed",
+              "requirement": "entity.versioned"}
+CREATED_TYPE = "entity.versioned"
+REJECTED_TYPE = "request.rejected"
+IDEMPOTENCY_SCOPE = "transition"
+
+# INV-01..INV-06 (K2 invariants): allowed current-run states per task state.
+TASK_RUN = {"LEASED": {"REQUESTED", "NEGOTIATING", "STARTING", "RESUMING", "CANCELLING"},
+            "RUNNING": {"RUNNING", "CANCELLING"}, "VERIFYING": {"COMPLETED"}, "SUSPENDED": {"SUSPENDED", "COMPLETED"}}
+RUN_TERMINAL = {"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"}
+
+# Default partner links: the entity data field that names the coupled entity.
+PARTNER_FIELDS = {("task", "execution_run"): "current_run_id", ("execution_run", "task"): "task_id",
+                  ("release", "project"): "project_id"}
+
+
+@dataclass(frozen=True)
+class Command:
+    machine: str
+    subject_id: str
+    transition_id: str
+    expected_version: int
+    actor: Mapping[str, str]
+    idempotency_key: str
+    project_id: str
+    guard_inputs: Mapping[str, Any] = field(default_factory=dict)
+    payload: Mapping[str, Any] = field(default_factory=dict)
+    fencing_token: int | None = None
+    correlation_id: str | None = None
+
+    def request_digest(self) -> str:
+        return record_digest({"machine": self.machine, "subject": self.subject_id, "transition": self.transition_id,
+                              "expected_version": self.expected_version, "project": self.project_id,
+                              "guard_inputs": thaw(self.guard_inputs), "payload": thaw(self.payload),
+                              "fencing_token": self.fencing_token})
+
+
+@dataclass(frozen=True)
+class TransitionResult:
+    replayed: bool
+    response: FrozenDict
+
+    @property
+    def state(self) -> str:
+        return self.response["state"]
+
+    @property
+    def version(self) -> int:
+        return self.response["version"]
+
+    @property
+    def event_ids(self) -> tuple[str, ...]:
+        return tuple(self.response["events"])
+
+
+class ReadView:
+    """What a guard may see: reads only (guards never write, LLD C02.13)."""
+
+    def __init__(self, uow):
+        self._u = uow
+
+    def projection(self, entity_type: str, entity_id: str) -> Projection | None:
+        return self._u.projections.get(entity_type, entity_id)
+
+    def projections(self, entity_type: str) -> list[Projection]:
+        return self._u.projections.list(entity_type)
+
+
+@dataclass(frozen=True)
+class GuardContext:
+    view: ReadView
+    command: Command
+    machine: str
+    entity: Projection
+    transition: Transition
+    arg: str | None
+
+
+GuardFn = Callable[[GuardContext], "bool | tuple[bool, str]"]
+
+
+class EffectContext:
+    """Handed to an in-transaction effect handler. It may change the transitioning entity's data (`patch`) and
+    create or update other entities (`put_entity`); both become events, so rebuild reproduces them."""
+
+    def __init__(self, engine: "TransitionEngine", uow, command: Command, machine: str, entity_id: str,
+                 event_id: str, effect: str, arg: str | None):
+        self._e, self._u, self.command, self.machine, self.entity_id = engine, uow, command, machine, entity_id
+        self.event_id, self.effect, self.arg = event_id, effect, arg
+        self.view = ReadView(uow)
+        self._patch: dict[str, Any] = {}
+
+    def patch(self, **fields: Any) -> None:
+        self._patch.update(fields)
+
+    def put_entity(self, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
+                   expected_version: int) -> Projection:
+        return self._e._write_entity(self._u, self.command, entity_type, entity_id, state, data, expected_version,
+                                     causation_id=self.event_id, note=f"effect {self.effect}")[0]
+
+
+EffectFn = Callable[[EffectContext], None]
+
+
+def pair_consistent(machine: str, entity: Projection, partner_machine: str, partner: Projection | None) -> bool:
+    """INV-01..06 for a task and its current run; other pairs carry no structural invariant here."""
+    if {machine, partner_machine} != {"task", "execution_run"}:
+        return True
+    task, run = (entity, partner) if machine == "task" else (partner, entity)
+    if task is None:
+        return True
+    rs = run.state if run is not None else None
+    ts = task.state
+    if ts in TASK_RUN:
+        return rs in TASK_RUN[ts]
+    idle = rs is None or rs in RUN_TERMINAL or rs == "SUSPENDED"
+    if ts in ("PENDING", "BLOCKED", "READY", "SUCCEEDED", "FAILED_RETRYABLE"):
+        return idle
+    if ts == "FAILED_TERMINAL":
+        return idle or rs == "CANCELLING"
+    if ts in ("CANCELLED", "INVALIDATED"):
+        return rs is None or rs in RUN_TERMINAL or rs == "CANCELLING"
+    return True
+
+
+def _split(call: str) -> tuple[str, str | None]:
+    name = base_name(call)
+    arg = call[len(name):].strip()
+    return name, (arg[1:-1].strip() or None) if arg.startswith("(") and arg.endswith(")") else None
+
+
+class TransitionEngine:
+    def __init__(self, store: StateStore, *, guards: Mapping[str, GuardFn], effects: Mapping[str, EffectFn],
+                 model: K2Model | None = None, partner_fields: Mapping[tuple[str, str], str] | None = None,
+                 partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None):
+        self.store, self.k2 = store, model or k2()
+        self.guards, self.effects = dict(guards), dict(effects)
+        self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
+        self.partner_resolvers = dict(partner_resolvers or {})
+        unknown = set(self.effects) - set(self.k2.effect_registry)
+        if unknown:
+            raise ValidationError(f"effect handlers for effects not in the K2 effect registry: {sorted(unknown)}")
+        outboxed = {e for e in self.effects if self.k2.effect_registry[e].get("timing") != "in_txn"}
+        if outboxed:
+            raise ValidationError(f"outbox effects cannot run in the transaction (INV-10): {sorted(outboxed)}")
+
+    # ------------------------------------------------------------------------------------------- entities
+    def create(self, machine: str, entity_id: str, *, project_id: str, actor: Mapping[str, str],
+               idempotency_key: str, data: Mapping[str, Any] | None = None) -> TransitionResult:
+        """Create an entity in the initial state of its machine (version 1)."""
+        m = self.k2.machine(machine)
+        req = record_digest({"create": machine, "entity": entity_id, "project": project_id, "data": thaw(data or {})})
+        key = f"{entity_id}:{idempotency_key}"
+        with self.store.transaction() as u:
+            prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
+            if prior is not None:
+                return self._replay(prior, req)
+            if u.projections.get(machine, entity_id) is not None:
+                raise Conflict(f"{machine} {entity_id} already exists")
+            cmd = Command(machine, entity_id, "", 0, actor, idempotency_key, project_id)
+            p, ev_id = self._write_entity(u, cmd, machine, entity_id, m.initial, data or {}, 0, causation_id=None,
+                                          note="created", idempotency_key=idempotency_key)
+            resp = {"events": [ev_id], "state": p.state, "version": p.version}
+            u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
+        return TransitionResult(False, freeze(resp))
+
+    def _write_entity(self, u, cmd: Command, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
+                      expected_version: int, *, causation_id: str | None, note: str,
+                      idempotency_key: str | None = None) -> tuple[Projection, str]:
+        cur = u.projections.get(entity_type, entity_id)
+        have = cur.version if cur else 0
+        if have != expected_version:
+            raise Conflict("stale entity version", entity_type=entity_type, entity_id=entity_id,
+                           expected_version=expected_version, actual_version=have)
+        after = {"entity_type": entity_type, "entity_id": entity_id, "state": state, "version": have + 1,
+                 "data": thaw(data)}
+        ev = u.events.append(EventDraft(cmd.project_id, CREATED_TYPE, entity_type, entity_id, cmd.actor,
+                                        {"projection": after, "note": note}, subject_version=have + 1,
+                                        causation_id=causation_id, correlation_id=cmd.correlation_id,
+                                        idempotency_key=idempotency_key))
+        return u.projections.put(projection(entity_type, entity_id, state, have + 1, after["data"], ev.seq),
+                                 expected_version=have), ev.id
+
+    # ------------------------------------------------------------------------------------------ transition
+    def transition(self, cmd: Command) -> TransitionResult:
+        try:
+            return self._transition(cmd)
+        except (Conflict, PreconditionFailed, NotFound) as exc:
+            self._record_rejection(cmd, exc)
+            raise
+
+    def _replay(self, prior, request_digest: str) -> TransitionResult:
+        if prior.request_digest != request_digest:
+            raise Conflict("idempotency key already used for a different request")
+        return TransitionResult(True, prior.response)
+
+    def _transition(self, cmd: Command) -> TransitionResult:
+        if not cmd.idempotency_key:
+            raise ValidationError("every command carries an idempotency key (FR-SM-09)")
+        t = self.k2.transition(cmd.transition_id)
+        if t.machine != cmd.machine:
+            raise Conflict(f"{cmd.transition_id} is a {t.machine} transition, not {cmd.machine}")
+        key = f"{cmd.subject_id}:{cmd.idempotency_key}"
+        req = cmd.request_digest()
+        with self.store.transaction() as u:
+            prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
+            if prior is not None:
+                return self._replay(prior, req)
+            events: list[str] = []
+            queue: list[tuple[str, str, str, bool]] = [(cmd.machine, cmd.subject_id, cmd.transition_id, True)]
+            touched = {(cmd.machine, cmd.subject_id)}
+            primary_event: str | None = None
+            while queue:
+                machine, eid, tid, primary = queue.pop(0)
+                tr = self.k2.transition(tid)
+                cur = u.projections.get(machine, eid)
+                if cur is None:
+                    raise NotFound(f"no {machine} {eid}")
+                if cur.state not in tr.from_states:
+                    raise Conflict(f"transition {tid} is not enabled from {machine}.{cur.state}", machine=machine,
+                                   state=cur.state, transition_id=tid)
+                if primary and cur.version != cmd.expected_version:
+                    raise Conflict("stale version", expected_version=cmd.expected_version, actual_version=cur.version)
+                failed = self._failed_guards(u, cmd, machine, cur, tr)
+                if failed:
+                    raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
+                if primary and cmd.fencing_token is not None:
+                    token = cur.data.get("fencing_token")
+                    if token is None or token != cmd.fencing_token:
+                        raise Conflict("stale fencing token", transition_id=tid)
+                partners = {}
+                for c in tr.couples:
+                    pm = self.k2.transition(c).machine
+                    partners.setdefault(pm, []).append(c)
+                partner_ids = {pm: self._partner(u, machine, cur, pm) for pm in partners}
+                after, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
+                events.append(ev_id)
+                if primary:
+                    primary_event = ev_id
+                for pm, cands in partners.items():
+                    pid = partner_ids[pm]
+                    if pid is None or (pm, pid) in touched:
+                        continue
+                    pe = u.projections.get(pm, pid)
+                    if pe is None:
+                        continue
+                    match = [c for c in cands if pe.state in self.k2.transition(c).from_states]
+                    ok = [c for c in match if not self._failed_guards(u, cmd, pm, pe, self.k2.transition(c))]
+                    if ok:
+                        queue.append((pm, pid, ok[0], False))
+                        touched.add((pm, pid))
+                    elif not pair_consistent(machine, after, pm, pe):
+                        raise PreconditionFailed(
+                            f"{tid} leaves {pm} {pid} in {pe.state}, which violates INV-01..06, and no coupled "
+                            f"transition applies" + (f" (guards of {match} fail)" if match else ""),
+                            transition_id=tid, coupled=list(cands))
+            primary_after = u.projections.get(cmd.machine, cmd.subject_id)
+            resp = {"events": events, "state": primary_after.state, "version": primary_after.version}
+            u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
+        return TransitionResult(False, freeze(resp))
+
+    def _failed_guards(self, u, cmd: Command, machine: str, entity: Projection, tr: Transition) -> list[str]:
+        failed = []
+        view = ReadView(u)
+        for call in tr.pre:
+            name, arg = _split(call)
+            fn = self.guards.get(name)
+            if fn is None:
+                failed.append(f"{call}: no implementation registered (fail closed)")
+                continue
+            try:
+                res = fn(GuardContext(view, cmd, machine, entity, tr, arg))
+            except AsmhError as exc:
+                failed.append(f"{call}: {exc.detail}")
+                continue
+            ok, why = (res, "") if isinstance(res, bool) else (res[0], str(res[1]))
+            if ok is not True:
+                failed.append(f"{call}: {why or 'false'}")
+        return failed
+
+    def _partner(self, u, machine: str, entity: Projection, pm: str) -> str | None:
+        resolver = self.partner_resolvers.get((machine, pm))
+        if resolver is not None:
+            return resolver(ReadView(u), entity)
+        f = self.partner_fields.get((machine, pm))
+        value = entity.data.get(f) if f else None
+        return value if isinstance(value, str) else None
+
+    def _apply(self, u, cmd: Command, machine: str, cur: Projection, tr: Transition, causation: str | None
+               ) -> tuple[Projection, str]:
+        data = thaw(cur.data)
+        if machine == "task" and tr.id == "T07":
+            data["suspended_from"] = cur.state
+        after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
+                 "data": data}
+        payload = {"projection": after, "from": cur.state, "to": tr.to, "trigger": tr.trigger,
+                   "command": {"transition_id": cmd.transition_id, "subject_id": cmd.subject_id,
+                               "payload": thaw(cmd.payload)}}
+        ev = u.events.append(EventDraft(cmd.project_id, EVENT_TYPE[machine], machine, cur.entity_id, cmd.actor,
+                                        payload, subject_version=cur.version + 1, causation_id=causation,
+                                        correlation_id=cmd.correlation_id,
+                                        idempotency_key=cmd.idempotency_key if causation is None else None,
+                                        fencing_token=cmd.fencing_token if causation is None else None,
+                                        transition_id=tr.id))
+        p = u.projections.put(projection(machine, cur.entity_id, tr.to, cur.version + 1, data, ev.seq),
+                              expected_version=cur.version)
+        for call in tr.effects:
+            name, arg = _split(call)
+            reg = self.k2.effect_registry.get(name)
+            if reg is None:
+                raise Conflict(f"{tr.id}: effect {name} is not in the K2 effect registry")
+            if reg.get("timing") == "in_txn":
+                fn = self.effects.get(name)
+                if fn is None:
+                    raise Unavailable(f"{tr.id}: in-transaction effect {name} has no registered owner "
+                                      f"({reg.get('owner')}); refusing to commit without it", effect=name)
+                ctx = EffectContext(self, u, cmd, machine, cur.entity_id, ev.id, name, arg)
+                fn(ctx)
+                if ctx._patch:
+                    now = u.projections.get(machine, cur.entity_id)
+                    p = self._write_entity(u, cmd, machine, cur.entity_id, now.state,
+                                           {**thaw(now.data), **thaw(ctx._patch)}, now.version, causation_id=ev.id,
+                                           note=f"effect {name}")[0]
+            else:
+                u.outbox.add(ev.id, call, {"machine": machine, "entity_id": cur.entity_id, "transition_id": tr.id,
+                                           "arg": arg})
+        return p, ev.id
+
+    def _record_rejection(self, cmd: Command, exc: AsmhError) -> None:
+        if self.store.read_only or not is_id(cmd.subject_id) or not is_id(cmd.project_id):
+            return
+        try:
+            with self.store.transaction() as u:
+                u.events.append(EventDraft(cmd.project_id, REJECTED_TYPE, cmd.machine, cmd.subject_id, cmd.actor,
+                                           {"transition_id": cmd.transition_id, "status": exc.status,
+                                            "reason": exc.detail, "idempotency_key": cmd.idempotency_key,
+                                            "expected_version": cmd.expected_version,
+                                            "details": _jsonable(exc.extensions)},
+                                           correlation_id=cmd.correlation_id))
+        except AsmhError:
+            pass
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        return value if value == value and abs(value) != float("inf") else str(value)
+    return str(value)
+
+
+# ------------------------------------------------------------------------------------------- rebuild, recovery
+
+def rebuild(store: StateStore) -> str:
+    """LLD C02.3: truncate projections and replay every event carrying an after-state, in seq order. Returns the
+    projections digest."""
+    events = list(store.iter_events())
+    with store.transaction() as u:
+        u.projections.clear()
+        for ev in events:
+            after = ev.payload.get("projection")
+            if after is None:
+                continue
+            u.projections.put(projection(after["entity_type"], after["entity_id"], after["state"], after["version"],
+                                         thaw(after["data"]), ev.seq))
+        return u.projections.digest()
+
+
+@dataclass(frozen=True)
+class RecoveryReport:
+    chain_ok: bool
+    read_only: bool
+    stale_projections: int
+    rebuilt: bool
+    projections_digest: str | None
+
+
+def recover(store: StateStore, *, checkpoints=(), checkpoint_key: bytes | None = None) -> RecoveryReport:
+    """LLD C02.7 steps 1-2: verify the chain (read-only on failure), then rebuild projections if any is behind the
+    log. Steps 3-7 (leases, outbox re-dispatch, intents) belong to the scheduler, dispatcher and executor."""
+    report = store.verify_or_read_only(checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+    if not report.ok:
+        return RecoveryReport(False, True, 0, False, None)
+    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
+    for ev in store.iter_events():
+        after = ev.payload.get("projection")
+        if after is not None:
+            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
+    with store.read() as u:
+        live = {(p.entity_type, p.entity_id): p for p in u.projections.list()}
+    stale = sum(1 for k, (seq, after) in latest.items()
+                if k not in live or live[k].last_seq != seq or live[k].version != after["version"])
+    stale += sum(1 for k in live if k not in latest)
+    if stale:
+        return RecoveryReport(True, False, stale, True, rebuild(store))
+    with store.read() as u:
+        return RecoveryReport(True, False, 0, False, u.projections.digest())
