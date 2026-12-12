@@ -2649,14 +2649,28 @@
   "S1.9.10": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "tests/dev/test_verify_diagnosis.py",
-    "governance/handoffs/phase1-ws-d-batch-02.md"
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_diagnosis.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-d-batch-02",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-21"
+   ],
+   "code_refs": [
+    "asmh/verify/diagnosis.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_diagnosis.py::test_low_confidence_never_routes_to_repair",
+    "tests/dev/test_verify_diagnosis.py::test_conflicting_top_labels_are_unknown",
+    "tests/dev/test_verify_diagnosis.py::test_mapping_matches_reference_kernel",
+    "tests/dev/test_verify_diagnosis.py::test_diagnosis_record_schema_and_recheck"
+   ]
   },
   "S1.10.1": {
    "status": "NOT_STARTED",
@@ -2840,26 +2854,56 @@
   "S1.16.3": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "tests/dev/test_verify_obligations_jobs.py",
-    "governance/handoffs/phase1-ws-d-batch-02.md"
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_obligations_jobs.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-d-batch-02",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-22"
+   ],
+   "code_refs": [
+    "asmh/verify/jobs.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_obligations_jobs.py::test_controller_orders_each_assurance_type",
+    "tests/dev/test_verify_obligations_jobs.py::test_job_ordered_by_anyone_else_is_refused",
+    "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_profile_matches_trust_zones",
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more"
+   ]
   },
   "S1.16.4": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "tests/dev/test_verify_obligations_jobs.py",
-    "governance/handoffs/phase1-ws-d-batch-02.md"
+    "governance/handoffs/phase1-ws-d-batch-02.md",
+    "tests/dev/test_verify_obligations_jobs.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-d-batch-02",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
+    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+   },
+   "requirements": [
+    "FR-VR-23"
+   ],
+   "code_refs": [
+    "asmh/verify/obligations.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_obligations_jobs.py::test_expected_set_is_every_compiled_obligation_covering_a_task_criterion",
+    "tests/dev/test_verify_obligations_jobs.py::test_frozen_obligations_are_never_dropped_or_weakened",
+    "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification",
+    "tests/dev/test_verify_obligations_jobs.py::test_candidate_reported_results_never_satisfy_tier2_obligations",
+    "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel"
+   ]
   },
   "S1.16.5": {
    "status": "NOT_STARTED",
