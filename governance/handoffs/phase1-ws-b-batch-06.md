@@ -91,5 +91,5 @@ ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## Checks
 
-tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7), tests/dev/test_harness_release.py (3), tests/dev/test_privacy.py (11),
+tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry_redaction.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7), tests/dev/test_harness_release.py (3), tests/dev/test_privacy.py (11),
 tests/dev/test_restore_drill.py (4).

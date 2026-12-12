@@ -2626,7 +2626,7 @@
    ]
   },
   "S1.5.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -2636,7 +2636,12 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
+    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/48976802689"
+    ]
    },
    "requirements": [
     "NFR-SE-01",
@@ -2800,7 +2805,7 @@
    ]
   },
   "S1.5.6": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_signer_endpoint.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
@@ -2809,7 +2814,12 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
+    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/48976802689"
+    ]
    },
    "requirements": [
     "FR-RL-05"
@@ -3198,28 +3208,26 @@
    ]
   },
   "S1.13.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
-    "tests/dev/test_telemetry.py",
+    "tests/dev/test_telemetry_redaction.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
    },
    "requirements": [
     "NFR-PR-05"
    ],
    "acceptance_tests": [
-    "tests/dev/test_telemetry.py::test_each_pii_kind_is_redacted",
-    "tests/dev/test_telemetry.py::test_secret_shapes_keys_and_registered_values",
-    "tests/dev/test_telemetry.py::test_ordinary_numbers_and_ids_survive",
-    "tests/dev/test_telemetry.py::test_redacting_sink_redacts_before_storage",
-    "tests/dev/test_telemetry.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
-    "tests/dev/test_telemetry.py::test_policy_log_redact_is_the_shared_pipeline"
+    "tests/dev/test_telemetry_redaction.py::test_each_pii_kind_is_redacted",
+    "tests/dev/test_telemetry_redaction.py::test_secret_shapes_keys_and_registered_values",
+    "tests/dev/test_telemetry_redaction.py::test_ordinary_numbers_and_ids_survive",
+    "tests/dev/test_telemetry_redaction.py::test_redacting_sink_redacts_before_storage",
+    "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
+    "tests/dev/test_telemetry_redaction.py::test_policy_log_redact_is_the_shared_pipeline"
    ],
    "code_refs": [
     "asmh/security/telemetry.py",
@@ -3390,7 +3398,7 @@
    "independent_review": null
   },
   "S1.17.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_ai_governance.py",
     "governance/handoffs/phase1-ws-b-batch-07.md"
@@ -3398,7 +3406,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
+    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
    },
    "requirements": [
     "FR-POL-12"
@@ -3421,7 +3431,7 @@
    "independent_review": null
   },
   "S1.17.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_risk_supplier_baseline.py",
     "governance/handoffs/phase1-ws-b-batch-07.md"
@@ -3429,7 +3439,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
+    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
    },
    "requirements": [
     "FR-POL-13"
