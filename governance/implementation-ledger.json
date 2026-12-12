@@ -658,21 +658,36 @@
    "independent_review": null
   },
   "FR-RQ-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/linter.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-04": {
@@ -688,21 +703,36 @@
    "independent_review": null
   },
   "FR-RQ-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/intake.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/review.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-08": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-09": {
@@ -712,15 +742,25 @@
    "independent_review": null
   },
   "FR-RQ-10": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/intake.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-11": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/records.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-12": {
@@ -730,9 +770,14 @@
    "independent_review": null
   },
   "FR-RQ-13": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/req/review.py",
+    "asmh/req/service.py"
+   ],
+   "evidence": [
+    "tests/dev/test_requirements.py"
+   ],
    "independent_review": null
   },
   "FR-RQ-14": {
@@ -2444,29 +2489,66 @@
    }
   },
   "S1.7.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "note": "build-task block is WS-A AUTH-2; end-to-end test after the aligned scheduler is in the base",
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.7.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "note": "approval_current(DISCOVERY) is WS-B; end-to-end test with the real approvals guard pending",
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.8.1": {
    "status": "CANDIDATE_READY",
@@ -2697,9 +2779,16 @@
    "independent_review": null
   },
   "S1.16.9": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.17.1": {
    "status": "NOT_STARTED",
@@ -2732,9 +2821,16 @@
    "independent_review": null
   },
   "S1.17.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_requirements.py",
+    "governance/handoffs/phase1-ws-c-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-requirements",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md"
+   }
   },
   "S1.17.8": {
    "status": "CANDIDATE_READY",
