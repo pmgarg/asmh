@@ -6,7 +6,7 @@ guards (S1.2.3, S1.2.7; LLD C03.1, C03.2); the project lifecycle predicates, pla
 the hold attribute (S1.2.8); the task and run machines' scheduler-owned in-transaction effects (run creation, resume
 or restart, attempts, blocking dependants, runtime exclusion) and the run resume guards (S1.2.1); maintenance slots for periodic jobs (MaintenanceJobs: expiry, restore drill); the scheduler's recovery pass with
 retry backoff (S1.2.1); the replanner's invalidation fan-out (S1.2.5); the project capability register and convergence stall rule
-(S1.2.10).
+(S1.2.10); the recovery manager (S1.3.2; LLD C02.7).
 Implementation status is tracked per story in governance/implementation-ledger.json.
 """
 from asmh.sched.admission import MAX_OBJECTIVES, PlannerAdmission, Rejected, kahn_acyclic
@@ -14,6 +14,7 @@ from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
+from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
@@ -27,4 +28,5 @@ __all__ = ["EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView"
            "task_binding", "task_binds",
            "DEPENDENCY_TYPES", "Replanner", "task_dependencies", "BACKOFF_BASE_S", "BACKOFF_CAP_S", "backoff_cap",
            "HOLD_REASON", "ProjectCapabilities", "convergence", "derive_status",
-           "BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved"]
+           "BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved",
+           "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome"]
