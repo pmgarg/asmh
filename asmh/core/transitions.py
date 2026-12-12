@@ -236,6 +236,32 @@ class TransitionEngine:
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))
 
+    def put_record(self, record_type: str, record_id: str, data: Mapping[str, Any], *, project_id: str,
+                   actor: Mapping[str, str], idempotency_key: str, expected_version: int = 0) -> Projection:
+        """A controller-owned record with no K2 lifecycle (merge requests, integration records, ...): one
+        hash-chained event carrying the full after-state and a versioned projection under entity_type
+        `record:<record_type>` in state RECORDED. Optimistic concurrency on `expected_version` (0 creates);
+        idempotent per (record_id, key); rebuilt by `rebuild` like any projection; `refusal` still applies."""
+        if not isinstance(record_type, str) or not record_type.replace("_", "").isalnum() or not record_type.islower():
+            raise ValidationError("record_type is a lower-case identifier")
+        if self.k2.machines and record_type in self.k2.machines:
+            raise ValidationError(f"{record_type} has a K2 machine: use create/transition, not put_record")
+        etype = f"record:{record_type}"
+        req = record_digest({"put_record": etype, "id": record_id, "project": project_id, "data": thaw(data),
+                             "expected_version": expected_version})
+        key = f"{etype}:{record_id}:{idempotency_key}"
+        with self.store.transaction() as u:
+            prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
+            if prior is not None:
+                self._replay(prior, req)
+                return u.projections.get(etype, record_id)
+            cmd = Command(etype, record_id, "", expected_version, actor, idempotency_key, project_id)
+            p, ev_id = self._write_entity(u, cmd, etype, record_id, "RECORDED", {**thaw(data), "project_id": project_id},
+                                          expected_version, causation_id=None, note="record put",
+                                          idempotency_key=idempotency_key)
+            u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, {"events": [ev_id], "state": p.state, "version": p.version})
+            return p
+
     def record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
                     project_id: str, actor: Mapping[str, str], note: str) -> Projection:
         """Controller-owned data change without a state change (receipts, links); recorded as an event."""
@@ -280,6 +306,17 @@ class TransitionEngine:
                 return [f"{cmd.transition_id} is not enabled from {cur.state}"]
             return self._failed_guards(u, cmd, cmd.machine, cur, t)
 
+    @staticmethod
+    def _current_lease_token(u, machine: str, cur):
+        """LLD C02.2 `leases.current(cmd.subject).token`: the lease belongs to the task. A task carries its own
+        `lease_token`; any other subject (an execution run) is fenced by the CURRENT lease of the task it names in
+        `task_id`, so a run of a superseded lease cannot move. No task, no token: refused (fail closed)."""
+        if machine == "task":
+            return cur.data.get("lease_token")
+        task_id = cur.data.get("task_id")
+        task = u.projections.get("task", task_id) if isinstance(task_id, str) else None
+        return None if task is None else task.data.get("lease_token")
+
     def transition(self, cmd: Command) -> TransitionResult:
         try:
             return self._transition(cmd)
@@ -323,7 +360,7 @@ class TransitionEngine:
                 if failed:
                     raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
                 if primary and cmd.fencing_token is not None:
-                    token = cur.data.get("lease_token")
+                    token = self._current_lease_token(u, machine, cur)
                     if token is None or isinstance(cmd.fencing_token, bool) or token != cmd.fencing_token:
                         raise Conflict("stale fencing token", transition_id=tid)
                 partners = {}
