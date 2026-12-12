@@ -24,6 +24,7 @@ from asmh.core.budget import DIMENSIONS as BUDGET_DIMENSIONS  # noqa: F401
 from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
 from asmh.core.budget import account as budget_account, amounts as budget_amounts  # noqa: F401
 from asmh.core.budget import headroom as budget_headroom  # noqa: F401
+from asmh.core.checkpoints import Checkpoints, last_good_ref, shadow_ref  # noqa: F401
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, recover_intents, submit_intent)
@@ -39,7 +40,7 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
                            "subject_refusal", "OPERATIONS_RUN_STATES",
                            "BUDGET_DIMENSIONS", "BudgetExhausted", "BudgetLedger", "budget_account", "budget_amounts",
-                           "budget_headroom",
+                           "budget_headroom", "Checkpoints", "last_good_ref", "shadow_ref",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",

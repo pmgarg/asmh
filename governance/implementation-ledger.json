@@ -2882,9 +2882,39 @@
    ]
   },
   "S1.3.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_checkpoints.py",
+    "governance/handoffs/phase1-ws-a-batch-15.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-04",
+    "FR-VR-09"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
+    "tests/dev/test_checkpoints.py::test_restore_matches_the_recorded_digest_or_is_refused",
+    "tests/dev/test_checkpoints.py::test_suspension_needs_a_checkpoint_written_after_the_last_change",
+    "tests/dev/test_checkpoints.py::test_a_verifying_task_suspends_on_its_verification_checkpoint",
+    "tests/dev/test_checkpoints.py::test_only_the_current_live_run_is_checkpointed_and_a_workspace_is_required",
+    "tests/dev/test_checkpoints.py::test_last_good_is_the_verified_runs_latest_checkpoint_and_restores",
+    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
+    "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest"
+   ],
+   "code_refs": [
+    "asmh/core/checkpoints.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose Checkpoints.guards() (checkpoint_current) and the checkpoint.tag_last_good outbox handler in ControlPlane",
+    "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
+    "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)"
+   ]
   },
   "S1.3.2": {
    "status": "NOT_STARTED",
@@ -2956,11 +2986,11 @@
    "integration_pending": [
     "A: compose BudgetControl.guards() (budget_reserved) in ControlPlane, dropping the stand-in",
     "B/C: the model gateway (B RoutedGateway, C Pi model channel) and tool broker call BudgetControl.reserve_or_suspend before each call and BudgetLedger.settle/release after it",
-    "A: T07 needs checkpoint_current (S1.3.1); until then a budget suspension is refused (fail closed) and spend stays blocked"
+    "A: compose checkpoint_current (S1.3.1) so the budget suspension (T07) can commit in the composed control plane"
    ]
   },
   "S1.3.5": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_task_run_machines.py"
    ],
@@ -2969,7 +2999,8 @@
     "FR-SM-11"
    ],
    "code_refs": [
-    "asmh/sched/task_effects.py"
+    "asmh/sched/task_effects.py",
+    "asmh/core/checkpoints.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_task_run_machines.py::test_resumable_suspended_run_is_resumed_under_the_new_token",
@@ -2979,12 +3010,13 @@
     "tests/dev/test_task_run_machines.py::test_recovery_after_a_failed_run_restarts_from_the_checkpoint",
     "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
     "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
-    "tests/dev/test_task_run_machines.py::test_nothing_to_restart_from_starts_a_fresh_run"
+    "tests/dev/test_task_run_machines.py::test_nothing_to_restart_from_starts_a_fresh_run",
+    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint"
    ],
-   "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq is 0 until the S1.3.1 checkpoint writer records checkpoints on runs, so restart FROM a real checkpoint still needs S1.3.1",
+   "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq comes from the S1.3.1 checkpoints written for the run (0 when none)",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md"
    }
   },
   "S1.4.1": {
