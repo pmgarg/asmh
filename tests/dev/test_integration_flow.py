@@ -1,12 +1,16 @@
 """Daily A-B-C-D integration checkpoint: minimal end-to-end flow on the composed workstreams (owner review
 2026-12-12 item 6). Runs only on the integration composition (phase1/ws-exit-integration), where every package exists.
 
-One composition root wires the REAL components on one TransitionEngine:
-  A  asmh.sched  scheduler guards, leases (fencing), project lifecycle, planner admission
+The production composition root (asmh.sched.composition.ControlPlane) wires the REAL components on one
+TransitionEngine; this module only adds the named stand-ins for predicates and effects no owner implements yet:
+  A  asmh.sched  scheduler guards, leases (fencing), project lifecycle, task/run effects and guards, planner
+                 admission, maintenance jobs, merge adapter over B's source track
   B  asmh.policy approval guards + in-transaction approval/escalation effects + ApprovalService (expiry)
   C  asmh.req    requirement guards + RequirementsService (discovery, drafts, SPEC submission)
-  D  asmh.verify obligation derivation (independent verification) + diagnosis book and recovery routing
-Everything else is a NAMED stand-in (STANDINS below, plus the runtime transitions R01/R03 and the control-plane
+  D  asmh.verify obligation derivation (independent verification) + persisted diagnosis book and recovery routing;
+     asmh.gates  gate service registered on the outbox dispatcher
+  C  asmh.api    the K4 API over the same composition
+Everything else is a NAMED stand-in (FLOW_STANDINS below, plus the runtime transitions R01/R03 and the control-plane
 trigger step "approval granted -> Q02/P02"); the checkpoint report counts them, and they shrink as owners deliver.
 Scenarios: request to leased build task; expired approvals; lease fencing; failure recovery and independent
 verification; budget exhaustion (suspend + escalation); crash recovery on the SQLite store."""
@@ -19,22 +23,22 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (Command, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore,
-                           TransitionEngine, new_id, record_digest, thaw)
+from asmh.core.api import (Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
+                           new_id, thaw)
 from asmh.core.statemachines import k2
-from asmh.core.transitions import rebuild
-from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
-from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest
-from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
-from asmh.sched.api import LeaseManager, PlannerAdmission, ProjectLifecycle, Scheduler, SchedulerGuards, fire_project
+from asmh.core.transitions import Command, rebuild
+from asmh.policy.api import Directory, HumanToken
+from asmh.arch.api import design_record_digest
+from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
+from asmh.sched.composition import ControlPlane
+from asmh.sched.integration.githost import MergeAdapter
 from asmh.sched.leases import lease_of
-from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED, verification_outcome
-from asmh.verify.recovery import RECOVERY_GUARDS, DiagnosisBook, FailureFacts, route
+from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
+from asmh.verify.recovery import FailureFacts, route
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
 PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
-IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"]
 SVC = {"id": "asmh-control-plane", "kind": "service"}
 VERIFIER = {"id": "asmh-verification-controller", "kind": "service"}
 RUNTIME = {"id": "asmh-runtime-stand-in", "kind": "service"}
@@ -51,10 +55,11 @@ MAX_ATTEMPTS = 3
 # that it was used; the checkpoint report lists them (they shrink as owners deliver). The flow below may rely only
 # on the stand-ins in FLOW_STANDINS: test_flow_relies_only_on_the_declared_standins keeps that list honest.
 FLOW_STANDINS = frozenset({
-    "adrs_accepted", "arch_checks_registered", "architecture_selected", "attempts_remaining", "budget_reserved",
+    "adrs_accepted", "arch_checks_registered", "architecture_selected", "budget_reserved",
     "checkpoint_current", "defect_cap_not_reached", "design_coverage_complete",
     "evidence_current_signed", "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
-    "proposals_settled", "protected_suite_ready", "repairable_class", "run_result_valid", "runtime_negotiable", "terminal_condition"})
+    "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
+    "capability_register.update"})
 USED_STANDINS: set[str] = set()
 
 
@@ -63,6 +68,14 @@ def standin(name):
         USED_STANDINS.add(name)
         return True
     return guard
+
+
+def standin_effect(name):
+    def effect(ctx):
+        USED_STANDINS.add(name)
+    return effect
+
+
 
 
 class Clock:
@@ -82,20 +95,8 @@ class Clock:
         self.at += timedelta(**kw)
 
 
-class BApprovalsPort:
-    """Composition adapter: C's ApprovalPort onto B's ApprovalService. C binds a content digest; B binds a canonical
-    mapping, so the mapping is {"artifact_digests": [<C digest>]} and the subject's binds provider returns the same
-    shape from current state."""
-
-    def __init__(self, platform):
-        self.p = platform
-
-    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
-        return self.p.approvals.request(project_id=self.p.prj, kind=kind, scope={"action": f"approve.{kind}",
-                                        "target": f"{subject['type']}/{subject['id']}"},
-                                        binds={"artifact_digests": [binds_digest]}, subject=(subject["type"], subject["id"]),
-                                        requested_by={"id": requested_by, "kind": "agent_role"},
-                                        required_acknowledgements=list(must_acknowledge))
+_PROBE = ControlPlane(InMemoryStateStore(), DIRECTORY, Clock())          # what no owner implements yet
+UNOWNED_GUARDS, UNOWNED_EFFECTS = _PROBE.unowned_predicates, _PROBE.unowned_effects
 
 
 class Jobs:                            # D's review-job port is not on a branch yet (S1.9.1): records the orders
@@ -107,82 +108,21 @@ class Jobs:                            # D's review-job port is not on a branch 
         return new_id("tsk")
 
 
-def create_run(ctx):                   # run.create_or_resume: no owner yet (runtime manager); creates the run record
-    r = new_id("run")
-    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, 0)
-    ctx.patch(current_run_id=r)
-
-
 class Platform:
     def __init__(self, store, clock=None):
         self.store, self.clock = store, clock or Clock()
-        self.owners: dict[str, list[str]] = {}
-        providers = {
-            "project": lambda view, pid: ({"artifact_digests": [d["discovery_report_digest"]]}
-                                          if (d := view.projection("project", pid).data).get("discovery_report_digest")
-                                          else None),
-            "requirement": requirement_binds,                                  # C owns this binds provider
-            "artifact": design_binds,                                          # C: design-compilation records
-            "task": lambda view, tid: {"artifact_digests": [record_digest({"task": tid})]}}
-        self.leases = LeaseManager(None, clock=self.clock.ts, ttl=300)
-        self.life = ProjectLifecycle()
-        b = ApprovalGuards(DIRECTORY, providers, clock=self.clock.dt)
-        self.book = DiagnosisBook(project_id="", clock=self.clock.iso)
-        guards: dict = {}
-        for owner, part in (("A", self.leases.guards()), ("A", SchedulerGuards().predicates()),
-                            ("A", self.life.predicates()), ("B", b.guards()),
-                            ("B", {n: dispatch_by_machine(n, ps) for n, ps in b.machine_scoped().items()}),
-                            ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()),
-                            ("D", self.d_guards())):
-            for name, fn in part.items():
-                self.owners.setdefault(name, []).append(owner)
-                guards[name] = fn
-        self.standins = sorted(PREDICATES - set(guards))
-        for name in self.standins:
-            guards[name] = standin(name)
-        effects = {e: (lambda ctx: None) for e in IN_TXN}
-        effects.update(self.leases.effects())
-        effects.update(self.life.effects())
-        effects.update(make_effects(providers, clock=self.clock.dt))
-        effects["run.create_or_resume"] = effects["run.create_restart"] = create_run
-        self.eng = TransitionEngine(store, guards=guards, effects=effects)
-        self.leases.engine = self.life.engine = self.eng
-        self.approvals = ApprovalService(self.eng, clock=self.clock.dt)
         self.jobs = Jobs()
-        self.req = RequirementsService(self.eng, approvals=BApprovalsPort(self), jobs=self.jobs, clock=self.clock.iso)
+        self.cp = ControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
+                               standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
+                               standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
+        self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
+                                                           self.cp.requirements)
+        self.owners, self.standins = self.cp.owners, self.cp.standins
         self.prj = None
 
-    # ---------------------------------------------------------------- D, wired to controller-owned task data
-    def _facts(self, task):
-        f = thaw(task.data).get("last_failure")
-        return None if f is None else FailureFacts(task.entity_id, f["attempt"], f["candidate"],
-                                                   tuple(f["observed"]))
-
-    def d_guards(self):
-        def verified(key):
-            def guard(ctx):
-                obs = thaw(ctx.entity.data).get("obligation_set")
-                if obs is None or obs.get("by") != VERIFIER["id"]:
-                    return False, "no obligation set recorded by the verification controller"
-                out = verification_outcome(obs["expected"], obs["observed"], ctx.entity.data.get("kind"),
-                                           {"source_commit": obs["candidate"]})
-                return out.guards[key], "; ".join(out.reasons)
-            return guard
-
-        def recovery(name):
-            def guard(ctx):
-                facts = self._facts(ctx.entity)
-                diag = self.book.current_for(facts) if facts else None
-                attempts = int(ctx.entity.data.get("attempts", 0))
-                if name == "recovery_allows_retry":
-                    return RECOVERY_GUARDS[name](diag)
-                if name == "replan_class":
-                    return RECOVERY_GUARDS[name](diag, ctx.entity.data.get("failure_class"))
-                return RECOVERY_GUARDS[name](diag, attempts, MAX_ATTEMPTS)
-            return guard
-        return {"obligations_complete": verified("obligations_complete"),
-                "mandatory_obligations_pass": verified("mandatory_obligations_pass"),
-                **{n: recovery(n) for n in RECOVERY_GUARDS}}
+    @property
+    def book(self):
+        return self.cp.book(self.prj)
 
     # ---------------------------------------------------------------- helpers
     def proj(self, machine, eid):
@@ -253,7 +193,6 @@ def store(request, tmp_path):
 def to_requirements(p):
     """INTAKE -> DISCOVERY -> REQUIREMENTS through real P01 / C discovery / B DISCOVERY approval / P02."""
     p.prj = new_id("prj")
-    p.book.project_id = p.prj
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW"})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
@@ -337,9 +276,8 @@ def run_task(p, tid):
 
 def test_every_predicate_has_one_owner_or_is_a_named_standin(store):
     p = Platform(store)
-    shared = {n: o for n, o in p.owners.items() if len(o) > 1}
-    assert shared == {}, f"predicates implemented by more than one workstream: {shared}"
-    assert set(p.owners) | set(p.standins) == PREDICATES
+    assert set(p.owners) | set(UNOWNED_GUARDS) == PREDICATES and not set(p.owners) & set(UNOWNED_GUARDS)
+    assert set(p.standins) == set(UNOWNED_GUARDS) | set(UNOWNED_EFFECTS)
 
 
 def test_request_to_leased_build_task(store):
@@ -431,7 +369,7 @@ def test_failure_recovery_and_independent_verification(store):
     verify(p, impl, "FAIL")
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T12", VERIFIER)                                   # D: mandatory obligation failed
-    p.fire("task", impl, "T13", VERIFIER)                                       # -> FAILED_RETRYABLE
+    p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})   # -> FAILED_RETRYABLE
     p.controller_record(impl, last_failure={"attempt": 1, "candidate": "c1", "observed": ["TEST_FAILED"]})
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T14", SVC)                                        # undiagnosed: no retry
@@ -457,7 +395,7 @@ def test_policy_failure_escalates_instead_of_retrying(store):
     tok = run_task(p, impl)
     p.fire("task", impl, "T06", RUNTIME, token=tok)
     verify(p, impl, "FAIL")
-    p.fire("task", impl, "T13", VERIFIER)
+    p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
     p.controller_record(impl, last_failure={"attempt": 1, "candidate": "c1", "observed": ["POLICY_DENIED"]})
     p.book.record(FailureFacts(impl, 1, "c1", ("POLICY_DENIED",)))
     with pytest.raises(PreconditionFailed):
@@ -508,11 +446,6 @@ def test_crash_recovery_resumes_from_disk(tmp_path):
     s2.close()
 
 
-def test_flow_relies_only_on_the_declared_standins(store):
-    """Runs last in this module: every stand-in the scenarios above used must be declared (and none stale)."""
-    assert USED_STANDINS <= FLOW_STANDINS, f"undeclared stand-ins used: {sorted(USED_STANDINS - FLOW_STANDINS)}"
-
-
 def test_design_changed_after_review_does_not_compile_without_a_new_review(store):
     """C's MANUAL_DESIGN_RECORD fallback reads B's approvals through the digest of A's put_record: editing the
     reviewed record makes the review stale, so P07 refuses until the new version is reviewed."""
@@ -529,3 +462,80 @@ def test_design_changed_after_review_does_not_compile_without_a_new_review(store
     manual_design(p, {"interfaces": ["POST /expenses", "DELETE /expenses"]}, rid=d, version=2)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     assert p.state("project", p.prj) == "IMPLEMENTATION"
+
+
+# ------------------------------------------------------------------------------------------------ checkpoint 4 wiring
+
+
+def test_maintenance_job_expires_unanswered_approvals(store):
+    p = Platform(store)
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    jobs = p.cp.maintenance(p.prj)
+    assert jobs.run_due()["approval_expiry"] == "RAN" and p.approvals.record(apr)["state"] == "REQUESTED"
+    p.clock.advance(days=8)
+    assert jobs.run_due()["approval_expiry"] == "RAN"                         # B's expire_due in A's slot
+    assert p.approvals.record(apr)["state"] == "EXPIRED"
+    with pytest.raises(PreconditionFailed):
+        p.fire("requirement", rid, "Q02")
+
+
+def test_production_composition_refuses_what_no_owner_implements(store):
+    cp = ControlPlane(store, DIRECTORY, Clock())                              # no stand-ins
+    assert cp.standins == () and "budget_reserved" in cp.unowned_predicates
+    prj = new_id("prj")
+    cp.engine.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c",
+                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW"})
+    fire_project(cp.engine, prj, "P01", actor=SVC, key="p01")
+    Scheduler(cp.engine, prj).tick()
+    with cp.store.read() as u:
+        (t,) = u.projections.list("task")
+    assert t.state == "READY"                                                  # T01 owned; T03 needs budget_reserved
+    with pytest.raises(PreconditionFailed) as exc:
+        cp.engine.transition(Command("task", t.entity_id, "T03", t.version, SVC, "t03", prj))
+    assert any("no implementation registered (fail closed)" in f for f in exc.value.extensions["failed"])
+
+
+def test_stand_ins_can_never_replace_an_owned_implementation(store):
+    with pytest.raises(Exception, match="stand-ins may not replace"):
+        ControlPlane(store, DIRECTORY, Clock(), standin_guards={"lease_token_current": standin("x")})
+    with pytest.raises(Exception, match="stand-ins may not replace"):
+        ControlPlane(store, DIRECTORY, Clock(), standin_effects={"lease.grant": standin_effect("x")})
+
+
+def test_gate_evaluation_without_a_gate_service_fails_closed(store):
+    p = Platform(store)
+    to_requirements(p)
+    w = new_id("apr")
+    p.eng.create("waiver", w, project_id=p.prj, actor=SVC, idempotency_key="c", data={"project_id": p.prj})
+
+    class Item:
+        args = {"machine": "waiver", "entity_id": w, "transition_id": "W03"}
+    with pytest.raises(Unavailable, match="no gate service"):
+        p.cp._gate_evaluate(Item())                                           # retried, then parked: never dropped
+
+
+def test_merge_adapter_is_built_with_the_source_track(store, tmp_path):
+    from asmh.sched.integration.githost import GitHost
+    p = Platform(store)
+    to_requirements(p)
+    adapter = p.cp.merge_adapter(GitHost(tmp_path), project_id=p.prj, repo="asmh-product", protected={"main"})
+    assert isinstance(adapter, MergeAdapter) and adapter.source.log.engine is p.eng
+
+
+def test_api_runs_on_the_same_composition(store):
+    p = Platform(store)
+    to_requirements(p)
+    tokens = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
+    app = p.cp.api(verify_token=tokens.get)
+    ok = app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"})
+    assert ok.status == 200 and ok.body["state"] == "REQUIREMENTS"             # the state the flow reached
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={}).status == 401
+    rel = new_id("rel")
+    assert app.handle("GET", f"/v1/projects/{p.prj}/releases/{rel}",
+                      headers={"Authorization": "Bearer t-owner"}).status in (403, 503)   # never a handler
+
+
+def test_flow_relies_only_on_the_declared_standins(store):
+    """Runs last in this module: every stand-in the scenarios above used must be declared (and none stale)."""
+    assert USED_STANDINS <= FLOW_STANDINS, f"undeclared stand-ins used: {sorted(USED_STANDINS - FLOW_STANDINS)}"

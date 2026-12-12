@@ -1,0 +1,257 @@
+"""Control-plane composition root (workstream A, integration owner; owner review 2026-12-12 items 1 and 6).
+
+ONE place wires the real components of every workstream onto one TransitionEngine, so the integration checkpoint,
+the API process and the scheduler process run the same composition:
+
+  A  asmh.sched   lease manager (fencing), scheduler guards, project lifecycle, task/run effects, maintenance jobs,
+                  integration merge adapter with B's source track
+  B  asmh.policy  approval guards (+ machine-scoped dispatch), in-transaction approval/escalation effects,
+                  ApprovalService (decisions, expiry)
+  C  asmh.req     requirement guards and RequirementsService; asmh.arch capability register; asmh.api K4 API
+  D  asmh.verify  obligation guards (independent verification) and recovery guards over a persisted DiagnosisBook;
+     asmh.gates   GateService (gate.evaluate outbox handler, waiver expiry job) over B's signed evidence store
+
+Rules
+* Each guard predicate has exactly one owner; a predicate offered by two owners is refused at composition.
+* A predicate or in-transaction effect that no owner implements is LEFT OUT: the engine then refuses every
+  transition that needs it (fail closed). `standin_guards` / `standin_effects` exist only for the integration
+  checkpoint and tests, are recorded in `standins`, and can never replace an owned implementation.
+* Gate state is evaluated only by GateService (C14.evaluator); the composition never writes gate records itself.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable, Mapping
+
+from asmh.api.api import build_api
+from asmh.arch.api import CapabilityRegister, design_binds
+from asmh.core.api import (OutboxDispatcher, StateStore, TransitionEngine, Unavailable, ValidationError, k2,
+                           record_digest, thaw)
+
+from asmh.gates.api import GateService, StoreEvidence, core_catalogue
+from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
+from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.sched.integration.githost import MergeAdapter, SourceTrack
+from asmh.sched.leases import LeaseManager
+from asmh.sched.maintenance import MaintenanceJobs
+from asmh.sched.project import ProjectLifecycle
+from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
+from asmh.sched.task_effects import TaskRunEffects
+from asmh.thread.api import evidence_status
+from asmh.verify.api import RECOVERY_GUARDS, DiagnosisBook, FailureFacts, verification_outcome
+
+K2 = k2()
+PREDICATES = frozenset(p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre)
+IN_TXN = frozenset(e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn")
+MAX_ATTEMPTS = 3                                   # LLD C03.4 max_attempts default (TBC); a task's own value wins
+
+
+class Clock:
+    """The control plane's one clock, in the three shapes the components take."""
+
+    def __init__(self, now: Callable[[], datetime]):
+        self.now = now
+
+    def dt(self) -> datetime:
+        return self.now()
+
+    def ts(self) -> float:
+        return self.now().timestamp()
+
+    def iso(self) -> str:
+        return self.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def project_binds(view, project_id):
+    """Binds of a project-scoped approval (DISCOVERY): the accepted discovery report's digest."""
+    d = view.projection("project", project_id)
+    digest = None if d is None else d.data.get("discovery_report_digest")
+    return {"artifact_digests": [digest]} if digest else None
+
+
+def task_binds(view, task_id):
+    """Binds of a task-scoped approval (ESCALATION, ASK): the task's identity. Not its version: the effects of the
+    escalating transition itself (lease.revoke after escalation.create) change the version in the same transaction."""
+    t = view.projection("task", task_id)
+    return None if t is None else {"artifact_digests": [record_digest({"task": task_id})]}
+
+
+class _NoReviewJobs:
+    """C's JobPort until D's review-job service is composed: ordering a review is refused (fail closed)."""
+
+    def order_review(self, subject, *, rubric_family):
+        raise Unavailable("review jobs are not composed yet (D S1.9.1); the review cannot be ordered")
+
+
+class ApprovalsPort:
+    """C's ApprovalPort onto B's ApprovalService. C binds a content digest; B binds a canonical mapping, so the
+    mapping is {"artifact_digests": [<C digest>]} and C's binds provider returns the same shape."""
+
+    def __init__(self, service: ApprovalService, project_of: Callable[[Mapping], str]):
+        self.service, self.project_of = service, project_of
+
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+        return self.service.request(project_id=self.project_of(subject), kind=kind,
+                                    scope={"action": f"approve.{kind}", "target": f"{subject['type']}/{subject['id']}"},
+                                    binds={"artifact_digests": [binds_digest]}, subject=(subject["type"], subject["id"]),
+                                    requested_by={"id": requested_by, "kind": "agent_role"},
+                                    required_acknowledgements=list(must_acknowledge))
+
+
+@dataclass
+class ControlPlane:
+    store: StateStore
+    directory: Directory
+    clock: Clock
+    binds: Mapping[str, Callable] = field(default_factory=dict)
+    review_jobs: Any = None
+    standin_guards: Mapping[str, Callable] = field(default_factory=dict)
+    standin_effects: Mapping[str, Callable] = field(default_factory=dict)
+    lease_ttl: float = 300.0
+    waivers_enabled: bool = False
+
+    def __post_init__(self):
+        self.subject_binds = {"project": project_binds, "requirement": requirement_binds, "artifact": design_binds,
+                              "task": task_binds, **dict(self.binds)}
+        self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
+        self.lifecycle = ProjectLifecycle()
+        self.task_effects = TaskRunEffects()
+        self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
+                                              waivers_enabled=self.waivers_enabled)
+        self._books: dict[str, DiagnosisBook] = {}
+        self.owners: dict[str, str] = {}
+        guards: dict[str, Callable] = {}
+        parts = (("A", self.leases.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
+                 ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
+                 ("B", {n: dispatch_by_machine(n, ps) for n, ps in self.approval_guards.machine_scoped().items()}),
+                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("D", self._verification_guards()))
+        for owner, part in parts:
+            for name, fn in part.items():
+                if name in self.owners and self.owners[name] != owner:
+                    raise ValidationError(f"guard {name} offered by {self.owners[name]} and {owner}: one owner each")
+                self.owners[name], guards[name] = owner, fn
+        effects: dict[str, Callable] = {}
+        for part in (self.leases.effects(), self.lifecycle.effects(), self.task_effects.effects(),
+                     make_effects(self.subject_binds, clock=self.clock.dt)):
+            for name, fn in part.items():
+                if name in effects:
+                    raise ValidationError(f"in-transaction effect {name} has two owners")
+                effects[name] = fn
+        clash = (set(self.standin_guards) & set(guards)) | (set(self.standin_effects) & set(effects))
+        if clash:
+            raise ValidationError(f"stand-ins may not replace owned implementations: {sorted(clash)}")
+        self.unowned_predicates = tuple(sorted(PREDICATES - set(guards)))
+        self.unowned_effects = tuple(sorted(IN_TXN - set(effects)))
+        self.standins = tuple(sorted(set(self.standin_guards) | set(self.standin_effects)))
+        guards.update(self.standin_guards)
+        effects.update(self.standin_effects)
+        self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
+        self.leases.engine = self.lifecycle.engine = self.engine
+        self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
+        self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
+                                                jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso)
+        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
+        self._gates: dict[str, GateService] = {}
+        self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
+
+    # ------------------------------------------------------------------------------------------- D guards
+    def book(self, project_id: str) -> DiagnosisBook:
+        """The verification controller's persisted diagnosis book of a project (on the task entities)."""
+        if project_id not in self._books:
+            self._books[project_id] = DiagnosisBook(project_id=project_id, clock=self.clock.iso, engine=self.engine)
+        return self._books[project_id]
+
+    def _verification_guards(self) -> dict[str, Callable]:
+        def verified(key):
+            def guard(ctx):
+                obs = thaw(ctx.entity.data).get("obligation_set")
+                if obs is None or obs.get("by") != VERIFICATION_CONTROLLER:
+                    return False, "no obligation set recorded by the verification controller"
+                out = verification_outcome(obs["expected"], obs["observed"], ctx.entity.data.get("kind"),
+                                           {"source_commit": obs["candidate"]})
+                return out.guards[key], "; ".join(out.reasons)
+            return guard
+
+        def recovery(name):
+            def guard(ctx):
+                d = thaw(ctx.entity.data)
+                f = d.get("last_failure")
+                facts = None if f is None else FailureFacts(ctx.entity.entity_id, f["attempt"], f["candidate"],
+                                                            tuple(f["observed"]))
+                pid = d.get("project_id") or ctx.command.project_id
+                diag = self.book(pid).current_for(facts) if facts else None
+                if name == "recovery_allows_retry":
+                    return RECOVERY_GUARDS[name](diag)
+                if name == "replan_class":
+                    return RECOVERY_GUARDS[name](diag, d.get("failure_class"))
+                return RECOVERY_GUARDS[name](diag, int(d.get("attempt", 0)),
+                                            int(d.get("max_attempts", MAX_ATTEMPTS)))
+            return guard
+        return {"obligations_complete": verified("obligations_complete"),
+                "mandatory_obligations_pass": verified("mandatory_obligations_pass"),
+                **{n: recovery(n) for n in RECOVERY_GUARDS}}
+
+    def _project_of(self, subject: Mapping) -> str:
+        with self.store.read() as u:
+            p = u.projections.get(subject["type"], subject["id"])
+        pid = None if p is None else p.data.get("project_id")
+        if not isinstance(pid, str):
+            raise ValidationError(f"{subject['type']} {subject['id']} has no project")
+        return pid
+
+    # ------------------------------------------------------------------------------------------- per project
+    def scheduler(self, project_id: str) -> Scheduler:
+        return Scheduler(self.engine, project_id)
+
+    def gates(self, project_id: str, *, inputs: Callable, evidence_store: Any, catalogue: Any = None,
+              current_binds: Callable | None = None) -> GateService:
+        """The project's gate service over B's signed evidence store. gate.evaluate outbox items reach it through
+        the dispatcher by the waiver's project; a project without a gate service fails the item (retried, then
+        parked and alerted: never dropped)."""
+        if project_id in self._gates:
+            raise ValidationError(f"project {project_id} already has its gate service")
+        svc = GateService(self.engine, catalogue or core_catalogue(), project_id, inputs=inputs,
+                          evidence=StoreEvidence(evidence_store, evidence_status),
+                          current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt)
+        self._gates[project_id] = svc
+        return svc
+
+    def _gate_evaluate(self, item) -> None:
+        a = thaw(item.args)
+        with self.store.read() as u:
+            p = u.projections.get(a.get("machine", ""), a.get("entity_id", ""))
+        pid = None if p is None else p.data.get("project_id")
+        svc = self._gates.get(pid)
+        if svc is None:
+            raise Unavailable(f"no gate service composed for project {pid}")
+        svc.handle(item)
+
+    def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
+                    restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
+        """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
+        project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
+        jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts)
+        jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        if project_id in self._gates:
+            self._gates[project_id].register_jobs(jobs)
+        if restore is not None:
+            jobs.register("restore_drill", restore_every_s, restore)
+        return jobs
+
+    def merge_adapter(self, host: Any, *, project_id: str, repo: str, protected: Any) -> MergeAdapter:
+        """MERGE target of the side-effect executor: every protected-branch move goes through B's source provenance
+        log and protected-branch guard (S1.17.1 with S1.17.10)."""
+        return MergeAdapter(host, source=SourceTrack.for_host(host, self.engine, project_id=project_id, repo=repo,
+                                                              protected=protected, clock=self.clock.iso))
+
+    # ------------------------------------------------------------------------------------------- K4 API
+    def api(self, *, verify_token: Callable, run_endpoints: Any = None, telemetry: Any = None,
+            extra: Mapping[str, Any] | None = None):
+        return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
+                         requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
+                         extra=extra)
+
+
+__all__ = ["ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "MAX_ATTEMPTS", "PREDICATES", "project_binds",
+           "task_binds"]
