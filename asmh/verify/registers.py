@@ -71,7 +71,8 @@ PROVENANCE_STORES = {
     "verify.signed_evidence:StoreHeldEvidence": {
         "origins": {"EVIDENCE_STORE": "evd_ references resolved through B's EvidenceStore (re-verified, derived status)",
                     "CONTROLLER": "trace links and job inputs the controller holds (HeldEvidence)"},
-        "consumers": {"verify.rubrics:RubricScorer.submit": {"EVIDENCE_STORE(current, signed, same digest)", "CONTROLLER"}},
+        "consumers": {"verify.rubrics:RubricScorer.submit": {"EVIDENCE_STORE(current, signed, same digest)", "CONTROLLER"},
+                      "verify.rubrics:RubricScorer.recheck": {"EVIDENCE_STORE(current, signed, same digest)", "CONTROLLER"}},
         "write_rules": "an evd_ reference the store does not hold or rejects is not citable; the judge never adds evidence"},
 }
 
@@ -97,7 +98,6 @@ THRESHOLD_SITES = {
     "verify.recovery:classifier_accuracy.threshold": ("OWNER_PENDING", None, None),   # AT-FR-VR-08: value not yet set by the owner
     "verify.product_runtime:application-runtime-manifest.resource_budgets": ("HUMAN_APPROVED", None, None),  # declared (R13)
     "verify.rubrics:derive.pass_threshold": ("RUBRIC_ARTIFACT", None, None),   # versioned rubric, K5 [0, 1]; mandatory never averaged
-    "verify.rubrics:PASSING_SCORE": ("CONTROLLER_RECORD", None, None),
     "verify.recovery:MAX_UNKNOWN_DIAGNOSES": ("CONTROLLER_RECORD", None, None),  # owner direction 2026-12-12
     "verify.test_plan:risk_priority": ("CONTROLLER_RECORD", None, None),             # likelihood x impact table
     "verify.test_plan:WEB_SAAS_CHECK_ITEMS": ("CONTROLLER_RECORD", None, None),      # check -> profile gate item         # reference rounds 5-6 passing-claim score
@@ -145,6 +145,7 @@ COMPARATORS = {
     "verify.rubrics:item_verdict": "PASS",
     "verify.rubrics:RubricScorer.submit": "verdict PASS",
     "verify.rubrics:RubricScorer.outcome": "PASS",
+    "verify.rubrics:RubricScorer.recheck": "(True, ...) passes now",
     "gates.evaluator:evaluate_gate": "PASS",
     "gates.evaluator:guard_facts": "gate_items_pass",
     "gates.evaluator:transition_for": "to PASS",

@@ -135,7 +135,7 @@ def held_store(pub, outcome="PASS", candidate=COMMIT):
     ids = pub.publish(run, requirement_versions={req: 1}, suite=SUITE)
     rec = pub.store.get(ids["TO-1"])
     extra = HeldEvidence()
-    extra.add(EvidenceFact(SHOT[0], "OBSERVED", SHOT[1], True, True, "PASS", "tsk_v", candidate, ()))
+    extra.add(EvidenceFact(SHOT[0], "OBSERVED", SHOT[1], True, True, "PASS", "tsk_v", candidate, (), etype="SCREENSHOT"))
     he = StoreHeldEvidence(pub.store, lambda: current_for(run, {req: 1}), evidence_status,
                            subjects=[{"scope": "CRITERION", "subject": {"requirement": {"id": req, "version": 1,
                                                                                          "criterion_id": TR.CRIT}}}],
