@@ -95,7 +95,7 @@ class Env:
                               run_id=request["run_id"])
             self.gateways.append(g)
             return g
-        self.adapter = PiAdapter(model_gateway_for=gateway_for,workspace_root=tmp_path / "ws", model_profiles=[PROFILE],
+        self.adapter = PiAdapter(model_gateway_for=gateway_for, workspace_root=tmp_path / "ws", model_profiles=[PROFILE],
                                  bundle_resolver=lambda ref: self.bundles[ref], endpoints=self.ep,
                                  token_for=lambda rid: f"tok-{rid}",
                                  manifest_resolver=lambda ref: manifest if ref == MREF else None,
