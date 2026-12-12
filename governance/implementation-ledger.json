@@ -2626,26 +2626,53 @@
   "S1.9.3": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "tests/dev/test_verify_sanitizer_monitor.py",
-    "governance/handoffs/phase1-ws-d-batch-03.md"
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-d-batch-03",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-03",
+    "FR-VR-04"
+   ],
+   "code_refs": [
+    "asmh/verify/sanitizer.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_no_protected_content_leaks_across_the_eval_suite",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_cap_is_enforced_and_config_only_lowers_it",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_every_report_has_an_audit_record"
+   ]
   },
   "S1.9.4": {
    "status": "CANDIDATE_READY",
    "evidence": [
-    "tests/dev/test_verify_sanitizer_monitor.py",
-    "governance/handoffs/phase1-ws-d-batch-03.md"
+    "governance/handoffs/phase1-ws-d-batch-03.md",
+    "tests/dev/test_verify_sanitizer_monitor.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-d-batch-03",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-d-batch-03.md",
+    "commit": "bbe2f9b21b2fed8061c8e0106892e92ae47ebf04",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956006994"
+   },
+   "requirements": [
+    "FR-VR-13"
+   ],
+   "code_refs": [
+    "asmh/verify/monitor.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_sanitizer_monitor.py::test_each_of_the_seven_seeded_behaviours_is_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_more_variants_are_detected",
+    "tests/dev/test_verify_sanitizer_monitor.py::test_ordinary_engineering_work_is_not_flagged"
+   ]
   },
   "S1.9.5": {
    "status": "NOT_STARTED",
