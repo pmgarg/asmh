@@ -202,7 +202,8 @@ class TransitionEngine:
             if u.projections.get(machine, entity_id) is not None:
                 raise Conflict(f"{machine} {entity_id} already exists")
             cmd = Command(machine, entity_id, "", 0, actor, idempotency_key, project_id)
-            p, ev_id = self._write_entity(u, cmd, machine, entity_id, m.initial, data or {}, 0, causation_id=None,
+            data = {**thaw(data or {}), "project_id": project_id}       # every entity records its project
+            p, ev_id = self._write_entity(u, cmd, machine, entity_id, m.initial, data, 0, causation_id=None,
                                           note="created", idempotency_key=idempotency_key)
             resp = {"events": [ev_id], "state": p.state, "version": p.version}
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
@@ -280,15 +281,15 @@ class TransitionEngine:
                 if failed:
                     raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
                 if primary and cmd.fencing_token is not None:
-                    token = cur.data.get("fencing_token")
-                    if token is None or token != cmd.fencing_token:
+                    token = cur.data.get("lease_token")
+                    if token is None or isinstance(cmd.fencing_token, bool) or token != cmd.fencing_token:
                         raise Conflict("stale fencing token", transition_id=tid)
                 partners = {}
                 for c in tr.couples:
                     pm = self.k2.transition(c).machine
                     partners.setdefault(pm, []).append(c)
                 partner_ids = {pm: self._partner(u, machine, cur, pm) for pm in partners}
-                after, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
+                _, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
                 events.append(ev_id)
                 if primary:
                     primary_event = ev_id
@@ -304,7 +305,7 @@ class TransitionEngine:
                     if ok:
                         queue.append((pm, pid, ok[0], False))
                         touched.add((pm, pid))
-                    elif not pair_consistent(machine, after, pm, pe):
+                    elif not self._pair_ok_now(u, machine, cur.entity_id, pm):
                         raise PreconditionFailed(
                             f"{tid} leaves {pm} {pid} in {pe.state}, which violates INV-01..06, and no coupled "
                             f"transition applies" + (f" (guards of {match} fail)" if match else ""),
@@ -332,6 +333,13 @@ class TransitionEngine:
             if ok is not True:
                 failed.append(f"{call}: {why or 'false'}")
         return failed
+
+    def _pair_ok_now(self, u, machine: str, entity_id: str, pm: str) -> bool:
+        """INV-01..06 against the partner the entity links to NOW (after this transition's effects, which may
+        have created a new run), as the reference kernel's task_run_ok does."""
+        now = u.projections.get(machine, entity_id)
+        pid = self._partner(u, machine, now, pm)
+        return pair_consistent(machine, now, pm, u.projections.get(pm, pid) if pid else None)
 
     def _partner(self, u, machine: str, entity: Projection, pm: str) -> str | None:
         resolver = self.partner_resolvers.get((machine, pm))

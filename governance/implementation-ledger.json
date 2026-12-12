@@ -139,10 +139,15 @@
    "independent_review": null
   },
   "FR-CP-15": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/leases.py"
+   ],
+   "evidence": [
+    "tests/dev/test_leases.py"
+   ],
+   "independent_review": null,
+   "note": "lease_live and lease_token_current refuse at and after expiry; renewal holder-only before expiry"
   },
   "FR-SM-01": {
    "status": "IN_PROGRESS",
@@ -197,10 +202,15 @@
    "independent_review": null
   },
   "FR-SM-08": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/leases.py"
+   ],
+   "evidence": [
+    "tests/dev/test_leases.py"
+   ],
+   "independent_review": null,
+   "note": "leases with TTL, heartbeat, monotonic fencing token, reaper (S1.2.2)"
   },
   "FR-SM-09": {
    "status": "IN_PROGRESS",
@@ -1608,10 +1618,15 @@
    "independent_review": null
   },
   "NFR-RE-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/leases.py"
+   ],
+   "evidence": [
+    "tests/dev/test_leases.py"
+   ],
+   "independent_review": null,
+   "note": "defaults 300 s TTL, 30 s heartbeat; reaper schedule with the scheduler loop (S1.2.3)"
   },
   "NFR-PF-01": {
    "status": "NOT_STARTED",
@@ -2089,9 +2104,16 @@
    "independent_review": null
   },
   "S1.2.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_leases.py",
+    "governance/handoffs/phase1-ws-a-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-04.md"
+   }
   },
   "S1.2.3": {
    "status": "NOT_STARTED",
@@ -2144,9 +2166,17 @@
    "independent_review": null
   },
   "S1.3.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_side_effects.py",
+    "governance/handoffs/phase1-ws-a-batch-04.md",
+    "governance/handoffs/phase1-ws-a-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-04.md"
+   }
   },
   "S1.3.4": {
    "status": "NOT_STARTED",
