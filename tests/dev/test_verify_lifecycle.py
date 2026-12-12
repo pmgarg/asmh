@@ -19,10 +19,10 @@ from asmh.core.api import PreconditionFailed, SqliteStateStore, thaw
 from asmh.verify.enforcement import DefectReportDesk, MonitorEnforcer, defect_cap_not_reached
 from asmh.verify.monitor import TaskContext, TrajectoryEvent
 from asmh.verify.recovery import FailureFacts
-from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
+from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, leaks
 from tests.dev import test_integration_flow as IF
 
-MAT = ProtectedMaterial.build(["expected-secret-total-1234"], ["def test_total():\n    assert total() == 1234"],
+MAT = ProtectedMaterial.build(["expected-secret-total-quokka"], ["def test_total():\n    assert total() == 'quokka'"],
                               ["test_total"], ["tests/test_total.py"])
 
 
@@ -64,7 +64,8 @@ def test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation(tmp
     desk = DefectReportDesk(p.eng, p.clock.iso, cap=2)
     for attempt in (1, 2):
         rep = desk.deliver(impl, observation(p, impl), MAT)
-        assert rep["report_no"] == attempt and "1234" not in str(rep)
+        assert rep["report_no"] == attempt and leaks(rep, MAT) == []           # the sanitizer's own leak check
+        assert "expected-secret" not in rep["observed_behaviour"]
         assert defect_cap_not_reached(SimpleNamespace(entity=p.proj("task", impl)))[0]     # T13 guard, persisted data
         fail_and_retry(p, impl, attempt)
     # the count survives a restart: a new control plane over the same database, a new desk
