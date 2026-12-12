@@ -14,8 +14,7 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Command, new_id
-from asmh.core.interfaces import AsmhError, canonical_json
+from asmh.core.interfaces import AsmhError, canonical_json, new_id
 
 WINDOW = 20
 WARN_AT = 3
@@ -127,6 +126,7 @@ class RunLoopMonitor:
         return v
 
     def _suspend(self, run_id: str, task_id: str, project_id: str, v: LoopVerdict) -> None:
+        from asmh.core.api import Command     # control-plane only: the runtime image imports this module without it
         with self.engine.store.read() as u:
             task = u.projections.get("task", task_id)
         if task is None or task.state != "RUNNING" or task.data.get("current_run_id") != run_id:

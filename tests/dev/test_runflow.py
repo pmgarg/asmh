@@ -20,10 +20,9 @@ from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDec
 from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
 from asmh.core.api import Command, InMemoryStateStore, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
-from asmh.sched.composition import ControlPlane
 from asmh.sched.leases import lease_of
 from tests.dev.k1_support import BUNDLE, BUNDLE_DIGEST, COMMIT, POLICY_BUNDLE, ProcessAdapter, Sandbox, declaration
-from tests.dev.test_integration_flow import (DIRECTORY, SVC, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
+from tests.dev.test_integration_flow import (DIRECTORY, SVC, CheckpointControlPlane, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
                                              USED_STANDINS, standin, standin_effect,
                                              to_implementation)
 
@@ -58,10 +57,11 @@ class RunPlatform(Platform):
         decl = self.adapter.declare()
         self.probes = ProbeLedger([_rec(decl, c) for c in (probes_for if probes_for is not None else CAPS)])
         self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock_dt)
-        guards = {n: standin(n) for n in UNOWNED_GUARDS if n not in MINE}
-        guards.update(RuntimeGuards(self.catalogue).guards())
-        self.cp = ControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs, standin_guards=guards,
-                               standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
+        self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
+                                         runtime_guards=RuntimeGuards(self.catalogue).guards(),
+                                         runtime_for=lambda task: self.catalogue.select(task).runtime,
+                                         standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
+                                         standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
@@ -144,7 +144,8 @@ def test_the_runtime_predicates_are_c_implementations_not_stand_ins(plat):
     USED_STANDINS.clear()
     started(plat)
     assert not USED_STANDINS & set(MINE)                       # T03 ran C's runtime_negotiable, not a stand-in
-    assert set(MINE) <= set(UNOWNED_GUARDS)                     # until A composes RuntimeGuards in ControlPlane
+    assert set(MINE) <= set(UNOWNED_GUARDS)                     # the default composition has no runtime port
+    assert all(plat.owners[n] == "C" for n in MINE)            # composed through ControlPlane(runtime_guards=)
 
 
 def test_request_to_running_through_negotiation_and_start(plat):
@@ -266,7 +267,7 @@ def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_
     assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
     with plat.store.read() as u:
         ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
-              and "T07" in json.dumps(thaw(e.envelope))]
+              and e.type == "task.transitioned" and "T07" in json.dumps(thaw(e.envelope))]
     assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
     assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
     assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))

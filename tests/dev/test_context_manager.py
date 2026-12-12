@@ -268,10 +268,10 @@ def warm(tmp_path, identity_keys):
     c1 = _git(repo, "rev-parse", "HEAD")
     (repo / "app.py").write_text("def health():\n    return 500\n")
     _git(repo, "commit", "-qam", "unverified work after the baseline")
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     verifier = EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys()),
                                 security_approvers=[APPROVER])
-    store = EvidenceStore(tmp_path / "evidence.db", verifier)
+    store = EvidenceStore(tmp_path / "evidence.db", verifier, project_id=PRJ_W)
     rec = record(id="evd_01JF0000000000000000000001", project_id=PRJ_W)
     rec["subject"]["source_commit"] = c1
     eid = store.append_evidence(EvidenceProducer(signer).produce(rec))

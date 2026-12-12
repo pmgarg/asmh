@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.interfaces import PreconditionFailed, ValidationError, is_digest, record_digest
-from asmh.thread.api import CurrentVersions, evidence_status
 from asmh.context.bundle import CandidateItem
 
 
@@ -56,11 +55,12 @@ def _check_shape(b: VerifiedBaseline) -> None:
         raise PreconditionFailed("baseline has no evidence: it is not verified")
 
 
-def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, current: CurrentVersions) -> list[str]:
+def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, current: Any) -> list[str]:
     """Each named record is read from B's append-only evidence store, which re-verifies its DSSE signature against
     the trust policy on every read (a tampered or unsigned row is not served). It must belong to this project,
     bind exactly the baseline commit, be CURRENT against the versions in force (K3 s4: not STALE, not REVOKED) and
-    PASS. Returns the problems; empty = verified."""
+    PASS. Returns the problems; empty = verified. `current` is asmh.thread CurrentVersions."""
+    from asmh.thread.api import evidence_status   # control-plane only: the runtime image imports this package
     problems: list[str] = []
     revoked = evidence_store.revoked_ids()
     for eid in b.evidence:
@@ -104,7 +104,7 @@ def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.
     return head
 
 
-def start_increment(baseline: VerifiedBaseline, *, evidence_store: Any, current: CurrentVersions,
+def start_increment(baseline: VerifiedBaseline, *, evidence_store: Any, current: Any,
                     repo: str | os.PathLike, workspace: str | os.PathLike) -> IncrementStart:
     """Warm-start: verify the baseline's signed evidence (refused if any record is missing, tampered, of another
     project or commit, STALE, REVOKED or not PASS), then check the baseline commit out in a fresh workspace. The
