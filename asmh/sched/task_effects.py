@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from typing import Callable, Mapping
 
-from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, thaw
+from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_digest, thaw
 
 # Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT; asmh_ref.predicates)
 RETRYABLE = frozenset({"TIMEOUT", "SANDBOX_OR_INFRA", "RUNTIME_EXCEPTION", "TEST_ASSERTION", "COMPILE_ERROR"})
@@ -213,3 +213,42 @@ class TaskRunEffects:
 
 
 __all__ = ["BLOCKABLE", "MAX_ATTEMPTS", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]
+
+
+# --------------------------------------------------------------------------------------------- approval binds (A03)
+# What a task-scoped approval (ESCALATION, ASK, suspension resolution) is bound to (mid-phase review A03). The task's
+# version is NOT bound: effects of the escalating transition itself (lease.revoke after escalation.create at T10,
+# lease.release before it at T07) change it inside the same transaction. Everything bound below is fixed by then.
+TASK_BASIS_KEYS = ("project_id", "kind", "role", "objective", "requirement_refs", "acceptance_criteria_refs",
+                   "component_refs", "interface_refs", "depends_on", "authorization_basis", "assurance_type",
+                   "completion_check", "required_policies", "data_class", "risk_class", "budget",
+                   "experiment_budget", "nversion_group", "created_by", "digest")
+TASK_FAILURE_KEYS = ("last_failure", "last_failure_class", "rejected_runtimes")
+
+
+def task_binding(data: Mapping) -> dict:
+    """The bound facts of a task: the escalation generation the engine stamps before escalation.create runs, the
+    immutable task basis, the failure evidence that led here and the attempt budget at the time."""
+    d = thaw(data)
+    return {"escalation": d.get("escalation"),
+            "basis": {k: d.get(k) for k in TASK_BASIS_KEYS},
+            "failure": {k: d.get(k) for k in TASK_FAILURE_KEYS},
+            "attempt_budget": {"attempt": int(d.get("attempt", 0)),
+                               "max_attempts": int(d.get("max_attempts", MAX_ATTEMPTS))}}
+
+
+def task_binds(view, task_id: str) -> dict | None:
+    """B's SubjectBinds provider for subject type task: the requirement versions the task builds on plus one digest
+    over task_binding(). A granted approval stays current only for the escalation it was requested for: a later
+    escalation (new generation), a new failure, a different attempt budget or a changed basis makes it stale."""
+    t = view.projection("task", task_id)
+    if t is None:
+        return None
+    binding = task_binding(t.data)
+    binds: dict = {"artifact_digests": [record_digest({"task": task_id, **binding})]}
+    refs = [r for r in binding["basis"]["requirement_refs"] or () if isinstance(r, Mapping)
+            and isinstance(r.get("id"), str) and isinstance(r.get("version"), int)]
+    if refs:
+        binds["requirement_versions"] = [{"id": r["id"], "version": r["version"]} for r in refs]
+    return binds
+

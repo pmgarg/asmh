@@ -479,6 +479,13 @@ class TransitionEngine:
         data = thaw(cur.data)
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
+        if any(_split(call)[0] == "escalation.create" for call in tr.effects):
+            # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
+            # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier
+            # or later one (the subject's binds provider includes it).
+            prev = data.get("escalation") if isinstance(data.get("escalation"), Mapping) else {}
+            data["escalation"] = {"generation": int(prev.get("generation", 0)) + 1, "transition": tr.id,
+                                  "from": cur.state}
         why = refusal(machine, tr.to, data, cur.state, self.enabled_phase)
         if why:
             raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
