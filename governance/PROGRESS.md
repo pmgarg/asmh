@@ -73,6 +73,11 @@ operations) on the delivery plan https://claude.ai/artifact/BoRZJQCtT23amsHrMLMW
 
 ## Phase 1
 
+Story ownership: `governance/plans/phase1-workstreams.json` (105 stories: A 26, B 27, C 24, D 25, EXIT 3), checked in
+CI by `tools/check_phase_plan.py` (one owner per story; CANDIDATE_READY needs tests and a handoff on the owner's
+branch; phases 2-8 stay NOT_STARTED; R31 open; `phase1/ws-*` branches change only their own packages; `asmh/release`
+and `asmh/ops` disabled until phases 4 and 6).
+
 | Batch | Stories | State | Handoff |
 |---|---|---|---|
 | WS-A 1 | S1.1.1, S1.1.3 | CANDIDATE_READY on `phase1/ws-a-core` (stacked on PR 17) | governance/handoffs/phase1-ws-a-batch-01.md |

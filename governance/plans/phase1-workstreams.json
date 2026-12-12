@@ -1,0 +1,402 @@
+{
+ "_doc": "Phase 1 workstream plan (owner decision 2026-12-12 07:58 UTC, 'Start phase 1 now'). Every phase 1 backlog story has exactly one owning workstream. A workstream branch phase1/ws-<a|b|c|d|exit>-* may change only its own packages, the shared paths, and the extra paths of its own stories; anything else goes through the owning workstream or a reviewed edit of this file. Checked by tools/check_phase_plan.py in CI.",
+ "phase": 1,
+ "authorised_phases": [
+  0,
+  1
+ ],
+ "plan_doc": "https://claude.ai/artifact/BoRZJQCtT23amsHrMLMWmJ",
+ "workstreams": {
+  "A": {
+   "title": "Core state, transitions, scheduler, durability (C02, C03)",
+   "packages": [
+    "asmh/core/",
+    "asmh/sched/"
+   ]
+  },
+  "B": {
+   "title": "Policy, approvals, sandbox and identity, evidence, digital thread, privacy (C04, C18, C19)",
+   "packages": [
+    "asmh/policy/",
+    "asmh/security/",
+    "asmh/thread/"
+   ]
+  },
+  "C": {
+   "title": "Runtime adapter, requirements, context, API and CLI, router (C05, C06, C11, C12, API)",
+   "packages": [
+    "asmh/adapters/",
+    "asmh/req/",
+    "asmh/context/",
+    "asmh/api/",
+    "asmh/router/"
+   ]
+  },
+  "D": {
+   "title": "Independent verification, gates, product execution (C13, C14)",
+   "packages": [
+    "asmh/verify/",
+    "asmh/gates/"
+   ]
+  },
+  "EXIT": {
+   "title": "Phase 1 exit: baselines remeasured, vertical slice 1, exit report (C17)",
+   "packages": [
+    "asmh/evals/"
+   ]
+  }
+ },
+ "shared_paths": [
+  "tests/",
+  "governance/",
+  "candidates/",
+  "tools/",
+  "asmh/core/api.py",
+  "asmh/__init__.py"
+ ],
+ "forbidden_paths": {
+  "design/": "frozen baseline",
+  "asmh/core/contracts/": "verbatim baseline contract copies",
+  "asmh/schemas/k5/": "generated from the baseline"
+ },
+ "disabled_until_phase": {
+  "asmh/release/": 4,
+  "asmh/ops/": 6
+ },
+ "disabled_note": "R31: release, deploy and operations paths stay disabled until phase 4 (C15) and phase 6 (C16) work; no phase 1 branch may change them.",
+ "stories": {
+  "S1.1.1": {
+   "ws": "A"
+  },
+  "S1.1.2": {
+   "ws": "A"
+  },
+  "S1.1.3": {
+   "ws": "A"
+  },
+  "S1.1.4": {
+   "ws": "A"
+  },
+  "S1.1.5": {
+   "ws": "A"
+  },
+  "S1.2.1": {
+   "ws": "A"
+  },
+  "S1.2.2": {
+   "ws": "A"
+  },
+  "S1.2.3": {
+   "ws": "A"
+  },
+  "S1.2.4": {
+   "ws": "A"
+  },
+  "S1.2.5": {
+   "ws": "A"
+  },
+  "S1.2.6": {
+   "ws": "A"
+  },
+  "S1.2.7": {
+   "ws": "A"
+  },
+  "S1.2.8": {
+   "ws": "A"
+  },
+  "S1.2.9": {
+   "ws": "A"
+  },
+  "S1.2.10": {
+   "ws": "A"
+  },
+  "S1.3.1": {
+   "ws": "A"
+  },
+  "S1.3.2": {
+   "ws": "A"
+  },
+  "S1.3.3": {
+   "ws": "A"
+  },
+  "S1.3.4": {
+   "ws": "A"
+  },
+  "S1.3.5": {
+   "ws": "A"
+  },
+  "S1.4.1": {
+   "ws": "B"
+  },
+  "S1.4.2": {
+   "ws": "B"
+  },
+  "S1.4.3": {
+   "ws": "B"
+  },
+  "S1.4.4": {
+   "ws": "B"
+  },
+  "S1.4.5": {
+   "ws": "B"
+  },
+  "S1.4.6": {
+   "ws": "B"
+  },
+  "S1.5.1": {
+   "ws": "B"
+  },
+  "S1.5.2": {
+   "ws": "B"
+  },
+  "S1.5.3": {
+   "ws": "B"
+  },
+  "S1.5.4": {
+   "ws": "B"
+  },
+  "S1.5.5": {
+   "ws": "B"
+  },
+  "S1.5.6": {
+   "ws": "B"
+  },
+  "S1.5.7": {
+   "ws": "B"
+  },
+  "S1.6.1": {
+   "ws": "C"
+  },
+  "S1.6.2": {
+   "ws": "C"
+  },
+  "S1.6.3": {
+   "ws": "C"
+  },
+  "S1.6.4": {
+   "ws": "C"
+  },
+  "S1.6.5": {
+   "ws": "C"
+  },
+  "S1.6.6": {
+   "ws": "C"
+  },
+  "S1.6.7": {
+   "ws": "C"
+  },
+  "S1.6.8": {
+   "ws": "C"
+  },
+  "S1.7.1": {
+   "ws": "C"
+  },
+  "S1.7.2": {
+   "ws": "C"
+  },
+  "S1.7.3": {
+   "ws": "C"
+  },
+  "S1.7.4": {
+   "ws": "C"
+  },
+  "S1.7.5": {
+   "ws": "C"
+  },
+  "S1.8.1": {
+   "ws": "C"
+  },
+  "S1.8.2": {
+   "ws": "C"
+  },
+  "S1.8.3": {
+   "ws": "C"
+  },
+  "S1.9.1": {
+   "ws": "D"
+  },
+  "S1.9.2": {
+   "ws": "D"
+  },
+  "S1.9.3": {
+   "ws": "D"
+  },
+  "S1.9.4": {
+   "ws": "D"
+  },
+  "S1.9.5": {
+   "ws": "D"
+  },
+  "S1.9.6": {
+   "ws": "D"
+  },
+  "S1.9.7": {
+   "ws": "D"
+  },
+  "S1.9.8": {
+   "ws": "D"
+  },
+  "S1.9.9": {
+   "ws": "D"
+  },
+  "S1.9.10": {
+   "ws": "D"
+  },
+  "S1.10.1": {
+   "ws": "B"
+  },
+  "S1.10.2": {
+   "ws": "B"
+  },
+  "S1.11.1": {
+   "ws": "D"
+  },
+  "S1.11.2": {
+   "ws": "D"
+  },
+  "S1.11.3": {
+   "ws": "D"
+  },
+  "S1.12.1": {
+   "ws": "B"
+  },
+  "S1.12.2": {
+   "ws": "B"
+  },
+  "S1.12.3": {
+   "ws": "B"
+  },
+  "S1.13.1": {
+   "ws": "B"
+  },
+  "S1.13.2": {
+   "ws": "B"
+  },
+  "S1.13.3": {
+   "ws": "B"
+  },
+  "S1.13.4": {
+   "ws": "B"
+  },
+  "S1.13.5": {
+   "ws": "B"
+  },
+  "S1.14.1": {
+   "ws": "C"
+  },
+  "S1.14.2": {
+   "ws": "C"
+  },
+  "S1.14.3": {
+   "ws": "B",
+   "extra_paths": [
+    "asmh/api/"
+   ]
+  },
+  "S1.14.4": {
+   "ws": "C"
+  },
+  "S1.15.1": {
+   "ws": "EXIT"
+  },
+  "S1.15.2": {
+   "ws": "EXIT"
+  },
+  "S1.16.1": {
+   "ws": "A"
+  },
+  "S1.16.2": {
+   "ws": "A"
+  },
+  "S1.16.3": {
+   "ws": "D",
+   "extra_paths": [
+    "asmh/sched/verification_jobs"
+   ]
+  },
+  "S1.16.4": {
+   "ws": "D"
+  },
+  "S1.16.5": {
+   "ws": "A"
+  },
+  "S1.16.6": {
+   "ws": "A"
+  },
+  "S1.16.7": {
+   "ws": "C"
+  },
+  "S1.16.8": {
+   "ws": "C",
+   "extra_paths": [
+    "asmh/arch/"
+   ]
+  },
+  "S1.16.9": {
+   "ws": "C"
+  },
+  "S1.17.1": {
+   "ws": "D",
+   "extra_paths": [
+    "asmh/sched/integration"
+   ]
+  },
+  "S1.17.2": {
+   "ws": "A"
+  },
+  "S1.17.3": {
+   "ws": "B",
+   "extra_paths": [
+    "asmh/router/"
+   ]
+  },
+  "S1.17.4": {
+   "ws": "D"
+  },
+  "S1.17.5": {
+   "ws": "B"
+  },
+  "S1.17.6": {
+   "ws": "D"
+  },
+  "S1.17.7": {
+   "ws": "C"
+  },
+  "S1.17.8": {
+   "ws": "C",
+   "extra_paths": [
+    "asmh/knowledge/"
+   ]
+  },
+  "S1.17.9": {
+   "ws": "EXIT"
+  },
+  "S1.17.10": {
+   "ws": "B"
+  },
+  "S1.17.11": {
+   "ws": "A"
+  },
+  "S1.17.12": {
+   "ws": "D"
+  },
+  "S1.17.13": {
+   "ws": "D"
+  },
+  "S1.17.14": {
+   "ws": "D"
+  },
+  "S1.18.1": {
+   "ws": "D"
+  },
+  "S1.18.2": {
+   "ws": "D"
+  },
+  "S1.18.3": {
+   "ws": "D"
+  },
+  "S1.18.4": {
+   "ws": "D"
+  }
+ }
+}

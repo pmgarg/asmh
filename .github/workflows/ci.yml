@@ -26,6 +26,14 @@ jobs:
         run: python3 -I tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
       - name: Implementation ledger accounting lint (not acceptance)
         run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
+      - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
+        run: python3 -I tools/check_phase_plan.py
+      - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: python3 -I tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
   python:
     runs-on: ubuntu-24.04
     steps:
