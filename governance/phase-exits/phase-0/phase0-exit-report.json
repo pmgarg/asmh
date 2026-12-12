@@ -1,0 +1,211 @@
+{
+  "phase": 0,
+  "name": "Contracts and evals",
+  "baseline_version": "1.0.0-draft.6",
+  "mandatory_acceptance": {
+    "criterion": "Schemas, policy bundle skeleton and trust boundaries validate in CI; tier-separation and sealed-set access controls pass their tests; the minimal compliant benchmark environment (S0.3.7) passes its isolation tests.",
+    "verdict": "PASS",
+    "items": [
+      {
+        "id": "FR-AD-01",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-AD-01:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-CP-13",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-CP-13:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-01",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-01:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-02",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-02:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-05",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-05:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-07",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-07:9d81885123b8"
+        ]
+      }
+    ]
+  },
+  "functional_acceptance": {
+    "criterion": "Eval corpus registered with validity records (separate fail-to-pass and pass-to-pass results), multi-step tasks and project-level metrics; the runner reproduces a known reference result; the cross-contract validator (CHK-00 to CHK-12 and all negative tests) is green in CI.",
+    "verdict": "PASS",
+    "items": [
+      {
+        "id": "FR-AD-04",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-AD-04:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-AD-06",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-AD-06:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-03",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-03:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-04",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-04:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-06",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-06:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-09",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-09:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-10",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-10:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-12",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-12:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-13",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-13:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-EV-17",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-EV-17:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-SM-13",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-SM-13:9d81885123b8"
+        ]
+      },
+      {
+        "id": "FR-VR-30",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:FR-VR-30:9d81885123b8"
+        ]
+      },
+      {
+        "id": "NFR-MT-01",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:NFR-MT-01:9d81885123b8"
+        ]
+      },
+      {
+        "id": "NFR-SE-07",
+        "verdict": "PASS",
+        "evidence": [
+          "evidence:NFR-SE-07:9d81885123b8"
+        ]
+      }
+    ]
+  },
+  "optimisation_target": {
+    "criterion": "Baselines 1 to 3 measured with variance on 10 to 20 eval projects (at least half brownfield) inside the minimal compliant benchmark environment, identical for every configuration; re-measured under the full phase 1 controls at phase 1 exit (S1.15.2).",
+    "verdict": "UNVERIFIABLE",
+    "items": [],
+    "statistics": {
+      "mmi": 0.03,
+      "comparisons": [
+        {
+          "candidate": "plain_agent",
+          "baseline": "best_of_n",
+          "mean_difference": 0.21818181818181817,
+          "corrected_interval": [
+            0.018181818181818177,
+            0.49090909090909096
+          ],
+          "p_value": 0.125,
+          "p_holm": 0.375,
+          "claimed": "NOT_QUALIFIED",
+          "n_tasks": 11,
+          "qualification": "DESCRIPTIVE"
+        },
+        {
+          "candidate": "plain_agent",
+          "baseline": "harness_scaling",
+          "mean_difference": 0.16363636363636364,
+          "corrected_interval": [
+            0,
+            0.4
+          ],
+          "p_value": 0.25,
+          "p_holm": 0.5,
+          "claimed": "NOT_QUALIFIED",
+          "n_tasks": 11,
+          "qualification": "DESCRIPTIVE"
+        },
+        {
+          "candidate": "plain_agent",
+          "baseline": "sequential_refinement",
+          "mean_difference": 0,
+          "corrected_interval": [
+            0,
+            0
+          ],
+          "p_value": 1,
+          "p_holm": 1,
+          "claimed": "NOT_QUALIFIED",
+          "n_tasks": 11,
+          "qualification": "DESCRIPTIVE"
+        }
+      ],
+      "evaluation_report": "candidates/cr-0006-baseline/report.json (historical descriptive grading; corrected reports in candidates/review-05/ are separate)"
+    },
+    "removable_or_rework": []
+  }
+}

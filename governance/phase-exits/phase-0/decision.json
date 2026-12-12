@@ -1,0 +1,9 @@
+{
+ "candidate_digest": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+ "note": "not an acceptance decision; acceptance is the owner's",
+ "reasons": [],
+ "status": "CRITERIA_MET",
+ "unverifiable": [],
+ "verified_at": "2026-12-12T17:35:00Z",
+ "verified_by": "builder re-verification against governance/reviewers/register.json (public keys only)"
+}
