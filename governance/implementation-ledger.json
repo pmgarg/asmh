@@ -3641,20 +3641,20 @@
    ]
   },
   "S1.6.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
-    "governance/handoffs/phase1-ws-c-batch-06.md"
+    "governance/handoffs/phase1-ws-c-batch-06.md",
+    "governance/handoffs/phase1-ws-c-batch-11.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
-    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-11.md"
    },
    "requirements": [
     "FR-AD-03",
+    "FR-CP-07",
     "FR-RT-11",
     "FR-RT-12"
    ],
@@ -3664,13 +3664,17 @@
     "asmh/adapters/pi/asmh_extension.ts",
     "asmh/adapters/pi/channel.py",
     "asmh/adapters/pi/image/Dockerfile",
-    "tools/build_pi_image.sh"
+    "tools/build_pi_image.sh",
+    "asmh/adapters/pi/model_channel.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_pi_adapter.py::test_pi_run_end_to_end_with_harness_tools",
     "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
     "tests/dev/test_pi_adapter.py::test_policy_denial_blocks_the_tool_before_it_runs",
-    "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
+    "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest",
+    "tests/dev/test_pi_adapter.py::test_exhausted_budget_refuses_the_model_call_before_it_is_made",
+    "tests/dev/test_pi_adapter.py::test_pi_adapter_has_no_model_path_but_the_runs_gateway",
+    "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -3679,7 +3683,15 @@
       "tests/dev/test_pi_adapter.py::test_pi_run_end_to_end_with_harness_tools",
       "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
       "tests/dev/test_pi_adapter.py::test_policy_denial_blocks_the_tool_before_it_runs",
-      "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
+      "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest",
+      "tests/dev/test_pi_adapter.py::test_exhausted_budget_refuses_the_model_call_before_it_is_made",
+      "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway"
+     ],
+     "component": [
+      "tests/dev/test_pi_adapter.py::test_pi_adapter_has_no_model_path_but_the_runs_gateway"
+     ],
+     "composed": [
+      "tests/dev/test_runflow.py::test_model_channel_reserves_on_the_control_planes_budget_before_any_call"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
@@ -3687,6 +3699,9 @@
    "integration_pending": [
     {
      "item": "Pi runs in a real container against the B2 endpoints, but run state comes from the K1 test double; the composed path is shown with the process adapter (test_runflow)"
+    },
+    {
+     "item": "Composition root must build PiAdapter(model_gateway_for=...) with B's RoutedGateway(run_budget=cp.budget, run_id=run) per run (workstream A, asmh/sched/composition.py)"
     }
    ]
   },
