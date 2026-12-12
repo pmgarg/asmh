@@ -202,3 +202,33 @@ def test_store_failing_evidence_fails_a_passing_mandatory_score(pub):
     S = TR.scorer(evidence=he)
     r = TR.submit(S, rubric_items(e_test), j=TR.job(candidate=COMMIT))
     assert r.record["verdict"] != "PASS"
+
+
+# ------------------------------------------------------------------ review A08: obligation guards resolve evidence
+def test_observations_count_only_when_they_resolve_in_the_signed_store(pub):
+    from asmh.verify.api import resolved_observations, verification_outcome
+    req = "req_01J00000000000000000000001"
+    run = synthetic_run([CheckResult(2, "t1", "PASS", None, "", "TO-ADD", f"{req}.AC1", "candidate_in_process"),
+                         CheckResult(2, "t2", "PASS", None, "", "TO-BB", f"{req}.AC2", "candidate_blackbox")])
+    ids = pub.publish(run, requirement_versions={req: 1}, suite=SUITE)
+    cur, cand = current_for(run, {req: 1}), run.candidate.commit
+    exp = [{"id": o, "kind": "CRITERION", "ref": f"{req}.AC1", "mandatory": True,
+            "requires_controller_observation": False} for o in ("TO-ADD", "TO-BB")]
+    obs = run.observations(ids)
+
+    def outcome(observed, current=cur, store=pub.store):
+        r = resolved_observations(observed, store, current, candidate=cand, evidence_status=evidence_status)
+        return verification_outcome(exp, r, "IMPLEMENTATION", {"source_commit": cand}), r
+    assert outcome(obs)[0].outcome == "PASS"
+    forged = [dict(o, evidence_id="evd_01J00000000000000000000099") if o["obligation_id"] == "TO-ADD" else o
+              for o in obs]                                                  # the marker names unsigned evidence
+    v, r = outcome(forged)
+    assert v.outcome != "PASS" and "not signed evidence" in r[[o["obligation_id"] for o in r].index("TO-ADD")]["resolution"]
+    lied = [dict(o, channel="CONTROLLER_OBSERVED") for o in obs]           # in-process result relabelled
+    assert outcome(lied)[0].outcome != "PASS"
+    assert outcome(obs, current=current_for(run, {req: 2}))[0].outcome != "PASS"          # STALE now
+    assert outcome(obs, store=None)[0].outcome != "PASS"                                  # no store: fail closed
+    pub.store.append_revocation(pub.producer.revoke(ids["TO-BB"], "VERIFIER_DEFECT",
+                                                    {"id": "asmh-verification-controller", "kind": "service"}))
+    v, r = outcome(obs)
+    assert v.outcome != "PASS" and [o["resolution"] for o in r if o["obligation_id"] == "TO-BB"] == ["REVOKED"]

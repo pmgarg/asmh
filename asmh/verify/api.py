@@ -80,3 +80,7 @@ from asmh.verify.flow import REVIEW_FAMILIES, ReviewJobService, VerificationCont
 from asmh.verify.service import VerificationStopped  # noqa: E402
 
 __all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "VerificationStopped"]
+
+from asmh.verify.obligations import resolved_observations  # noqa: E402
+
+__all__ += ["resolved_observations"]
