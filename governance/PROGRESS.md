@@ -86,3 +86,4 @@ and `asmh/ops` disabled until phases 4 and 6).
 | WS-C 1 | S1.6.1, S1.6.6 | CANDIDATE_READY on `phase1/ws-c-adapters` (PR 20) (from `phase1/ws-a-core` ecdf9ab) | governance/handoffs/phase1-ws-c-batch-01.md |
 | WS-C 2 | S1.6.3, S1.6.4 | S1.6.4 CANDIDATE_READY; S1.6.3 IN_PROGRESS (subagent probe, FR-RT-13) on `phase1/ws-c-conformance` (PR 22) | governance/handoffs/phase1-ws-c-batch-02.md |
 | WS-C 3 | S1.8.1, S1.8.2, S1.8.3, S1.17.8 | CANDIDATE_READY on `phase1/ws-c-context` | governance/handoffs/phase1-ws-c-batch-03.md |
+| WS-C 4 | S1.6.5, S1.6.8, S1.14.4 | CANDIDATE_READY on `phase1/ws-c-router` | governance/handoffs/phase1-ws-c-batch-04.md |

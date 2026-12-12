@@ -149,7 +149,8 @@ def test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted
     clock = Clock()
     a = _container(tmp_path, "none", clock=clock)
     led = ProbeLedger()
-    recs = run_suite(a, a, led, workdir=tmp_path, cancel_request=_start_req(a, clock), alive=a.alive, now=clock())
+    recs = run_suite(a, a, led, workdir=tmp_path, cancel_request=_start_req(a, clock), alive=a.alive, now=clock(),
+                     destroy=lambda rid: a.destroy(rid, reason="probe cleanup"))
     assert {r.capability: r.passed for r in recs} == {c: True for c in a.declare()["capabilities"]}, \
         [r.detail for r in recs if not r.passed]
     assert set(a.declare()["capabilities"]) <= set(PROBED_CAPABILITIES)
@@ -207,7 +208,8 @@ def test_second_adapter_runs_through_the_unchanged_control_plane(docker_ready, t
     clock = Clock(clock_now := Clock()())
     a = _container(tmp_path, "none", clock=clock)
     led = ProbeLedger()
-    run_suite(a, a, led, workdir=tmp_path, cancel_request=_start_req(a, clock), alive=a.alive, now=clock())
+    run_suite(a, a, led, workdir=tmp_path, cancel_request=_start_req(a, clock), alive=a.alive, now=clock(),
+                     destroy=lambda rid: a.destroy(rid, reason="probe cleanup"))
 
     store = InMemoryStateStore()
     k2 = TransitionEngine(store, guards={}, effects={}).k2

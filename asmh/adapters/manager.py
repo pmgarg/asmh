@@ -15,7 +15,7 @@ use `AdapterBase` still cannot hand the control plane a malformed answer (FR-RT-
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.interfaces import ValidationError
 from asmh.adapters.conformance import ProbeLedger, negotiate
@@ -48,12 +48,14 @@ class SandboxPort(Protocol):
 
 class AdapterManager:
     def __init__(self, *, adapters: Mapping[str, AdapterBase], runs: ManagedRuns, sandbox: SandboxPort,
-                 probes: ProbeLedger | None = None, log: Any = None):
+                 probes: ProbeLedger | None = None, log: Any = None,
+                 profiles: Callable[[str], Mapping[str, Any] | None] | None = None):
         self._adapters = dict(adapters)
         self._runs = runs
         self._sandbox = sandbox
         self._probes = probes if probes is not None else ProbeLedger()     # no evidence: every capability absent
         self._log = log
+        self._profiles = profiles or (lambda ref: None)          # model-profile store (C05.2); unknown = None
 
     def handle(self, effect: str, run_id: str, fencing_token: int) -> str:
         if effect not in EFFECTS:
@@ -72,7 +74,8 @@ class AdapterManager:
     # ------------------------------------------------------------------------------------------------- effects
     def _negotiate(self, adapter: AdapterBase, run_id: str, token: int) -> str:
         req = self._runs.build_request(run_id, "negotiate", idempotency_key=None)
-        res = negotiate(adapter, req, self._probes, now=adapter.now(), log=self._log)   # probe-filtered (K1 s3)
+        res = negotiate(adapter, req, self._probes, now=adapter.now(), log=self._log,
+                        profile=self._profiles(req["model_profile"]))      # probe- and profile-filtered (K1 s3)
         if self._invalid(run_id, token, "negotiate", res):
             return "runtime.error"
         trigger = "negotiation.pass" if res["outcome"] == "ACCEPTED" else "negotiation.fail"
