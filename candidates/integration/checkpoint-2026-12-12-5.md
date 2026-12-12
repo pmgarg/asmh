@@ -10,7 +10,7 @@ tips).
 | Input | Commit |
 |---|---|
 | base main (checkpoint 4, PR 39) | 8586a21 |
-| governance/phase1-controls (rule 8 / B13, path owners, CR-0008 and CR-0009 APPROVED, CR-0008 overlay) | 4ada81e |
+| governance/phase1-controls (rule 8 / B13, path owners, CR-0008 and CR-0009 APPROVED, CR-0008 approved schema text) | ef246ad |
 | A phase1/ws-a-core (batches 13-16: A01, A02, A03, A07; S1.3.4 budget; S1.3.1 checkpoints; S1.3.2 recovery) | a9fa91c |
 | B phase1/ws-b-policy (A06 waiver authority, A11 evidence store, gateway budget reservations) | 2935f70 |
 | C phase1/ws-c-flow (runflow on the checkpoint plane, loop monitor checkpoint before T07, B05, B12; relaunch_requested for recovery; trajectory record audited by D's MonitorEnforcer) | e2ae9f3 |
@@ -37,7 +37,7 @@ protected paths are unchanged apart from governance files on the governance bran
 | B12 warm start | reads B's signed store (CURRENT, PASS, same project and commit), fresh git worktree (C) | C tests |
 | B13 evidence scope | plan rule 8: COMPONENT or INTEGRATED; INTEGRATED needs integrated_tests and no open integration_pending item; ACCEPTED needs a scope (gov 715e04e) | test_phase_plan.py |
 | S1.5.7, S1.10.2 (P0) | ledger limitations recorded; signer authorizes by predicateType (B) | B tests |
-| CR-0008 | threat model as a typed K5 artifact: overlay design/overlays/CR-0008.threat-model.schema.json, loaded by k5_with_overlays (gov 4ada81e); D moves S1.17.4 onto it next | test_schema_overlays.py::test_cr_0008_* |
+| CR-0008 | threat model as a typed K5 artifact. The approved schema text is governance/change-requests/CR-0008.threat-model.schema.json (gov ef246ad); design/ stays frozen for every phase 1 branch. D packages it and validates record:threat_model with it (S1.17.4, next D batch) | (pending D) |
 | CR-0009 | APPROVED; reference-kernel alignment is the next A batch. The kernel lives under the frozen design/baseline/tools, so the change is an overlay, followed by a re-run of the reference suites | (pending) |
 
 ## New A components on the composed plane
