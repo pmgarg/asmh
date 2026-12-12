@@ -36,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import Command, Conflict, PreconditionFailed, StateStore, TransitionEngine, thaw
-from asmh.core.interfaces import ValidationError
+from asmh.core.interfaces import ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities
 from asmh.adapters.endpoints import RunView
 from asmh.adapters.middleware import sr22_problems
@@ -325,6 +325,24 @@ class EngineRunSink:
         self._log({"run_id": run.run_id, "endpoint": endpoint, "stale": reason, "presented": dict(presented)})
 
 
+# ----------------------------------------------------------------------------------------------- permission
+class LoopCheckedDecider:
+    """PermissionDecider that first passes every tool call through the control plane's loop monitor
+    (asmh.context RunLoopMonitor: durable warning on the 3rd identical call, persisted T07 suspension on the 4th).
+    A suspended run's calls are denied with LOOP_DETECTED; everything else goes to the policy decider."""
+
+    def __init__(self, inner: Any, monitor: Any):
+        self.inner, self.monitor = inner, monitor
+
+    def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
+        v = self.monitor.observe(run_id=run.run_id, task_id=run.task_id, project_id=run.project_id,
+                                 tool=request["tool"], params=request["params"])
+        if v.action == "SUSPEND":
+            return {"decision_id": new_id("pol"), "decision": "DENY", "reasons": [v.reason or "SUSPENDED"],
+                    "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
+        return self.inner.decide(run, request)
+
+
 # ----------------------------------------------------------------------------------------------- K1 requests
 class RequestBuilder:
     """K1 requests from committed state (C03.2 data, assembled by the adapter side). Ports:
@@ -377,5 +395,5 @@ class RequestBuilder:
         raise ValidationError(f"unknown K1 operation {op!r}")
 
 
-__all__ = ["ACK_RECORD", "EngineRunDirectory", "EngineRunSink", "ProposalPipeline", "RejectAllProposals",
+__all__ = ["ACK_RECORD", "EngineRunDirectory", "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals",
            "RequestBuilder", "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection"]

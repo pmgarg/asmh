@@ -8,16 +8,20 @@ The runtime is the K1 test ProcessAdapter (real process groups); probe evidence 
 conformance tests. Only the predicates and effects no owner implements yet are stand-ins (named, from the probe)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
-from asmh.adapters.runflow import (EngineRunDirectory, EngineRunSink, RequestBuilder, RunLauncher, RuntimeCatalogue,
-                                   RuntimeGuards)
+from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
+                               RuntimeCatalogue, RuntimeGuards)
+from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
-from asmh.core.api import Command, InMemoryStateStore, PreconditionFailed, SqliteStateStore, new_id, thaw
+from asmh.core.api import Command, InMemoryStateStore, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
 from asmh.sched.composition import ControlPlane
+from asmh.sched.leases import lease_of
 from tests.dev.k1_support import BUNDLE, BUNDLE_DIGEST, COMMIT, POLICY_BUNDLE, ProcessAdapter, Sandbox, declaration
 from tests.dev.test_integration_flow import (DIRECTORY, SVC, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
                                              USED_STANDINS, standin, standin_effect,
@@ -33,6 +37,14 @@ MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version
 def _rec(decl, cap, passed=True):
     return ProbeRecord(new_id("evd"), cap, decl["adapter"]["digest"], decl["runtime"]["name"],
                        decl["runtime"]["version"], passed, "2026-12-12T08:00:00Z", "test")
+
+
+class AllowAll:
+    """Policy decider for these tests (the policy engine is B's; its own tests cover it)."""
+
+    def decide(self, run, request):
+        return {"decision_id": new_id("pol"), "decision": "ALLOW", "reasons": ["test"],
+                "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
 
 
 class RunPlatform(Platform):
@@ -66,7 +78,9 @@ class RunPlatform(Platform):
         self.launcher = RunLauncher(self.eng, self.catalogue)
         self.tokens: dict[str, str] = {}
         self.sink = EngineRunSink(self.eng)
-        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=None, clock=self.clock_dt,
+        self.monitor = RunLoopMonitor(self.eng)
+        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor),
+                               clock=self.clock_dt,
                                runs=EngineRunDirectory(store, authenticate=self.tokens.get,
                                                        policy_bundle=lambda r: POLICY_BUNDLE, clock=self.clock_dt))
 
@@ -228,3 +242,38 @@ def test_launcher_refuses_when_no_runtime_can_be_selected(plat):
     assert run not in plat.launcher.requested(plat.prj)
     plat.launcher.launch(run)                                                 # not REQUESTED any more: no-op
     assert plat.state("execution_run", run) == "RUNNING"
+
+
+def permission(p, run, tool, params):
+    return post(p, run, "permission", {"tool": tool, "params": params, "params_digest": record_digest(params)})
+
+
+def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth(plat):
+    """S1.8.3 integrated: the control plane's own monitor on the B2 permission path. The 3rd identical call leaves
+    a hash-chained record:loop_warning; the 4th is denied and the task is SUSPENDED by a persisted K2 T07 (run R05
+    coupled), with the lease released and an escalation opened. (T07's checkpoint_current guard is still a named
+    stand-in: checkpoints are not composed yet.)"""
+    impl, run, tok = started(plat)
+    decisions = [permission(plat, run, "shell", {"cmd": "pytest -q"}).body["decision"] for _ in range(3)]
+    assert decisions == ["ALLOW", "ALLOW", "ALLOW"]
+    (warn,) = plat.listing("record:loop_warning")
+    assert warn.data["run_id"] == run and warn.data["count"] == 3 and warn.data["task_id"] == impl
+    assert plat.state("task", impl) == "RUNNING"
+    fourth = permission(plat, run, "shell", {"cmd": "pytest -q"})
+    assert fourth.status == 200 and fourth.body["decision"] == "DENY" and fourth.body["reasons"] == ["LOOP_DETECTED"]
+    t = plat.proj("task", impl)
+    assert t.state == "SUSPENDED" and plat.state("execution_run", run) == "SUSPENDED"
+    assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
+    with plat.store.read() as u:
+        ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
+              and "T07" in json.dumps(thaw(e.envelope))]
+    assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
+    assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
+    assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+
+
+def test_loop_monitor_ignores_varied_calls(plat):
+    impl, run, tok = started(plat)
+    for n in range(6):
+        assert permission(plat, run, "read_file", {"path": f"f{n}.py"}).body["decision"] == "ALLOW"
+    assert plat.listing("record:loop_warning") == [] and plat.state("task", impl) == "RUNNING"

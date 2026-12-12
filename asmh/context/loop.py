@@ -14,7 +14,8 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
-from asmh.core.interfaces import canonical_json
+from asmh.core.api import Command, new_id
+from asmh.core.interfaces import AsmhError, canonical_json
 
 WINDOW = 20
 WARN_AT = 3
@@ -88,3 +89,54 @@ class LoopDetector:
         """Reminders to inject at the start of the next model turn; each is delivered once."""
         out, self._pending = self._pending, []
         return out
+
+
+# ----------------------------------------------------------------------------------- control-plane monitor
+LOOP_ACTOR = {"id": "asmh-loop-monitor", "kind": "service"}
+WARNING_RECORD = "loop_warning"
+
+
+class RunLoopMonitor:
+    """The control plane's own loop detection on the B2 permission path (every tool call of a run passes there),
+    so the runtime cannot hide a loop: one detector per run, the same thresholds as the runtime-side detector.
+
+    * third identical call: a durable `record:loop_warning` (one hash-chained event + projection) naming the run,
+      task, fingerprint and count;
+    * fourth: the task's K2 T07 (trigger suspend.requested, reason loop.detected) under the task's CURRENT lease
+      token, coupling R05 (run SUSPENDED); T07's own effects release the lease and open the escalation. If the
+      engine refuses T07 the refusal is in the event log (request.rejected) and the call is still denied.
+    Malformed-response and wall-clock caps stay runtime-side (the control plane does not see model turns)."""
+
+    def __init__(self, engine: Any, *, window: int = WINDOW, ids: Callable[[], str] | None = None):
+        self.engine, self._window = engine, window
+        self._ids = ids or (lambda: new_id("evt"))
+        self._detectors: dict[str, LoopDetector] = {}
+
+    def observe(self, *, run_id: str, task_id: str, project_id: str, tool: str,
+                params: Mapping[str, Any]) -> LoopVerdict:
+        d = self._detectors.setdefault(run_id, LoopDetector(window=self._window))
+        v = d.observe_tool_call(tool, params)
+        if v.action == "WARN":
+            self.engine.put_record(WARNING_RECORD, self._ids(),
+                                   {"run_id": run_id, "task_id": task_id, "tool": tool, "fingerprint": v.fingerprint,
+                                    "count": v.count, "reason": v.reason, "injected": "next_turn_start"},
+                                   project_id=project_id, actor=LOOP_ACTOR,
+                                   idempotency_key=f"loop-warn:{run_id}:{v.fingerprint}")
+        elif v.action == "SUSPEND" and v.reason == "LOOP_DETECTED":
+            self._suspend(run_id, task_id, project_id, v)
+        return v
+
+    def _suspend(self, run_id: str, task_id: str, project_id: str, v: LoopVerdict) -> None:
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", task_id)
+        if task is None or task.state != "RUNNING" or task.data.get("current_run_id") != run_id:
+            return                                     # the run no longer holds the task: nothing to suspend
+        try:
+            self.engine.transition(Command("task", task_id, "T07", task.version, LOOP_ACTOR,
+                                           f"loop-suspend:{run_id}:{v.fingerprint}", project_id,
+                                           guard_inputs={"suspend_reason": "loop.detected"},
+                                           payload={"trigger": "suspend.requested", "reason": "LOOP_DETECTED",
+                                                    "fingerprint": v.fingerprint, "count": v.count, "run_id": run_id},
+                                           fencing_token=task.data.get("lease_token")))
+        except AsmhError:
+            pass                                       # logged by the engine (request.rejected); the call is denied
