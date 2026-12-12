@@ -15,6 +15,7 @@ import pytest
 
 from asmh.api.cli import COMMANDS, main as cli
 from asmh.api.http import serve_in_thread
+from asmh.api.compose import build_api
 from asmh.api.server import ApiApp, human_operations, phase_refusal
 from asmh.core.api import InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine, new_id, record_digest
 from asmh.core.statemachines import k2
@@ -46,9 +47,7 @@ class Env:
         providers = {"project": lambda view, pid: {"artifact_digests": [record_digest({"project": pid})]},
                      "task": lambda view, tid: {"artifact_digests": [record_digest({"task": tid})]}}
         self.leases = LeaseManager(None, clock=lambda: NOW.timestamp(), ttl=300)
-        default_hold = ProjectLifecycle().may_hold          # the internal service holders stay allowed
-        self.life = ProjectLifecycle(may_hold=lambda actor, action: default_hold(actor, action) or
-                                     self.app.may_hold(actor, action))
+        self.life = ProjectLifecycle()                       # service holders only; build_api chains the API rule
         b = ApprovalGuards(DIRECTORY, providers, clock=lambda: NOW)
         guards: dict = {}
         for part in (self.leases.guards(), SchedulerGuards().predicates(), self.life.predicates(), b.guards(),
@@ -64,10 +63,7 @@ class Env:
         self.leases.engine = self.life.engine = self.eng
         self.approvals = ApprovalService(self.eng, clock=lambda: NOW)
         self.tokens = dict(TOKENS)
-        self.fencing: dict[str, int] = {}
-        authz = ApiAuthorizer(current_fencing=self.fencing.get, record_role=self._record_role)
-        self.app = ApiApp(authorizer=authz, verify_token=self.tokens.get,
-                          components={"engine": self.eng, "lifecycle": self.life, "approvals": self.approvals})
+        self.app = build_api(self.eng, verify_token=self.tokens.get, lifecycle=self.life, approvals=self.approvals)
         self.srv, self.url = serve_in_thread(self.app)
 
     def _standin(self, name):
@@ -75,11 +71,6 @@ class Env:
             self.standins.add(name)
             return True
         return guard
-
-    def _record_role(self, project_id, record_id, field):
-        with self.store.read() as u:
-            p = u.projections.get("approval", record_id) or u.projections.get("waiver", record_id)
-        return None if p is None or p.data.get("project_id") != project_id else p.data.get(field)
 
     def grant_roles(self, pid):
         self.tokens["t-owner"] = HumanToken("olivia", project_roles={pid: frozenset({"owner"})})
@@ -281,17 +272,22 @@ def test_unwired_components_fail_closed(env):
 
 
 def test_run_endpoints_accept_only_the_runs_own_current_token(env):
+    """build_api fences run endpoints by the CURRENT lease token of the run's task (LLD C02.2)."""
     pid = new_project(env)
-    run = new_id("run")
-    env.fencing[run] = 2
+    task, run = new_id("tsk"), new_id("run")
+    env.eng.create("task", task, project_id=pid, actor={"id": "s", "kind": "service"}, idempotency_key="c",
+                   data={"project_id": pid, "lease_token": 2, "current_run_id": run})
+    env.eng.create("execution_run", run, project_id=pid, actor={"id": "s", "kind": "service"}, idempotency_key="c",
+                   data={"project_id": pid, "task_id": task, "fencing_token": 2})
     hb = {"idempotency_key": "hb-00000001"}
     h = {"Idempotency-Key": "hb-00000001"}
     env.tokens["t-run-old"] = RunToken(run, pid, 1)
     env.tokens["t-run-other"] = RunToken(new_id("run"), pid, 2)
     env.tokens["t-run"] = RunToken(run, pid, 2)
-    assert env.app.handle("POST", f"/v1/runs/{run}/heartbeat", headers={**h, "Authorization": "Bearer t-owner"},
-                          body=hb).status == 403
-    assert env.app.handle("POST", f"/v1/runs/{run}/heartbeat", headers={**h, "Authorization": "Bearer t-run-other"},
-                          body=hb).status == 403
-    assert env.app.handle("POST", f"/v1/runs/{run}/heartbeat", headers={**h, "Authorization": "Bearer t-run-old"},
-                          body=hb).status == 409
+    call = lambda tok: env.app.handle("POST", f"/v1/runs/{run}/heartbeat",            # noqa: E731
+                                      headers={**h, "Authorization": f"Bearer {tok}"}, body=hb).status
+    assert call("t-owner") == 403                    # human token on a run endpoint
+    assert call("t-run-other") == 403                # another run's token
+    assert call("t-run-old") == 409                  # superseded lease
+    r = env.app.handle("POST", f"/v1/runs/{run}/heartbeat", headers={**h, "Authorization": "Bearer t-run"}, body=hb)
+    assert r.status == 400 and r.body["type"].endswith(":validation")  # admitted: past auth/fencing, on to K1 schema

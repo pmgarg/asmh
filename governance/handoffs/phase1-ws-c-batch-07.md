@@ -71,3 +71,12 @@ approval_current guard, with no stand-in on the approval path.
 Also from checkpoint 2: `asmh.arch.api.design_binds(view, artifact_id)` is the binds provider for REVIEW approvals of
 the manual design record (subject type `artifact`), so B's grant can bind the record's content digest; an edited record
 makes the approval stale and P07 refuses until re-reviewed (A's flow test).
+
+## API composition root (for checkpoint flows)
+
+`asmh.api.compose.build_api(engine, *, verify_token, lifecycle=, approvals=, requirements=, run_endpoints=, extra=,
+telemetry=, idempotency=)` (also exported from `asmh.api.api`) wires B's `ApiAuthorizer` with
+`current_fencing` = the CURRENT `lease_token` of the run's task (never a value the run reports) and `record_role` from
+the approval/waiver record being decided, and chains `lifecycle.may_hold` (previous rule OR the authorised :hold /
+:release-hold request of that human). Components left out answer 503. tests/dev/test_api_cli.py now builds its app
+only through `build_api`; `test_run_endpoints_accept_only_the_runs_own_current_token` fences against a real task lease.

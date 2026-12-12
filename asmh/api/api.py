@@ -12,10 +12,11 @@ from asmh.api.server import (ApiApp, IdempotencyCache, Request, Response, Unauth
                              human_operations, operation_key, phase_refusal)
 from asmh.api.http import make_server, serve_in_thread  # noqa: F401
 from asmh.api.cli import COMMANDS  # noqa: F401
+from asmh.api.compose import build_api  # noqa: F401
 from asmh.api.telemetry import (CONTROL_SPANS, OVERHEAD_LIMIT, REQUIRED, RUNTIME_SPANS, Collector,  # noqa: F401
                                 Redactor, Span, completeness, overhead, root_span_id, trace_id_for)
 
-__all__ = ["ACCOUNTS", "POSITIONS", "RECONCILE_TOLERANCE", "TOKEN_KEYS", "Reconciliation", "call_cost_usd",
+__all__ = ["build_api", "ACCOUNTS", "POSITIONS", "RECONCILE_TOLERANCE", "TOKEN_KEYS", "Reconciliation", "call_cost_usd",
            "cost_report", "input_breakdown", "pareto_frontier", "reconcile", "usage_record", "ApiApp",
            "IdempotencyCache", "Request", "Response", "Unauthenticated", "human_operations", "operation_key",
            "phase_refusal", "make_server", "serve_in_thread", "COMMANDS", "CONTROL_SPANS", "OVERHEAD_LIMIT",
