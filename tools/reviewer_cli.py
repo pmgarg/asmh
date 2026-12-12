@@ -1,8 +1,10 @@
 """Reviewer provisioning and signing CLI (review 04). Run on the owner's separate evaluation account, never by the
 builder. No command accepts a key: keys live only in credential files (mode 0600) or a secret-manager mount.
 
-  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH
+  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH [--algorithm SSH-ED25519]
         create a new key in PATH (never overwritten) and print the PUBLIC register entry to add to
+        governance/reviewers/register.json (HMAC-SHA256 by default; SSH-ED25519 makes a new dedicated OpenSSH key
+        next to PATH, so anyone can verify from the register alone). Then
         governance/reviewers/register.json. ROLE is RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE or
         INDEPENDENT_VERIFIER (review 05); the register refuses one identity holding separated roles and any builder
         identity
@@ -28,8 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
-from asmh.evals.reviewers import (ROLES, VERDICTS, ReviewerRegister, ReviewerTrust, load_credential,  # noqa: E402
-                                  prepare_record, provision, sign_record, verify_record)
+from asmh.evals.reviewers import (ALGORITHMS, HMAC, ROLES, VERDICTS, ReviewerRegister, ReviewerTrust,  # noqa: E402
+                                  load_credential, prepare_record, provision, sign_record, verify_record)
 
 
 def _tty_confirm(summary: str) -> str:
@@ -60,6 +62,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--role", required=True, choices=ROLES)
     p.add_argument("--identity", required=True)
     p.add_argument("--credential-file", required=True)
+    p.add_argument("--algorithm", default=HMAC, choices=ALGORITHMS)
     p = sub.add_parser("prepare")
     for a in ("--registry", "--task", "--review-author", "--review-ref", "--signer", "--key-id", "--out"):
         p.add_argument(a, required=True)
@@ -81,7 +84,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "provision":
-            entry = provision(Path(args.credential_file), args.identity, args.role)
+            entry = provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm)
             print(json.dumps(entry, indent=1, sort_keys=True))
         elif args.cmd == "prepare":
             reg = json.loads(Path(args.registry).read_text(encoding="utf-8"))
@@ -97,7 +100,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             print(f"signed record written to {args.out}")
         elif args.cmd == "verify":
             reg = json.loads(Path(args.registry).read_text(encoding="utf-8"))
-            trust = ReviewerTrust(ReviewerRegister.load(Path(args.register)), [load_credential(_cred_path(args))])
+            held = [load_credential(_cred_path(args))] if (args.credential_file
+                                                           or os.environ.get("ASMH_REVIEWER_CREDENTIAL_FILE")) else []
+            trust = ReviewerTrust(ReviewerRegister.load(Path(args.register)), held)   # SSH-ED25519: register only
             att = verify_record(json.loads(Path(args.record).read_text(encoding="utf-8")), reg, trust)
             print(f"VERIFIED {att.verdict} task_digest={att.task_digest} tests={len(att.tests)} "
                   f"signer={att.reviewer} author={att.review_author}")
