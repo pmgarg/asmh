@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from asmh.core.api import InMemoryStateStore, TransitionEngine, new_id, thaw
+from asmh.core.api import InMemoryStateStore, PolicyDenied, TransitionEngine, new_id, thaw
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command
 from asmh.sched.leases import LeaseManager
@@ -33,16 +33,16 @@ def create_run(ctx):
 
 
 class World:
-    def __init__(self):
+    def __init__(self, enabled_phase=1):
         self.store = InMemoryStateStore()
         guards = {p: (lambda ctx: True) for p in PREDICATES}       # other owners' predicates: not under test here
         leases = LeaseManager(None)
         guards.update(leases.guards())
-        guards.update(SchedulerGuards().predicates())
+        guards.update(SchedulerGuards(enabled_phase).predicates())
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(leases.effects())
         effects["run.create_or_resume"] = create_run
-        self.eng = TransitionEngine(self.store, guards=guards, effects=effects)
+        self.eng = TransitionEngine(self.store, guards=guards, effects=effects, enabled_phase=enabled_phase)
         leases.engine = self.eng
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
@@ -173,7 +173,7 @@ def test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path(
 
 
 def test_auth_rules_for_operations_verification_jobs_and_pre_specification():
-    w = World()
+    w = World(enabled_phase=6)                                    # OPERATIONS runs only once phase 6 enables it
     w.set("project", w.prj, "OPERATIONS")
     r = w.requirement()
     ops_ok = w.task("OPERATIONS", basis={"kind": "INCIDENT", "ref": "inc-1"}, refs=[REF(r, 1)], tree="o1")
@@ -221,7 +221,7 @@ def oracle_may_lease(snap, t):
         return d.get("created_by") == "asmh-verification-controller" and d["role"] == "verifier" and \
             d["authorization_basis"].get("kind") == "ASSURANCE_ORDER"
     if k == "OPERATIONS":
-        return d["authorization_basis"].get("kind") == "INCIDENT" and bool(d["requirement_refs"])
+        return False                                              # R31: disabled until phase 6 at runtime phase 1
     if not d["requirement_refs"] or not all(approved(x) for x in d["requirement_refs"]):
         return False
     if k in ("IMPLEMENTATION", "REPAIR"):
@@ -257,7 +257,7 @@ task_spec = st.tuples(st.sampled_from(KINDS), st.lists(st.integers(0, 7), max_si
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-@given(st.sampled_from(["IMPLEMENTATION", "DESIGN", "OPERATIONS", "DISCOVERY"]),
+@given(st.sampled_from(["IMPLEMENTATION", "DESIGN", "RETIRING", "DISCOVERY"]),
        st.lists(st.tuples(st.sampled_from(["APPROVED", "PROPOSED"]), st.integers(1, 2), st.booleans()),
                 min_size=3, max_size=3),
        st.lists(task_spec, min_size=1, max_size=8), st.lists(step, min_size=1, max_size=25))
@@ -291,7 +291,10 @@ def test_property_scheduler_never_leases_a_guarded_task(start, req_init, specs, 
         elif s[0] == "version":
             w.set("requirement", reqs[s[1]], version=s[2])
         elif s[0] == "project":
-            w.set("project", w.prj, s[1], on_hold=s[2], request_accepted=s[3])
+            try:
+                w.set("project", w.prj, s[1], on_hold=s[2], request_accepted=s[3])
+            except PolicyDenied:
+                assert s[1] in ("RELEASE", "OPERATIONS")              # R31: unreachable at runtime phase 1
         elif s[0] == "succeed" and s[1] < len(tasks):
             if w.state("task", tasks[s[1]]) in ("LEASED", "RUNNING", "READY", "PENDING", "BLOCKED"):
                 w.set("task", tasks[s[1]], "SUCCEEDED")
