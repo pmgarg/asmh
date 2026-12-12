@@ -1,0 +1,254 @@
+"""S1.2.8 (FR-CP-12): every project transition P01-P18 is exercised with its effects; the C03-owned predicates refuse
+when their facts are absent; predicates of other components fail closed until registered; the scheduler refuses to make
+READY a task whose kind the project state does not allow and leases nothing while the project is on hold."""
+from __future__ import annotations
+
+import pytest
+
+from asmh.core.api import (Command, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
+                           TransitionEngine, new_id, thaw)
+from asmh.core.statemachines import k2
+from asmh.sched.leases import LeaseManager
+from asmh.sched.project import ProjectLifecycle, approved_requirement_refs, fire_project
+from asmh.sched.scheduler import Scheduler, SchedulerGuards, allowed_task_kinds
+
+K2 = k2()
+SVC = {"id": "asmh-control-plane", "kind": "service"}
+OWNER = {"id": "usr-owner", "kind": "human"}
+PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
+IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"]
+P_IDS = sorted((t for t, v in K2.transitions.items() if v.machine == "project"), key=lambda x: int(x[1:]))
+
+
+def create_run(ctx):
+    r = new_id("run")
+    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, 0)
+    ctx.patch(current_run_id=r)
+
+
+class World:
+    def __init__(self, store, *, foreign_predicates=True):
+        self.store = store
+        self.life = ProjectLifecycle()
+        leases = LeaseManager(None)
+        guards = {p: (lambda ctx: True) for p in PREDICATES} if foreign_predicates else {}
+        guards.update(leases.guards())
+        guards.update(SchedulerGuards().predicates())
+        guards.update(self.life.predicates())
+        effects = {e: (lambda ctx: None) for e in IN_TXN}
+        effects.update(leases.effects())
+        effects.update(self.life.effects())
+        effects["run.create_or_resume"] = create_run
+        self.eng = TransitionEngine(store, guards=guards, effects=effects)
+        leases.engine = self.life.engine = self.eng
+        self.prj = new_id("prj")
+        self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
+                        data={"request_accepted": True, "owner": "usr-owner", "risk_class": "LOW"})
+        self.sched = Scheduler(self.eng, self.prj)
+
+    def proj(self, machine, eid):
+        with self.store.read() as u:
+            return u.projections.get(machine, eid)
+
+    def set(self, machine, eid, state=None, **data):
+        p = self.proj(machine, eid)
+        with self.store.transaction() as u:
+            self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
+                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   note="fixture")
+
+    def new(self, machine, state, **data):
+        eid = new_id({"requirement": "req", "task": "tsk", "release": "rel"}[machine])
+        self.eng.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=data)
+        self.set(machine, eid, state)
+        return eid
+
+    def tasks(self):
+        with self.store.read() as u:
+            return {t.entity_id: t for t in u.projections.list("task") if t.data.get("project_id") == self.prj}
+
+    def fire(self, tid):
+        return fire_project(self.eng, self.prj, tid, actor=SVC, key=f"{tid}:{new_id('evt')}")
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def store(request, tmp_path):
+    s = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
+    yield s
+    s.close()
+
+
+def facts_for(w, tid):
+    """Make the C03-owned predicates of `tid` true with real projections (other owners' predicates are stubbed)."""
+    pre = {p.split("(")[0] for p in K2.transition(tid).pre}
+    if "requirement_approved" in pre:
+        w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
+    if "increment_tasks_succeeded" in pre:
+        w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", role="builder")
+    if "release_deployed" in pre:
+        w.new("release", "DEPLOYED")
+    if "release_not_deployed" in pre:
+        w.new("release", "FAILED")
+
+
+@pytest.mark.parametrize("tid", P_IDS)
+def test_every_project_transition_fires_from_every_source_state_with_its_effects(store, tid):
+    t = K2.transition(tid)
+    for source in sorted(t.from_states):
+        w = World(store)
+        w.set("project", w.prj, source)
+        facts_for(w, tid)
+        before = set(w.tasks())
+        w.fire(tid)
+        assert w.proj("project", w.prj).state == t.to
+        created = [w.tasks()[x] for x in set(w.tasks()) - before]
+        kinds = sorted(e[len("planning_task.create("):-1] for e in t.effects if e.startswith("planning_task.create("))
+        assert sorted(c.data["kind"] for c in created) == kinds, (tid, source)
+        for c in created:
+            assert c.state == "PENDING" and c.data["created_by"] == "asmh-control-plane"
+            assert c.data["created_by_transition"] == tid
+
+
+def test_created_planning_tasks_are_authorised_and_scheduled(store):
+    w = World(store)
+    w.fire("P01")                                          # INTAKE -> DISCOVERY creates a DISCOVERY task
+    w.sched.tick()
+    (disc,) = w.tasks().values()
+    assert disc.data["kind"] == "DISCOVERY" and w.proj("task", disc.entity_id).state == "LEASED"
+    w.set("project", w.prj, "REQUIREMENTS")
+    r = w.new("requirement", "APPROVED", version=3, criteria=[], stale=False)
+    w.new("requirement", "APPROVED", version=1, criteria=[], stale=True)        # stale approvals are not a basis
+    w.fire("P04")                                          # REQUIREMENTS -> DESIGN creates DESIGN bound to approvals
+    design = next(t for t in w.tasks().values() if t.data["kind"] == "DESIGN")
+    assert thaw(design.data["requirement_refs"]) == [{"id": r, "version": 3}]
+    w.sched.tick()
+    assert w.proj("task", design.entity_id).state == "LEASED"
+
+
+@pytest.mark.parametrize("tid,missing", [
+    ("P01", "owner"), ("P01", "risk_class"), ("P01", "request_accepted"),
+    ("P03", "requirement"), ("P04", "requirement"),
+    ("P10", "succeeded_implementation"), ("P10", "unfinished_repair"),
+    ("P13", "release"), ("P14", "release")])
+def test_c03_predicates_refuse_without_their_facts(store, tid, missing):
+    w = World(store)
+    w.set("project", w.prj, sorted(K2.transition(tid).from_states)[0])
+    if missing in ("owner", "risk_class"):
+        w.set("project", w.prj, **{missing: None})
+    elif missing == "request_accepted":
+        w.set("project", w.prj, request_accepted="yes")       # only the boolean True counts
+    elif missing == "requirement":
+        w.new("requirement", "PROPOSED", version=1, criteria=[], stale=False)
+        w.new("requirement", "SUPERSEDED", version=1, criteria=[], stale=False)
+    elif missing == "succeeded_implementation":
+        w.new("task", "RUNNING", kind="IMPLEMENTATION")
+        w.new("task", "SUCCEEDED", kind="REPAIR")
+    elif missing == "unfinished_repair":
+        w.new("task", "SUCCEEDED", kind="IMPLEMENTATION")
+        w.new("task", "READY", kind="REPAIR")
+    elif missing == "release":
+        w.new("release", "DEPLOYING_STAGING" if tid == "P13" else "DEPLOYED")
+    with pytest.raises(PreconditionFailed):
+        w.fire(tid)
+    assert w.proj("project", w.prj).state in K2.transition(tid).from_states
+
+
+def test_other_projects_facts_do_not_count(store):
+    w = World(store)
+    other = new_id("prj")
+    foreign = new_id("req")
+    w.eng.create("requirement", foreign, project_id=other, actor=SVC, idempotency_key="c",
+                 data={"version": 1, "stale": False})
+    w.set("requirement", foreign, "APPROVED")
+    w.set("project", w.prj, "REQUIREMENTS")
+    with w.store.read() as u:
+        from asmh.core.transitions import ReadView
+        assert approved_requirement_refs(ReadView(u), w.prj) == []
+    with pytest.raises(PreconditionFailed):
+        w.fire("P04")
+
+
+def test_predicates_of_other_components_fail_closed_until_registered(store):
+    w = World(store, foreign_predicates=False)
+    w.set("project", w.prj, "DESIGN")
+    with pytest.raises(PreconditionFailed):
+        w.fire("P07")                                       # design_coverage_complete etc. are not registered
+    w.set("project", w.prj, "INTAKE")
+    w.fire("P01")                                           # P01 needs only C03's request_accepted
+    assert w.proj("project", w.prj).state == "DISCOVERY"
+
+
+def test_retirement_cancels_unfinished_tasks_and_creates_the_maintenance_task(store):
+    w = World(store)
+    w.set("project", w.prj, "DESIGN")
+    pending = w.new("task", "PENDING", kind="PLANNING", role="planner", workspace="ro", depends_on=[],
+                    authorization_basis={"kind": "PROJECT_REQUEST"})
+    blocked = w.new("task", "BLOCKED", kind="RESEARCH", role="research", workspace="ro", depends_on=[],
+                    authorization_basis={"kind": "PROJECT_REQUEST"})
+    done = w.new("task", "SUCCEEDED", kind="DESIGN", role="planner")
+    w.fire("P17")
+    tasks = w.tasks()
+    assert tasks[pending].data["cancel_requested"] and tasks[blocked].data["cancel_requested"]
+    assert not tasks[done].data.get("cancel_requested")
+    (ops,) = [t for t in tasks.values() if t.data["kind"] == "OPERATIONS"]
+    assert ops.data["authorization_basis"]["kind"] == "MAINTENANCE"
+    assert thaw(ops.data["affected_components"]) == [w.prj]
+    moved = w.sched.tick()
+    assert sorted(moved["T18"]) == sorted([pending, blocked])
+    assert {w.proj("task", x).state for x in (pending, blocked)} == {"CANCELLED"}
+    assert w.proj("task", done).state == "SUCCEEDED"
+    assert w.proj("task", ops.entity_id).state == "LEASED"   # RETIRING allows OPERATIONS (AUTH-3 maintenance item)
+
+
+def test_scheduler_respects_the_kind_table_in_every_state(store):
+    w = World(store)
+    r = w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
+    ref = [{"id": r, "version": 1}]
+    w.set("requirement", r, criteria=[f"{r}.AC1"])
+    specs = {
+        "DISCOVERY": dict(role="planner", authorization_basis={"kind": "PROJECT_REQUEST"}),
+        "ELICITATION": dict(role="planner", authorization_basis={"kind": "PROJECT_REQUEST"}),
+        "RESEARCH": dict(role="research", authorization_basis={"kind": "PROJECT_REQUEST"}),
+        "PLANNING": dict(role="planner", authorization_basis={"kind": "PROJECT_REQUEST"}),
+        "DESIGN": dict(role="planner", authorization_basis={"kind": "APPROVED_REQUIREMENTS"}, requirement_refs=ref),
+        "IMPLEMENTATION": dict(role="builder", workspace="rw", authorization_basis={"kind": "APPROVED_REQUIREMENTS"},
+                               requirement_refs=ref, acceptance_criteria_refs=[f"{r}.AC1"]),
+        "REPAIR": dict(role="builder", workspace="rw", authorization_basis={"kind": "APPROVED_REQUIREMENTS"},
+                       requirement_refs=ref, acceptance_criteria_refs=[f"{r}.AC1"]),
+        "OPERATIONS": dict(role="planner", authorization_basis={"kind": "INCIDENT", "ref": "inc"}, requirement_refs=ref),
+        "VERIFICATION_JOB": dict(role="verifier", created_by="asmh-verification-controller",
+                                 authorization_basis={"kind": "ASSURANCE_ORDER"}),
+    }
+    for state, allowed in allowed_task_kinds().items():
+        w.set("project", w.prj, state)
+        for kind, spec in specs.items():
+            tid = w.new("task", "PENDING", kind=kind, depends_on=[], **{"workspace": "ro", **spec})
+            p = w.proj("task", tid)
+            enabled = not w.eng.check(Command("task", tid, "T01", p.version, SVC, "k", w.prj))
+            assert enabled == (kind in allowed), (state, kind)
+            w.set("task", tid, "CANCELLED")
+
+
+def test_hold_is_an_attribute_that_stops_all_leasing(store):
+    w = World(store)
+    w.set("project", w.prj, "DISCOVERY")
+    t = w.new("task", "PENDING", kind="PLANNING", role="planner", workspace="ro", depends_on=[],
+              authorization_basis={"kind": "PROJECT_REQUEST"})
+    v = w.proj("project", w.prj).version
+    with pytest.raises(PolicyDenied):
+        w.life.hold(w.prj, "convergence", actor=OWNER, expected_version=v)     # owner holds go through C04 policy
+    with pytest.raises(PolicyDenied):                                           # a human cannot pose as the service
+        w.life.hold(w.prj, "x", actor={"id": "asmh-control-plane", "kind": "human"}, expected_version=v)
+    with pytest.raises(PolicyDenied):
+        w.life.hold(w.prj, " ", actor=SVC, expected_version=v)
+    w.life.hold(w.prj, "no net verified capability for 3 cycles", actor=SVC, expected_version=v)
+    assert w.proj("project", w.prj).state == "DISCOVERY"                        # not a state
+    assert w.sched.tick()["T03"] == [] and w.proj("task", t).state == "PENDING"
+    p = w.proj("task", t)
+    assert w.eng.check(Command("task", t, "T01", p.version, SVC, "k", w.prj))   # guard refuses too
+    w.life.release_hold(w.prj, actor=SVC, expected_version=w.proj("project", w.prj).version)
+    w.sched.tick()
+    assert w.proj("task", t).state == "LEASED"
+    with w.store.read() as u:
+        notes = [e.envelope["payload"].get("note") for e in u.events.since(0, project_id=w.prj)]
+    assert "hold" in notes and "release_hold" in notes                         # both recorded as events

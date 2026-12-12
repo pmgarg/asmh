@@ -87,7 +87,15 @@ class LeaseManager:
 
     # ----------------------------------------------------------------------------------------- guards
     def guards(self) -> dict[str, Callable[[GuardContext], object]]:
-        return {"lease_token_current": self._token_current, "lease_expiry_within_limit": self._within_limit}
+        return {"lease_token_current": self._token_current, "lease_expiry_within_limit": self._within_limit,
+                "no_live_lease": self._no_live_lease}
+
+    def _no_live_lease(self, ctx: GuardContext):
+        """T18: cancellation without the run path only when no worker holds authority (as asmh_ref no_live_lease)."""
+        task = self._task_of(ctx)
+        if task.state in ("LEASED", "RUNNING") and lease_of(task.data).live(self.now()):
+            return False, "live lease"
+        return True
 
     def _task_of(self, ctx: GuardContext):
         if ctx.machine == "task":
