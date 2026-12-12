@@ -29,7 +29,7 @@ import shutil
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.evals import corpus
@@ -49,15 +49,16 @@ def _mac(key: bytes, body) -> str:
 class HoldoutAuthor:
     """Held by the independent holdout author (never the builder). Signs a package manifest."""
 
-    def __init__(self, identity: str, key: bytes):
-        if len(key) < 32:
+    def __init__(self, identity: str, key: bytes, *, signer=None):
+        if signer is None and len(key) < 32:
             raise ValidationError("author key must be at least 32 bytes")
-        self.identity, self._key = identity, key
+        self.identity = identity
+        self._sign = signer if signer is not None else (lambda body, k=key: _mac(k, body))
 
     def sign(self, manifest: dict) -> dict:
         body = {k: v for k, v in manifest.items() if k != "signature"}
         body["author"] = self.identity
-        return {**body, "signature": _mac(self._key, body)}
+        return {**body, "signature": self._sign(body)}
 
 
 def build_package(author: HoldoutAuthor, set_id: str, package_id: str, tasks_root: Path) -> bytes:
@@ -138,9 +139,12 @@ def _public_fingerprints(public_corpus: Path) -> tuple[set[str], set[str]]:
 
 class Z6Ingestor:
     def __init__(self, store_root: Path, log: AccessLog, auth: Authenticator, registry: SetRegistry,
-                 author_keys: Mapping[str, bytes], public_corpus: Path):
+                 author_keys: "Mapping[str, bytes] | Callable[[str, dict, Any], None]", public_corpus: Path):
+        """author_keys: HMAC keys by author identity, or a verifier (ReviewerTrust.author_verifier()) that checks
+        any registered algorithm and raises PolicyDenied."""
         self.root, self.log, self.auth, self.registry = Path(store_root), log, auth, registry
-        self._authors = dict(author_keys)
+        self._verify_author = author_keys if callable(author_keys) else None
+        self._authors = {} if callable(author_keys) else dict(author_keys)
         self.public_corpus = Path(public_corpus)
 
     def _refuse(self, ident: str, resource: str, reason: str, exc=PolicyDenied):
@@ -164,12 +168,19 @@ class Z6Ingestor:
             self._refuse(ident, "package", "package manifest missing", ValidationError)
         manifest = json.loads(members.pop(MANIFEST))
         set_id = str(manifest.get("set_id", ""))
-        key = self._authors.get(manifest.get("author"))
-        if key is None:
-            self._refuse(ident, set_id, f"author {manifest.get('author')!r} is not a registered holdout author")
         body = {k: v for k, v in manifest.items() if k != "signature"}
-        if not hmac.compare_digest(str(manifest.get("signature", "")), _mac(key, body)):
-            self._refuse(ident, set_id, "package signature invalid (altered or forged)")
+        if self._verify_author is not None:
+            try:
+                self._verify_author(manifest.get("author"), body, manifest.get("signature"))
+            except PolicyDenied as e:
+                self._refuse(ident, set_id, f"{e.detail if hasattr(e, 'detail') else e} (altered, forged or "
+                                            "unregistered author)")
+        else:
+            key = self._authors.get(manifest.get("author"))
+            if key is None:
+                self._refuse(ident, set_id, f"author {manifest.get('author')!r} is not a registered holdout author")
+            if not hmac.compare_digest(str(manifest.get("signature", "")), _mac(key, body)):
+                self._refuse(ident, set_id, "package signature invalid (altered or forged)")
         listed = {rel: h for t in manifest["tasks"] for rel, h in t["files"].items()}
         if set(listed) != set(members):
             self._refuse(ident, set_id, f"package files differ from the signed manifest "
