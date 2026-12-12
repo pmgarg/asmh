@@ -27,6 +27,10 @@ on:
         description: "Print the report of an earlier baseline run on this runner (its run id; no spend)"
         required: false
         default: ""
+      regrade_run:
+        description: "Review 05: scan and re-grade (isolated grader, no model spend) the retained attempts of this earlier baseline run id"
+        required: false
+        default: ""
       baseline_mode:
         description: "calibrate (one plain sample per task, measures cost) or run (the full baseline)"
         required: false
@@ -84,6 +88,24 @@ jobs:
       - name: Trial console log
         if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         run: tail -n 40 "$RUNNER_TEMP/trial/console.log" || true
+      - name: Isolated grader on this host - attack probes and positive control (review 05 IR18; no spend)
+        env: { ASMH_REQUIRE_GRADER: "1" }
+        run: |
+          bash tools/build_runner_image.sh
+          uv run --frozen python -m pytest -q tests/dev/test_grader_isolation.py
+          docker image inspect -f '{{.Id}}' asmh-eval-runner:dev
+      - name: Scan and re-grade an earlier run's retained attempts (review 05; no model spend)
+        if: github.event_name == 'workflow_dispatch' && inputs.regrade_run != ''
+        env:
+          RUN: ${{ inputs.regrade_run }}
+        timeout-minutes: 300
+        run: |
+          case "$RUN" in *[!0-9]*) echo "regrade_run must be a run id"; exit 2;; esac
+          SRC="$HOME/asmh-runs/baseline-$RUN"
+          OUT="$HOME/asmh-runs/regrade-${{ github.run_id }}"
+          uv run --frozen python tools/scan_retained_snapshots.py --run-dir "$SRC"
+          uv run --frozen python tools/pipeline_baseline.py regrade --run-dir "$SRC" --report "$SRC/report.json" --out "$OUT"
+          bash tools/print_baseline_report.sh "$OUT/report.json"
       - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
         env:
@@ -93,7 +115,6 @@ jobs:
         timeout-minutes: 1380
         run: |
           case "$MODE" in calibrate|run) ;; *) echo "baseline_mode must be calibrate or run"; exit 2;; esac
-          bash tools/build_runner_image.sh          # offline grader image for brownfield hidden tests
           OUT="$HOME/asmh-runs/baseline-${{ github.run_id }}"
           # shellcheck disable=SC2086
           uv run --frozen python tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \

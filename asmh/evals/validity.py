@@ -7,8 +7,18 @@ For every step N of a task, with S_N = start + solutions 1..N-1 and R_N = S_N + 
     a step left without a fail-to-pass test makes the task INVALID,
   * the tests of all earlier steps still pass on R_N (cumulative regression of the reference itself),
   * every tested behaviour is stated in the instruction (corpus.spec_coverage).
-Tests run in a scratch copy, with the hidden tests copied in only for the run and a scrubbed environment. Process
-isolation only: the microVM isolation of S0.3.7 is not available here (governance/environment.md).
+Tests run in a scratch copy, with the hidden tests added only for the run.
+
+Isolation (review 05 IR18): code a candidate produced (any agent-written workspace, greenfield or brownfield) runs
+ONLY in the isolated grader: the offline runner image with no network, no capabilities, no credentials, a read-only
+root, a non-root user, CPU / memory / process limits, the scratch workspace as the only writable mount and the hidden
+tests mounted read-only. `run_hidden_tests` and `run_repo_suite` are isolated unless the caller is the validity
+pipeline grading the repository's own reference code (`trusted_reference=True`, used only by `check_validity`;
+tests/dev/test_grader_isolation.py checks that no other caller passes it). Hidden-test runs also ignore candidate
+pytest configuration: the interpreter starts with -P -s (no candidate sitecustomize, no user site), plugins are not
+auto-loaded, conftest files are not loaded and the pytest configuration is the grader's own.
+Residual risk (documented, not hidden): a candidate module imported by a hidden test runs in the pytest process and
+could tamper with that process's reporting; isolation keeps it away from the host, not from its own result file.
 """
 from __future__ import annotations
 
@@ -30,30 +40,80 @@ FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"
 RUNNER_IMAGE = os.environ.get("ASMH_EVAL_RUNNER_IMAGE", "asmh-eval-runner:dev")
 DOCKER_FLAGS = ("--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--memory", "2g", "--pids-limit", "512", "--read-only", "--tmpfs", "/tmp:rw,size=256m",
-                "--user", "10001:10001", "--env-file", "/dev/null")
+                "--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--ipc", "none",
+                "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--user", "10001:10001", "--env-file", "/dev/null")
+# Started with -P -s: no script directory on sys.path at start-up and no user site, so a candidate sitecustomize.py
+# or .pth file is never imported; the candidate's import paths are added only after start-up.
+GRADER_BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
+               "sys.exit(pytest.main(sys.argv[2:]))")
+GRADER_INI = "[pytest]\n"            # the grader's own pytest configuration for hidden tests
 
 
-def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str]) -> bool:
-    """Run pytest on `targets` in workspace `ws`, junit XML to out/junit.xml. Brownfield tasks (third-party code)
-    run only in the offline runner container (no network, no credentials, no capabilities); own code may run as a
-    local subprocess with a scrubbed environment. Returns False on timeout."""
+def grader_identity() -> dict:
+    """What the isolated grader is: image id, container flags and the bootstrap (part of the environment digest)."""
+    try:
+        img = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", RUNNER_IMAGE], capture_output=True,
+                             text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        img = ""
+    return {"image": RUNNER_IMAGE, "image_id": img or None, "flags": list(DOCKER_FLAGS), "boot": GRADER_BOOT,
+            "ini": GRADER_INI}
+
+
+class GraderUnavailable(RuntimeError):
+    """The isolated grader (Docker and the runner image) is not available. Agent-written code is then never run
+    (no local fallback) and the run stops: an infrastructure problem must not be scored as a candidate failure."""
+
+
+def require_grader() -> dict:
+    ident = grader_identity()
+    if not ident["image_id"]:
+        raise GraderUnavailable(f"isolated grader unavailable: docker or image {RUNNER_IMAGE} missing")
+    return ident
+
+
+def _real_dirs(root: Path) -> list[Path]:
+    out = []
+    for dirpath, dirnames, _ in os.walk(root, followlinks=False):
+        for d in dirnames:
+            p = Path(dirpath) / d
+            if not p.is_symlink():
+                out.append(p)
+    return out
+
+
+def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, isolated: bool = True,
+                hidden: Path | None = None) -> bool:
+    """Run pytest on `targets` in workspace `ws`, junit XML to out/junit.xml. Returns False on timeout.
+    `isolated` (the default, and the only mode for candidate code): the grader container. A task whose run says
+    isolation "docker" (third-party code) always uses it. Local subprocess only for the repository's own reference
+    code of a non-docker task. `hidden`: a directory of hidden tests, mounted read-only at /ws/HIDDEN_DIR and run
+    under the grader's own pytest configuration."""
     paths = list(task.run.get("pythonpath", ["."]))
-    args = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors",
-            "-o", "junit_family=xunit1", "--import-mode=importlib"]
-    if task.run.get("isolation") == "docker":
-        os.chmod(ws, 0o777)
-        for d in ws.rglob("*"):
-            if d.is_dir():
-                os.chmod(d, 0o777)
-        os.chmod(out, 0o777)
-        cmd = ["docker", "run", *DOCKER_FLAGS, "-v", f"{ws}:/ws", "-v", f"{out}:/out", "-w", "/ws",
-               "-e", "PYTHONPATH=" + ":".join(f"/ws/{p}" for p in paths), "-e", "PYTHONHASHSEED=0",
-               "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "TZ=UTC", "-e", "HOME=/tmp", RUNNER_IMAGE,
-               "python", *args, "--rootdir", "/ws", "--junitxml=/out/junit.xml", *targets]
+    args = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors", "-o", "junit_family=xunit1",
+            "--import-mode=importlib"]
+    if hidden is not None:
+        args += ["--noconftest"]
+    if isolated or task.run.get("isolation") == "docker":
+        require_grader()
+        for d in [ws, *_real_dirs(ws), out]:          # never through a symlink (it could point at the host)
+            os.chmod(d, 0o777)
+        mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out"]
+        if hidden is not None:
+            (out / "grader.ini").write_text(GRADER_INI)
+            mounts += ["-v", f"{hidden}:/ws/{HIDDEN_DIR}:ro", "-v", f"{out / 'grader.ini'}:/grader/pytest.ini:ro"]
+            args += ["-c", "/grader/pytest.ini"]
+        cmd = ["docker", "run", *DOCKER_FLAGS, *mounts, "-w", "/ws", "-e", "PYTHONHASHSEED=0",
+               "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "-e", "TZ=UTC",
+               "-e", "HOME=/tmp", RUNNER_IMAGE, "python", "-P", "-s", "-c", GRADER_BOOT,
+               ":".join(f"/ws/{p}" for p in paths), *args, "--rootdir", "/ws", "--junitxml=/out/junit.xml",
+               *targets]
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
     else:
-        cmd = [sys.executable, *args, "--rootdir", str(ws), f"--junitxml={out / 'junit.xml'}", *targets]
+        if hidden is not None:
+            shutil.copytree(hidden, ws / HIDDEN_DIR, dirs_exist_ok=True)
+        cmd = [sys.executable, "-m", "pytest", *args, "--rootdir", str(ws), f"--junitxml={out / 'junit.xml'}",
+               *targets]
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(out),
                "PYTHONPATH": os.pathsep.join(str(ws / p) for p in paths), "PYTHONHASHSEED": "0",
                "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
@@ -146,16 +206,21 @@ def _junit_outcomes(xml_path: Path, root: str, expected: frozenset[str] = frozen
     return out, modules
 
 
-def run_repo_suite(workspace: Path, task: TaskPackage) -> dict[str, int]:
+def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: bool = False,
+                   targets: list[str] | None = None) -> dict[str, int]:
     """The repository's own test suite (REPO_INTEGRATION): counts of passed, failed, errors and skipped tests
-    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed."""
+    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed.
+    `targets` (default: the task's repo_tests) lets the benchmark executor run the task's original visible tests."""
     with tempfile.TemporaryDirectory(prefix="asmh-repo-") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws)
+        shutil.copytree(workspace, ws, symlinks=True)      # a candidate symlink is copied, never followed
         out = Path(tmp) / "out"
         out.mkdir()
         empty = {"ran": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0}
-        if not _run_pytest(task, ws, out, list(task.run.get("repo_tests", []))):
+        tg = list(targets) if targets is not None else list(task.run.get("repo_tests", []))
+        if not tg:
+            return empty
+        if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference):
             return {**empty, "timeout": 1}
         xml = out / "junit.xml"
         if not xml.exists():
@@ -169,13 +234,46 @@ def run_repo_suite(workspace: Path, task: TaskPackage) -> dict[str, int]:
         return res
 
 
-def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int]) -> dict[str, str]:
-    """Copy `workspace` to scratch, add the hidden tests of `steps`, run them; return node id -> passed|failed|
-    skipped|missing|... (OUTCOMES). A module that fails to collect gives its tests that module's outcome."""
+def run_build_check(workspace: Path, task: TaskPackage) -> bool:
+    """BUILD_SUCCESS for a Python workspace: every source file byte-compiles, checked in the isolated grader (the
+    candidate's code is compiled, never imported or run). False on any error or timeout."""
+    with tempfile.TemporaryDirectory(prefix="asmh-build-") as tmp:
+        ws = Path(tmp) / "ws"
+        shutil.copytree(workspace, ws, symlinks=True)
+        for d in [ws, *_real_dirs(ws)]:
+            os.chmod(d, 0o777)
+        require_grader()
+        cmd = ["docker", "run", *DOCKER_FLAGS, "-v", f"{ws}:/ws:ro", "-w", "/ws", "-e", "PYTHONDONTWRITEBYTECODE=1",
+               "-e", "HOME=/tmp", RUNNER_IMAGE, "python", "-P", "-s", "-c",
+               "import sys, pathlib; ok = True\n"
+               "for f in sorted(pathlib.Path('/ws').rglob('*.py')):\n"
+               "    if f.is_symlink() or '.asmh' in f.parts: continue\n"
+               "    try: compile(f.read_bytes(), str(f), 'exec')\n"
+               "    except (SyntaxError, ValueError) as e: ok = False; print('BUILD', f, e)\n"
+               "sys.exit(0 if ok else 1)"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=task.run["timeout_s"] + 60,
+                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
+            return r.returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+
+def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int], *,
+                     trusted_reference: bool = False) -> dict[str, str]:
+    """Copy `workspace` to scratch, add the hidden tests of `steps` (read-only), run them in the isolated grader;
+    return node id -> passed|failed|skipped|missing|... (OUTCOMES). A module that fails to collect gives its tests
+    that module's outcome. A workspace file or directory named like the hidden-test directory is replaced."""
     with tempfile.TemporaryDirectory(prefix="asmh-validity-") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws)
-        hid = ws / HIDDEN_DIR
+        shutil.copytree(workspace, ws, symlinks=True)
+        if (ws / HIDDEN_DIR).is_symlink() or (ws / HIDDEN_DIR).is_file():
+            (ws / HIDDEN_DIR).unlink()
+        elif (ws / HIDDEN_DIR).exists():
+            shutil.rmtree(ws / HIDDEN_DIR)
+        (ws / HIDDEN_DIR).mkdir()                    # mount point
+        hid = Path(tmp) / "hidden"
+        hid.mkdir()
         for s in steps:
             shutil.copytree(task.root / "tests" / f"step-{s}", hid / f"step-{s}")
         for d in [hid, *hid.iterdir()]:
@@ -183,7 +281,8 @@ def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int]) -> di
         out = Path(tmp) / "out"
         out.mkdir()
         selected = [t for t in task.tests if t.step in steps]
-        if not _run_pytest(task, ws, out, sorted({f"{HIDDEN_DIR}/{t.id.split('::')[0]}" for t in selected})):
+        if not _run_pytest(task, ws, out, sorted({f"{HIDDEN_DIR}/{t.id.split('::')[0]}" for t in selected}),
+                           isolated=not trusted_reference, hidden=hid):
             return {t.id: "timeout" for t in selected}
         if not (out / "junit.xml").exists():
             return {t.id: "infrastructure" for t in selected}
@@ -248,15 +347,16 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
         state = Path(tmp) / "S1"
         materialise_start(task, state, cache)
         if task.run.get("repo_tests"):
-            repo_suite["start"] = run_repo_suite(state, task)
+            repo_suite["start"] = run_repo_suite(state, task, trusted_reference=True)
         for n in range(1, task.steps + 1):
             sv = StepValidity(n)
             # IR11: the starting state is run repeatedly too, so an unstable "fail before" is not taken as evidence
-            befores = [run_hidden_tests(state, task, [n]) for _ in range(flake_runs)]
+            befores = [run_hidden_tests(state, task, [n], trusted_reference=True) for _ in range(flake_runs)]
             ref = Path(tmp) / f"R{n}"
             shutil.copytree(state, ref)
             apply_solution(task, n, ref)
-            runs = [run_hidden_tests(ref, task, list(range(1, n + 1))) for _ in range(flake_runs)]
+            runs = [run_hidden_tests(ref, task, list(range(1, n + 1)), trusted_reference=True)
+                    for _ in range(flake_runs)]
             unstable = {k for k in runs[0] if any(r[k] != runs[0][k] for r in runs)}
             unstable |= {k for k in befores[0] if any(b[k] != befores[0][k] for b in befores)}
             sv.flaky = sorted(unstable)
@@ -289,7 +389,7 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
             steps.append(sv)
             state = ref
         if task.run.get("repo_tests"):
-            repo_suite["reference"] = rs = run_repo_suite(state, task)
+            repo_suite["reference"] = rs = run_repo_suite(state, task, trusted_reference=True)
             if not rs["ran"] or rs["failed"] or rs["errors"] or not rs["passed"]:
                 problems.append(f"repository suite on the reference: {rs}")
             # failures on the start state are recorded, not fatal: an incident's start state may break the suite

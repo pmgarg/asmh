@@ -57,3 +57,9 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-11, reviewer credential integration** (branch phase0/reviewer-integration, stacked on PR 10): CONFIRMED relevance only from an owner-confirmed signed record verified with the reviewer register and keys; unsigned review files can no longer make a task eligible (UNSIGNED); public build shows SIGNED_UNVERIFIED; Z6 admissions verify signed records and take author keys from the register. CANDIDATE_READY, not accepted.
 
 **2026-12-11 16:15 UTC:** owner approved dependency admission v4 (sha256:762fe1aa...); registered ACTIVE, v3 SUPERSEDED (branch phase0/policy-v4, stacked on PR 11).
+
+**2026-12-11 17:17-19:54 UTC:** PR 11 merged (80aa787), PR 12 merged (dependency admission v4 ACTIVE), PR 13 merged (da2e066; S0.3.7 microVM isolation on the owner's KVM runner), PR 14 merged (first real agent trial through the gateway, USD 0.0047, key not leaked).
+
+**2026-12-11 20:55 UTC, CR-0006 approved** (cheap-model descriptive pipeline baseline in Phase 0; full baselines remeasured at S1.15.2). Run 48878798478 COMPLETE, USD 1.913 (plus 0.063 calibration). S0.3.5, S0.4.3, S0.3.7 CANDIDATE_READY on PR 15 (438f6ed). Handoff `governance/handoffs/cr-0006-baseline.md`.
+
+**2026-12-12 04:38 UTC, independent Phase 0 exit review 05 of 438f6ed: CRITERIA_NOT_MET** (IR18 grader isolation, IR19 cumulative regression and project metrics in the real executor, IR20 SR-23 fail closed, IR21 signed independent evidence, reviewer separation, owner reviews, exact-candidate CI). Corrections on the same branch; handoff `governance/handoffs/review-05-fixes.md`. Phase 0 is not accepted; Phase 1 is not authorised.

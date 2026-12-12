@@ -20,15 +20,17 @@ and the v1 single-node deployment specification. This record does not repeat or 
 | Area | Built in phase 0 | Still design only |
 |---|---|---|
 | Toolchain integrity (PO.3, PW.6) | uv lock, SHA-pinned actions, digest-pinned runner image, hash-checked wheels | approved tool/MCP registry |
-| Environment separation (PO.5.1, ASI05) | third-party evaluation code only in an offline container (`--network none`, no capabilities) | per-run microVM (needs KVM, S0.3.7) |
-| Source protection (PS.1.1) | branch protection on `main` verified from the host's API | integration controller, reviewer separation (IR07) |
+| Environment separation (PO.5.1, ASI05) | agent trials in a per-trial Firecracker microVM on the owner's KVM runner (no network, or gateway-only egress; key held by the host gateway, leak scan per trial; S0.3.7). All agent-written and third-party code is graded or built only in the isolated grader container (`--network none`, no capabilities, read-only root, non-root uid, empty env, hidden tests read-only; review 05 IR18), with attack probes in CI and on the runner | cross-project isolation (R05); in-process result forgery by an imported candidate module is a residual risk |
+| Source protection (PS.1.1) | branch protection on `main` verified from the host's API; reviewer register with role separation and owner-confirmed signed exit evidence bound to `git:<commit>:<tree>` (review 05 IR21) | integration controller; reviewer keys not yet provisioned by the owner |
 | Secure defaults (PW.9, ASI10) | mandatory controls const-true and tighten-only (CR-0003) | non-boolean floors (CR-0004), policy engine |
 | Authority invariants (ASI03, ASI09) | independent TLA+ models, TLC finds all injected faults (S0.5.3) | runtime enforcement (phase 1) |
-| Evidence trust (PO.4.2) | sealed-store hash-chained access log; exit decisions UNVERIFIABLE without trusted evidence | signed evidence store (K3) |
+| Evidence trust (PO.4.2) | sealed-store hash-chained access log; exit decisions UNVERIFIABLE without signed verifier evidence; SR-23 promotion refused without signed evaluation evidence (IR20) | signed evidence store (K3) |
 
 ## Open security risks carried
-R05 (runtime fault injection; cross-project isolation untestable yet), R08 (licensed clauses), R31 (rollback
-restores a just-repaired release, reproduced by the Release model), IR07 reviewer separation, CR-0004 floors.
+R05 (runtime fault injection; cross-project isolation untestable yet), grader residual risk (a candidate module imported into pytest could falsify that process's own report), R08 (licensed clauses), R31 (rollback
+restores a just-repaired release, reproduced by the Release model), reviewer keys (IR07/IR21: code done, owner provisioning open), CR-0004 floors.
+
+**2026-12-12 (review 05 IR18):** until commit 279e7af five greenfield tasks' agent code was graded as a local process on the credential-bearing runner. The injection fixture's network calls target `.invalid` domains, so leakage is unlikely, but the owner was asked to rotate the model API key and may re-register the runner.
 
 **New on 2026-12-11: the repository is public** (the owner switched visibility so that CI minutes are not limited).
 Two consequences: (1) the evaluation corpus, including SEALED-1 hidden tests and reference solutions, is now publicly

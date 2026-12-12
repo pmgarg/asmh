@@ -1,0 +1,105 @@
+"""Review 05 IR21: phase exit evidence is trusted only when signed by an ACTIVE INDEPENDENT_VERIFIER key, owner-
+confirmed, bound to the exact candidate (git commit + tree) and the obligation; builder identities never qualify."""
+import os
+from datetime import datetime, timezone
+
+import pytest
+
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.evals.exit_report import phase_exit_decision
+from asmh.evals.reviewers import (EVALUATION_SERVICE, HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER, LoadedCredential,
+                                  ReviewerRegister, ReviewerTrust, SignedEvidenceResolver, candidate_ref, key_id_of,
+                                  prepare_evidence, sign_evidence)
+
+CAND = candidate_ref("a" * 40, "b" * 40)
+OBS = [{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40, "conclusion": "success"}]
+
+
+def cred(identity, role):
+    key = os.urandom(32)
+    return LoadedCredential(identity, role, key_id_of(key), "HMAC-SHA256", key)
+
+
+def entry(c, status="ACTIVE"):
+    return {"identity": c.identity, "role": c.role, "key_id": c.key_id, "algorithm": c.algorithm, "status": status}
+
+
+def signed(c, obligation="FR-EV-01", candidate=CAND, outcome="PASS"):
+    rec = prepare_evidence(ref=f"ev:{obligation}", obligation_id=obligation, candidate=candidate, outcome=outcome,
+                           observations=OBS, verifier=c, rationale="checked the jobs")
+    phrase = "SIGN " + __import__("asmh.core.api", fromlist=["record_digest"]).record_digest(
+        {k: v for k, v in rec.items() if k not in ("owner_confirmation", "signature")}).split(":", 1)[1][:16]
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return sign_evidence(rec, c, lambda summary: phrase, now=now)
+
+
+def test_signed_record_resolves_trusted_and_tampering_breaks_it():
+    v = cred("independent-reviewer", INDEPENDENT_VERIFIER)
+    trust = ReviewerTrust(ReviewerRegister([entry(v)]), [v])
+    rec = signed(v)
+    got = SignedEvidenceResolver(trust, [rec]).resolve("ev:FR-EV-01")
+    assert got.trusted and got.candidate_digest == CAND and got.obligation_id == "FR-EV-01"
+    bad = {**rec, "outcome": "PASS", "candidate": candidate_ref("c" * 40, "b" * 40)}
+    assert not SignedEvidenceResolver(trust, [bad]).resolve("ev:FR-EV-01").trusted
+    assert SignedEvidenceResolver(trust, [rec]).resolve("ev:unknown") is None
+
+
+def test_signing_needs_the_verifier_role_and_the_exact_phrase():
+    a = cred("someone", EVALUATION_SERVICE)
+    rec = prepare_evidence(ref="ev:x", obligation_id="FR-EV-01", candidate=CAND, outcome="PASS", observations=OBS,
+                           verifier=a, rationale="r")
+    with pytest.raises(PolicyDenied):
+        sign_evidence(rec, a, lambda s: "anything")
+    v = cred("independent-reviewer", INDEPENDENT_VERIFIER)
+    rec = prepare_evidence(ref="ev:x", obligation_id="FR-EV-01", candidate=CAND, outcome="PASS", observations=OBS,
+                           verifier=v, rationale="r")
+    with pytest.raises(PolicyDenied):
+        sign_evidence(rec, v, lambda s: "SIGN wrong")
+    with pytest.raises(ValidationError):
+        prepare_evidence(ref="ev:y", obligation_id="X", candidate=CAND, outcome="PASS", observations=[], verifier=v,
+                         rationale="r")
+
+
+def test_revoked_unregistered_or_builder_identities_never_count():
+    v = cred("independent-reviewer", INDEPENDENT_VERIFIER)
+    rec = signed(v)
+    revoked = ReviewerTrust(ReviewerRegister([entry(v, "REVOKED")]), [v])
+    assert not SignedEvidenceResolver(revoked, [rec]).resolve("ev:FR-EV-01").trusted
+    other = cred("independent-reviewer-2", INDEPENDENT_VERIFIER)
+    assert not SignedEvidenceResolver(ReviewerTrust(ReviewerRegister([entry(other)]), [other]),
+                                      [rec]).resolve("ev:FR-EV-01").trusted
+    with pytest.raises(PolicyDenied):
+        ReviewerRegister([entry(cred("claude-builder", INDEPENDENT_VERIFIER))])
+
+
+def test_verifier_must_be_separate_from_task_author_and_evaluation_service():
+    for role in (HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE):
+        with pytest.raises(ValidationError):
+            ReviewerRegister([entry(cred("same-person", INDEPENDENT_VERIFIER)), entry(cred("same-person", role))])
+
+
+def _report(ids, verdict="PASS"):
+    from asmh.evals.exit_report import template
+    r = template(0)
+    for sec in ("mandatory_acceptance", "functional_acceptance"):
+        r[sec]["verdict"] = verdict
+        for it in r[sec]["items"]:
+            it["verdict"] = verdict
+            it["evidence"] = [f"ev:{it['id']}"]
+            ids.append(it["id"])
+    return r
+
+
+def test_exit_decision_with_signed_evidence_for_the_exact_candidate():
+    v = cred("independent-reviewer", INDEPENDENT_VERIFIER)
+    trust = ReviewerTrust(ReviewerRegister([entry(v)]), [v])
+    ids: list[str] = []
+    rep = _report(ids)
+    recs = [signed(v, obligation=i) for i in ids]
+    assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, recs))["status"] == "CRITERIA_MET"
+    assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, []))["status"] != "CRITERIA_MET"
+    builder = cred("independent-reviewer", INDEPENDENT_VERIFIER)          # same name, key not registered
+    forged = [signed(builder, obligation=i) for i in ids]
+    assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, forged))["status"] != "CRITERIA_MET"
+    other = phase_exit_decision(rep, candidate_ref("d" * 40, "b" * 40), SignedEvidenceResolver(trust, recs))
+    assert other["status"] == "CRITERIA_NOT_MET" and any("another candidate" in r for r in other["reasons"])

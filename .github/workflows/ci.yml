@@ -42,7 +42,10 @@ jobs:
           git status --porcelain
           git diff --exit-code
           test -z "$(git status --porcelain)"
-      - name: Developer and acceptance tests (no skips or xfails allowed)
+      - name: Build the offline runner image (the isolated grader; review 05 IR18)
+        run: bash tools/build_runner_image.sh
+      - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)
+        env: { ASMH_REQUIRE_GRADER: "1" }
         run: uv run --frozen python tools/run_tests.py
   eval-corpus:
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
@@ -54,6 +57,13 @@ jobs:
       - run: uv sync --frozen
       - name: Build the offline runner image (pinned base digest, hash-checked wheels, build without network)
         run: bash tools/build_runner_image.sh
+      - name: Grader isolation probes and positive control (review 05 IR18; may not be skipped here)
+        env: { ASMH_REQUIRE_GRADER: "1" }
+        run: >-
+          uv run --frozen python -m pytest -q tests/dev/test_grader_isolation.py tests/dev/test_pipeline_baseline.py
+          tests/dev/test_eval_corpus.py::test_repo_suite_records_skipped_separately
+      - name: Z6 private ingestion demonstration with synthetic fixtures (review 05 IR21)
+        run: uv run --frozen python -I tools/z6_demonstration.py
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
   formal:

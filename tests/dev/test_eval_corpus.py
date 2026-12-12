@@ -5,6 +5,7 @@ import concurrent.futures
 import dataclasses
 import json
 import multiprocessing
+import os
 import pathlib
 import re
 import sqlite3
@@ -13,6 +14,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from test_grader_isolation import _grader_ready
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError
 from asmh.evals.corpus import (SCENARIOS, check_corpus, corpus_summary, load_corpus, load_task, materialise_start,
@@ -609,6 +611,8 @@ def test_wrong_pinned_tree_refused(tmp_path):
         materialise_start(t, tmp_path / "ws", tmp_path / "cache")
 
 
+@pytest.mark.skipif(not _grader_ready() and os.environ.get("ASMH_REQUIRE_GRADER") != "1",
+                    reason="needs the isolated grader (run in the CI eval-corpus job)")
 def test_repo_suite_records_skipped_separately(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()

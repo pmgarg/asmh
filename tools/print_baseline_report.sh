@@ -10,7 +10,7 @@ r = json.load(open(sys.argv[1]))
 print(json.dumps({"status": r.get("status"), "environment_digest": r.get("environment_digest"),
                   "configurations": [{k: c.get(k) for k in ("id", "role", "mean", "ci95", "per_task", "spend_usd",
                                                              "total_budget_usd", "budget_refusals", "infra_failures",
-                                                             "n_trials")} for c in r.get("configurations", [])]},
+                                                             "n_trials", "metrics_summary")} for c in r.get("configurations", [])]},
                  indent=1, default=str))
 PY
 echo "REPORT_SHA256 $(sha256sum "$f" | cut -d' ' -f1)"

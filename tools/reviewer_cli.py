@@ -1,9 +1,11 @@
 """Reviewer provisioning and signing CLI (review 04). Run on the owner's separate evaluation account, never by the
 builder. No command accepts a key: keys live only in credential files (mode 0600) or a secret-manager mount.
 
-  reviewer_cli.py provision --role RELEVANCE_REVIEWER|HELDOUT_TASK_AUTHOR --identity ID --credential-file PATH
+  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH
         create a new key in PATH (never overwritten) and print the PUBLIC register entry to add to
-        governance/reviewers/register.json
+        governance/reviewers/register.json. ROLE is RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE or
+        INDEPENDENT_VERIFIER (review 05); the register refuses one identity holding separated roles and any builder
+        identity
   reviewer_cli.py prepare --registry evals/registry/registry.json --task TASK --verdict V --review-author NAME
         --review-ref REF --signer ID --key-id KID --out RECORD.json
         write an unsigned review record bound to the task's current digest and admitted tests

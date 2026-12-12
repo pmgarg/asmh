@@ -278,4 +278,13 @@ def test_credentials_end_to_end_author_package_and_signed_relevance(tmp_path):
 
 def test_no_public_ci_job_fetches_private_material():
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "z6" not in ci.lower() and "sealed" not in ci.lower()
+    # The only allowed mention is the review 05 synthetic-fixture demonstration step: exactly these two lines, no env,
+    # no secrets, no inputs. Any other reference to Z6 or sealed material in public CI fails.
+    demo = ("      - name: Z6 private ingestion demonstration with synthetic fixtures (review 05 IR21)\n"
+            "        run: uv run --frozen python -I tools/z6_demonstration.py\n")
+    assert ci.count(demo) == 1
+    rest = ci.replace(demo, "")
+    assert "z6" not in rest.lower() and "sealed" not in rest.lower()
+    assert "secrets." not in demo and "env:" not in demo
+    src = (ROOT / "tools/z6_demonstration.py").read_text()
+    assert "environ" not in src and "secrets" not in src.lower().replace("non-secret", "")
