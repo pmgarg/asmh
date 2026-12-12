@@ -13,10 +13,17 @@
    "independent_review": null
   },
   "FR-CP-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/eventlog.py",
+    "asmh/core/store.py"
+   ],
+   "evidence": [
+    "tests/dev/test_event_log_integrity.py",
+    "tests/dev/test_state_store.py"
+   ],
+   "independent_review": null,
+   "note": "event log storage done (S1.1.1); recording every transition before it takes effect needs the transition function (S1.1.2)"
   },
   "FR-CP-03": {
    "status": "NOT_STARTED",
@@ -55,16 +62,28 @@
    "independent_review": null
   },
   "FR-CP-09": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/store.py (idempotency repository, DuplicateEvent)"
+   ],
+   "evidence": [
+    "tests/dev/test_event_log_integrity.py",
+    "tests/dev/test_state_store.py"
+   ],
+   "independent_review": null,
+   "note": "idempotency index and response store done; transition-level replay in S1.1.2"
   },
   "FR-CP-10": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/store.py (StateStore, repository protocols)"
+   ],
+   "evidence": [
+    "tests/dev/test_event_log_integrity.py",
+    "tests/dev/test_state_store.py"
+   ],
+   "independent_review": null,
+   "note": "SQLite and in-memory implementations pass one contract suite (S1.1.3)"
   },
   "FR-CP-11": {
    "status": "NOT_STARTED",
@@ -150,10 +169,16 @@
    "independent_review": null
   },
   "FR-SM-09": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/store.py (unique (subject_id, idempotency_key))"
+   ],
+   "evidence": [
+    "tests/dev/test_event_log_integrity.py",
+    "tests/dev/test_state_store.py"
+   ],
+   "independent_review": null,
+   "note": "duplicate detection on events done; starts/results/proposals carry keys when those paths exist"
   },
   "FR-SM-10": {
    "status": "NOT_STARTED",
@@ -1567,10 +1592,16 @@
    "independent_review": null
   },
   "NFR-AU-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/eventlog.py (hash chain, signed checkpoints)"
+   ],
+   "evidence": [
+    "tests/dev/test_event_log_integrity.py",
+    "tests/dev/test_state_store.py"
+   ],
+   "independent_review": null,
+   "note": "tamper-evident chain and signed checkpoints done; nightly verification + evidence-store shipping and retention not yet"
   },
   "NFR-OB-01": {
    "status": "NOT_STARTED",
@@ -1956,9 +1987,17 @@
    "note": "editions re-checked 2026-12-11 (governance/standards/edition-check-2026-12-11.md); review 02 corrections IR16 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S1.1.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_state_store.py",
+    "tests/dev/test_event_log_integrity.py",
+    "governance/handoffs/phase1-ws-a-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-01.md"
+   }
   },
   "S1.1.2": {
    "status": "NOT_STARTED",
@@ -1966,9 +2005,17 @@
    "independent_review": null
   },
   "S1.1.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_state_store.py",
+    "tests/dev/test_event_log_integrity.py",
+    "governance/handoffs/phase1-ws-a-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-01.md"
+   }
   },
   "S1.1.4": {
    "status": "NOT_STARTED",
