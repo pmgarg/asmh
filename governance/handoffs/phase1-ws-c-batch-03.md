@@ -45,6 +45,9 @@ Nothing is dropped. The dual memory, hints and reminders of FR-CX-04 are phase 5
 ## Checks (local, 2026-12-12)
 
 * `pytest tests/dev/test_context_manager.py`: 47 passed. lint-imports kept; pyflakes clean.
+* Full regression `tools/run_tests.py`: 4,869 passed, 0 failed, 0 skipped (6 min 51 s, Docker grader image built). The
+  run was on this commit plus the batch 4 work in progress in the tree (router and usage modules, which batch 3
+  does not import); batch 4 repeats the full run on its own head.
 
 ## Integration points and limits
 
