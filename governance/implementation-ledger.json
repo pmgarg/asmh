@@ -116,10 +116,15 @@
    "note": "single dispatcher with registry-owner registration, executor sole external caller (S1.1.5)"
   },
   "FR-CP-12": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/scheduler.py"
+   ],
+   "evidence": [
+    "tests/dev/test_scheduler.py"
+   ],
+   "independent_review": null,
+   "note": "allowed kinds per project state and hold respected by the scheduler; P transitions pending"
   },
   "FR-CP-13": {
    "status": "IN_PROGRESS",
@@ -277,16 +282,26 @@
    "independent_review": null
   },
   "FR-TG-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/scheduler.py"
+   ],
+   "evidence": [
+    "tests/dev/test_scheduler.py"
+   ],
+   "independent_review": null,
+   "note": "deps_succeeded, write_lease_free and readiness re-checked in the lease transaction (S1.2.3)"
   },
   "FR-TG-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/scheduler.py"
+   ],
+   "evidence": [
+    "tests/dev/test_scheduler.py"
+   ],
+   "independent_review": null,
+   "note": "one builder writer per project tree (write_lease_free), property-tested"
   },
   "FR-TG-04": {
    "status": "NOT_STARTED",
@@ -295,10 +310,15 @@
    "independent_review": null
   },
   "FR-TG-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/scheduler.py"
+   ],
+   "evidence": [
+    "tests/dev/test_scheduler.py"
+   ],
+   "independent_review": null,
+   "note": "dependency and INV-11 unreconciled-intent guards (S1.2.3)"
   },
   "FR-TG-06": {
    "status": "NOT_STARTED",
@@ -307,10 +327,15 @@
    "independent_review": null
   },
   "FR-TG-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/scheduler.py"
+   ],
+   "evidence": [
+    "tests/dev/test_scheduler.py"
+   ],
+   "independent_review": null,
+   "note": "AUTH-1..4 lease guards; proposal refusal pending (S1.2.5)"
   },
   "FR-TG-08": {
    "status": "NOT_STARTED",
@@ -577,10 +602,15 @@
    "independent_review": null
   },
   "FR-RQ-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/scheduler.py"
+   ],
+   "evidence": [
+    "tests/dev/test_scheduler.py"
+   ],
+   "independent_review": null,
+   "note": "specification-bound tasks lease only against APPROVED, current, non-stale requirement versions and their criteria"
   },
   "FR-RQ-04": {
    "status": "NOT_STARTED",
@@ -2116,9 +2146,16 @@
    }
   },
   "S1.2.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_scheduler.py",
+    "governance/handoffs/phase1-ws-a-batch-05.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md"
+   }
   },
   "S1.2.4": {
    "status": "NOT_STARTED",
@@ -2136,14 +2173,30 @@
    "independent_review": null
   },
   "S1.2.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_scheduler.py",
+    "governance/handoffs/phase1-ws-a-batch-05.md"
+   ],
+   "independent_review": null,
+   "note": "AUTH-1..4 lease guards done (task_authorized); refusal of unauthorised task-graph proposals belongs with planner admission S1.2.5",
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md"
+   }
   },
   "S1.2.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_scheduler.py",
+    "governance/handoffs/phase1-ws-a-batch-05.md"
+   ],
+   "independent_review": null,
+   "note": "scheduler respects allowed kinds per project state and hold; P transitions and their guards not yet implemented or tested",
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md"
+   }
   },
   "S1.2.9": {
    "status": "NOT_STARTED",

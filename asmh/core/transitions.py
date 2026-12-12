@@ -238,6 +238,18 @@ class TransitionEngine:
                                  expected_version=have), ev.id
 
     # ------------------------------------------------------------------------------------------ transition
+    def check(self, cmd: Command) -> list[str]:
+        """Dry run of the primary transition's structural checks and guards, without writing anything (no
+        rejection is logged). Couplings and effects are only checked by `transition`. Empty list = enabled."""
+        t = self.k2.transition(cmd.transition_id)
+        with self.store.read() as u:
+            cur = u.projections.get(cmd.machine, cmd.subject_id)
+            if t.machine != cmd.machine or cur is None:
+                return [f"no {cmd.machine} {cmd.subject_id} for {cmd.transition_id}"]
+            if cur.state not in t.from_states:
+                return [f"{cmd.transition_id} is not enabled from {cur.state}"]
+            return self._failed_guards(u, cmd, cmd.machine, cur, t)
+
     def transition(self, cmd: Command) -> TransitionResult:
         try:
             return self._transition(cmd)
