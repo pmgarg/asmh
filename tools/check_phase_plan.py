@@ -83,6 +83,9 @@ def traceability_errors(s: str, e: dict, reqs: list[str]) -> list[str]:
         errs.append(f"{s}: candidate.commit is not a full commit SHA")
     if not CI_RUN.match(str(c.get("ci_run", ""))):
         errs.append(f"{s}: candidate.ci_run is not a GitHub Actions run URL")
+    extra = c.get("extra_runs", [])
+    if not isinstance(extra, list) or any(not CI_RUN.match(str(x)) for x in extra):
+        errs.append(f"{s}: candidate.extra_runs must list GitHub Actions run URLs (e.g. the KVM run)")
     return errs
 
 
