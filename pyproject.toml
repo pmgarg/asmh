@@ -11,6 +11,7 @@ dependencies = [
   "rfc8785==0.1.4",
   "rfc3339-validator==0.1.4",
   "rfc3986-validator==0.1.1",
+  "cryptography==51.0.1",      # WS-B S1.13.1/S1.13.2 encryption at rest (AESGCM, HKDF, key wrap); PyPI, Apache-2.0 OR BSD-3-Clause
 ]
 
 [project.scripts]
