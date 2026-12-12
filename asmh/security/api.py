@@ -38,3 +38,7 @@ __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceL
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]
+from asmh.security.privacy import Kms, ProtectedStore, probe_tls, tls13_server_context  # noqa: F401,E402
+from asmh.security.restore import backup_all, restore_drill  # noqa: F401,E402
+
+__all__ += ["Kms", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill"]

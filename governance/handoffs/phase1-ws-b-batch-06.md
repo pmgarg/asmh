@@ -1,6 +1,7 @@
 # Handoff: phase 1 workstream B, batch 6a (digital thread: trace graph, project memory; telemetry redaction)
 
-Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05), S1.13.5 (FR-RL-01), S1.17.10 (NFR-SE-09) and S1.14.3 (NFR-SE-06), IMPLEMENTED (candidate commit and CI recorded in the
+Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05), S1.13.5 (FR-RL-01), S1.17.10 (NFR-SE-09), S1.14.3 (NFR-SE-06), S1.13.1 (NFR-PR-01/02/04), S1.13.2 (NFR-PR-03) and
+S1.13.4 (NFR-PR-07), IMPLEMENTED (candidate commit and CI recorded in the
 ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## S1.12.1 `asmh/thread/trace.py`
@@ -72,6 +73,23 @@ ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
   tampered payload, unknown key, other candidate and REJECT are all refused before the installer runs.
 * This is the harness's own promotion path, not the product release/deploy path (still disabled, R31).
 
+## S1.13.1 / S1.13.2 `asmh/security/privacy.py`, S1.13.4 `asmh/security/restore.py`
+
+* Kms (phase 1: local SQLite, 0600): per-project KEK, per-record data key stored only wrapped in the KMS table (never
+  with data); its own backups rotate after a window. ProtectedStore: K5 data-class tag mandatory (SECRET refused),
+  AES-256-GCM with record/project/class as associated data, plaintext sha256 kept; project-scoped reads.
+* Retention per (project, class) with class defaults (TBC values); retention job and deletion requests reconcile
+  with human legal holds (record or class scope; retained, conflict logged) and audit retention (EVIDENCE_AUDIT:
+  content crypto-shredded, digest and metadata kept); each run writes a deletion proof signed by
+  asmh-lifecycle-manager (trust-policy predicate deletion-proof). After deletion the data backup holds only
+  ciphertext and, once the KMS backup window passes, no key copy exists.
+* TLS: `tls13_server_context` (TLS 1.3 minimum), `probe_tls` (plaintext refused, TLS 1.2 refused, 1.3 works).
+* Restore drill: consistent SQLite backups with a manifest; restore into a clean directory; chain verified,
+  projections rebuilt equal, counts and digests checked; RTO and RPO measured against targets.
+* Not here: the monthly schedule (scheduler job, A), continuous event-log shipping (A), wiring every service port
+  to the TLS context (each service owner), cryptography dependency added by A (4534547).
+
 ## Checks
 
-tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7), tests/dev/test_harness_release.py (3).
+tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7), tests/dev/test_harness_release.py (3), tests/dev/test_privacy.py (11),
+tests/dev/test_restore_drill.py (4).

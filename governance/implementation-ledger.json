@@ -3070,14 +3070,53 @@
    ]
   },
   "S1.13.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_privacy.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "NFR-PR-01",
+    "NFR-PR-02",
+    "NFR-PR-04"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_privacy.py::test_at_nfr_pr_01_untagged_writes_rejected",
+    "tests/dev/test_privacy.py::test_secret_class_never_stored",
+    "tests/dev/test_privacy.py::test_encrypted_at_rest_with_per_project_keys_and_isolation",
+    "tests/dev/test_privacy.py::test_at_nfr_pr_02_retention_proofs_and_backup_rotation",
+    "tests/dev/test_privacy.py::test_at_nfr_pr_04_tls_probe_refuses_plaintext_and_pre_13"
+   ],
+   "code_refs": [
+    "asmh/security/privacy.py"
+   ]
   },
   "S1.13.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_privacy.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "NFR-PR-03"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred",
+    "tests/dev/test_privacy.py::test_class_hold_covers_every_record_of_the_class"
+   ],
+   "code_refs": [
+    "asmh/security/privacy.py"
+   ]
   },
   "S1.13.3": {
    "status": "IMPLEMENTED",
@@ -3109,9 +3148,28 @@
    ]
   },
   "S1.13.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_restore_drill.py",
+    "governance/handoffs/phase1-ws-b-batch-06.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+   },
+   "requirements": [
+    "NFR-PR-07"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_restore_drill.py::test_at_nfr_pr_07_restore_into_clean_environment_reports_rpo_and_rto",
+    "tests/dev/test_restore_drill.py::test_events_after_the_backup_count_against_rpo",
+    "tests/dev/test_restore_drill.py::test_corrupt_backup_fails_the_drill",
+    "tests/dev/test_restore_drill.py::test_restore_target_must_be_clean"
+   ],
+   "code_refs": [
+    "asmh/security/restore.py"
+   ]
   },
   "S1.13.5": {
    "status": "IMPLEMENTED",
