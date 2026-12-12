@@ -1,6 +1,13 @@
-"""Public interface of C12 (LLD-C12).
+"""Public interface of C12 (LLD-C12): context bundle builder and store (S1.8.1), strategies, guard, compaction and
+handoff (S1.8.2), loop detector (S1.8.3), artifact warm-start (S1.17.8). Other modules import C12 only here."""
+from asmh.context.bundle import (BUILDER_ROLES, KIND_ORDER, Bundle, BundleStore, CandidateItem, Exclusion, build_bundle,
+                                 contains_secret)
+from asmh.context.strategy import (STRATEGIES, Compaction, ContextGuard, Message, compact, estimate_tokens,
+                                   handoff_summary, select_strategy)
+from asmh.context.loop import LoopDetector, LoopVerdict, fingerprint
+from asmh.context.warmstart import IncrementStart, VerifiedBaseline, start_increment
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
-"""
-__all__: list[str] = []
+__all__ = ["BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
+           "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
+           "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "fingerprint", "IncrementStart",
+           "VerifiedBaseline", "start_increment"]

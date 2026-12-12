@@ -924,22 +924,39 @@
    "independent_review": null
   },
   "FR-CX-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/bundle.py"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py"
+   ],
+   "independent_review": null,
+   "note": "builder done (S1.8.1); gateway data-class policy is a port (S1.5.4, WS-B)"
   },
   "FR-CX-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/strategy.py",
+    "asmh/adapters/shim.py (offload)"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "tests/dev/test_k1_shim.py"
+   ],
+   "independent_review": null,
+   "note": "selection, guard, staged/reactive compaction, archive, handoff done; wiring into the runtime loop with S1.6.2"
   },
   "FR-CX-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/loop.py"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py"
+   ],
+   "independent_review": null,
+   "note": "detector done; turning SUSPEND into T07/R05 happens in the run loop (S1.6.2)"
   },
   "FR-CX-04": {
    "status": "NOT_STARTED",
@@ -948,10 +965,15 @@
    "independent_review": null
   },
   "FR-CX-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/context/warmstart.py"
+   ],
+   "evidence": [
+    "tests/dev/test_context_manager.py"
+   ],
+   "independent_review": null,
+   "note": "phase 1 warm-start done; separate measurement of continuation is phase 7"
   },
   "FR-VR-01": {
    "status": "NOT_STARTED",
@@ -2412,19 +2434,40 @@
    "independent_review": null
   },
   "S1.8.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.8.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.8.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.9.1": {
    "status": "NOT_STARTED",
@@ -2652,9 +2695,16 @@
    "independent_review": null
   },
   "S1.17.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_context_manager.py",
+    "governance/handoffs/phase1-ws-c-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-context",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-03.md"
+   }
   },
   "S1.17.9": {
    "status": "NOT_STARTED",
