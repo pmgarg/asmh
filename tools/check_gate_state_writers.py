@@ -22,6 +22,8 @@ OTHER_MEANINGS = {
     "asmh/evals/exit_report.py": "exit-report obligation action (S0.3.6), not a gate state",
     "asmh/req/review.py": "stakeholder-map entry status (workstream C, S1.7.x), not a gate state",
     "asmh/router/routing.py": "verifier model-diversity marker (workstream C, router), not a gate state",
+    "asmh/security/admission.py": "dependency fact value for publisher attestation (workstream B, S1.19.x admission); "
+                                  "read and compared only, never a gate state",
 }
 # Adding an entry is a reviewed change: each names the other meaning. A module that evaluates or stores gates must
 # use asmh.gates.api, which takes the state from the applicability module.
