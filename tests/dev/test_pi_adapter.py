@@ -42,10 +42,10 @@ MREF = {"artifact_id": new_id("art"), "digest": middleware.manifest_digest(MANIF
 
 
 class Env:
-    def __init__(self, tmp_path, script, *, decider=None, manifest=MANIFEST):
+    def __init__(self, tmp_path, script, *, decider=None, manifest=MANIFEST, sink=None):
         self.clock = Clock()
         self.runs = Runs(self.clock)
-        self.sink = Sink()
+        self.sink = sink or Sink()
         self.ep = RunEndpoints(store=InMemoryStateStore(), runs=self.runs, sink=self.sink,
                                policy=decider or Decider(), clock=self.clock)
         sockdir = tmp_path / "model"
@@ -122,6 +122,48 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert ("result", env.view.run_id, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         req = env.model.requests[0]
         assert sorted(t["name"] for t in req["tools"]) == ["edit", "search", "shell", "view", "write"]
+    finally:
+        env.close()
+
+
+class TracingSink(Sink):
+    """The run endpoints' telemetry hook feeds the real collector (S1.14.2); everything else as in k1_support."""
+
+    def __init__(self, collector):
+        super().__init__()
+        self.collector = collector
+
+    def telemetry(self, uow, run, batch):
+        super().telemetry(uow, run, batch)
+        self.collector.telemetry(uow, run, batch)
+
+
+def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
+    """FR-RT-09 / NFR-OB-01: model calls, tool calls, policy decisions, tokens, cost, timing in one tree per task."""
+    from asmh.api.telemetry import Collector, completeness, overhead, root_span_id
+    script = [{"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
+              {"tools": [{"name": "shell", "input": {"command": "echo sk-ant-" + "A" * 30}}]},
+              {"text": "done"}]
+    col = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25) if m == "scripted" else None)
+    env = Env(tmp_path, script, sink=TracingSink(col))
+    try:
+        env.seed({"calc.py": "x = 1\n"})
+        assert env.start()["status"] == "STARTED"
+        logs = env.wait()
+        run, task = env.view.run_id, env.view.task_id
+        spans = col.trace(task)
+        assert completeness(col.spans, tasks=[task], runs={run: task}) == [], (spans, logs, env.sink.calls)
+        names = [s.name for s in spans]
+        assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 3
+        assert names.count("asmh.tool") == 2 and names.count("asmh.policy") == 2
+        model = [s for s in spans if s.name == "gen_ai.client"]
+        assert all(s.attributes["gen_ai.usage.input_tokens"] == 10 and s.attributes["gen_ai.usage.output_tokens"] == 5
+                   and s.attributes["asmh.cost_usd"] == round((10 * 1 + 5 * 5) / 1e6, 8) for s in model)
+        (r,) = [s for s in spans if s.name == "asmh.run"]
+        assert r.parent_id == root_span_id(task) and r.attributes["asmh.status"] == "COMPLETED"
+        assert "sk-ant-AAAA" not in json.dumps(col.otlp_json())          # redacted before storage
+        o = overhead(col.spans, run)
+        assert o["wall_s"] > 0 and o["ok"], o            # policy round trips well under 10% once validators are warm
     finally:
         env.close()
 

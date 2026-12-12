@@ -214,9 +214,9 @@ class Shim:
     def emit(self, spans: Sequence[Mapping[str, Any]]) -> None:
         msg = self._header()
         msg["spans"] = [dict(s) for s in spans]
-        status, _ = self._post("events", msg)
+        status, body = self._post("events", msg)
         if status != 204:
-            raise DeliveryFailed("events", status, None)
+            raise DeliveryFailed("events", status, body)
 
     # ------------------------------------------------------------------------------------------------- tools
     def run_command(self, argv: Sequence[str], *, cwd: Path | None = None, idle_s: float | None = None,

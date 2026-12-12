@@ -76,6 +76,16 @@ def message_issues(schema: str, message: Any) -> list[dict[str, str]]:
     return [i.as_dict() for i in k5().issues(schema_key(schema), message)]
 
 
+def warm_validators() -> None:
+    """Compile every K1 message validator once per process, so the first tool call of a run does not pay the schema
+    compilation inside its 250 ms permission budget (NFR-PF-02)."""
+    for o in K1_OPERATIONS:
+        for s in (o.request, o.response):
+            if s:
+                message_issues(s, {})
+    message_issues("policy/decision", {})
+
+
 def validate_message(schema: str, message: Any, *, what: str = "K1 message") -> None:
     """Raise ValidationError (400) listing every schema issue. Never modifies the message."""
     issues = message_issues(schema, message)

@@ -26,7 +26,8 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import StateStore
 from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
-from asmh.adapters.sdk import OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message
+from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message,
+                              warm_validators)
 
 
 class Unauthenticated(AsmhError):
@@ -86,9 +87,15 @@ class RunEndpoints:
         self._clock = clock
         self._permission_timeout = permission_timeout_s
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asmh-pdp")
+        warm_validators()
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def run_view(self, run_id: str) -> RunView | None:
+        """The control plane's own view of a run (project, task, lease): adapters take identity from here, never
+        from what the runtime reports (K1 section 9 span identity)."""
+        return self._runs.view(run_id)
 
     # ------------------------------------------------------------------------------------------------- dispatch
     def handle(self, endpoint: str, run_id: str, *, token: str | None, idempotency_key: str | None,

@@ -100,6 +100,9 @@ class PiAdapter(ContainerAdapter):
         return r.status, r.body
 
     def _run_flags(self, request: Mapping[str, Any], bundle: bytes) -> list[str]:
+        view = self.endpoints.run_view(request["run_id"])
+        if view is None or view.task_id != request["task_id"]:
+            raise LaunchRefused("the control plane has no run record for this run and task (fail closed)")
         ref = request.get("middleware_manifest")
         man = self.manifests(ref) if ref else None
         errs = ["middleware manifest not found"] if man is None else middleware.sr22_problems(man)
@@ -121,14 +124,14 @@ class PiAdapter(ContainerAdapter):
             stop = forward_unix_to_tcp(sock / "model.sock", self.upstream[1], int(self.upstream[2]))
             upstream_mount, model_sock = [], "/asmh/sock/model.sock"
         lim = request["limits"]
-        cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": request.get("project_id", ""),
+        cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
                "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
                "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
                "prompt": self.prompt_of(request, bundle),
                "tools": [t for t in TOOLS if t in request["tool_allowlist"]],
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
-               "run_timeout_s": self.run_timeout_s}
+               "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION}
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:

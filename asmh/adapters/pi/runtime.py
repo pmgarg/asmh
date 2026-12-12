@@ -20,16 +20,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Mapping
 
 from asmh.adapters import tools as T
-from asmh.adapters.pi.channel import control_transport, forward_tcp_to_unix, serve_json
+from asmh.adapters.pi.channel import ModelTap, control_transport, forward_tcp_to_unix, serve_json
+from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
 from asmh.context.api import SECRET_PATTERNS, LoopDetector
@@ -38,6 +41,10 @@ MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
 EXT = Path(__file__).with_name("asmh_extension.ts")
 REDACTED = "[asmh: redacted secret material]"
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def redact(text: str, canaries: list[str]) -> tuple[str, int]:
@@ -99,6 +106,46 @@ class Runtime:
         self.suspended: str | None = None
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+        self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
+        self._spans: list[dict[str, Any]] = []
+        self._span_lock = threading.Lock()
+        self.telemetry_errors = 0
+
+    # ------------------------------------------------------------------------------------------- telemetry
+    def span(self, name: str, start: float, end: float, attrs: Mapping[str, Any], *, root: bool = False) -> None:
+        s = {"name": name, "span_id": self.run_span if root else secrets.token_hex(8), "start": _iso(start),
+             "end": _iso(max(end, start)), "attributes": self.shim.span_attributes(**attrs)}
+        if not root:
+            s["parent_id"] = self.run_span
+        with self._span_lock:
+            self._spans.append(s)
+            flush = len(self._spans) >= 25
+        if flush:
+            self.flush_spans()
+
+    def flush_spans(self) -> None:
+        with self._span_lock:
+            batch, self._spans = self._spans, []
+        if not batch:
+            return
+        try:
+            self.shim.emit(batch)
+        except Exception as e:                        # telemetry loss is counted and logged, never fatal to the run
+            self.telemetry_errors += 1
+            print(f"asmh: telemetry batch lost: {type(e).__name__}: {e} {getattr(e, '__dict__', '')}"[:2000],
+                  file=sys.stderr)
+
+    def model_call(self, call: Mapping[str, Any]) -> None:
+        """One model call observed on the model socket (ModelTap): a gen_ai.client span with the usage split."""
+        self.span("gen_ai.client", call["start"], call["end"], {
+            "gen_ai.operation.name": "chat", "gen_ai.system": "anthropic",
+            "gen_ai.request.model": call.get("model") or self.cfg["model_id"],
+            "gen_ai.usage.input_tokens": call.get("input_tokens"),
+            "gen_ai.usage.output_tokens": call.get("output_tokens"),
+            "asmh.usage.cache_read_tokens": call.get("cache_read_tokens"),
+            "asmh.usage.cache_write_tokens": call.get("cache_write_tokens"),
+            "asmh.usage.reasoning_tokens": 0, "http.response.status_code": call.get("status"),
+            **({"error.type": call["error"]} if call.get("error") else {})})
 
     def _kill_pi(self) -> None:
         p = self.pi
@@ -121,25 +168,38 @@ class Runtime:
                 self.suspended = verdict.reason
                 threading.Thread(target=self._kill_pi, daemon=True).start()
                 return {"isError": True, "text": f"[asmh: run suspended ({verdict.reason})]"}
+        args_digest = "sha256:" + hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
+        t0 = time.time()
         try:
             decision = self.shim.request_permission(name, args)
         except RunRevoked as e:
             return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
+        bundle = decision.get("bundle") or {}
+        self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
+                                                   "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
+                                                   "asmh.policy.action": f"tool.{name}"})
         if not self.shim.allowed(decision):
             rec = {"tool": name, "decision": decision.get("decision"), "executed": False}
             self.calls.append(rec)
             return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {decision.get('reason', '')}]"}
+        t1, code = time.time(), 0
         try:
             if name == "shell":
                 out = self.shim.run_command(["bash", "-c", str(args["command"])], cwd=self.ws)
                 text = f"{out.output}\n[exit code: {out.exit_code if out.exit_code is not None else out.killed}]"
                 err = out.exit_code != 0
+                code = out.exit_code if out.exit_code is not None else -9
             else:
                 res = T.run_tool(self.ws, name, args)
                 text, err = json.dumps(res, indent=1), bool(res.get("error"))
+                code = 1 if err else 0
         except Exception as e:                        # reported to the model as a tool error
-            text, err = f"[asmh: tool error {type(e).__name__}: {e}]", True
+            text, err, code = f"[asmh: tool error {type(e).__name__}: {e}]", True, -1
         text, hits = redact(text, self.cfg.get("canaries", []))
+        self.span("asmh.tool", t1, time.time(), {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest,
+                                                 "asmh.tool.exit_code": code,
+                                                 "asmh.tool.output_bytes": len(text.encode()),
+                                                 "asmh.tool.redactions": hits})
         warn = self.loop.turn_preamble()
         if warn:
             text = "\n".join(warn) + "\n" + text
@@ -169,7 +229,11 @@ class Runtime:
             "apiKey": "gateway-injects-the-credential",
             "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg.get("context_window", 200000)),
                         "maxTokens": int(self.cfg.get("max_tokens", 8192))}]}}}))
-        stop_fwd = forward_tcp_to_unix(MODEL_PORT, self.cfg["model_sock"])
+        t_warm = time.time()
+        warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
+        t_run = time.time()
+        stop_fwd = forward_tcp_to_unix(MODEL_PORT, self.cfg["model_sock"],
+                                       tap_factory=lambda: ModelTap(self.model_call))
         self._serve()
         self.shim.start_heartbeats(float(self.cfg.get("heartbeat_s", 30)))
         before = snapshot(self.ws)
@@ -204,6 +268,14 @@ class Runtime:
                                          "detail": "workspace is not a git repository or the commit failed"}
         else:
             status = "COMPLETED"
+        if failure is not None:
+            self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": failure["class"],
+                                                               "asmh.error.detail": failure["detail"]})
+        self.span("asmh.run", t_run, time.time(), {"asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
+                                                   "asmh.status": status, "asmh.tool_calls": len(self.calls),
+                                                   "asmh.telemetry_errors": self.telemetry_errors,
+                                                   "asmh.startup_s": round(t_run - t_warm, 3)}, root=True)
+        self.flush_spans()
         try:
             self.shim.submit_result(status=status, final_message=text[-20000:] or "(no output)", usage=usage,
                                     changed_files=changed, artifacts=arts, failure=failure,
