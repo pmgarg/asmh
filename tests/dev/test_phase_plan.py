@@ -40,6 +40,7 @@ def test_missing_unknown_and_double_owned_are_caught():
 ])
 def test_candidate_stories_need_tests_handoff_and_own_branch(mutate, needle):
     led = copy.deepcopy(LEDGER)
+    led["stories"]["S1.1.1"]["status"] = "CANDIDATE_READY"    # the checks apply to candidates only
     mutate(led["stories"]["S1.1.1"])
     assert any(needle in e for e in cpp.check_plan(PLAN, led))
 
@@ -53,13 +54,76 @@ def test_unauthorised_phase_and_r31_stay_closed():
 
 
 def test_workstream_lanes():
-    ok = ["asmh/core/transitions.py", "tests/dev/test_x.py", "governance/PROGRESS.md", "asmh/sched/leases.py"]
+    ok = ["asmh/core/transitions.py", ("tests/dev/test_x.py", "A"), "governance/PROGRESS.md", "asmh/sched/leases.py",
+          "tests/dev/test_scheduler.py", "governance/handoffs/phase1-ws-a-batch-01.md", "asmh/core/api.py"]
     assert cpp.check_changes(PLAN, "phase1/ws-a-core", ok) == []
     errs = cpp.check_changes(PLAN, "phase1/ws-a-core", ["asmh/policy/pep.py", "asmh/discovery/x.py"])
     assert "owned by workstream B" in errs[0] and "no phase 1 owner" in errs[1]
     assert cpp.check_changes(PLAN, "phase1/ws-b-gov", ["asmh/router/governance.py"]) == []     # S1.17.3 extra path
     assert cpp.check_changes(PLAN, "phase1/ws-c-rt", ["asmh/router/x.py"]) == []
     assert cpp.check_changes(PLAN, "phase1/ws-q-x", ["asmh/core/a.py"])                     # unknown workstream
+
+
+@pytest.mark.parametrize("branch", ["phase1/ws-b-policy", "phase1/ws-c-router", "phase1/ws-d-batch-01"])
+def test_shared_files_have_explicit_owners(branch):
+    errs = "\n".join(cpp.check_changes(PLAN, branch, [
+        "tests/dev/test_scheduler.py", "governance/handoffs/phase1-ws-a-batch-01.md", "asmh/core/api.py",
+        "tests/dev/test_eval_runner.py", ("tests/dev/test_new_thing.py", "A")]))
+    assert errs.count("owned by workstream A") == 4 and "test_new_thing" not in errs      # adding is free
+
+
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", "governance/plans/phase1-workstreams.json",
+                                  "tools/check_phase_plan.py", "governance/policies/x.json", "acceptance/S1.1.1.json",
+                                  "governance/change-requests/CR-0009.md"])
+def test_protected_paths_are_refused_on_every_workstream_branch(path):
+    for b in ("phase1/ws-a-core", "phase1/ws-b-policy"):
+        assert "protected path" in "\n".join(cpp.check_changes(PLAN, b, [path]))
+    assert cpp.check_changes(PLAN, "governance/phase1-controls", [path]) == []
+
+
+def test_unrecognised_phase_branches_and_code_on_governance_branches_are_refused():
+    for b in ("phase1/feature-x", "phase1/ws-a", "phase1/integration", "phase1/ws-a-CORE"):
+        assert "not a recognised phase 1 workstream branch" in "\n".join(cpp.check_changes(PLAN, b, ["README.md"]))
+    assert "product code on a governance branch" in "\n".join(
+        cpp.check_changes(PLAN, "governance/x", ["asmh/core/transitions.py"]))
+
+
+def _ledger_change(mutate):
+    before = copy.deepcopy(LEDGER)
+    after = copy.deepcopy(LEDGER)
+    mutate(after)
+    return "\n".join(cpp.ledger_errors(PLAN, "A", before, after))
+
+
+def test_ledger_changes_are_limited_to_own_stories_and_never_accept():
+    assert _ledger_change(lambda d: d["stories"]["S1.2.1"].update(status="IN_PROGRESS")) == ""
+    assert "belongs to workstream B" in _ledger_change(lambda d: d["stories"]["S1.4.1"].update(status="IN_PROGRESS"))
+    assert "no self-acceptance" in _ledger_change(lambda d: d["stories"]["S1.1.1"].update(status="ACCEPTED"))
+    assert "no self-acceptance" in _ledger_change(lambda d: d["requirements"]["FR-CP-01"].update(status="ACCEPTED"))
+    assert "independent_review changed" in _ledger_change(
+        lambda d: d["stories"]["S1.1.1"].update(independent_review={"by": "me"}))
+    assert "risks changed" in _ledger_change(lambda d: d["risks"]["R31"].update(status="MITIGATED"))
+    assert "phase_reviews changed" in _ledger_change(lambda d: d["phase_reviews"].update(x=1))
+
+
+def test_candidate_ready_needs_full_traceability():
+    led = copy.deepcopy(LEDGER)
+    e = led["stories"]["S1.2.4"]
+    e["status"] = "CANDIDATE_READY"
+    errs = "\n".join(cpp.check_plan(PLAN, led))
+    for needle in ("candidate.commit is not a full commit SHA", "candidate.ci_run is not"):
+        assert f"S1.2.4: {needle}" in errs
+    e["candidate"].update(commit="a" * 40, ci_run="https://github.com/pmgarg/asmh/actions/runs/123")
+    assert not [x for x in cpp.check_plan(PLAN, led) if x.startswith("S1.2.4")]
+    for bad, needle in [({"requirements": ["FR-TG-01"]}, "differ from the backlog"),
+                        ({"acceptance_tests": ["tests/dev/test_planner_admission.py::test_nope"]}, "does not exist"),
+                        ({"acceptance_tests": []}, "no acceptance_tests"),
+                        ({"code_refs": ["asmh/sched/nope.py"]}, "code ref asmh/sched/nope.py does not exist")]:
+        led2 = copy.deepcopy(led)
+        led2["stories"]["S1.2.4"].update(bad)
+        assert any(needle in x for x in cpp.check_plan(PLAN, led2)), needle
+    led["stories"]["S1.2.4"]["status"] = "DONE"
+    assert any("unknown status" in x for x in cpp.check_plan(PLAN, led))
 
 
 @pytest.mark.parametrize("branch", ["phase1/ws-d-verify", "phase0/anything", "main"])

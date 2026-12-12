@@ -26,9 +26,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.eventlog import EventDraft
 from asmh.core.frozen import FrozenDict, freeze, thaw
-from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError,
+from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
+                                  ValidationError,
                                   is_id, record_digest)
 from asmh.core.statemachines import K2Model, Transition, base_name, k2
 from asmh.core.store import Projection, StateStore, projection
@@ -176,8 +178,10 @@ def _split(call: str) -> tuple[str, str | None]:
 class TransitionEngine:
     def __init__(self, store: StateStore, *, guards: Mapping[str, GuardFn], effects: Mapping[str, EffectFn],
                  model: K2Model | None = None, partner_fields: Mapping[tuple[str, str], str] | None = None,
-                 partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None):
+                 partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None,
+                 enabled_phase: int = RUNTIME_PHASE):
         self.store, self.k2 = store, model or k2()
+        self.enabled_phase = enabled_phase          # later phases only in contract tests (asmh.core.enablement)
         self.guards, self.effects = dict(guards), dict(effects)
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
         self.partner_resolvers = dict(partner_resolvers or {})
@@ -202,9 +206,33 @@ class TransitionEngine:
             if u.projections.get(machine, entity_id) is not None:
                 raise Conflict(f"{machine} {entity_id} already exists")
             cmd = Command(machine, entity_id, "", 0, actor, idempotency_key, project_id)
-            p, ev_id = self._write_entity(u, cmd, machine, entity_id, m.initial, data or {}, 0, causation_id=None,
+            data = {**thaw(data or {}), "project_id": project_id}       # every entity records its project
+            p, ev_id = self._write_entity(u, cmd, machine, entity_id, m.initial, data, 0, causation_id=None,
                                           note="created", idempotency_key=idempotency_key)
             resp = {"events": [ev_id], "state": p.state, "version": p.version}
+            u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
+        return TransitionResult(False, freeze(resp))
+
+    def create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
+                    actor: Mapping[str, str], idempotency_key: str, scope_id: str) -> TransitionResult:
+        """Create several entities (machine, id, data) in their initial states in ONE transaction: all or none
+        (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key)."""
+        req = record_digest({"create_many": [[m, e, thaw(d)] for m, e, d in items], "project": project_id})
+        key = f"{scope_id}:{idempotency_key}"
+        with self.store.transaction() as u:
+            prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
+            if prior is not None:
+                return self._replay(prior, req)
+            events = []
+            for machine, entity_id, data in items:
+                m = self.k2.machine(machine)
+                if u.projections.get(machine, entity_id) is not None:
+                    raise Conflict(f"{machine} {entity_id} already exists")
+                cmd = Command(machine, entity_id, "", 0, actor, idempotency_key, project_id)
+                events.append(self._write_entity(u, cmd, machine, entity_id, m.initial,
+                                                 {**thaw(data), "project_id": project_id}, 0, causation_id=None,
+                                                 note="created", idempotency_key=f"{key}:{entity_id}")[1])
+            resp = {"events": events, "entities": [e for _, e, _ in items]}
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))
 
@@ -223,6 +251,9 @@ class TransitionEngine:
                       expected_version: int, *, causation_id: str | None, note: str,
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
+        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase)
+        if why:
+            raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
         have = cur.version if cur else 0
         if have != expected_version:
             raise Conflict("stale entity version", entity_type=entity_type, entity_id=entity_id,
@@ -237,10 +268,22 @@ class TransitionEngine:
                                  expected_version=have), ev.id
 
     # ------------------------------------------------------------------------------------------ transition
+    def check(self, cmd: Command) -> list[str]:
+        """Dry run of the primary transition's structural checks and guards, without writing anything (no
+        rejection is logged). Couplings and effects are only checked by `transition`. Empty list = enabled."""
+        t = self.k2.transition(cmd.transition_id)
+        with self.store.read() as u:
+            cur = u.projections.get(cmd.machine, cmd.subject_id)
+            if t.machine != cmd.machine or cur is None:
+                return [f"no {cmd.machine} {cmd.subject_id} for {cmd.transition_id}"]
+            if cur.state not in t.from_states:
+                return [f"{cmd.transition_id} is not enabled from {cur.state}"]
+            return self._failed_guards(u, cmd, cmd.machine, cur, t)
+
     def transition(self, cmd: Command) -> TransitionResult:
         try:
             return self._transition(cmd)
-        except (Conflict, PreconditionFailed, NotFound) as exc:
+        except (Conflict, PreconditionFailed, NotFound, PolicyDenied) as exc:
             self._record_rejection(cmd, exc)
             raise
 
@@ -280,15 +323,15 @@ class TransitionEngine:
                 if failed:
                     raise PreconditionFailed(f"{tid}: guard failed", transition_id=tid, failed=failed)
                 if primary and cmd.fencing_token is not None:
-                    token = cur.data.get("fencing_token")
-                    if token is None or token != cmd.fencing_token:
+                    token = cur.data.get("lease_token")
+                    if token is None or isinstance(cmd.fencing_token, bool) or token != cmd.fencing_token:
                         raise Conflict("stale fencing token", transition_id=tid)
                 partners = {}
                 for c in tr.couples:
                     pm = self.k2.transition(c).machine
                     partners.setdefault(pm, []).append(c)
                 partner_ids = {pm: self._partner(u, machine, cur, pm) for pm in partners}
-                after, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
+                _, ev_id = self._apply(u, cmd, machine, cur, tr, causation=primary_event)
                 events.append(ev_id)
                 if primary:
                     primary_event = ev_id
@@ -304,7 +347,7 @@ class TransitionEngine:
                     if ok:
                         queue.append((pm, pid, ok[0], False))
                         touched.add((pm, pid))
-                    elif not pair_consistent(machine, after, pm, pe):
+                    elif not self._pair_ok_now(u, machine, cur.entity_id, pm):
                         raise PreconditionFailed(
                             f"{tid} leaves {pm} {pid} in {pe.state}, which violates INV-01..06, and no coupled "
                             f"transition applies" + (f" (guards of {match} fail)" if match else ""),
@@ -333,6 +376,13 @@ class TransitionEngine:
                 failed.append(f"{call}: {why or 'false'}")
         return failed
 
+    def _pair_ok_now(self, u, machine: str, entity_id: str, pm: str) -> bool:
+        """INV-01..06 against the partner the entity links to NOW (after this transition's effects, which may
+        have created a new run), as the reference kernel's task_run_ok does."""
+        now = u.projections.get(machine, entity_id)
+        pid = self._partner(u, machine, now, pm)
+        return pair_consistent(machine, now, pm, u.projections.get(pm, pid) if pid else None)
+
     def _partner(self, u, machine: str, entity: Projection, pm: str) -> str | None:
         resolver = self.partner_resolvers.get((machine, pm))
         if resolver is not None:
@@ -346,6 +396,9 @@ class TransitionEngine:
         data = thaw(cur.data)
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
+        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase)
+        if why:
+            raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
         after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
                  "data": data}
         payload = {"projection": after, "from": cur.state, "to": tr.to, "trigger": tr.trigger,
