@@ -159,6 +159,7 @@ def test_exhaustion_suspends_with_an_escalation_and_touches_no_gate(store, state
     if state == "RUNNING":
         with pytest.raises(BudgetExhausted):
             ctl.reserve_or_suspend(r, {"tokens": 5000}, purpose="model", idempotency_key="big")
+        assert w.get("task", t).state == "SUSPENDED"
     else:
         ctl.exhausted(t, reasons=["verification spend over budget"])
     task = w.get("task", t)
@@ -175,8 +176,9 @@ def test_exhaustion_suspends_with_an_escalation_and_touches_no_gate(store, state
 def test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked(store):
     w, ctl = world(store, checkpoint_current=lambda ctx: (False, "no checkpoint"))
     t, r = running(w)
-    with pytest.raises(PreconditionFailed, match="T07"):
+    with pytest.raises(BudgetExhausted) as exc:
         ctl.reserve_or_suspend(r, {"tokens": 5000}, purpose="model", idempotency_key="big")
+    assert exc.value.extensions["suspended"] is False and "T07" in exc.value.extensions["suspension_refused"]
     assert w.get("task", t).state == "RUNNING"
     with pytest.raises(BudgetExhausted):
         ctl.ledger.reserve(r, {"tokens": 5000}, purpose="model", idempotency_key="again")
