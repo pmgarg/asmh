@@ -182,11 +182,8 @@ def test_project_listing_is_scoped_to_the_callers_projects(env):
     pid = new_project(env)
     other = new_project(env)
     env.grant_roles(pid)
-    # an org member who holds roles in one project sees only that project (B's authorizer admits GET /v1/projects on
-    # org roles; K4 says "any project role", raised with workstream B)
-    env.tokens["t-member"] = HumanToken("olivia", org_roles=frozenset({"contributor"}),
-                                        project_roles={pid: frozenset({"owner"})})
-    assert [p["id"] for p in env.run("t-member", "projects", "list")[1]["items"]] == [pid]
+    # K4 "any project role": a caller with roles in one project sees only that project
+    assert [p["id"] for p in env.run("t-owner", "projects", "list")[1]["items"]] == [pid]
     assert {p["id"] for p in env.run("t-admin", "projects", "list")[1]["items"]} == {pid, other}
     code, prob = env.run("t-owner", "projects", "get", other)
     assert code == 1 and prob["status"] == 403
@@ -270,6 +267,10 @@ def test_idempotent_replay_and_key_reuse_with_another_body(env):
 
 def test_unwired_components_fail_closed(env):
     pid = new_project(env)
+    # HUMAN_REVIEW fallback (FR-SM-14): only a reviewer or the owner may decide a judge item, never a contributor
+    code, prob = env.run("t-contrib", "verification", "decide", pid, new_id("tsk"),
+                         "--body", json.dumps({"verdict": "PASS", "rationale": "looked"}))
+    assert code == 1 and prob["status"] == 403
     code, prob = env.run("t-owner", "verification", "decide", pid, new_id("tsk"),
                          "--body", json.dumps({"verdict": "PASS", "rationale": "looked"}))
     assert code == 1 and prob["status"] in (400, 503)

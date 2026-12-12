@@ -3425,14 +3425,70 @@
    "independent_review": null
   },
   "S1.14.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_api_cli.py",
+    "governance/handoffs/phase1-ws-c-batch-07.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-api",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md"
+   },
+   "requirements": [
+    "FR-IN-03"
+   ],
+   "code_refs": [
+    "asmh/api/server.py",
+    "asmh/api/http.py",
+    "asmh/api/cli.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
+    "tests/dev/test_api_cli.py::test_every_operation_is_handled_or_refused_by_phase",
+    "tests/dev/test_api_cli.py::test_request_to_discovery_through_the_cli",
+    "tests/dev/test_api_cli.py::test_hold_and_release_hold",
+    "tests/dev/test_api_cli.py::test_project_listing_is_scoped_to_the_callers_projects",
+    "tests/dev/test_api_cli.py::test_approval_grant_and_deny_through_the_cli_with_binds_digest",
+    "tests/dev/test_api_cli.py::test_authentication_authorization_and_body_checks",
+    "tests/dev/test_api_cli.py::test_release_deploy_and_waiver_paths_fail_closed_whatever_the_role",
+    "tests/dev/test_api_cli.py::test_idempotent_replay_and_key_reuse_with_another_body",
+    "tests/dev/test_api_cli.py::test_unwired_components_fail_closed",
+    "tests/dev/test_api_cli.py::test_run_endpoints_accept_only_the_runs_own_current_token"
+   ]
   },
   "S1.14.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_pi_adapter.py",
+    "tests/dev/test_telemetry.py",
+    "governance/handoffs/phase1-ws-c-batch-07.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-api",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md"
+   },
+   "requirements": [
+    "FR-RT-09",
+    "NFR-OB-01",
+    "NFR-PF-02"
+   ],
+   "code_refs": [
+    "asmh/api/telemetry.py",
+    "asmh/adapters/pi/runtime.py",
+    "asmh/adapters/pi/channel.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree",
+    "tests/dev/test_telemetry.py::test_one_tree_per_task_with_runs_under_the_root_and_costs_from_the_profile",
+    "tests/dev/test_telemetry.py::test_identity_comes_from_the_run_record_not_the_runtime",
+    "tests/dev/test_telemetry.py::test_secrets_and_canaries_are_redacted_before_storage",
+    "tests/dev/test_telemetry.py::test_completeness_finds_every_gap",
+    "tests/dev/test_telemetry.py::test_overhead_is_control_plane_time_over_run_wall_time",
+    "tests/dev/test_telemetry.py::test_otlp_json_export_shape",
+    "tests/dev/test_telemetry.py::test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes"
+   ]
   },
   "S1.14.3": {
    "status": "NOT_STARTED",
@@ -3533,9 +3589,33 @@
    ]
   },
   "S1.16.8": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_api_cli.py",
+    "tests/dev/test_capability_register.py",
+    "governance/handoffs/phase1-ws-c-batch-07.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-c-api",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md"
+   },
+   "requirements": [
+    "FR-SM-14"
+   ],
+   "code_refs": [
+    "asmh/arch/capabilities.py",
+    "asmh/arch/contracts/capability-availability.yaml"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_capability_register.py::test_packaged_register_is_the_frozen_contract_and_passes_chk16",
+    "tests/dev/test_capability_register.py::test_chk16_rejects_a_use_before_availability_without_fallback_or_story",
+    "tests/dev/test_capability_register.py::test_research_level2_needs_the_expert_review_route",
+    "tests/dev/test_capability_register.py::test_p07_needs_a_granted_review_of_the_current_manual_design_record",
+    "tests/dev/test_capability_register.py::test_trace_discovery_and_nversion_work_is_refused_not_silently_passed",
+    "tests/dev/test_capability_register.py::test_reference_kernel_variant_agrees",
+    "tests/dev/test_api_cli.py::test_unwired_components_fail_closed"
+   ]
   },
   "S1.16.9": {
    "status": "CANDIDATE_READY",

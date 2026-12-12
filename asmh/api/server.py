@@ -27,7 +27,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Unavailable, ValidationError,
                            new_id, refusal, thaw)
 from asmh.policy.api import ApiAuthorizer, Authorized, HumanToken, Operation, RunToken, operations
 
@@ -454,4 +454,4 @@ class ApiApp:
 
 
 __all__ = ["ApiApp", "IdempotencyCache", "Request", "Response", "TokenVerifier", "Unauthenticated", "human_operations",
-           "operation_key", "phase_refusal", "PolicyDenied"]
+           "operation_key", "phase_refusal"]
