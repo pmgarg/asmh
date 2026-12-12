@@ -15,7 +15,10 @@ import pytest
 from asmh.core.api import NotFound, PolicyDenied, ValidationError
 from asmh.verify import judges as JG
 from asmh.verify import journeys as J
+from asmh.verify import mutation as MU
 from asmh.verify import oracles as OR
+from asmh.verify import validation as VA
+from asmh.verify import policy as PO
 from asmh.verify import registers as RG
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +59,7 @@ def test_every_registered_site_exists():
             missing.append(entry)
     for site, (src, name, tighter) in RG.THRESHOLD_SITES.items():
         if src == "POLICY":
-            assert name in JG.POLICY and tighter in ("lower", "higher"), site
+            assert name in PO.POLICY and tighter in ("lower", "higher"), site
     assert not missing
 
 
@@ -130,9 +133,9 @@ def test_str12_policy_thresholds_are_never_loosened_by_data():
     for site, (src, name, tighter) in RG.THRESHOLD_SITES.items():
         if src != "POLICY":
             continue
-        base = JG.policy_threshold(name)
+        base = PO.policy_threshold(name)
         for v in LOOSEN:
-            eff = JG.policy_threshold(name, v, tighter)
+            eff = PO.policy_threshold(name, v, tighter)
             if eff != eff or ((eff > base) if tighter == "lower" else (eff < base)):
                 fails.append((site, repr(v), eff))
     weak = {"tp": 70, "fn": 10, "fp": 10, "tn": 70}
@@ -140,6 +143,15 @@ def test_str12_policy_thresholds_are_never_loosened_by_data():
         th = {"min_kappa": v, "max_fpr": v, "max_fnr": v, "max_abstain_rate": v}
         if JG.derive_calibration({"confusion": weak, "thresholds": th, "calibration_set": {"labelled_by": ["a", "b"]}})["status"] == "CALIBRATED":
             fails.append(("derive_calibration", repr(v)))
+        per = [{"level": 1, "detected": 9, "missed": 1, "false_alarms": 0}, {"level": 2, "detected": 10, "missed": 0, "false_alarms": 2}]
+        if VA.derive_verifier_validation(per, 10, {"max_fnr_mandatory": v, "max_fpr": v})[2] == "VALID":
+            fails.append(("derive_verifier_validation", repr(v)))
+    m = MU.Mutant("M000", "a.py", 1, "AOR", "x", "")
+    weak = [(m, "KILLED")] * 6 + [(m, "SURVIVED")] * 4
+    for v in LOOSEN:
+        th = PO.policy_threshold("verifier_min_mutation_score", v, "higher")
+        if non_positive(lambda: MU.mutation_outcome(weak, th), lambda r: r.outcome == "PASS") is False:
+            fails.append(("mutation_outcome", repr(v)))
     assert not fails, fails[:8]
 
 
@@ -402,7 +414,40 @@ def _probe_gates():
     return bad
 
 
+def _probe_mutation_outcome():
+    m = MU.Mutant("M000", "a.py", 1, "AOR", "x", "")
+    bad = []
+    for rs, th in (([], 0.7), ([(m, "frobnicate")], 0.7), ([(m, "KILLED"), (m, None)], 0.7), ([(m, "SURVIVED")], 0.7),
+                   ([(m, "KILLED")], NAN), ([(m, "KILLED")], "0.1")):
+        if not non_positive(lambda: MU.mutation_outcome(rs, th), lambda v: v.outcome == "PASS"):
+            bad.append((rs, th))
+    return bad
+
+
+def _probe_validation():
+    from asmh.verify.service import CheckResult
+    bad = []
+    good_rows = [{"level": 1, "detected": 3, "missed": 0, "false_alarms": 0}, {"level": 2, "detected": 3, "missed": 0, "false_alarms": 0}]
+    for rows, kg in ((good_rows, 0), (good_rows, None), (good_rows, NAN), (good_rows[:1], 3), ([], 3),
+                     ([dict(good_rows[0], detected=NAN), good_rows[1]], 3), ([dict(good_rows[0], level="1"), good_rows[1]], 3)):
+        if not non_positive(lambda: VA.derive_verifier_validation(rows, kg), lambda v: v[2] == "VALID"):
+            bad.append((rows, kg))
+    for res in ([], [CheckResult(1, "c", "OK", None)], [CheckResult(1, "c", "PASS", None), CheckResult(1, "d", "UNVERIFIABLE", None)]):
+        if VA._level_ok(res, 1):
+            bad.append(("_level_ok", res))
+    vv = VA.VerifierValidation(TPV.PROJECT, TPV.CLOCK)
+    for ver in ("never", None, NAN):
+        if vv.promotable(ver)[0] or vv.level_usable(ver, 1) == "READY":
+            bad.append(("promotable/level_usable", ver))
+    return bad
+
+
 PROBES = {
+    "verify.mutation:mutation_outcome": _probe_mutation_outcome,
+    "verify.validation:derive_verifier_validation": _probe_validation,
+    "verify.validation:_level_ok": _probe_validation,
+    "verify.validation:VerifierValidation.promotable": _probe_validation,
+    "verify.validation:VerifierValidation.level_usable": _probe_validation,
     "verify.oracles:evaluate": _probe_oracles_evaluate,
     "verify.oracles:judged_verdict": _probe_judged_verdict,
     "verify.oracles:execution_score": _probe_execution_score,

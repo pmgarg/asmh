@@ -22,7 +22,7 @@ SCANNED_PACKAGES = ("asmh/verify", "asmh/gates", "asmh/sched/integration")
 # Literals that mean "positive" in a decision this code can return (the AST scan looks for them in return statements).
 POSITIVE_LITERALS = frozenset({"PASS", "COMPATIBLE", "CALIBRATED", "CLOSED", "NOT_RECURRED", "REPLAYED_CONSISTENT", "COMPLETE",
                                "SATISFIED", "VERIFIED", "GRANTED", "APPROVED", "ACCEPTED", "MATCH", "ELIGIBLE", "ALLOW", "JUDGE",
-                               "SUFFICIENT", "WAIVED", "CONFIRMED"})
+                               "SUFFICIENT", "WAIVED", "CONFIRMED", "VALID", "READY"})
 # (the gate state literal for "does not apply" is guarded separately: tools/check_gate_state_writers.py allows one producer)
 
 # ------------------------------------------------------------------------------------------------ type 5: store provenance
@@ -37,6 +37,11 @@ PROVENANCE_STORES = {
         "consumers": {"verify.manifest:require_active": {"PROJECT_DATA(registered, current requirements digest)"},
                       "verify.manifest:RuntimeManifestRegistry.problems": {"HUMAN_QA(attested obligation digest)"}},
         "write_rules": "attestations need the qa role from the trusted role store; a version never narrows an earlier one"},
+    "verify.validation:VerifierValidation": {
+        "origins": {"CONTROLLER": "validation reports derived from the controller's own verifier runs on the suite (SR-18)"},
+        "consumers": {"verify.validation:VerifierValidation.promotable": {"CONTROLLER(latest report of the same verifier version)"},
+                      "verify.validation:VerifierValidation.level_usable": {"CONTROLLER(latest report of the same verifier version)"}},
+        "write_rules": "status, FNR and FPR are derived; no caller supplies them"},
     "verify.judges:JudgeRegistry": {
         "origins": {"HUMAN_LABELLER": "calibration item sets (human with qa, reviewer or owner role)",
                     "CONTROLLER": "calibration reports and revocations"},
@@ -62,12 +67,16 @@ PROVENANCE_STORES = {
 }
 
 # ------------------------------------------------------------------------------------------------ type 6: threshold authority
-# site: (source, policy name, tighter direction). POLICY = asmh.verify.judges.POLICY (versioned, POLICY_VERSION); data only tightens.
+# site: (source, policy name, tighter direction). POLICY = asmh.verify.policy.POLICY (versioned, POLICY_VERSION); data only tightens.
 THRESHOLD_SITES = {
     "verify.judges:derive_calibration.min_kappa": ("POLICY", "calibration_min_kappa", "higher"),
     "verify.judges:derive_calibration.max_fpr": ("POLICY", "calibration_max_fpr", "lower"),
     "verify.judges:derive_calibration.max_fnr": ("POLICY", "calibration_max_fnr", "lower"),
     "verify.judges:derive_calibration.max_abstain_rate": ("POLICY", "calibration_max_abstain_rate", "lower"),
+    "verify.validation:derive_verifier_validation.max_fnr_mandatory": ("POLICY", "verifier_max_fnr_mandatory", "lower"),
+    "verify.validation:derive_verifier_validation.max_fpr": ("POLICY", "verifier_max_fpr", "lower"),
+    "verify.service:VerifierService._level3.min_mutation_score": ("POLICY", "verifier_min_mutation_score", "higher"),
+    "verify.mutation:MAX_MUTANTS": ("CONTROLLER_RECORD", None, None),
     "verify.judges:MAX_VALID_DAYS": ("CONTROLLER_RECORD", None, None),
     "verify.judges:RISK_CLASSES_NEEDING_BREAKDOWN": ("CONTROLLER_RECORD", None, None),
     "verify.journeys:Explorer.budget": ("CONTROLLER_RECORD", None, None),
@@ -109,6 +118,11 @@ COMPARATORS = {
     "verify.integration:integration_current": True,
     "verify.recovery:recovery_allows_retry": True,
     "verify.monitor:audit_run": "PASS",
+    "verify.mutation:mutation_outcome": "PASS",
+    "verify.validation:derive_verifier_validation": "VALID",
+    "verify.validation:_level_ok": True,
+    "verify.validation:VerifierValidation.promotable": True,
+    "verify.validation:VerifierValidation.level_usable": "READY",
     "gates.evaluator:evaluate_gate": "PASS",
     "gates.evaluator:guard_facts": "gate_items_pass",
     "gates.evaluator:transition_for": "to PASS",

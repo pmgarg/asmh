@@ -37,6 +37,10 @@ from asmh.verify.product_validation import ASSURANCE_KINDS, ProductValidationSer
 from asmh.verify.judges import (CALIBRATED_JUDGE_FROM_PHASE, POLICY, POLICY_VERSION, JudgeRecord, JudgeRegistry,
                                 derive_calibration, judge_identity, policy_threshold)
 from asmh.verify import registers
+from asmh.verify import policy
+from asmh.verify.mutation import MAX_MUTANTS, Mutant, MutationResult, generate_mutants, mutation_outcome
+from asmh.verify.validation import (SEEDING_METHODS, SuiteCandidate, VerifierValidation, derive_verifier_validation,
+                                    tally)
 
 __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set", "check_obligation_set",
            "derive_obligations", "expected_obligations", "verification_outcome", "ASSURANCE", "Mount",
@@ -58,4 +62,6 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session",
            "journeys", "ASSURANCE_KINDS", "ProductValidationService", "assurance_report", "defect_key",
            "CALIBRATED_JUDGE_FROM_PHASE", "POLICY", "POLICY_VERSION", "JudgeRecord", "JudgeRegistry", "derive_calibration",
-           "judge_identity", "policy_threshold", "registers"]
+           "judge_identity", "policy_threshold", "registers", "policy", "MAX_MUTANTS", "Mutant", "MutationResult",
+           "generate_mutants", "mutation_outcome", "SEEDING_METHODS", "SuiteCandidate", "VerifierValidation",
+           "derive_verifier_validation", "tally"]

@@ -9,9 +9,10 @@ parses the executor's structured output strictly (JUnit XML) and computes outcom
   (the verifier never edits the candidate, FR-VR-14).
 * `check_separation` - the verifier identity is the controller, never the builder; no run verifies its own output
   (FR-VR-01).
-* `select_levels` - C13.4. Levels 3 and 4 are required for HIGH/CRITICAL risk or security-relevant changes but are
-  delivered by S1.9.6; until then the service records them as NOT_RUN, which makes the run UNVERIFIABLE (never PASS).
-  Level 5 belongs to the release path, which is disabled until phase 4.
+* `select_levels` - C13.4. Level 3 (HIGH/CRITICAL risk or security-relevant change) is mutation testing of the tier 2
+  suite (S1.9.6, asmh.verify.mutation; below the policy mutation score blocks PASS). Level 4 needs a calibrated judge
+  (phase 4): until then it routes to HUMAN_REVIEW and the run is UNVERIFIABLE (never PASS). Level 5 belongs to the
+  release path, which is disabled until phase 4.
 * `select_regression` - FR-VR-07 over a K5 impact-analysis report: SELECTED -> affected tests; EXPANDED -> every test
   of an affected component plus affected tests; FULL_SUITE, a missing or stale report, or a release -> all tests.
 * `DockerExecutor` - the isolated executor (C13.5 profile parameters): fresh container per step, network none,
@@ -42,6 +43,8 @@ from typing import Iterable, Mapping, Protocol
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.schemas import k5
+from asmh.verify import mutation as MU
+from asmh.verify.policy import in_domain, policy_threshold
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 WORST = {"FAIL": 3, "ERROR": 2, "UNVERIFIABLE": 1, "PASS": 0}
@@ -330,6 +333,8 @@ class VerificationPlan:
     timeout_s: int = 300
     security_relevant: bool = False
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
+    max_mutants: int = MU.MAX_MUTANTS           # level 3 mutant cap (controller record)
+    min_mutation_score: float | None = None     # may only raise the policy minimum
 
 
 @dataclass(frozen=True)
@@ -388,10 +393,15 @@ class VerifierService:
                 results.append(CheckResult(1, t, o, fcls, d))
         if 2 in levels:
             results += self._level2(fc, base, plan, build_ok, set(protected_handles))
+        if 3 in levels:
+            results.append(self._level3(fc, base, plan, build_ok, set(protected_handles)))
         for lv in levels:
-            if lv in (3, 4):
-                results.append(CheckResult(lv, f"level-{lv}", "UNVERIFIABLE", "NOT_RUN",
-                                           "levels 3 and 4 are delivered by S1.9.6"))
+            if lv == 4:
+                # C13.4 level 4 needs a calibrated semantic judge: capability calibrated_judge is available from phase 4
+                # (capability-availability.yaml); until then the item routes to HUMAN_REVIEW and the run stays
+                # UNVERIFIABLE (never PASS) until a human decides (S1.9.8 rubric scoring).
+                results.append(CheckResult(4, "semantic", "UNVERIFIABLE", "HUMAN_REVIEW",
+                                           "no calibrated judge before phase 4: routed to HUMAN_REVIEW"))
             if lv == 5:
                 results.append(CheckResult(5, "level-5", "UNVERIFIABLE", "NOT_RUN",
                                            "release verification is disabled until phase 4"))
@@ -405,6 +415,49 @@ class VerifierService:
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
         return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+
+    def _level3(self, fc, base, plan, build_ok, handles) -> CheckResult:
+        """Level 3: mutation testing of the tier 2 (protected) suite of the task's criteria (asmh.verify.mutation)."""
+        if not build_ok:
+            return CheckResult(3, "mutation", "FAIL", "BUILD_ERROR", "candidate did not build")
+        prot = base / "prot-l3"
+        prot.mkdir()
+        declared = 0
+        for crit in plan.criteria:
+            files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
+            for h, body in sorted(files.items()):
+                if handles and h not in handles:
+                    continue
+                (prot / f"test_{h}.py").write_bytes(body)
+                declared += declared_tests(body.decode(errors="replace"))
+        targets = sorted(f"/protected/{p.name}" for p in prot.iterdir())
+        for p in [prot, *prot.iterdir()]:
+            p.chmod(0o555 if p.is_dir() else 0o444)
+        if not targets:
+            return CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")
+
+        def run(ws: Path) -> str:
+            res = self.executor.pytest(ws, targets, list(plan.pythonpath), plan.timeout_s, protected=prot)
+            return _suite_outcome(res, declared)[0]
+        if run(_copy(fc, base / "l3-original")) != "PASS":
+            return CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN",
+                               "the protected suite does not pass on the unmutated candidate; mutation score undefined")
+        sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if p.endswith(".py")}
+        mutants = MU.generate_mutants(sources, plan.max_mutants)
+        results = []
+        for m in mutants:
+            ws = _copy(fc, base / f"l3-{m.id}")
+            (ws / m.path).write_text(m.source)
+            o = run(ws)
+            results.append((m, "SURVIVED" if o == "PASS" else "KILLED" if o in ("FAIL", "ERROR") else "UNVERIFIABLE"))
+        if plan.min_mutation_score is not None and not in_domain("verifier_min_mutation_score", plan.min_mutation_score):
+            return CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN",
+                               f"mutation score minimum {plan.min_mutation_score!r} is not a number in [0, 1]")
+        threshold = policy_threshold("verifier_min_mutation_score", plan.min_mutation_score, "higher")
+        r = MU.mutation_outcome(results, threshold)
+        return CheckResult(3, "mutation", r.outcome, r.failure_class,
+                           f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
+                           f"{r.mutants})")
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         out = []

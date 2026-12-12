@@ -36,13 +36,14 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
 from asmh.schemas import k5
+from asmh.verify import policy as _P
+from asmh.verify.policy import policy_threshold
 
 # ---------------------------------------------------------------------------------------------------------- policy (SR-02)
-POLICY_VERSION = "asmh-policy-1"
-POLICY_MIN_KAPPA = 0.6
-POLICY_MAX_ERR = 0.05
-POLICY = {"calibration_min_kappa": POLICY_MIN_KAPPA, "calibration_max_fpr": POLICY_MAX_ERR, "calibration_max_fnr": POLICY_MAX_ERR,
-          "calibration_max_abstain_rate": 0.2}
+POLICY = {k: v for k, v in _P.POLICY.items() if k.startswith("calibration_")}
+POLICY_VERSION = _P.POLICY_VERSION
+POLICY_MIN_KAPPA = POLICY["calibration_min_kappa"]
+POLICY_MAX_ERR = POLICY["calibration_max_fpr"]
 MAX_VALID_DAYS = 90
 RISK_CLASSES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 RISK_CLASSES_NEEDING_BREAKDOWN = ("HIGH", "CRITICAL")
@@ -51,21 +52,10 @@ LABELLER_ROLES = frozenset({"qa", "reviewer", "owner"})
 REVOKER_ROLES = frozenset({"qa", "owner"})
 COUNT_KEYS = ("tp", "fn", "fp", "tn", "abstain")
 Z95 = 1.959963984540054
-# key: (low, high, excluded value): an error-rate bound of 0 has no finite sample size (min_n_for_bound)
-THRESHOLD_DOMAINS = {"min_kappa": (-1.0, 1.0, None), "max_fpr": (0.0, 1.0, 0.0), "max_fnr": (0.0, 1.0, 0.0),
-                     "max_abstain_rate": (0.0, 1.0, None)}
+THRESHOLD_DOMAINS = {k[len('calibration_'):]: v for k, v in _P.DOMAINS.items() if k.startswith('calibration_')}
 
 
-def _finite(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-
-
-def policy_threshold(name: str, data_value=None, tighter: str = "lower") -> float:
-    """The policy value, tightened by `data_value` only when it is a finite number in the stricter direction (never loosened)."""
-    p = POLICY[name]
-    if not _finite(data_value):
-        return p
-    return min(p, data_value) if tighter == "lower" else max(p, data_value)
+_finite = _P.finite
 
 
 def wilson_upper(k: int, n: int, z: float = Z95) -> float:
