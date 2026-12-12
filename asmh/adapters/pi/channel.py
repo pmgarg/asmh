@@ -1,0 +1,292 @@
+"""Socket channels between a sandboxed run and the control plane (S1.6.2; LLD C11.2, C19.1).
+
+The sandbox keeps `--network none`. Two Unix sockets, created per run on the host and bind-mounted into the
+sandbox, are the only ways out:
+
+* `control.sock`: the B2 run endpoints (heartbeat, events, permission, proposals, result) as HTTP/1.1 JSON over the
+  socket. The host side calls `RunEndpoints.handle`, so every K1 check (token, lease, fencing, schema, idempotency,
+  250 ms fail-closed permission) applies unchanged.
+* `model.sock`: a byte pipe to the model gateway. Inside the sandbox, `forward_tcp_to_unix` listens on loopback only
+  and relays to the socket, so the runtime talks plain HTTP to 127.0.0.1 and the gateway still sees every call.
+
+Standard library only: the same file runs inside the sandbox.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import socketserver
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any, Callable
+
+TOKEN_HEADER = "Authorization"
+KEY_HEADER = "Idempotency-Key"
+
+
+class _UnixConn(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self._path)
+        self.sock = s
+
+
+def unix_post(sock_path: str, path: str, body: Any, *, headers: dict[str, str] | None = None,
+              timeout: float = 5.0) -> tuple[int, Any]:
+    conn = _UnixConn(sock_path, timeout)
+    try:
+        data = json.dumps(body).encode()
+        conn.request("POST", path, body=data, headers={"Content-Type": "application/json", **(headers or {})})
+        r = conn.getresponse()
+        raw = r.read()
+        return r.status, (json.loads(raw) if raw else None)
+    finally:
+        conn.close()
+
+
+def control_transport(sock_path: str, run_id: str, token: str) -> Callable[..., tuple[int, Any]]:
+    """The shim's Transport over control.sock: POST /v1/runs/{run_id}/{endpoint}."""
+    def send(endpoint: str, key: str, body: Any, timeout: float) -> tuple[int, Any]:
+        return unix_post(sock_path, f"/v1/runs/{run_id}/{endpoint}", body, timeout=timeout,
+                         headers={TOKEN_HEADER: f"Bearer {token}", KEY_HEADER: key})
+    return send
+
+
+class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve_json(sock_path: str | Path, handler: Callable[[str, dict[str, str], Any], tuple[int, Any]]
+               ) -> tuple[_UnixHTTPServer, threading.Thread]:
+    """Serve POST requests on a Unix socket: handler(path, headers, json_body) -> (status, json_body)."""
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):                  # no request logging to stderr
+            pass
+
+        def do_POST(self):                          # noqa: N802
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n) if n else b""
+            try:
+                body = json.loads(raw) if raw else None
+            except ValueError:
+                status, out = 400, {"title": "body is not JSON"}
+            else:
+                try:
+                    status, out = handler(self.path, {k: v for k, v in self.headers.items()}, body)
+                except Exception as e:              # a handler failure is a 500, never a hang
+                    status, out = 500, {"title": f"{type(e).__name__}: {e}"}
+            data = json.dumps(out).encode() if out is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    p = str(sock_path)
+    if os.path.exists(p):
+        os.unlink(p)
+    srv = _UnixHTTPServer(p, H)
+    os.chmod(p, 0o666)                                # the sandbox user is not the host user
+    t = threading.Thread(target=srv.serve_forever, name="asmh-unix-http", daemon=True)
+    t.start()
+    return srv, t
+
+
+def _pipe(a: socket.socket, b: socket.socket, tap: Callable[[bytes], None] | None = None) -> None:
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+            if tap is not None:
+                try:
+                    tap(data)
+                except Exception:                  # telemetry never breaks the model traffic
+                    tap = None
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def _relay(listener: socket.socket, connect: Callable[[], socket.socket], stop: threading.Event,
+           tap_factory: Callable[[], Any] | None = None) -> None:
+    listener.settimeout(0.5)
+    while not stop.is_set():
+        try:
+            c, _ = listener.accept()
+        except (TimeoutError, socket.timeout):
+            continue
+        except OSError:
+            break
+        try:
+            u = connect()
+        except OSError:
+            c.close()
+            continue
+        tap = tap_factory() if tap_factory else None
+        for x, y, f in ((c, u, tap.request if tap else None), (u, c, tap.response if tap else None)):
+            threading.Thread(target=_pipe, args=(x, y, f), daemon=True).start()
+
+
+class ModelTap:
+    """Observes one model connection (HTTP/1.1, Anthropic Messages streaming) without changing a byte, and reports
+    one model call per response: start (first request byte), end (response complete), model and the usage split
+    from the `message_start` and `message_delta` events. Handles Content-Length and chunked bodies and keep-alive.
+    Telemetry only: the gateway books the authoritative usage record."""
+
+    def __init__(self, on_call: Callable[[dict[str, Any]], None], clock: Callable[[], float] = time.time) -> None:
+        self.on_call, self.clock = on_call, clock
+        self._lock = threading.Lock()
+        self._starts: list[float] = []
+        self._buf = b""
+        self._state = "head"
+        self._need = 0
+        self._chunked = False
+        self._body = b""
+        self._status = 0
+        self._req_open = False
+
+    def request(self, data: bytes) -> None:
+        with self._lock:
+            if not self._req_open:                 # first byte of the next request on this connection
+                self._starts.append(self.clock())
+                self._req_open = True
+
+    def response(self, data: bytes) -> None:
+        with self._lock:
+            self._buf += data
+            while self._step():
+                pass
+
+    def _step(self) -> bool:
+        if self._state == "head":
+            i = self._buf.find(b"\r\n\r\n")
+            if i < 0:
+                return False
+            head, self._buf = self._buf[:i].decode("latin-1"), self._buf[i + 4:]
+            lines = head.split("\r\n")
+            self._status = int(lines[0].split()[1]) if len(lines[0].split()) > 1 else 0
+            hdr = {k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:])}
+            self._chunked = "chunked" in hdr.get("transfer-encoding", "").lower()
+            self._need = int(hdr.get("content-length", "0") or 0)
+            self._body, self._state = b"", ("chunk-size" if self._chunked else "body")
+            return True
+        if self._state == "body":
+            take = min(self._need, len(self._buf))
+            self._body += self._buf[:take]
+            self._buf, self._need = self._buf[take:], self._need - take
+            if self._need == 0:
+                self._finish()
+                return True
+            return False
+        if self._state == "chunk-size":
+            i = self._buf.find(b"\r\n")
+            if i < 0:
+                return False
+            size = int(self._buf[:i].split(b";")[0] or b"0", 16)
+            self._buf = self._buf[i + 2:]
+            if size == 0:
+                self._state = "trailer"
+            else:
+                self._need, self._state = size, "chunk"
+            return True
+        if self._state == "chunk":
+            take = min(self._need, len(self._buf))
+            self._body += self._buf[:take]
+            self._buf, self._need = self._buf[take:], self._need - take
+            if self._need == 0:
+                self._state = "chunk-crlf"
+                return True
+            return False
+        if self._state == "chunk-crlf":
+            if len(self._buf) < 2:
+                return False
+            self._buf, self._state = self._buf[2:], "chunk-size"
+            return True
+        if self._state == "trailer":
+            i = self._buf.find(b"\r\n")
+            if i < 0:
+                return False
+            line, self._buf = self._buf[:i], self._buf[i + 2:]
+            if not line:
+                self._finish()
+            return True
+        return False
+
+    def _finish(self) -> None:
+        start = self._starts.pop(0) if self._starts else self.clock()
+        call: dict[str, Any] = {"start": start, "end": self.clock(), "status": self._status, "model": None,
+                                "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
+                                "cache_write_tokens": None, "error": None}
+        for line in self._body.decode("utf-8", errors="replace").splitlines():
+            if not line.startswith("data:"):
+                continue
+            try:
+                ev = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if ev.get("type") == "message_start":
+                m = ev.get("message") or {}
+                u = m.get("usage") or {}
+                call.update(model=m.get("model"), input_tokens=u.get("input_tokens"),
+                            cache_read_tokens=u.get("cache_read_input_tokens", 0),
+                            cache_write_tokens=u.get("cache_creation_input_tokens", 0),
+                            output_tokens=u.get("output_tokens"))
+            elif ev.get("type") == "message_delta":
+                u = ev.get("usage") or {}
+                if "output_tokens" in u:
+                    call["output_tokens"] = u["output_tokens"]
+            elif ev.get("type") == "error":
+                call["error"] = (ev.get("error") or {}).get("type", "error")
+        if self._status >= 400 and not call["error"]:
+            call["error"] = f"http_{self._status}"
+        self._state, self._body, self._req_open = "head", b"", False
+        self.on_call(call)
+
+
+def forward_tcp_to_unix(port: int, sock_path: str, tap_factory: Callable[[], Any] | None = None) -> threading.Event:
+    """Inside the sandbox: 127.0.0.1:port -> model.sock. Returns a stop event. `tap_factory` makes one observer
+    per connection (ModelTap) for model-call telemetry."""
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", port))
+    ls.listen(16)
+    stop = threading.Event()
+
+    def connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(sock_path)
+        return s
+    threading.Thread(target=_relay, args=(ls, connect, stop, tap_factory), daemon=True).start()
+    return stop
+
+
+def forward_unix_to_tcp(sock_path: str | Path, host: str, port: int) -> threading.Event:
+    """On the host: model.sock -> the model gateway at host:port. Returns a stop event."""
+    p = str(sock_path)
+    if os.path.exists(p):
+        os.unlink(p)
+    ls = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    ls.bind(p)
+    os.chmod(p, 0o666)
+    ls.listen(16)
+    stop = threading.Event()
+    threading.Thread(target=_relay, args=(ls, lambda: socket.create_connection((host, port), timeout=30), stop),
+                     daemon=True).start()
+    return stop

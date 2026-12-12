@@ -1,0 +1,140 @@
+"""`asmh` command line (S1.14.1; FR-IN-03): every human K4 operation as a command.
+
+    asmh [--url URL] [--token TOKEN] <group> <verb> [path ids...] [--body JSON | --body-file F] [--query k=v ...]
+         [--idempotency-key K]
+
+The CLI is a client of the HTTP API only (no direct store access), so it has exactly the caller's permissions.
+URL and token default to ASMH_URL and ASMH_TOKEN. Mutating commands send an Idempotency-Key (a fresh one unless
+given, so a retried command can reuse it). Exit status: 0 for 2xx, 1 for a problem response, 2 for usage errors.
+The command table is checked against the frozen OpenAPI by the tests: no human operation without a command.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import sys
+import urllib.error
+import urllib.request
+from typing import Any, Sequence
+
+# (group, verb) -> (method, path); positional arguments fill the {params} of the path in order.
+COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
+    ("projects", "create"): ("POST", "/v1/projects"),
+    ("projects", "list"): ("GET", "/v1/projects"),
+    ("projects", "get"): ("GET", "/v1/projects/{projectId}"),
+    ("projects", "hold"): ("POST", "/v1/projects/{projectId}:hold"),
+    ("projects", "release-hold"): ("POST", "/v1/projects/{projectId}:release-hold"),
+    ("requests", "submit"): ("POST", "/v1/projects/{projectId}/requests"),
+    ("requests", "accept"): ("POST", "/v1/projects/{projectId}/requests/{id}:accept"),
+    ("requirements", "list"): ("GET", "/v1/projects/{projectId}/requirements"),
+    ("requirements", "get"): ("GET", "/v1/projects/{projectId}/requirements/{id}/versions/{version}"),
+    ("spec", "submit"): ("POST", "/v1/projects/{projectId}/spec/submit"),
+    ("tasks", "list"): ("GET", "/v1/projects/{projectId}/tasks"),
+    ("tasks", "get"): ("GET", "/v1/projects/{projectId}/tasks/{id}"),
+    ("tasks", "cancel"): ("POST", "/v1/projects/{projectId}/tasks/{id}:cancel"),
+    ("tasks", "resume"): ("POST", "/v1/projects/{projectId}/tasks/{id}:resume"),
+    ("tasks", "reopen"): ("POST", "/v1/projects/{projectId}/tasks/{id}:reopen"),
+    ("runs", "get"): ("GET", "/v1/projects/{projectId}/runs/{runId}"),
+    ("approvals", "list"): ("GET", "/v1/projects/{projectId}/approvals"),
+    ("approvals", "grant"): ("POST", "/v1/projects/{projectId}/approvals/{id}:grant"),
+    ("approvals", "deny"): ("POST", "/v1/projects/{projectId}/approvals/{id}:deny"),
+    ("verification", "decide"): ("POST", "/v1/projects/{projectId}/verification-jobs/{id}:human-decision"),
+    ("intents", "resolve"): ("POST", "/v1/projects/{projectId}/intents/{id}:resolve"),
+    ("waivers", "create"): ("POST", "/v1/projects/{projectId}/waivers"),
+    ("waivers", "grant"): ("POST", "/v1/projects/{projectId}/waivers/{id}:grant"),
+    ("waivers", "deny"): ("POST", "/v1/projects/{projectId}/waivers/{id}:deny"),
+    ("waivers", "revoke"): ("POST", "/v1/projects/{projectId}/waivers/{id}:revoke"),
+    ("releases", "create"): ("POST", "/v1/projects/{projectId}/releases"),
+    ("releases", "get"): ("GET", "/v1/projects/{projectId}/releases/{id}"),
+    ("releases", "deploy"): ("POST", "/v1/projects/{projectId}/releases/{id}:deploy"),
+    ("releases", "abandon"): ("POST", "/v1/projects/{projectId}/releases/{id}:abandon"),
+    ("evidence", "get"): ("GET", "/v1/projects/{projectId}/evidence/{id}"),
+    ("artifacts", "get"): ("GET", "/v1/projects/{projectId}/artifacts/{id}"),
+    ("trace", "query"): ("GET", "/v1/projects/{projectId}/trace"),
+    ("trace", "validation"): ("GET", "/v1/projects/{projectId}/trace/validation"),
+    ("events", "list"): ("GET", "/v1/projects/{projectId}/events"),
+}
+PARAM = re.compile(r"\{([A-Za-z]+)\}")
+
+
+def build_request(group: str, verb: str, ids: Sequence[str], body: Any, query: Sequence[str],
+                  idempotency_key: str | None) -> tuple[str, str, Any, dict[str, str]]:
+    if (group, verb) not in COMMANDS:
+        raise SystemExit(f"unknown command: {group} {verb}")
+    method, template = COMMANDS[(group, verb)]
+    names = PARAM.findall(template)
+    if len(ids) != len(names):
+        raise SystemExit(f"{group} {verb} needs {len(names)} id(s): {' '.join(names) or '(none)'}")
+    path = template
+    for n, v in zip(names, ids):
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+", v):
+            raise SystemExit(f"invalid {n}: {v!r}")
+        path = path.replace("{" + n + "}", v)
+    if query:
+        path += "?" + "&".join(q for q in query)
+    headers = {"Accept": "application/json"}
+    if method != "GET":
+        headers["Idempotency-Key"] = idempotency_key or f"cli-{secrets.token_hex(12)}"
+        headers["Content-Type"] = "application/json"
+        body = {} if body is None else body
+    return method, path, body, headers
+
+
+def call(url: str, token: str | None, method: str, path: str, body: Any, headers: dict[str, str]) -> tuple[int, Any]:
+    h = dict(headers)
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    data = None if method == "GET" else json.dumps(body).encode()
+    req = urllib.request.Request(url.rstrip("/") + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw) if raw else None
+        except ValueError:
+            return e.code, {"detail": raw.decode(errors="replace")}
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="asmh", description="ASMH control-plane command line (K4 API client)")
+    p.add_argument("--url", default=os.environ.get("ASMH_URL"))
+    p.add_argument("--token", default=os.environ.get("ASMH_TOKEN"))
+    p.add_argument("group", choices=sorted({g for g, _ in COMMANDS}))
+    p.add_argument("verb")
+    p.add_argument("ids", nargs="*")
+    p.add_argument("--body")
+    p.add_argument("--body-file")
+    p.add_argument("--query", action="append", default=[])
+    p.add_argument("--idempotency-key")
+    return p
+
+
+def main(argv: Sequence[str] | None = None, out=sys.stdout) -> int:
+    a = parser().parse_args(argv)
+    if not a.url:
+        print("asmh: --url or ASMH_URL is required", file=sys.stderr)
+        return 2
+    try:
+        body = json.loads(a.body) if a.body else (json.load(open(a.body_file)) if a.body_file else None)
+    except (ValueError, OSError) as e:
+        print(f"asmh: bad body: {e}", file=sys.stderr)
+        return 2
+    try:
+        method, path, body, headers = build_request(a.group, a.verb, a.ids, body, a.query, a.idempotency_key)
+    except SystemExit as e:
+        print(f"asmh: {e}", file=sys.stderr)
+        return 2
+    status, resp = call(a.url, a.token, method, path, body, headers)
+    json.dump(resp, out, indent=2, sort_keys=True)
+    out.write("\n")
+    return 0 if 200 <= status < 300 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

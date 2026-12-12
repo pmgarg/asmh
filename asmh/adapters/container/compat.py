@@ -1,0 +1,89 @@
+"""Compatibility layer of the container CLI adapter (LLD C11.3): every container-runtime-specific call lives here.
+
+The sandbox flags are the enforcement (K1 s10): no network unless configured, read-only root filesystem, a small
+writable /tmp, all capabilities dropped, no privilege escalation, a process limit, and only the task workspace (rw or
+ro) and the context bundle (ro) mounted. Nothing from the host environment is passed in.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Sequence
+
+DOCKER = os.environ.get("ASMH_DOCKER", "docker")
+SUPPORTED_DOCKER_MAJOR = range(20, 40)          # runtime version range this layer supports (C11.3)
+
+
+def _run(args: Sequence[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
+    return subprocess.run([DOCKER, *args], capture_output=True, text=True, timeout=timeout, env=_clean_env())
+
+
+def _clean_env() -> dict[str, str]:
+    keep = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+def engine_version() -> str:
+    r = _run(["version", "--format", "{{.Server.Version}}"], timeout=20)
+    if r.returncode != 0:
+        raise RuntimeError(f"container engine unavailable: {r.stderr.strip()[:200]}")
+    return r.stdout.strip()
+
+
+def version_supported(version: str) -> bool:
+    m = re.match(r"^(\d+)\.", version)
+    return bool(m) and int(m.group(1)) in SUPPORTED_DOCKER_MAJOR
+
+
+def name_for(run_id: str) -> str:
+    return "asmh-" + re.sub(r"[^a-zA-Z0-9_.-]", "-", run_id).lower()
+
+
+def sandbox_flags(*, network: str, workspace: Path, workspace_mode: str, bundle: Path | None) -> list[str]:
+    if workspace_mode not in ("ro", "rw"):
+        raise ValueError("workspace mode must be ro or rw")
+    flags = ["--network", network, "--read-only", "--tmpfs", "/tmp:rw,size=64m,mode=1777", "--cap-drop", "ALL",
+             "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
+             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+             "-v", f"{workspace.resolve()}:/workspace:{workspace_mode}", "-w", "/workspace"]
+    if bundle is not None:
+        flags += ["-v", f"{bundle.resolve()}:/asmh/context-bundle:ro"]
+    return flags
+
+
+def run_once(image: str, argv: Sequence[str], flags: Sequence[str], timeout: float) -> tuple[int, str]:
+    try:
+        r = _run(["run", "--rm", *flags, image, *argv], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    return r.returncode, r.stdout + r.stderr
+
+
+def start_detached(name: str, image: str, argv: Sequence[str], flags: Sequence[str]) -> tuple[bool, str]:
+    r = _run(["run", "-d", "--name", name, *flags, image, *argv], timeout=120)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()[:500]
+
+
+def running(name: str) -> bool:
+    r = _run(["inspect", "-f", "{{.State.Running}}", name], timeout=20)
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def exists(name: str) -> bool:
+    return _run(["inspect", "-f", "{{.Id}}", name], timeout=20).returncode == 0
+
+
+def stop(name: str, grace_s: int) -> None:
+    _run(["stop", "-t", str(max(0, grace_s)), name], timeout=grace_s + 30)
+
+
+def remove(name: str) -> None:
+    _run(["rm", "-f", name], timeout=60)
+
+
+def bridge_gateway() -> str:
+    r = _run(["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], timeout=20)
+    gw = r.stdout.strip()
+    return gw if r.returncode == 0 and re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) else "172.17.0.1"

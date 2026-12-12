@@ -1,0 +1,247 @@
+"""B2 run endpoints, control-plane side (S1.6.1, S1.6.6; K1 s2, s5, s8, s9; LLD C11.1 last paragraph; trust zone B2).
+
+The shim inside the microVM reaches the control plane only through these five endpoints: heartbeat, events,
+permission, proposals and result. For every request, in this order:
+
+ 1. the endpoint must be one of the five (404);
+ 2. the run workload token must authenticate, and only for its own run's endpoints (401 / 403);
+ 3. the body must be a JSON object whose idempotency_key equals the Idempotency-Key header (400);
+ 4. the body must validate against its K5 schema (400). A malformed run result is also recorded as failure class
+    OUTPUT_INVALID and never repaired (FR-RT-08, A-ARC-8);
+ 5. the shim header must name this run, its current lease and current fencing token; a stale or revoked lease is
+    rejected with 409 and the attempt is logged (A-LLD-01). A revoked lease answers a heartbeat with REVOKED (K1 s5);
+ 6. a repeated idempotency key replays the stored response; the same key with a different body is 409 (FR-SM-09);
+ 7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
+    the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
+
+Recording effects (transitions R04 to R13, proposal validation C02.9) belongs to the core transition function; this
+module reaches it only through `RunSink`, so the B2 surface holds no state of its own (K1 s1).
+"""
+from __future__ import annotations
+
+import concurrent.futures
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Callable, Mapping, Protocol
+
+from asmh.core.api import StateStore
+from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
+from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message,
+                              warm_validators)
+
+
+class Unauthenticated(AsmhError):
+    status, title, type_uri = 401, "Unauthenticated", "urn:asmh:problem:unauthenticated"
+
+
+@dataclass(frozen=True)
+class RunView:
+    """What B2 needs to know about a run (read from committed state)."""
+    run_id: str
+    task_id: str
+    project_id: str
+    lease_id: str
+    fencing_token: int
+    expires_at: datetime
+    revoked: bool
+    policy_bundle: Mapping[str, str]          # {version, digest}; used for fail-closed decisions
+
+
+class RunDirectory(Protocol):
+    def authenticate(self, token: str) -> str | None:
+        """Run workload token -> the run_id it is bound to, or None (identity service, NFR-SE-02)."""
+
+    def view(self, run_id: str) -> RunView | None: ...
+
+
+class RunSink(Protocol):
+    """Recording port implemented by the core transition function. Each call runs inside the caller's unit of work."""
+
+    def heartbeat(self, uow: Any, run: RunView, msg: Mapping[str, Any]) -> None: ...
+    def telemetry(self, uow: Any, run: RunView, batch: Mapping[str, Any]) -> None: ...
+    def proposal(self, uow: Any, run: RunView, proposal: Mapping[str, Any]) -> dict[str, Any]: ...
+    def result(self, uow: Any, run: RunView, result: Mapping[str, Any]) -> dict[str, Any]: ...
+    def output_invalid(self, uow: Any, run: RunView, endpoint: str, issues: list[dict[str, str]]) -> None: ...
+    def stale_request(self, uow: Any, run: RunView, endpoint: str, presented: Mapping[str, Any], reason: str) -> None: ...
+
+
+class PermissionDecider(Protocol):
+    def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Return a K6 policy/decision for the tool call (policy engine, C04)."""
+
+
+@dataclass(frozen=True)
+class Reply:
+    status: int
+    body: dict[str, Any] | None = None
+
+
+SUCCESS_STATUS = {"heartbeat": 200, "events": 204, "permission": 200, "proposals": 202, "result": 202}
+REQUIRED_SPAN_ATTRIBUTES = ("asmh.project_id", "asmh.task_id", "asmh.run_id")
+
+
+class RunEndpoints:
+    def __init__(self, *, store: StateStore, runs: RunDirectory, sink: RunSink, policy: PermissionDecider,
+                 clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_TIMEOUT_S):
+        self._store, self._runs, self._sink, self._policy = store, runs, sink, policy
+        self._clock = clock
+        self._permission_timeout = permission_timeout_s
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asmh-pdp")
+        warm_validators()
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def run_view(self, run_id: str) -> RunView | None:
+        """The control plane's own view of a run (project, task, lease): adapters take identity from here, never
+        from what the runtime reports (K1 section 9 span identity)."""
+        return self._runs.view(run_id)
+
+    # ------------------------------------------------------------------------------------------------- dispatch
+    def handle(self, endpoint: str, run_id: str, *, token: str | None, idempotency_key: str | None,
+               body: Any) -> Reply:
+        try:
+            return self._handle(endpoint, run_id, token, idempotency_key, body)
+        except AsmhError as e:
+            return Reply(e.status, e.problem())
+
+    def _handle(self, endpoint, run_id, token, idem_header, body) -> Reply:
+        op = OP_BY_ENDPOINT.get(endpoint)
+        if op is None:
+            raise NotFound(f"no run endpoint {endpoint!r}")
+        bound = self._runs.authenticate(token) if token else None
+        if bound is None:
+            raise Unauthenticated("missing or invalid run workload token")
+        if bound != run_id:
+            raise PolicyDenied("a run token is accepted only on its own run's endpoints")
+        run = self._runs.view(run_id)
+        if run is None:
+            raise NotFound(f"run {run_id} not found")
+        if not isinstance(body, dict):
+            raise ValidationError("request body must be a JSON object")
+        if not idem_header or body.get("idempotency_key") != idem_header:
+            raise ValidationError("Idempotency-Key header missing or different from the body idempotency_key")
+
+        issues = message_issues(op.request, body)
+        if issues:
+            if endpoint == "result" and self._lease_problem(run, body) is None:
+                with self._store.transaction() as uow:
+                    self._sink.output_invalid(uow, run, endpoint, issues)
+            extra = {"failure_class": "OUTPUT_INVALID"} if endpoint == "result" else {}
+            raise ValidationError(f"{endpoint} body fails {op.request}", issues=issues, **extra)
+        if body["run_id"] != run_id:
+            raise ValidationError("body run_id differs from the path run")
+
+        problem = self._lease_problem(run, body)
+        if problem is not None:
+            if endpoint == "heartbeat" and problem == "LEASE_REVOKED" and self._header_current(run, body):
+                return Reply(200, {"run_id": run_id, "status": "REVOKED"})
+            with self._store.transaction() as uow:
+                self._sink.stale_request(uow, run, endpoint, {k: body.get(k) for k in ("lease_id", "fencing_token")},
+                                         problem)
+            raise Conflict(f"{endpoint}: {problem}", reason=problem)
+
+        scope = f"b2:{run_id}:{endpoint}"
+        digest = record_digest(body)
+        with self._store.read() as r:
+            prior = r.idempotency.get(scope, body["idempotency_key"])
+        if prior is not None:
+            if prior.request_digest != digest:
+                raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
+            return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+
+        decision = self._decide(run, body) if endpoint == "permission" else None
+        with self._store.transaction() as uow:
+            prior = uow.idempotency.get(scope, body["idempotency_key"])   # lost a race: replay the winner
+            if prior is not None:
+                if prior.request_digest != digest:
+                    raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
+                return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+            reply = self._effect(endpoint, uow, run, body, decision)
+            uow.idempotency.put(scope, body["idempotency_key"], digest,
+                                {"status": reply.status, "body": reply.body})
+        return reply
+
+    # -------------------------------------------------------------------------------------------------- checks
+    @staticmethod
+    def _header_current(run: RunView, body: Mapping[str, Any]) -> bool:
+        return body.get("lease_id") == run.lease_id and body.get("fencing_token") == run.fencing_token
+
+    def _lease_problem(self, run: RunView, body: Mapping[str, Any]) -> str | None:
+        if not self._header_current(run, body):
+            return "STALE_FENCING_TOKEN"
+        if run.revoked:
+            return "LEASE_REVOKED"
+        if run.expires_at <= self._clock():
+            return "LEASE_EXPIRED"
+        return None
+
+    # ------------------------------------------------------------------------------------------------- effects
+    def _effect(self, endpoint, uow, run: RunView, body, decision) -> Reply:
+        if endpoint == "heartbeat":
+            self._sink.heartbeat(uow, run, body)
+            ack = {"run_id": run.run_id, "status": "OK", "expires_at": rfc3339(run.expires_at)}
+            validate_message("runtime/heartbeat-ack", ack)
+            return Reply(200, ack)
+        if endpoint == "events":
+            for i, span in enumerate(body["spans"]):
+                attrs = span["attributes"]
+                want = {"asmh.project_id": run.project_id, "asmh.task_id": run.task_id, "asmh.run_id": run.run_id}
+                bad = [k for k, v in want.items() if attrs.get(k) != v]
+                if bad:
+                    raise ValidationError(f"span {i} ({span['name']}) lacks or misstates {', '.join(bad)}",
+                                          pointer=f"/spans/{i}/attributes")
+            self._sink.telemetry(uow, run, body)
+            return Reply(204, None)
+        if endpoint == "permission":
+            return Reply(200, decision)
+        if endpoint == "proposals":
+            if body["task_id"] != run.task_id:
+                raise ValidationError("proposal task_id differs from the run's task")
+            ack = self._sink.proposal(uow, run, body)
+            validate_message("runtime/proposal-ack", ack)
+            return Reply(202, dict(ack))
+        if endpoint == "result":
+            if body["task_id"] != run.task_id:
+                issue = [{"pointer": "/task_id", "keyword": "const", "message": "task_id differs from the run's task",
+                          "schema_path": ""}]
+                self._sink.output_invalid(uow, run, endpoint, issue)
+                return Reply(400, ValidationError("run result for another task", issues=issue,
+                                                  failure_class="OUTPUT_INVALID").problem())
+            ack = self._sink.result(uow, run, body)
+            validate_message("runtime/result-ack", ack)
+            return Reply(202, dict(ack))
+        raise NotFound(endpoint)
+
+    def _decide(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
+        """K1 s2: 250 ms, fail closed. Anything other than a schema-valid decision for this request is DENY."""
+        if record_digest(body["params"]) != body["params_digest"]:
+            raise ValidationError("params_digest does not match params")
+        fut = self._pool.submit(self._policy.decide, run, dict(body))
+        try:
+            decision = dict(fut.result(timeout=self._permission_timeout))
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            return self._deny(run, body, "PDP_TIMEOUT")
+        except Exception as e:                      # fail closed on any decider failure; the reason is recorded
+            return self._deny(run, body, f"PDP_ERROR:{type(e).__name__}")
+        if message_issues("policy/decision", decision):
+            return self._deny(run, body, "PDP_DECISION_INVALID")
+        if decision["params_digest"] != body["params_digest"]:
+            return self._deny(run, body, "PDP_DECISION_FOR_OTHER_PARAMS")
+        return decision
+
+    @staticmethod
+    def _deny(run: RunView, body: Mapping[str, Any], reason: str) -> dict[str, Any]:
+        d = {"decision_id": new_id("pol"), "decision": "DENY", "reasons": [reason],
+             "params_digest": body["params_digest"], "bundle": dict(run.policy_bundle)}
+        validate_message("policy/decision", d)
+        return d
+
+
+def _thaw(v: Any) -> Any:
+    if isinstance(v, Mapping):
+        return {k: _thaw(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_thaw(x) for x in v]
+    return v
