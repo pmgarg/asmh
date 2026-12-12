@@ -10,7 +10,7 @@ import textwrap
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from asmh.core.interfaces import Conflict, NotFound, PreconditionFailed, Unavailable, new_id
+from asmh.core.interfaces import Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, new_id
 from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import (Command, TransitionEngine, pair_consistent, rebuild, recover)
@@ -373,3 +373,61 @@ def test_random_walk_keeps_inv_01_06_and_rebuild_equals_live(walk):
     with s.read() as u:
         live = u.projections.digest()
     assert rebuild(s) == live and s.verify_chain().ok
+
+
+def test_a_run_is_fenced_by_the_current_lease_of_its_task(store):
+    """LLD C02.2 leases.current(subject): a run transition carrying a token is checked against its TASK's current
+    lease token (the run's own copy is not authority); a run whose task has no lease, or no task, is refused."""
+    eng = engine(store)
+    t, r = task_with_run(eng, "LEASED", "NEGOTIATING")
+
+    def v(machine, eid):
+        with store.read() as u:
+            return u.projections.get(machine, eid).version
+    with pytest.raises(Conflict, match="fencing"):                     # task holds no lease token yet
+        eng.transition(cmd("execution_run", r, "R03", v("execution_run", r), fencing_token=1))
+    with store.transaction() as u:
+        cur = u.projections.get("task", t)
+        eng._write_entity(u, cmd("task", t, "", 0), "task", t, "LEASED", {**cur.data, "lease_token": 2},
+                          cur.version, causation_id=None, note="lease fixture")
+        run = u.projections.get("execution_run", r)
+        eng._write_entity(u, cmd("execution_run", r, "", 0), "execution_run", r, "NEGOTIATING",
+                          {**run.data, "fencing_token": 1}, run.version, causation_id=None, note="run of lease 1")
+    with pytest.raises(Conflict, match="fencing"):                     # the run's own (old) copy is not authority
+        eng.transition(cmd("execution_run", r, "R03", v("execution_run", r), fencing_token=1))
+    assert eng.transition(cmd("execution_run", r, "R03", v("execution_run", r), fencing_token=2)).state == "STARTING"
+    orphan = new_id("run")
+    eng.create("execution_run", orphan, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    with store.transaction() as u:
+        cur = u.projections.get("execution_run", orphan)
+        eng._write_entity(u, cmd("execution_run", orphan, "", 0), "execution_run", orphan, "NEGOTIATING", cur.data,
+                          cur.version, causation_id=None, note="fixture")
+    with pytest.raises(Conflict, match="fencing"):
+        eng.transition(cmd("execution_run", orphan, "R03", v("execution_run", orphan), fencing_token=1))
+
+
+def test_put_record_versions_a_lifecycle_free_record_as_events(store):
+    """Records with no K2 machine (merge requests, integration records): event with full after-state, versioned
+    projection `record:<type>` RECORDED, optimistic concurrency, idempotent, rebuilt from the log."""
+    eng = engine(store)
+    rid = new_id("art")
+    p1 = eng.put_record("merge_request", rid, {"target": "main", "candidate": "c1"}, project_id=PRJ, actor=ACTOR,
+                        idempotency_key="k1")
+    assert (p1.entity_type, p1.state, p1.version) == ("record:merge_request", "RECORDED", 1)
+    again = eng.put_record("merge_request", rid, {"target": "main", "candidate": "c1"}, project_id=PRJ, actor=ACTOR,
+                           idempotency_key="k1")
+    assert again.version == 1                                           # same key, same request: replayed
+    with pytest.raises(Conflict):
+        eng.put_record("merge_request", rid, {"target": "main"}, project_id=PRJ, actor=ACTOR, idempotency_key="k1")
+    with pytest.raises(Conflict, match="stale"):
+        eng.put_record("merge_request", rid, {"x": 1}, project_id=PRJ, actor=ACTOR, idempotency_key="k2")
+    p2 = eng.put_record("merge_request", rid, {"target": "main", "candidate": "c2"}, project_id=PRJ, actor=ACTOR,
+                        idempotency_key="k3", expected_version=1)
+    assert p2.version == 2 and p2.data["candidate"] == "c2"
+    for bad in ("task", "Merge", "a/b", ""):
+        with pytest.raises(ValidationError):
+            eng.put_record(bad, rid, {}, project_id=PRJ, actor=ACTOR, idempotency_key="k")
+    with store.read() as u:
+        live = u.projections.digest()
+        assert [p.entity_id for p in u.projections.list("record:merge_request")] == [rid]
+    assert rebuild(store) == live
