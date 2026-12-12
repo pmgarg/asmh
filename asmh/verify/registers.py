@@ -1,0 +1,140 @@
+"""Provenance, threshold and comparator registers of the runtime verification and gate code (S1.17.14; FR-SM-16, LLD C02.24,
+final audit J07). The runtime counterpart of the reference kernel's authority.PROVENANCE_STORES, THRESHOLD_SITES and COMPARATORS.
+
+Class-level tests (tests/dev/test_registers.py) hold the registers to the code:
+
+* STR-11 store provenance: every store listed here refuses writes from origins it does not list, and its consumers grant
+  authority only for the origins they list.
+* STR-12 threshold authority: every POLICY threshold, attacked with loosening data values, never loosens the decision.
+* STR-13 fail-open comparators: every registered decision function returns a non-positive result for unknown, non-finite and
+  wrongly-typed input. The test has one probe per entry and fails when an entry has no probe.
+* Unregistered sites: an AST scan of the scanned packages finds every function that can return a positive decision literal;
+  each must be registered in COMPARATORS or listed in NOT_DECISIONS with the reason. A new gating site without an entry fails
+  the test (and so review).
+
+Entries are "<module path under asmh>:<qualified name>". Scope: the packages in SCANNED_PACKAGES (workstream D). Sites in other
+packages are registered by their owners in the same form.
+"""
+from __future__ import annotations
+
+SCANNED_PACKAGES = ("asmh/verify", "asmh/gates", "asmh/sched/integration")
+
+# Literals that mean "positive" in a decision this code can return (the AST scan looks for them in return statements).
+POSITIVE_LITERALS = frozenset({"PASS", "COMPATIBLE", "CALIBRATED", "CLOSED", "NOT_RECURRED", "REPLAYED_CONSISTENT", "COMPLETE",
+                               "SATISFIED", "VERIFIED", "GRANTED", "APPROVED", "ACCEPTED", "MATCH", "ELIGIBLE", "ALLOW", "JUDGE",
+                               "SUFFICIENT", "WAIVED", "CONFIRMED"})
+# (the gate state literal for "does not apply" is guarded separately: tools/check_gate_state_writers.py allows one producer)
+
+# ------------------------------------------------------------------------------------------------ type 5: store provenance
+PROVENANCE_STORES = {
+    "verify.product_store:ProductEvidenceStore": {
+        "origins": {"CONTROLLER": "the product-validation controller (put); append-only, hash-chained access log"},
+        "consumers": {"verify.product_validation:ProductValidationService": {"CONTROLLER"}},
+        "write_rules": "put is refused to every principal but the controller; an id is written once"},
+    "verify.manifest:RuntimeManifestRegistry": {
+        "origins": {"PROJECT_DATA": "the runtime manifest (untrusted data, checked by every reference rule before registration)",
+                    "HUMAN_QA": "obligation attestations by a human with the trusted qa role"},
+        "consumers": {"verify.manifest:require_active": {"PROJECT_DATA(registered, current requirements digest)"},
+                      "verify.manifest:RuntimeManifestRegistry.problems": {"HUMAN_QA(attested obligation digest)"}},
+        "write_rules": "attestations need the qa role from the trusted role store; a version never narrows an earlier one"},
+    "verify.judges:JudgeRegistry": {
+        "origins": {"HUMAN_LABELLER": "calibration item sets (human with qa, reviewer or owner role)",
+                    "CONTROLLER": "calibration reports and revocations"},
+        "consumers": {"verify.judges:JudgeRegistry.qualification": {"CONTROLLER(latest report or revocation of the same key)"},
+                      "verify.judges:JudgeRegistry.calibrate": {"HUMAN_LABELLER(registered after the latest failure, not reused)"}},
+        "write_rules": "item sets only by labeller roles; reports derived (SR-02); a revocation is the newest record of its key"},
+    "verify.protected_store:ProtectedTestStore": {
+        "origins": {"CONTROLLER": "admitted protected tests (sr15_problems), review records by human reviewers"},
+        "consumers": {"verify.protected_store:ProtectedTestStore.usable_for_pass": {"CONTROLLER(ACCEPTED, current, reviewed if critical)"}},
+        "write_rules": "agents never read bodies; a requirement change makes entries stale"},
+    "verify.recovery:DiagnosisBook": {
+        "origins": {"RULE": "deterministic rule labels from observed failures", "HUMAN": "canonical labels from trusted human roles"},
+        "consumers": {"verify.recovery:recovery_allows_retry": {"RULE", "HUMAN"}},
+        "write_rules": "agent-submitted labels are dropped (canonical_labels)"},
+    "verify.integration:IntegrationVerification": {
+        "origins": {"CONTROLLER": "verify_merge_tree: the verifier service's result on Git's merge tree of (target head, candidate)"},
+        "consumers": {"verify.integration:integration_current": {"CONTROLLER(same candidate, same target head, same tree)"}},
+        "write_rules": "only the integration controller records it; the tree is recomputed before use"},
+    "gates.evaluator:GateRecords": {
+        "origins": {"EVIDENCE_STORE": "signed evidence resolved by the evidence store (signature_verified, trusted verifier)"},
+        "consumers": {"gates.evaluator:evaluate_gate": {"EVIDENCE_STORE(CURRENT, signed, trusted verifier)"}},
+        "write_rules": "status is derived by the store, never taken from the signed record"},
+}
+
+# ------------------------------------------------------------------------------------------------ type 6: threshold authority
+# site: (source, policy name, tighter direction). POLICY = asmh.verify.judges.POLICY (versioned, POLICY_VERSION); data only tightens.
+THRESHOLD_SITES = {
+    "verify.judges:derive_calibration.min_kappa": ("POLICY", "calibration_min_kappa", "higher"),
+    "verify.judges:derive_calibration.max_fpr": ("POLICY", "calibration_max_fpr", "lower"),
+    "verify.judges:derive_calibration.max_fnr": ("POLICY", "calibration_max_fnr", "lower"),
+    "verify.judges:derive_calibration.max_abstain_rate": ("POLICY", "calibration_max_abstain_rate", "lower"),
+    "verify.judges:MAX_VALID_DAYS": ("CONTROLLER_RECORD", None, None),
+    "verify.judges:RISK_CLASSES_NEEDING_BREAKDOWN": ("CONTROLLER_RECORD", None, None),
+    "verify.journeys:Explorer.budget": ("CONTROLLER_RECORD", None, None),
+    "verify.journeys:EXPLORE_ACTIONS_PER_SURFACE": ("CONTROLLER_RECORD", None, None),
+    "verify.journeys:EXPLORE_MAX_ACTIONS": ("CONTROLLER_RECORD", None, None),
+    "verify.oracles:NUMERICAL.tolerance": ("HUMAN_APPROVED", None, None),          # in a QA-attested obligation
+    "verify.oracles:PERFORMANCE.limit": ("HUMAN_APPROVED", None, None),            # in a QA-attested obligation
+    "gates.evaluator:evaluate_gate.threshold": ("HUMAN_APPROVED", None, None),     # human-maintained gate catalogue
+    "verify.recovery:classifier_accuracy.threshold": ("OWNER_PENDING", None, None),   # AT-FR-VR-08: value not yet set by the owner
+    "verify.product_runtime:application-runtime-manifest.resource_budgets": ("HUMAN_APPROVED", None, None),  # declared (R13)
+}
+
+# ------------------------------------------------------------------------------------------------ type 7: fail-open comparators
+COMPARATORS = {
+    "verify.oracles:evaluate": "PASS",
+    "verify.oracles:judged_verdict": "PASS",
+    "verify.oracles:execution_score": "1.0",
+    "verify.oracles:check_spec_errors": "no errors",
+    "verify.oracles:resource_verdict": "PASS",
+    "verify.journeys:derive_product_verdict": "PASS",
+    "verify.journeys:exercised": True,
+    "verify.journeys:regressions": "NOT_RECURRED",
+    "verify.journeys:Explorer.run": "complete",
+    "verify.journeys:values_kept": True,
+    "verify.journeys:journey_restart_ops": "covered",
+    "verify.product_runtime:runtime_verdict": "PASS",
+    "verify.product_runtime:sandbox_isolated": "no problems",
+    "verify.product_validation:ProductValidationService.validation_ok": True,
+    "verify.product_validation:ProductValidationService.apv_items": "PASS items",
+    "verify.manifest:runtime_manifest_current": True,
+    "verify.judges:derive_calibration": "CALIBRATED",
+    "verify.judges:JudgeRegistry.qualification": True,
+    "verify.judges:JudgeRegistry.route": "JUDGE",
+    "verify.judges:judge_identity": "equal",
+    "verify.judges:family_key": "equal",
+    "verify.obligations:verification_outcome": "PASS",
+    "verify.service:_suite_outcome": "PASS",
+    "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
+    "verify.integration:integration_current": True,
+    "verify.recovery:recovery_allows_retry": True,
+    "verify.monitor:audit_run": "PASS",
+    "gates.evaluator:evaluate_gate": "PASS",
+    "gates.evaluator:guard_facts": "gate_items_pass",
+    "gates.evaluator:transition_for": "to PASS",
+    "gates.applicability:applies": "applies=False (the gate does not apply)",
+    "gates.approvals:approval_current": "no problems",
+}
+
+# Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
+NOT_DECISIONS = {
+    "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
+    "verify.oracles:_numerical": "as above",
+    "verify.oracles:_property": "as above",
+    "verify.oracles:_state_machine": "as above",
+    "verify.oracles:_protocol": "as above",
+    "verify.oracles:_temporal": "as above",
+    "verify.oracles:_performance": "as above",
+    "verify.oracles:_visual": "as above",
+    "verify.oracles:_security": "as above",
+    "verify.oracles:_differential": "as above",
+    "verify.product_runtime:ProductSandbox._build": "an observation of the product; runtime_verdict and derive_product_verdict decide",
+    "verify.product_runtime:ProductSandbox._install": "as above",
+    "verify.product_runtime:ProductSandbox._wait_started": "as above",
+    "verify.product_runtime:ProductSandbox._restart": "as above",
+    "verify.product_runtime:ProductSandbox._probe": "as above",
+    "verify.product_runtime:ProductSandbox._dependency": "as above",
+    "verify.product_runtime:ProductSandbox._click": "as above",
+    "verify.product_runtime:ProductSandbox._db": "as above",
+    "verify.product_validation:ProductValidationService.apv_items.item": "inner helper of apv_items (registered)",
+}

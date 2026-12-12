@@ -3177,14 +3177,64 @@
    }
   },
   "S1.17.13": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-09.md",
+    "tests/dev/test_judges.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-31"
+   ],
+   "code_refs": [
+    "asmh/verify/judges.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_judges.py::test_fa_j04_a_p_b_c_d_lifecycle",
+    "tests/dev/test_judges.py::test_fa_j04_e_f_p2_risk_class_breakdown",
+    "tests/dev/test_judges.py::test_weak_high_subset_backed_by_items_does_not_qualify_high_jobs",
+    "tests/dev/test_judges.py::test_rv12_rv13_old_data_or_re_registered_items_never_restore_authority",
+    "tests/dev/test_judges.py::test_rv11_revoked_set_is_refused_and_recorded",
+    "tests/dev/test_judges.py::test_rv18_failing_run_on_stale_items_is_recorded_and_suspends",
+    "tests/dev/test_judges.py::test_rv19_failing_run_with_abstentions_is_recorded",
+    "tests/dev/test_judges.py::test_rv16_a_failing_requalification_cannot_hide_under_a_respelled_identity",
+    "tests/dev/test_judges.py::test_records_persist_and_the_latest_still_decides_after_restart",
+    "tests/dev/test_judges.py::test_before_phase_4_every_judge_routes_to_human_review",
+    "tests/dev/test_judges.py::test_derive_calibration_equals_the_reference_on_random_reports"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-09",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-09.md"
+   }
   },
   "S1.17.14": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-09.md",
+    "tests/dev/test_registers.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-16"
+   ],
+   "code_refs": [
+    "asmh/verify/registers.py",
+    "asmh/verify/oracles.py",
+    "asmh/verify/journeys.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_registers.py::test_str11_store_provenance",
+    "tests/dev/test_registers.py::test_str12_policy_thresholds_are_never_loosened_by_data",
+    "tests/dev/test_registers.py::test_str13_registered_comparator_is_fail_closed",
+    "tests/dev/test_registers.py::test_every_comparator_has_a_probe",
+    "tests/dev/test_registers.py::test_no_unregistered_positive_decision_site",
+    "tests/dev/test_registers.py::test_the_scan_catches_a_planted_site",
+    "tests/dev/test_registers.py::test_every_registered_site_exists"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-09",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-09.md"
+   }
   },
   "S1.18.1": {
    "status": "IMPLEMENTED",

@@ -272,8 +272,11 @@ def test_oracle_evaluate_matches_reference(oracle, obs):
     ours = OR.evaluate(oracle, obs)
     if ref is None:
         assert ours[0] == "UNVERIFIABLE"
-    else:
-        assert ours == ref
+    elif ours != ref:
+        # S1.17.14 STR-13: ours is stricter than the reference only where the reference decided without an expectation, an
+        # observation or a finite value
+        assert ours[0] == "UNVERIFIABLE" and ref[0] in ("PASS", "FAIL"), (ours, ref)
+        assert ours[1] in ("no expected value in the oracle", "no observation", "oracle could not be evaluated: ValueError"), ours
 
 
 CHECK = st.fixed_dictionaries({"id": st.text(max_size=2)}, optional={

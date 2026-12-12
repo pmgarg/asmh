@@ -38,7 +38,8 @@ class Unverifiable(Exception):
 
 
 def _same(a, b) -> bool:
-    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+    """JSON equality; a non-finite number is not JSON and is never equal to anything (ValueError -> UNVERIFIABLE)."""
+    return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
 
 
 def normalise(value, ops):
@@ -82,6 +83,10 @@ def _pick(observations, spec, key="observe"):
 def _expected_output(obs, spec):
     o = _pick(obs, spec)
     got = normalise(_get(o, spec.get("field")), spec.get("normalise"))
+    if "expected" not in spec:
+        raise Unverifiable("no expected value in the oracle")          # registers STR-13: a missing expectation never passes
+    if o is None:
+        raise Unverifiable("no observation")
     exp = normalise(spec.get("expected"), spec.get("normalise"))
     return ("PASS", "") if _same(got, exp) else ("FAIL", f"{spec.get('field')}: expected {exp!r}, observed {got!r}")
 
@@ -312,7 +317,7 @@ def resource_verdict(limits, observations):
         if key not in (limits or {}):
             continue
         vals = [x["observation"].get({"time_ms": "cost_ms", "memory_mb": "mem_mb"}[key]) for x in observations]
-        if not vals or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in vals):
+        if not vals or any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in vals):
             return "UNVERIFIABLE", None, f"{key} limit declared but not measured on every action"
         if max(vals) > limits[key]:
             return "FAIL", cls, f"{cls}: {key} {max(vals)} > {limits[key]}"
@@ -381,6 +386,9 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
 
 def execution_score(checks) -> float | None:
     """P10 §3.3: weighted pass fraction in [0, 1]; diagnostic only (the gate needs every mandatory obligation)."""
+    ws = [c.get("weight", 1) for c in checks or []]
+    if any(isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w < 0 for w in ws):
+        return None                                                       # registers STR-13: no score from weights it cannot read
     tot = sum(float(c.get("weight", 1)) for c in checks or [])
     return round(sum(float(c.get("weight", 1)) for c in checks or [] if c.get("verdict") == "PASS") / tot, 4) if tot else None
 

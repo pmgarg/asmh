@@ -34,6 +34,9 @@ from asmh.verify.product_runtime import (ProductSandbox, ServiceSpec, compare_se
 from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
 from asmh.verify import journeys
 from asmh.verify.product_validation import ASSURANCE_KINDS, ProductValidationService, assurance_report, defect_key
+from asmh.verify.judges import (CALIBRATED_JUDGE_FROM_PHASE, POLICY, POLICY_VERSION, JudgeRecord, JudgeRegistry,
+                                derive_calibration, judge_identity, policy_threshold)
+from asmh.verify import registers
 
 __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set", "check_obligation_set",
            "derive_obligations", "expected_obligations", "verification_outcome", "ASSURANCE", "Mount",
@@ -53,4 +56,6 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
            "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session",
-           "journeys", "ASSURANCE_KINDS", "ProductValidationService", "assurance_report", "defect_key"]
+           "journeys", "ASSURANCE_KINDS", "ProductValidationService", "assurance_report", "defect_key",
+           "CALIBRATED_JUDGE_FROM_PHASE", "POLICY", "POLICY_VERSION", "JudgeRecord", "JudgeRegistry", "derive_calibration",
+           "judge_identity", "policy_threshold", "registers"]

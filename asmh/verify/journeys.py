@@ -60,9 +60,13 @@ def effect_of(op) -> str | None:
 
 def values_kept(body, record) -> bool:
     """Every submitted field is read back with the same value (JSON equality, so 1 and true differ)."""
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or not isinstance(body or {}, dict):
         return False
-    return all(k in record and json.dumps(record[k], sort_keys=True) == json.dumps(v, sort_keys=True) for k, v in (body or {}).items())
+    try:        # a non-finite number is not JSON: never "kept" (registers STR-13)
+        return all(k in record and json.dumps(record[k], sort_keys=True, allow_nan=False) == json.dumps(v, sort_keys=True, allow_nan=False)
+                   for k, v in (body or {}).items())
+    except ValueError:
+        return False
 
 
 def state_model_applies(manifest) -> bool:
