@@ -2618,7 +2618,7 @@
    ]
   },
   "S1.2.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-a-batch-10.md",
     "governance/handoffs/phase1-ws-a-batch-11.md",
@@ -2660,7 +2660,9 @@
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    }
   },
   "S1.2.2": {
@@ -2750,7 +2752,7 @@
    ]
   },
   "S1.2.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_invalidation_fanout.py",
     "tests/dev/test_transitions.py",
@@ -2776,7 +2778,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "integration_pending": [
     "B: evidence.mark_stale in-txn effect owner (T20 refuses to commit without it, fail closed)",
@@ -2852,7 +2856,7 @@
    "independent_review": null
   },
   "S1.2.10": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_project_capabilities.py",
     "governance/handoffs/phase1-ws-a-batch-12.md"
@@ -2873,7 +2877,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-12.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "integration_pending": [
     "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
@@ -2882,7 +2888,7 @@
    ]
   },
   "S1.3.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_checkpoints.py",
     "governance/handoffs/phase1-ws-a-batch-15.md"
@@ -2907,7 +2913,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -2917,7 +2925,7 @@
    ]
   },
   "S1.3.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_crash_recovery.py",
     "governance/handoffs/phase1-ws-a-batch-16.md"
@@ -2941,7 +2949,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-16.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-16.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -2975,7 +2985,7 @@
    ]
   },
   "S1.3.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_budget_ledger.py",
     "governance/handoffs/phase1-ws-a-batch-14.md"
@@ -3008,7 +3018,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3018,7 +3030,7 @@
    ]
   },
   "S1.3.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_task_run_machines.py"
    ],
@@ -3044,7 +3056,9 @@
    "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq comes from the S1.3.1 checkpoints written for the run (0 when none)",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md",
+    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    }
   },
   "S1.4.1": {
