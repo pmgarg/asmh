@@ -605,12 +605,15 @@ def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path):
     rid = p.cp.budget.reserve_or_suspend(run, {"tokens": 100, "cost_usd": 0.01}, purpose="model",
                                          idempotency_key="call-1")                   # within budget
     p.cp.budget.ledger.settle(rid, {"tokens": 90, "cost_usd": 0.009})
-    with pytest.raises(PreconditionFailed) as exc:                                   # no checkpoint yet: T07 refused
+    with pytest.raises(BudgetExhausted) as exc:                                      # no checkpoint yet: T07 refused,
         p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-2")
-    assert failed_guards(exc) == ["checkpoint_current"] and p.state("task", impl) == "RUNNING"
+    assert exc.value.extensions["suspended"] is False                                # but the call stays refused
+    assert sorted({f.split(":")[0].split("(")[0] for f in exc.value.extensions["suspension_failed"]}) == [
+        "checkpoint_current"] and p.state("task", impl) == "RUNNING"
     p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64)
-    with pytest.raises(BudgetExhausted):
+    with pytest.raises(BudgetExhausted) as exc:
         p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-3")
+    assert exc.value.extensions["suspended"] is True
     t = p.proj("task", impl)
     assert t.state == "SUSPENDED" and lease_of(t.data).lease_id is None         # authority released
     assert p.state("execution_run", run) == "SUSPENDED"                         # R05 coupled
