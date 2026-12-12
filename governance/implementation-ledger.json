@@ -2648,12 +2648,19 @@
     "tests/dev/test_retry_backoff.py::test_replan_and_escalation_do_not_wait_for_the_backoff",
     "tests/dev/test_retry_backoff.py::test_backoff_never_bypasses_the_retry_guards",
     "tests/dev/test_retry_backoff.py::test_the_drawn_delay_survives_a_scheduler_restart",
-    "tests/dev/test_task_run_machines.py::test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed"
+    "tests/dev/test_task_run_machines.py::test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed",
+    "tests/dev/test_task_run_machines.py::test_cancel_of_a_live_run_is_refused_until_the_run_is_confirmed_cancelled",
+    "tests/dev/test_task_run_machines.py::test_confirmed_run_cancellation_cancels_the_task_in_the_same_transaction",
+    "tests/dev/test_task_run_machines.py::test_a_run_that_never_started_is_cancelled_with_the_task",
+    "tests/dev/test_task_run_machines.py::test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verification_job",
+    "tests/dev/test_task_binds.py::test_binds_are_fixed_inside_the_escalating_transaction",
+    "tests/dev/test_task_binds.py::test_each_escalation_has_its_own_binds_even_when_everything_else_repeats",
+    "tests/dev/test_task_binds.py::test_a_changed_failure_budget_or_basis_makes_the_binds_differ"
    ],
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md"
    }
   },
   "S1.2.2": {
@@ -2875,9 +2882,39 @@
    ]
   },
   "S1.3.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_checkpoints.py",
+    "governance/handoffs/phase1-ws-a-batch-15.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-04",
+    "FR-VR-09"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
+    "tests/dev/test_checkpoints.py::test_restore_matches_the_recorded_digest_or_is_refused",
+    "tests/dev/test_checkpoints.py::test_suspension_needs_a_checkpoint_written_after_the_last_change",
+    "tests/dev/test_checkpoints.py::test_a_verifying_task_suspends_on_its_verification_checkpoint",
+    "tests/dev/test_checkpoints.py::test_only_the_current_live_run_is_checkpointed_and_a_workspace_is_required",
+    "tests/dev/test_checkpoints.py::test_last_good_is_the_verified_runs_latest_checkpoint_and_restores",
+    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
+    "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest"
+   ],
+   "code_refs": [
+    "asmh/core/checkpoints.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose Checkpoints.guards() (checkpoint_current) and the checkpoint.tag_last_good outbox handler in ControlPlane",
+    "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
+    "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)"
+   ]
   },
   "S1.3.2": {
    "status": "NOT_STARTED",
@@ -2910,12 +2947,50 @@
    ]
   },
   "S1.3.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_budget_ledger.py",
+    "governance/handoffs/phase1-ws-a-batch-14.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-07",
+    "FR-CP-08"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_budget_ledger.py::test_reserve_settle_release_keep_run_and_project_accounts_in_step",
+    "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
+    "tests/dev/test_budget_ledger.py::test_the_project_budget_caps_the_sum_of_its_runs",
+    "tests/dev/test_budget_ledger.py::test_actual_spend_over_the_reservation_is_booked_and_stops_the_next_call",
+    "tests/dev/test_budget_ledger.py::test_no_budget_means_no_spend",
+    "tests/dev/test_budget_ledger.py::test_amounts_are_validated",
+    "tests/dev/test_budget_ledger.py::test_a_finished_run_cannot_spend",
+    "tests/dev/test_budget_ledger.py::test_lease_needs_headroom_for_the_first_call",
+    "tests/dev/test_budget_ledger.py::test_no_budget_no_lease",
+    "tests/dev/test_budget_ledger.py::test_first_call_estimate_bigger_than_the_run_budget_is_refused",
+    "tests/dev/test_budget_ledger.py::test_exhaustion_suspends_with_an_escalation_and_touches_no_gate",
+    "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
+    "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget",
+    "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget"
+   ],
+   "code_refs": [
+    "asmh/core/budget.py",
+    "asmh/sched/budget.py",
+    "asmh/sched/project.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose BudgetControl.guards() (budget_reserved) in ControlPlane, dropping the stand-in",
+    "B/C: the model gateway (B RoutedGateway, C Pi model channel) and tool broker call BudgetControl.reserve_or_suspend before each call and BudgetLedger.settle/release after it",
+    "A: compose checkpoint_current (S1.3.1) so the budget suspension (T07) can commit in the composed control plane"
+   ]
   },
   "S1.3.5": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_task_run_machines.py"
    ],
@@ -2924,17 +2999,24 @@
     "FR-SM-11"
    ],
    "code_refs": [
-    "asmh/sched/task_effects.py"
+    "asmh/sched/task_effects.py",
+    "asmh/core/checkpoints.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_task_run_machines.py::test_resumable_suspended_run_is_resumed_under_the_new_token",
     "tests/dev/test_task_run_machines.py::test_unresumable_suspended_run_is_superseded_by_a_restart",
-    "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease"
+    "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease",
+    "tests/dev/test_task_run_machines.py::test_recovery_after_lease_expiry_restarts_from_the_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_recovery_after_a_failed_run_restarts_from_the_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
+    "tests/dev/test_task_run_machines.py::test_nothing_to_restart_from_starts_a_fresh_run",
+    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint"
    ],
-   "note": "resume vs restart decision and restart runs done; restart FROM a checkpoint needs S1.3.1 checkpoints",
+   "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq comes from the S1.3.1 checkpoints written for the run (0 when none)",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-10.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md"
    }
   },
   "S1.4.1": {
@@ -2983,7 +3065,8 @@
     "asmh/policy/pep.py",
     "asmh/policy/pdp.py",
     "asmh/policy/floor.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.4.2": {
    "status": "CANDIDATE_READY",
@@ -3029,7 +3112,8 @@
     "asmh/policy/bundles/base",
     "asmh/security/toolchain.py",
     "asmh/security/dsse.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.4.3": {
    "status": "IMPLEMENTED",
@@ -3095,6 +3179,13 @@
     "asmh/policy/approvals.py",
     "asmh/policy/pep.py",
     "asmh/policy/waiver_authority.py"
+   ],
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
+    "tests/dev/test_integration_flow.py::test_grant_after_expiry_is_refused_before_the_expiry_job_runs",
+    "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
+    "tests/dev/test_integration_flow.py::test_maintenance_job_expires_unanswered_approvals"
    ]
   },
   "S1.4.4": {
@@ -3103,7 +3194,8 @@
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py"
    ],
-   "independent_review": null
+   "independent_review": null,
+   "evidence_scope": "COMPONENT"
   },
   "S1.4.5": {
    "status": "CANDIDATE_READY",
@@ -3136,6 +3228,10 @@
    "code_refs": [
     "asmh/policy/authz.py",
     "asmh/policy/contracts/openapi.yaml"
+   ],
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_api_runs_on_the_same_composition"
    ]
   },
   "S1.4.6": {
@@ -3165,7 +3261,8 @@
    "code_refs": [
     "asmh/policy/autonomy.py",
     "asmh/policy/bundles/base/policy/autonomy.rego"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
    "status": "CANDIDATE_READY",
@@ -3213,7 +3310,8 @@
     "asmh/security/sandbox.py",
     "asmh/security/probes/role_probe.py",
     "tools/role_sandbox.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.2": {
    "status": "CANDIDATE_READY",
@@ -3255,7 +3353,8 @@
     "asmh/security/broker.py",
     "tools/role_sandbox.py",
     "asmh/security/probes/role_probe.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.3": {
    "status": "CANDIDATE_READY",
@@ -3284,20 +3383,21 @@
    ],
    "code_refs": [
     "asmh/security/identity.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_model_routes.py",
-    "governance/handoffs/phase1-ws-b-batch-05b.md"
+    "governance/handoffs/phase1-ws-b-batch-05b.md",
+    "tests/dev/test_gateway_run_budget.py",
+    "governance/handoffs/phase1-ws-b-batch-09.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05b.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md"
    },
    "requirements": [
     "NFR-SE-05",
@@ -3309,12 +3409,17 @@
     "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
     "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
-    "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap"
+    "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap",
+    "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
+    "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
+    "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
+    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id"
    ],
    "code_refs": [
     "asmh/security/model_routes.py",
     "asmh/security/gateway.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.5": {
    "status": "CANDIDATE_READY",
@@ -3344,7 +3449,8 @@
     "asmh/security/contracts/builtin-tools.yaml",
     "asmh/security/contracts/tool-registry.json",
     "tools/gen_tool_registry.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.6": {
    "status": "CANDIDATE_READY",
@@ -3381,7 +3487,8 @@
     "asmh/security/privacy.py",
     "tools/role_sandbox.py"
    ],
-   "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01)."
+   "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
+   "evidence_scope": "COMPONENT"
   },
   "S1.5.7": {
    "status": "IMPLEMENTED",
@@ -3406,7 +3513,8 @@
    "code_refs": [
     "asmh/security/signer.py"
    ],
-   "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01)."
+   "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
+   "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
    "status": "IMPLEMENTED",
@@ -4572,7 +4680,8 @@
    "code_refs": [
     "asmh/thread/evidence.py",
     "asmh/security/signer.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.10.2": {
    "status": "IMPLEMENTED",
@@ -4601,7 +4710,8 @@
     "asmh/thread/evidence.py",
     "asmh/thread/stores.py",
     "asmh/policy/approvals.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.11.1": {
    "status": "CANDIDATE_READY",
@@ -4782,7 +4892,8 @@
     "asmh/thread/trace.py",
     "asmh/thread/contracts/trace-edge-rules.yaml",
     "asmh/thread/invalidation.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.12.2": {
    "status": "IMPLEMENTED",
@@ -4822,7 +4933,8 @@
     "asmh/thread/stores.py",
     "asmh/thread/guards.py",
     "asmh/thread/invalidation.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.12.3": {
    "status": "CANDIDATE_READY",
@@ -4849,7 +4961,8 @@
    ],
    "code_refs": [
     "asmh/thread/memory.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.13.1": {
    "status": "CANDIDATE_READY",
@@ -4878,7 +4991,8 @@
    ],
    "code_refs": [
     "asmh/security/privacy.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.13.2": {
    "status": "CANDIDATE_READY",
@@ -4902,7 +5016,8 @@
    ],
    "code_refs": [
     "asmh/security/privacy.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.13.3": {
    "status": "CANDIDATE_READY",
@@ -4933,7 +5048,8 @@
     "asmh/policy/engine.py",
     "asmh/security/egress_proxy.py",
     "asmh/security/broker.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.13.4": {
    "status": "CANDIDATE_READY",
@@ -4959,7 +5075,8 @@
    ],
    "code_refs": [
     "asmh/security/restore.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
    "status": "CANDIDATE_READY",
@@ -4989,7 +5106,8 @@
    ],
    "code_refs": [
     "asmh/security/admission.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.14.1": {
    "status": "CANDIDATE_READY",
@@ -5127,7 +5245,8 @@
    ],
    "code_refs": [
     "asmh/security/harness_release.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.14.4": {
    "status": "CANDIDATE_READY",
@@ -5462,7 +5581,8 @@
    "code_refs": [
     "asmh/security/ai_governance.py",
     "asmh/security/model_routes.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.17.4": {
    "status": "IMPLEMENTED",
@@ -5557,7 +5677,8 @@
     "asmh/policy/risk.py",
     "asmh/security/admission.py",
     "asmh/security/ai_governance.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.17.6": {
    "status": "IMPLEMENTED",
@@ -5712,7 +5833,8 @@
    ],
    "code_refs": [
     "asmh/security/source_track.py"
-   ]
+   ],
+   "evidence_scope": "COMPONENT"
   },
   "S1.17.11": {
    "status": "NOT_STARTED",

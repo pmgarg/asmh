@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
+from asmh.core.api import (BudgetExhausted, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
@@ -51,14 +51,15 @@ DIRECTORY = Directory({"olivia": {"kind": "human", "roles": ["owner"]},
                        "rita": {"kind": "human", "roles": ["reviewer"]},
                        "builder-1": {"kind": "agent_role", "roles": ["owner"]}})
 BUDGET = {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}
+PROJECT_BUDGET = {"tokens": 100000, "cost_usd": 5.0, "wall_seconds": 36000}
 MAX_ATTEMPTS = 3
 
 # Predicates with no owning implementation on any workstream branch yet get a stand-in that returns True and records
 # that it was used; the checkpoint report lists them (they shrink as owners deliver). The flow below may rely only
 # on the stand-ins in FLOW_STANDINS: test_flow_relies_only_on_the_declared_standins keeps that list honest.
 FLOW_STANDINS = frozenset({
-    "adrs_accepted", "arch_checks_registered", "architecture_selected", "budget_reserved",
-    "checkpoint_current", "defect_cap_not_reached", "design_coverage_complete",
+    "adrs_accepted", "arch_checks_registered", "architecture_selected",
+    "defect_cap_not_reached", "design_coverage_complete",
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
     "new_version_approved"})
@@ -269,7 +270,8 @@ def to_requirements(p):
     """INTAKE -> DISCOVERY -> REQUIREMENTS through real P01 / C discovery / B DISCOVERY approval / P02."""
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW"})
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -580,14 +582,41 @@ def test_stopped_verification_refuses_late_results_and_cancels_the_task(store, e
     assert p.state("task", impl) == "CANCELLED" and p.state("execution_run", run) == "COMPLETED"
 
 
-def test_budget_exhaustion_suspends_the_run_and_escalates(store):
-    p = Platform(store)
+def _workspace(root):
+    import subprocess
+    ws = root / "ws"
+    ws.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"],
+                 ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
+    (ws / "app.py").write_text("print(1)\n")
+    return ws
+
+
+def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path):
+    """S1.3.4 + S1.3.1 through the composition: the gateway's reservation is refused, the control plane suspends the
+    task on its current checkpoint (T07 + R05), the owner gets an escalation, and nothing else changes."""
+    ws = _workspace(tmp_path)
+    p = Platform(store, workspace_of=lambda run: ws)
     _, impl = to_implementation(p)
     p.tick()
     tok = run_task(p, impl)
-    p.fire("task", impl, "T07", SVC, payload={"reason": "BUDGET_EXHAUSTED"})
+    run = p.proj("task", impl).data["current_run_id"]
+    rid = p.cp.budget.reserve_or_suspend(run, {"tokens": 100, "cost_usd": 0.01}, purpose="model",
+                                         idempotency_key="call-1")                   # within budget
+    p.cp.budget.ledger.settle(rid, {"tokens": 90, "cost_usd": 0.009})
+    with pytest.raises(BudgetExhausted) as exc:                                      # no checkpoint yet: T07 refused,
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-2")
+    assert exc.value.extensions["suspended"] is False                                # but the call stays refused
+    assert sorted({f.split(":")[0].split("(")[0] for f in exc.value.extensions["suspension_failed"]}) == [
+        "checkpoint_current"] and p.state("task", impl) == "RUNNING"
+    p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64)
+    with pytest.raises(BudgetExhausted) as exc:
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-3")
+    assert exc.value.extensions["suspended"] is True
     t = p.proj("task", impl)
     assert t.state == "SUSPENDED" and lease_of(t.data).lease_id is None         # authority released
+    assert p.state("execution_run", run) == "SUSPENDED"                         # R05 coupled
     with pytest.raises(Conflict):
         p.leases.lease_live(impl, tok)
     esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"]
@@ -657,15 +686,16 @@ def test_maintenance_job_expires_unanswered_approvals(store):
 
 def test_production_composition_refuses_what_no_owner_implements(store):
     cp = ControlPlane(store, DIRECTORY, Clock())                              # no stand-ins
-    assert cp.standins == () and "budget_reserved" in cp.unowned_predicates
+    assert cp.standins == () and "runtime_negotiable" in cp.unowned_predicates and "budget_reserved" in cp.owners
     prj = new_id("prj")
     cp.engine.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW"})
+                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
     fire_project(cp.engine, prj, "P01", actor=SVC, key="p01")
     Scheduler(cp.engine, prj).tick()
     with cp.store.read() as u:
         (t,) = u.projections.list("task")
-    assert t.state == "READY"                                                  # T01 owned; T03 needs budget_reserved
+    assert t.state == "READY"                                                  # T01 owned; T03 needs runtime_negotiable
     with pytest.raises(PreconditionFailed) as exc:
         cp.engine.transition(Command("task", t.entity_id, "T03", t.version, SVC, "t03", prj))
     assert any("no implementation registered (fail closed)" in f for f in exc.value.extensions["failed"])

@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.core.api import (OutboxDispatcher, ReadView, StateStore, TransitionEngine, Unavailable, ValidationError,
+from asmh.core.api import (Checkpoints, OutboxDispatcher, ReadView, StateStore, TransitionEngine, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
@@ -52,6 +52,7 @@ from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
 from asmh.sched.task_effects import TaskRunEffects, task_binds
+from asmh.sched.budget import BudgetControl
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (RECOVERY_GUARDS, DiagnosisBook, FailureFacts, ReviewJobService, VerificationController,
                              threat_model, verification_outcome)
@@ -123,6 +124,7 @@ class ControlPlane:
     trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
+    workspace_of: Callable[[Mapping], Any] | None = None           # run data -> its Git work tree (checkpoints)
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -150,7 +152,8 @@ class ControlPlane:
             if clash:
                 raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
             scoped[n].update(ps)
-        parts = (("A", self.leases.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
+        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of)
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
@@ -181,8 +184,9 @@ class ControlPlane:
         guards.update(standin_guards)
         effects.update(standin_effects)
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
-        self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.engine
+        self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
+        self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
@@ -190,6 +194,7 @@ class ControlPlane:
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._gates: dict[str, GateService] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
+        self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
         """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
