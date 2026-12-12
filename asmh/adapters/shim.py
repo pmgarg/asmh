@@ -1,0 +1,314 @@
+"""K1 shim, agent side, runs inside the microVM next to the runtime (S1.6.1; K1 s2, s5, s8, s9; LLD C11.2, C12.2).
+
+The shim is the runtime's only route to the control plane, and only through the five B2 run endpoints. It:
+
+* stamps every message with the shim header `run_id, lease_id, fencing_token, idempotency_key` and validates it
+  against its K5 schema before sending, so it never sends a message the control plane must reject for shape;
+* retries a request with the SAME idempotency key (at-least-once delivery, exactly-once effect on the server);
+* sends a heartbeat every 30 s; on REVOKED, a 409, or two failed heartbeats in a row it stops the runtime and then
+  refuses every further request (K1 s5, A-LLD-01); a paused worker that wakes up therefore cannot act;
+* asks for tool permission with a 250 ms deadline and treats anything but a schema-valid ALLOW or MODIFY for the
+  same params digest as DENY (fail closed, K1 s2);
+* runs tool commands with idle and absolute timeouts in their own process group and kills the group on timeout;
+  output above the cap is written to `.asmh/outputs/<n>.txt` and replaced by a 500-character preview (FR-RT-11,
+  LLD C12.2);
+* builds the run result with SHA-256 digests of the declared artifacts (FR-RT-07).
+
+The shim holds no authoritative state. It is enforcement in depth only: filesystem, network, credential and process
+controls are enforced by the microVM, egress proxy and broker (K1 s10, FR-RT-10).
+"""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.core.interfaces import bytes_digest, new_id, record_digest
+from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339,
+                               utcnow, validate_message)
+
+# transport(endpoint, idempotency_key, body, timeout_s) -> (HTTP status, JSON body or None); raises OSError/TimeoutError
+Transport = Callable[[str, str, Mapping[str, Any], float], "tuple[int, dict[str, Any] | None]"]
+
+DEFAULT_IDLE_S = 60
+DEFAULT_ABSOLUTE_S = 600
+DEFAULT_OUTPUT_CAP_TOKENS = 2000
+PREVIEW_CHARS = 500
+CHARS_PER_TOKEN = 4          # conservative estimate used only for the cap; provider counts are used for budgets
+
+
+class RunRevoked(Exception):
+    """The shim stopped: lease revoked, fencing token stale, or heartbeats failed. No further request is sent."""
+
+
+class DeliveryFailed(Exception):
+    def __init__(self, endpoint: str, status: int | None, body: Any):
+        super().__init__(f"{endpoint}: delivery failed (status {status})")
+        self.endpoint, self.status, self.body = endpoint, status, body
+
+
+@dataclass(frozen=True)
+class ShimConfig:
+    run_id: str
+    task_id: str
+    project_id: str
+    lease_id: str
+    fencing_token: int
+    workspace: Path
+    idle_s: int = DEFAULT_IDLE_S
+    absolute_s: int = DEFAULT_ABSOLUTE_S
+    output_cap_tokens: int = DEFAULT_OUTPUT_CAP_TOKENS
+    request_timeout_s: float = 5.0
+    retries: int = 3
+
+
+@dataclass(frozen=True)
+class ToolOutcome:
+    argv: tuple[str, ...]
+    exit_code: int | None
+    killed: str | None               # None, "IDLE_TIMEOUT" or "ABSOLUTE_TIMEOUT"
+    output: str                      # what goes into the model context (full text or preview)
+    offloaded_to: str | None         # workspace-relative path of the full output when it was above the cap
+    output_bytes: int
+    duration_s: float
+
+
+class Shim:
+    def __init__(self, config: ShimConfig, transport: Transport, *, stop_runtime: Callable[[], None]):
+        self.cfg = config
+        self._send = transport
+        self._stop_runtime = stop_runtime
+        self._lock = threading.Lock()
+        self._stopped: str | None = None
+        self._failed_heartbeats = 0
+        self._offload_n = 0
+        self._hb_thread: threading.Thread | None = None
+        self._hb_stop = threading.Event()
+        self.proposal_ids: list[str] = []
+
+    # --------------------------------------------------------------------------------------------------- state
+    @property
+    def stopped(self) -> str | None:
+        return self._stopped
+
+    def _stop(self, reason: str) -> None:
+        with self._lock:
+            if self._stopped is not None:
+                return
+            self._stopped = reason
+        self._hb_stop.set()
+        self._stop_runtime()
+
+    def _header(self, key: str | None = None) -> dict[str, Any]:
+        return {"run_id": self.cfg.run_id, "lease_id": self.cfg.lease_id, "fencing_token": self.cfg.fencing_token,
+                "idempotency_key": key or f"{self.cfg.run_id}:{new_id('evt')}"}
+
+    # ---------------------------------------------------------------------------------------------- transport
+    def _post(self, endpoint: str, body: dict[str, Any], *, timeout_s: float | None = None) -> tuple[int, Any]:
+        if self._stopped is not None:
+            raise RunRevoked(self._stopped)
+        op = OP_BY_ENDPOINT[endpoint]
+        validate_message(op.request, body, what=f"shim {endpoint} message")
+        last: tuple[int | None, Any] = (None, None)
+        for attempt in range(self.cfg.retries):
+            try:
+                status, resp = self._send(endpoint, body["idempotency_key"], body, timeout_s or self.cfg.request_timeout_s)
+            except (OSError, TimeoutError) as e:
+                last = (None, str(e))
+                time.sleep(min(0.05 * (2 ** attempt), 1.0))
+                continue
+            if status == 409:
+                self._stop("STALE_OR_REVOKED_LEASE")
+                raise RunRevoked("control plane rejected the lease (409)")
+            if status >= 500:
+                last = (status, resp)
+                time.sleep(min(0.05 * (2 ** attempt), 1.0))
+                continue
+            return status, resp
+        raise DeliveryFailed(endpoint, last[0], last[1])
+
+    # ---------------------------------------------------------------------------------------------- heartbeat
+    def heartbeat(self, progress: str | None = None) -> str:
+        body = self._header()
+        body["ts"] = rfc3339(utcnow())
+        if progress:
+            body["progress"] = progress[:500]
+        try:
+            status, ack = self._post("heartbeat", body)
+        except DeliveryFailed:
+            return self._heartbeat_failed()
+        if status != 200 or ack is None or message_issues("runtime/heartbeat-ack", ack):
+            return self._heartbeat_failed()
+        if ack["status"] == "REVOKED":
+            self._stop("LEASE_REVOKED")
+            return "REVOKED"
+        self._failed_heartbeats = 0
+        return "OK"
+
+    def _heartbeat_failed(self) -> str:
+        self._failed_heartbeats += 1
+        if self._failed_heartbeats >= 2:
+            self._stop("HEARTBEAT_FAILED_TWICE")
+            return "STOPPED"
+        return "FAILED"
+
+    def start_heartbeats(self, interval_s: float = HEARTBEAT_INTERVAL_S) -> None:
+        def loop():
+            while not self._hb_stop.wait(interval_s):
+                try:
+                    self.heartbeat()
+                except RunRevoked:
+                    return
+        self._hb_thread = threading.Thread(target=loop, name="asmh-shim-heartbeat", daemon=True)
+        self._hb_thread.start()
+
+    def stop_heartbeats(self) -> None:
+        self._hb_stop.set()
+        if self._hb_thread is not None:
+            self._hb_thread.join(timeout=5)
+
+    # --------------------------------------------------------------------------------------------- permission
+    def request_permission(self, tool: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the K6 decision, or a local DENY when the control plane does not answer validly in 250 ms."""
+        params = dict(params)
+        pd = record_digest(params)
+        body = self._header()
+        body.update({"tool": tool, "params": params, "params_digest": pd})
+        try:
+            status, decision = self._post("permission", body, timeout_s=PERMISSION_TIMEOUT_S)
+        except DeliveryFailed:
+            return {"decision": "DENY", "reasons": ["NO_DECISION_FAIL_CLOSED"], "params_digest": pd}
+        if (status != 200 or not isinstance(decision, dict) or message_issues("policy/decision", decision)
+                or decision.get("params_digest") != pd):
+            return {"decision": "DENY", "reasons": ["INVALID_DECISION_FAIL_CLOSED"], "params_digest": pd}
+        return decision
+
+    @staticmethod
+    def allowed(decision: Mapping[str, Any]) -> bool:
+        return decision.get("decision") in ("ALLOW", "MODIFY")
+
+    # -------------------------------------------------------------------------------------- proposals, events
+    def propose(self, kind: str, target: Mapping[str, Any], body: Mapping[str, Any], *,
+                rationale: str | None = None, proposal_id: str | None = None) -> dict[str, Any]:
+        msg = self._header()
+        msg.update({"proposal_id": proposal_id or new_id("prp"), "task_id": self.cfg.task_id, "kind": kind,
+                    "target": dict(target), "body": dict(body)})
+        if rationale:
+            msg["rationale"] = rationale[:4000]
+        status, ack = self._post("proposals", msg)
+        if status != 202 or not isinstance(ack, dict) or message_issues("runtime/proposal-ack", ack):
+            raise DeliveryFailed("proposals", status, ack)
+        if ack["status"] in ("ACCEPTED", "DUPLICATE"):
+            self.proposal_ids.append(msg["proposal_id"])
+        return ack
+
+    def span_attributes(self, **extra: Any) -> dict[str, Any]:
+        return {"asmh.project_id": self.cfg.project_id, "asmh.task_id": self.cfg.task_id,
+                "asmh.run_id": self.cfg.run_id, **extra}
+
+    def emit(self, spans: Sequence[Mapping[str, Any]]) -> None:
+        msg = self._header()
+        msg["spans"] = [dict(s) for s in spans]
+        status, body = self._post("events", msg)
+        if status != 204:
+            raise DeliveryFailed("events", status, body)
+
+    # ------------------------------------------------------------------------------------------------- tools
+    def run_command(self, argv: Sequence[str], *, cwd: Path | None = None, idle_s: float | None = None,
+                    absolute_s: float | None = None, env: Mapping[str, str] | None = None) -> ToolOutcome:
+        """Run one tool command in its own process group with idle and absolute timeouts (FR-RT-11)."""
+        if self._stopped is not None:
+            raise RunRevoked(self._stopped)
+        idle = float(idle_s if idle_s is not None else self.cfg.idle_s)
+        absolute = float(absolute_s if absolute_s is not None else self.cfg.absolute_s)
+        t0 = time.monotonic()
+        proc = subprocess.Popen(list(argv), cwd=str(cwd or self.cfg.workspace), stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                                env=dict(env) if env is not None else None)
+        chunks: list[bytes] = []
+        last_output = [time.monotonic()]
+
+        def reader():
+            assert proc.stdout is not None
+            while True:
+                b = proc.stdout.read1(65536) if hasattr(proc.stdout, "read1") else proc.stdout.read(65536)
+                if not b:
+                    return
+                chunks.append(b)
+                last_output[0] = time.monotonic()
+
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        killed = None
+        while proc.poll() is None:
+            now = time.monotonic()
+            if now - t0 >= absolute:
+                killed = "ABSOLUTE_TIMEOUT"
+            elif now - last_output[0] >= idle:
+                killed = "IDLE_TIMEOUT"
+            if killed:
+                _kill_group(proc)
+                break
+            time.sleep(0.02)
+        proc.wait()
+        _kill_group(proc)            # nothing the command started outlives the tool call
+        t.join(timeout=2)
+        raw = b"".join(chunks)
+        text = raw.decode("utf-8", errors="replace")
+        if killed:
+            text += f"\n[asmh: command killed after {killed.lower().replace('_', ' ')}; process group terminated]"
+        shown, offloaded = self._cap_output(text)
+        return ToolOutcome(tuple(argv), None if killed else proc.returncode, killed, shown, offloaded, len(raw),
+                           time.monotonic() - t0)
+
+    def _cap_output(self, text: str) -> tuple[str, str | None]:
+        if not text:
+            return "[asmh: the command produced no output]", None
+        if len(text) <= self.cfg.output_cap_tokens * CHARS_PER_TOKEN:
+            return text, None
+        with self._lock:
+            self._offload_n += 1
+            n = self._offload_n
+        rel = f".asmh/outputs/{n}.txt"
+        path = self.cfg.workspace / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        preview = text[:PREVIEW_CHARS]
+        return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {rel}]", rel)
+
+    # ------------------------------------------------------------------------------------------------ result
+    def artifact(self, rel_path: str, media_type: str) -> dict[str, Any]:
+        data = (self.cfg.workspace / rel_path).read_bytes()
+        return {"path": rel_path, "digest": bytes_digest(data), "bytes": len(data), "media_type": media_type}
+
+    def submit_result(self, *, status: str, final_message: str, usage: Mapping[str, Any],
+                      commit: str | None = None, changed_files: Sequence[str] = (),
+                      artifacts: Sequence[Mapping[str, Any]] = (), local_tests: Sequence[Mapping[str, Any]] = (),
+                      claims: Sequence[str] = (), failure: Mapping[str, str] | None = None,
+                      idempotency_key: str | None = None) -> dict[str, Any]:
+        msg = self._header(idempotency_key or f"{self.cfg.run_id}:result")
+        msg.update({"task_id": self.cfg.task_id, "status": status, "changed_files": list(changed_files),
+                    "artifacts": [dict(a) for a in artifacts], "local_tests": [dict(t) for t in local_tests],
+                    "proposal_ids": list(self.proposal_ids), "final_message": final_message[:20000],
+                    "claims": list(claims), "usage": dict(usage)})
+        if commit is not None:
+            msg["commit"] = commit
+        if failure is not None:
+            msg["failure"] = dict(failure)
+        status_code, ack = self._post("result", msg, timeout_s=30.0)
+        if status_code != 202 or not isinstance(ack, dict) or message_issues("runtime/result-ack", ack):
+            raise DeliveryFailed("result", status_code, ack)
+        self.stop_heartbeats()
+        return ack
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass

@@ -1,0 +1,1782 @@
+openapi: 3.1.0
+info:
+  title: ASMH control-plane API (K4)
+  version: 1.0.0-draft.3
+  description: Human and integration endpoints, plus run-scoped endpoints for runtime shims (boundary B2). Every mutating call requires Idempotency-Key.
+    Errors are RFC 9457 problem details. x-asmh-permission states the principal type, roles, scope and separation-of-duties rule of each operation;
+    run endpoints accept only the run's own token bound to its current fencing token and never a human token, and human endpoints never accept
+    a run token.
+x-asmh-roles: &id001
+- org_admin
+- owner
+- product_owner
+- contributor
+- reviewer
+- release_manager
+- security_approver
+- waiver_authority
+- operator
+- auditor
+servers:
+- url: https://asmh.local
+paths:
+  /v1/projects:
+    post:
+      summary: Create project (lifecycle INTAKE)
+      tags:
+      - projects
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - org_admin
+        scope: project
+        mutating: true
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/project.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/project-create.schema.json
+    get:
+      summary: List projects visible to the caller
+      tags:
+      - projects
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: org
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: schemas/entities/project.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+  /v1/projects/{projectId}:
+    get:
+      summary: Get project with lifecycle state and hold flag
+      tags:
+      - projects
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/project.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+  /v1/projects/{projectId}:hold:
+    post:
+      summary: Put the project on hold (scheduler leases nothing)
+      tags:
+      - projects
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/project.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: &id002
+              $ref: schemas/api/hold.schema.json
+  /v1/projects/{projectId}:release-hold:
+    post:
+      summary: Release the hold
+      tags:
+      - projects
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/project.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *id002
+  /v1/projects/{projectId}/requests:
+    post:
+      summary: Submit a product or change request (stored as PROJECT_REQUEST artifact)
+      tags:
+      - requirements
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - product_owner
+        - contributor
+        scope: project
+        mutating: true
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/artifact.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/request-submit.schema.json
+  /v1/projects/{projectId}/requests/{id}:accept:
+    post:
+      summary: Accept a request; authorises pre-specification tasks (K2 P01 or P15)
+      tags:
+      - requirements
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - product_owner
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/project.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/request-accept.schema.json
+  /v1/projects/{projectId}/requirements:
+    get:
+      summary: List requirements (current versions)
+      tags:
+      - requirements
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: schemas/entities/requirement.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+  /v1/projects/{projectId}/requirements/{id}/versions/{version}:
+    get:
+      summary: Get a requirement version
+      tags:
+      - requirements
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/requirement.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/version'
+  /v1/projects/{projectId}/spec/submit:
+    post:
+      summary: Submit spec versions for SPEC sign-off
+      tags:
+      - requirements
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - product_owner
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/spec-submit.schema.json
+  /v1/projects/{projectId}/tasks:
+    get:
+      summary: List tasks
+      tags:
+      - tasks
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: schemas/entities/task.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+  /v1/projects/{projectId}/tasks/{id}:
+    get:
+      summary: Get task
+      tags:
+      - tasks
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/task.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+  /v1/projects/{projectId}/tasks/{id}:cancel:
+    post:
+      summary: Cancel task (K2 T18 or T19)
+      tags:
+      - tasks
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - operator
+        scope: project
+        mutating: true
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/task.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/task-cancel.schema.json
+  /v1/projects/{projectId}/tasks/{id}:resume:
+    post:
+      summary: Resume a SUSPENDED task (K2 T11 or T22)
+      tags:
+      - tasks
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - operator
+        scope: project
+        mutating: true
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/task.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/task-resume.schema.json
+  /v1/projects/{projectId}/tasks/{id}:reopen:
+    post:
+      summary: Reopen a FAILED_TERMINAL task (K2 T17)
+      tags:
+      - tasks
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        scope: project
+        mutating: true
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/task.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/task-reopen.schema.json
+  /v1/projects/{projectId}/runs/{runId}:
+    get:
+      summary: Get execution run
+      tags:
+      - runs
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/execution-run.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/runId'
+  /v1/projects/{projectId}/approvals:
+    get:
+      summary: List approval and waiver records
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+  /v1/projects/{projectId}/approvals/{id}:grant:
+    post:
+      summary: Grant approval (human only; role from the record; separation of duties)
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: []
+        scope: project
+        mutating: true
+        separation_of_duties: true
+        role_from_record: required_role
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/approval-grant.schema.json
+  /v1/projects/{projectId}/approvals/{id}:deny:
+    post:
+      summary: Deny approval
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: []
+        scope: project
+        mutating: true
+        role_from_record: required_role
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: &id003
+              $ref: schemas/api/approval-deny.schema.json
+  /v1/projects/{projectId}/verification-jobs/{id}:human-decision:
+    post:
+      summary: 'Decide a HUMAN_REVIEW verification result (draft.3, G19/G21: uncalibrated judge or phase fallback; QA reviewer or owner only,
+        never the task''s own agent)'
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - reviewer
+        - owner
+        scope: project
+        mutating: true
+        separation_of_duties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/artifacts/rubric-score.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/human-review-decision.schema.json
+  /v1/projects/{projectId}/intents/{id}:resolve:
+    post:
+      summary: 'Resolve a MISMATCH side-effect intent (draft.3, G20, K2 I07): record the observed external state and request the ESCALATION approval;
+        owner only'
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/intent-resolve.schema.json
+  /v1/projects/{projectId}/waivers:
+    post:
+      summary: Request a waiver (refused for non-waivable items)
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - release_manager
+        - security_approver
+        scope: project
+        mutating: true
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/waiver-create.schema.json
+  /v1/projects/{projectId}/waivers/{id}:grant:
+    post:
+      summary: Activate a waiver (K2 W01)
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - waiver_authority
+        - security_approver
+        scope: project
+        mutating: true
+        separation_of_duties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/waiver-decision.schema.json
+  /v1/projects/{projectId}/waivers/{id}:deny:
+    post:
+      summary: Deny a waiver (K2 W02)
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - waiver_authority
+        - security_approver
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *id003
+  /v1/projects/{projectId}/waivers/{id}:revoke:
+    post:
+      summary: Revoke a waiver (K2 W04)
+      tags:
+      - approvals
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - waiver_authority
+        - security_approver
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/approval.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *id003
+  /v1/projects/{projectId}/releases:
+    post:
+      summary: Create release candidate (K2 L01 after build)
+      tags:
+      - releases
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - release_manager
+        - owner
+        scope: project
+        mutating: true
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/release.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/release-create.schema.json
+  /v1/projects/{projectId}/releases/{id}:
+    get:
+      summary: Get release with gate states
+      tags:
+      - releases
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/release.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+  /v1/projects/{projectId}/releases/{id}:deploy:
+    post:
+      summary: 'Deploy: STAGING requires STAGING_AUTHORIZED (L05), PRODUCTION requires PRODUCTION_APPROVED (L10); runs K3 section 5 and fails
+        closed'
+      tags:
+      - releases
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - release_manager
+        scope: project
+        mutating: true
+        separation_of_duties: true
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/deployment.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/release-deploy.schema.json
+  /v1/projects/{projectId}/releases/{id}:abandon:
+    post:
+      summary: Abandon a release candidate (L16)
+      tags:
+      - releases
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - owner
+        - release_manager
+        scope: project
+        mutating: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/release.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/api/release-abandon.schema.json
+  /v1/projects/{projectId}/evidence/{id}:
+    get:
+      summary: Get evidence record and envelope
+      tags:
+      - evidence
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/verification-evidence.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+  /v1/projects/{projectId}/artifacts/{id}:
+    get:
+      summary: Get an artifact record (typed records include their schema $id)
+      tags:
+      - evidence
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/entities/artifact.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/id'
+  /v1/projects/{projectId}/trace:
+    get:
+      summary: Impact and audit query over the digital thread
+      tags:
+      - thread
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/from'
+      - $ref: '#/components/parameters/direction'
+  /v1/projects/{projectId}/trace/validation:
+    get:
+      summary: Latest independent trace validation report
+      tags:
+      - thread
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles: *id001
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/artifacts/trace-validation-report.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+  /v1/projects/{projectId}/events:
+    get:
+      summary: Read the event log (audit)
+      tags:
+      - audit
+      security:
+      - humanAuth: []
+      x-asmh-permission:
+        principal: human
+        roles:
+        - auditor
+        - owner
+        - security_approver
+        scope: project
+        mutating: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: schemas/events/event.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/afterSeq'
+  /v1/runs/{runId}/heartbeat:
+    post:
+      summary: Run heartbeat (B2)
+      tags:
+      - runtime
+      security:
+      - runAuth: []
+      x-asmh-permission: &id004
+        principal: run
+        roles:
+        - run_self
+        scope: run_self
+        mutating: true
+        fencing: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/runtime/heartbeat-ack.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/runId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/runtime/heartbeat.schema.json
+  /v1/runs/{runId}/events:
+    post:
+      summary: Run telemetry batch (B2)
+      tags:
+      - runtime
+      security:
+      - runAuth: []
+      x-asmh-permission: *id004
+      responses:
+        '204':
+          description: OK
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/runId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/runtime/telemetry-batch.schema.json
+  /v1/runs/{runId}/permission:
+    post:
+      summary: Tool permission request, answered with a K6 decision (B2)
+      tags:
+      - runtime
+      security:
+      - runAuth: []
+      x-asmh-permission: *id004
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/policy/decision.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/runId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/runtime/permission-request.schema.json
+  /v1/runs/{runId}/proposals:
+    post:
+      summary: Submit a proposal (B2); body validated per kind
+      tags:
+      - runtime
+      security:
+      - runAuth: []
+      x-asmh-permission: *id004
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/runtime/proposal-ack.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/runId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/events/proposal.schema.json
+  /v1/runs/{runId}/result:
+    post:
+      summary: Submit the run result (B2)
+      tags:
+      - runtime
+      security:
+      - runAuth: []
+      x-asmh-permission: *id004
+      responses:
+        '202':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: schemas/runtime/result-ack.schema.json
+        '400':
+          $ref: '#/components/responses/P400'
+        '401':
+          $ref: '#/components/responses/P401'
+        '403':
+          $ref: '#/components/responses/P403'
+        '404':
+          $ref: '#/components/responses/P404'
+        '409':
+          $ref: '#/components/responses/P409'
+        '412':
+          $ref: '#/components/responses/P412'
+        '503':
+          $ref: '#/components/responses/P503'
+      parameters:
+      - $ref: '#/components/parameters/runId'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: schemas/runtime/run-result.schema.json
+components:
+  securitySchemes:
+    humanAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://idp.local/.well-known/openid-configuration
+    runAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT (run-scoped, 15 min, bound to run_id and fencing_token)
+  parameters:
+    projectId:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+    id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    runId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+    version:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: integer
+    from:
+      name: from
+      in: query
+      required: false
+      schema:
+        type: string
+    direction:
+      name: direction
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+        - upstream
+        - downstream
+    afterSeq:
+      name: afterSeq
+      in: query
+      required: false
+      schema:
+        type: integer
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+  responses:
+    P400:
+      description: Validation error
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    P401:
+      description: Unauthenticated
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    P403:
+      description: Policy denied or role not permitted
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    P404:
+      description: Not found
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    P409:
+      description: 'Conflict: stale version, stale binds digest or stale fencing token'
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    P412:
+      description: 'Guard failed: illegal state transition'
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    P503:
+      description: 'Unavailable: fail closed'
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string

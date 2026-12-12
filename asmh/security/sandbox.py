@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import os
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -30,7 +31,7 @@ from typing import Any, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
+from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, is_under_any, record_digest, thaw
 
 BENCHMARK_PROFILE = "builder"
 GUEST_INIT = "/asmh-init"          # evals/trial-rootfs/init.sh; the rootfs has no other init
@@ -164,9 +165,21 @@ def firecracker_config(env: BenchmarkEnvironment, kernel_path: str, rootfs_path:
     }
 
 
-def check_firecracker_config(cfg: Mapping[str, Any]) -> list[str]:
-    """Independent re-check of a generated config (defence against later edits)."""
+def state_mount_problems(host_paths: Iterable[str], state_dirs: Iterable[str]) -> list[str]:
+    """S1.1.4 / LLD C02.1: no host path handed to a sandbox may be, contain or sit inside a control-plane state
+    directory (event log, state store, checkpoint key). Symlinks are resolved (asmh.core.api.is_under_any)."""
+    dirs = [d for d in state_dirs if d]
+    return [f"{p} reaches the control-plane state directory" for p in host_paths if p and dirs and is_under_any(p, dirs)]
+
+
+def check_firecracker_config(cfg: Mapping[str, Any], state_dirs: Iterable[str] = ()) -> list[str]:
+    """Independent re-check of a generated config (defence against later edits). `state_dirs` are the control-plane
+    state directories; ASMH_STATE_DIR is always included when set."""
     out = []
+    dirs = list(state_dirs) + ([os.environ["ASMH_STATE_DIR"]] if os.environ.get("ASMH_STATE_DIR") else [])
+    paths = [d.get("path_on_host", "") for d in cfg.get("drives") or []]
+    paths.append((cfg.get("boot-source") or {}).get("kernel_image_path", ""))
+    out += state_mount_problems(paths, dirs)
     if "mmds-config" in cfg:
         out.append("MMDS (metadata service) must not be configured")
     drives = cfg.get("drives") or []

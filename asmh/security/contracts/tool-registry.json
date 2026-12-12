@@ -1,0 +1,91 @@
+{
+ "entries": [
+  {
+   "digest": "sha256:fa1c68424612e9e689e92d793cf89a1b79e028008cf3349fcf32e7186828553e",
+   "kind": "tool",
+   "name": "read_file",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.read"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  },
+  {
+   "digest": "sha256:53382373d74f1df5893f45eda27dc305bd4898bb8b32dd830c34bd468398bcce",
+   "kind": "tool",
+   "name": "write_file",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.write"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  },
+  {
+   "digest": "sha256:35f3867a6cc71ba5dc406cec78717411ce533b22f078cacd3562bd0e46bfe4f4",
+   "kind": "tool",
+   "name": "edit_file",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.write"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  },
+  {
+   "digest": "sha256:d03d67d54e09a3166ae668922485ef794258196b42e004d1c670f4440c749307",
+   "kind": "tool",
+   "name": "list_dir",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.read"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  },
+  {
+   "digest": "sha256:6470e55081036a336bb32f8abe04a4d96b9e51a91b3c5c56e2c57c8d3fc8ddc2",
+   "kind": "tool",
+   "name": "search",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.read"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  },
+  {
+   "digest": "sha256:50e7b161c18a49b17e4d596867aa2cc2b4d1be92931340c146be9819364c9442",
+   "kind": "tool",
+   "name": "shell",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.write",
+    "process.exec"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  },
+  {
+   "digest": "sha256:47f57e4090c83ba4c8b2030fdd5da963ce393de462881714c619c1f2ba5e04cd",
+   "kind": "tool",
+   "name": "run_tests",
+   "owner": "asmh-platform",
+   "permissions": [
+    "workspace.read",
+    "process.exec"
+   ],
+   "status": "ACTIVE",
+   "trust_tier": "first_party",
+   "version": "1"
+  }
+ ],
+ "version": 1
+}

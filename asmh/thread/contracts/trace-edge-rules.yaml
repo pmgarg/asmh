@@ -1,0 +1,182 @@
+# Typed trace graph (G13, P16 Alg 2). Version 1.0.0-draft.3. Normative.
+# A trace link is accepted only if (from.type, edge, to.type) matches a rule; VALIDATED requires PASS at each listed assurance level.
+# Assurance levels: structural (endpoints exist at the stated versions), semantic (LLM match req->design checked by an independent
+# TRACE_DISCOVERY job or reviewer), behavioural (a test executes the path and passes), release_bound (the endpoint versions are the
+# ones in the release manifest). Validator CHK-13 checks the schema node and edge enums equal this file.
+version: 1.0.0-draft.3
+rules:
+- edge: derives
+  from:
+  - REQUIREMENT
+  - CRITERION
+  to:
+  - REQUIREMENT
+  - CRITERION
+  validated_requires:
+  - structural
+- edge: motivates
+  from:
+  - BUSINESS_OBJECTIVE
+  to:
+  - REQUIREMENT
+  validated_requires:
+  - structural
+- edge: realises
+  from:
+  - INTERFACE
+  - DECISION
+  to:
+  - CRITERION
+  - REQUIREMENT
+  validated_requires:
+  - structural
+  - semantic
+- edge: implements
+  from:
+  - CODE_SYMBOL
+  - CODE_FILE
+  - COMMIT
+  to:
+  - INTERFACE
+  - PAPER_UNIT
+  validated_requires:
+  - structural
+- edge: covers
+  from:
+  - TEST_OBLIGATION
+  to:
+  - CRITERION
+  - INTERFACE
+  validated_requires:
+  - structural
+- edge: tests
+  from:
+  - TEST
+  to:
+  - CODE_SYMBOL
+  - CODE_FILE
+  - INTERFACE
+  - TEST_OBLIGATION
+  validated_requires:
+  - structural
+- edge: verifies
+  from:
+  - TEST
+  - EVIDENCE
+  to:
+  - CRITERION
+  - INTERFACE
+  - REQUIREMENT
+  - PAPER_UNIT
+  validated_requires:
+  - structural
+  - behavioural
+- edge: executes
+  from:
+  - RUN
+  to:
+  - TEST
+  - TASK
+  validated_requires:
+  - structural
+- edge: produced_by
+  from:
+  - EVIDENCE
+  - ARTIFACT
+  - COMMIT
+  to:
+  - RUN
+  - TASK
+  validated_requires:
+  - structural
+- edge: supports
+  from:
+  - RESEARCH_CLAIM
+  to:
+  - DECISION
+  validated_requires:
+  - semantic
+- edge: decides
+  from:
+  - DECISION
+  to:
+  - INTERFACE
+  - CONSTRAINT
+  - REQUIREMENT
+  validated_requires:
+  - structural
+- edge: constrains
+  from:
+  - CONSTRAINT
+  to:
+  - INTERFACE
+  - CODE_FILE
+  - REQUIREMENT
+  - RELEASE
+  validated_requires:
+  - structural
+- edge: depends_on
+  from:
+  - INTERFACE
+  - TASK
+  - REQUIREMENT
+  to:
+  - INTERFACE
+  - TASK
+  - REQUIREMENT
+  validated_requires:
+  - structural
+- edge: governs
+  from:
+  - POLICY
+  to:
+  - TASK
+  - RELEASE
+  - INTERFACE
+  validated_requires:
+  - structural
+- edge: approves
+  from:
+  - APPROVAL
+  to:
+  - REQUIREMENT
+  - DECISION
+  - TEST
+  validated_requires:
+  - structural
+- edge: authorises
+  from:
+  - APPROVAL
+  to:
+  - RELEASE
+  - TASK
+  - DEPLOYMENT
+  validated_requires:
+  - structural
+  - release_bound
+- edge: built_from
+  from:
+  - ARTIFACT
+  to:
+  - COMMIT
+  - ARTIFACT
+  validated_requires:
+  - structural
+  - release_bound
+- edge: deployed_as
+  from:
+  - RELEASE
+  to:
+  - DEPLOYMENT
+  validated_requires:
+  - structural
+  - release_bound
+- edge: caused_by
+  from:
+  - INCIDENT
+  to:
+  - COMMIT
+  - RELEASE
+  - DEPLOYMENT
+  validated_requires:
+  - structural

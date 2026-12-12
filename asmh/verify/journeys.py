@@ -1,0 +1,681 @@
+"""User journeys, the expected-state model, exploration and the session verdict (S1.18.3; FR-VR-33 to FR-VR-35, FR-VR-38; LLD C13.23).
+
+Everything here runs over the adapter contract ``act(action) -> observation`` and nothing else, so the same code validates the
+reference kernel's simulated product (the differential tests compare both, fault by fault) and the real product in the
+:class:`~asmh.verify.product_runtime.ProductSandbox`.
+
+* :class:`ShadowModel` is the SESSION-wide expected state of a record-keeping product (STATE_MODEL oracle): every successful write
+  updates it, and every view of the entity (lists, searches, detail reads, rendered pages and, after a restart, the durable store) is
+  compared with the WHOLE model; a view it cannot compare is recorded as unverified (session UNVERIFIABLE).
+* :func:`run_journeys` runs the manifest's requirement-derived journeys through the product's own interfaces.
+* :class:`Explorer` is the deterministic exploratory job: it discovers surfaces from the running product, exercises every
+  operation and control with synthetic data and invalid input, and reports findings by generic oracles only (crash, server error,
+  failed observation, dead control, interface mismatch, not persisted, state lost on restart, unexpected state, view mismatch).
+  It never receives protected tests, expected values, seeded-defect lists, source code or the coding agent's context.
+* :func:`derive_product_verdict`, :func:`defects_from`, :func:`exercised` and :func:`regressions` decide the session and the
+  defect-ticket regression checks.
+
+Semantics follow ``design/baseline/tools/asmh_ref/product_validation.py``.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from typing import Callable, Mapping
+
+from asmh.verify import oracles as OR
+from asmh.verify.manifest import has_restart_check, needs_restart_check
+
+PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
+READ_KINDS = ("list", "get", "read", "search", "health")
+VIEW_KINDS = ("list", "search", "get", "read")
+LIST_ANSWER_KEYS = ("code", "items", "records", "error")
+RECORD_ANSWER_KEYS = ("code", "record", "error", "id")
+PAGE_PROTOCOL_KEYS = ("status", "controls", "error")
+EFFECTS = {"create": "create", "update": "merge", "patch": "merge", "put": "merge", "edit": "merge", "upsert": "upsert",
+           "delete": "delete", "remove": "delete"}
+DEFECT_ROUTES = {
+    "START_FAILURE": "IMPLEMENTATION_REPAIR", "CRASH": "IMPLEMENTATION_REPAIR", "CHECK_FAILED": "IMPLEMENTATION_REPAIR",
+    "OBSERVATION_FAILED": "IMPLEMENTATION_REPAIR", "SERVER_ERROR": "IMPLEMENTATION_REPAIR", "UNEXPECTED_STATE": "IMPLEMENTATION_REPAIR",
+    "VIEW_MISMATCH": "IMPLEMENTATION_REPAIR", "CONTROL_NO_EFFECT": "IMPLEMENTATION_REPAIR", "NOT_PERSISTED": "IMPLEMENTATION_REPAIR",
+    "STATE_LOST_ON_RESTART": "ARCHITECTURE_REDESIGN", "INTERFACE_MISMATCH": "ARCHITECTURE_REDESIGN",
+    "DEPENDENCY_UNREACHABLE": "ARCHITECTURE_REDESIGN", "PACKAGING_DIFFERENCE": "IMPLEMENTATION_REPAIR",
+    "JOURNEY_FAILED": "IMPLEMENTATION_REPAIR", "REGRESSION_AFTER_INTEGRATION": "IMPLEMENTATION_REPAIR",
+    "EXPECTATION_UNCLEAR": "REQUIREMENT_CLARIFICATION", "UNKNOWN_TECHNOLOGY_BEHAVIOUR": "RESEARCH",
+}
+EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
+EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
+
+
+def effect_of(op) -> str | None:
+    """read, create, merge, upsert, delete, or None (unclassified: never verified)."""
+    if not isinstance(op, dict):
+        return None
+    k = op.get("kind")
+    if k in READ_KINDS:
+        return "read"
+    e = EFFECTS.get(k)
+    return e if e and op.get("entity") else None
+
+
+def values_kept(body, record) -> bool:
+    """Every submitted field is read back with the same value (JSON equality, so 1 and true differ)."""
+    if not isinstance(record, dict) or not isinstance(body or {}, dict):
+        return False
+    try:        # a non-finite number is not JSON: never "kept" (registers STR-13)
+        return all(k in record and json.dumps(record[k], sort_keys=True, allow_nan=False) == json.dumps(v, sort_keys=True, allow_nan=False)
+                   for k, v in (body or {}).items())
+    except ValueError:
+        return False
+
+
+def state_model_applies(manifest) -> bool:
+    return "STATE_MODEL" in (((manifest or {}).get("profile") or {}).get("oracles") or [])
+
+
+def synth(field):
+    f = str(field).lower()
+    return 12.5 if any(k in f for k in ("amount", "price", "qty", "quantity", "total", "count")) else f"synthetic-{f}"
+
+
+def synth_alt(field):
+    f = str(field).lower()
+    return 37.5 if any(k in f for k in ("amount", "price", "qty", "quantity", "total", "count")) else f"synthetic-{f}-edited"
+
+
+def _controls(manifest) -> dict:
+    pages = ((manifest or {}).get("interfaces") or {}).get("pages") or {}
+    return {c.get("id"): c.get("api") for p in pages.values() for c in (p or []) if isinstance(c, dict)}
+
+
+def journey_examples(manifest) -> dict:
+    """Example bodies per operation from the manifest's journeys (untrusted: examples only add inputs, never evidence)."""
+    ctl, out = _controls(manifest), {}
+    for j in (manifest or {}).get("journeys") or []:
+        for st in j.get("steps") or []:
+            if not isinstance(st, dict) or not isinstance(st.get("body"), dict):
+                continue
+            op = st.get("op") if st.get("do") == "api" else ctl.get(st.get("control")) if st.get("do") == "ui" else None
+            if op and "id" not in st["body"]:
+                out.setdefault(op, []).append(copy.deepcopy(st["body"]))
+    return out
+
+
+def journey_restart_ops(manifest) -> set:
+    """Operations a mandatory journey exercises before a restart followed by an expected-state check."""
+    ctl, out = _controls(manifest), set()
+    for j in (manifest or {}).get("journeys") or []:
+        if not j.get("mandatory", True):
+            continue
+        st = [x for x in j.get("steps") or [] if isinstance(x, dict)]
+        for i, x in enumerate(st):
+            if x.get("do") != "restart" or not any(y.get("do") in ("expect_listed", "expect_stored") for y in st[i + 1:]):
+                continue
+            for y in st[:i]:
+                op = y.get("op") if y.get("do") == "api" else ctl.get(y.get("control")) if y.get("do") == "ui" else None
+                if op:
+                    out.add(op)
+    return out
+
+
+class ShadowModel:
+    def __init__(self, ops, pages=(), page_views=None, transforms=None):
+        self.ops = {o["name"]: o for o in ops if isinstance(o, dict) and o.get("name")}
+        # intended normalisation comes from the APPROVED manifest's operations only, never from the running product
+        self.transforms = {n: dict(o.get("transform") or {}) for n, o in self.ops.items()} if transforms is None else dict(transforms)
+        self.pages = sorted(set(pages or ()))
+        self.page_views = dict(page_views or {})
+        self.state: dict = {}
+        self.dirty_since_restart: set = set()
+        self.unverified: set = set()
+        self.failed_reads: set = set()
+
+    def views_of(self, ent):
+        out = []
+        for n, o in sorted(self.ops.items()):
+            if o.get("entity") != ent or o.get("kind") not in READ_KINDS:
+                continue
+            if o.get("kind") in VIEW_KINDS:
+                out.append(n)
+            else:
+                self.unverified.add((n, f"read kind {o.get('kind')!r} has no projection of the expected state"))
+        return out
+
+    def _full_views(self, ent):
+        return [n for n in self.views_of(ent)
+                if self.ops[n].get("kind") == "list" or (self.ops[n].get("kind") == "search" and not self.ops[n].get("required"))]
+
+    def entities(self):
+        return sorted({o.get("entity") for o in self.ops.values() if o.get("entity")})
+
+    def _ans(self, view, o, allowed):
+        extra = sorted(k for k in o if k not in allowed) if isinstance(o, dict) else ["<not an object>"]
+        if extra:
+            self.unverified.add((view, f"answer part(s) {extra} not compared with the expected state"))
+
+    def read_view(self, do, view, ent):
+        o = do({"op": "api", "name": view}) if view != "db" else do({"op": "db", "entity": ent})
+        if not isinstance(o, dict) or o.get("status") in ("DOWN", "FAIL") or (o.get("code") or 200) >= 400:
+            self.failed_reads.add(view)
+            return {}
+        if view != "db":
+            self._ans(view, o, LIST_ANSWER_KEYS)
+        rec = o.get("records")
+        if not isinstance(rec, dict):
+            rec = {i: None for i in (o.get("items") if view != "db" else o.get("rows")) or []}
+        return rec
+
+    def baseline(self, do):
+        for ent in self.entities():
+            if ent in self.state:
+                continue
+            views = self._full_views(ent) or ["db"]
+            self.state[ent] = {k: (copy.deepcopy(v) if isinstance(v, dict) else {}) for k, v in self.read_view(do, views[0], ent).items()}
+            for v in self.state[ent].values():
+                v.pop("id", None)
+
+    def apply(self, name, body, resp):
+        op = self.ops.get(name)
+        eff = effect_of(op)
+        if eff in (None, "read"):
+            return None
+        ent = op["entity"]
+        st = self.state.setdefault(ent, {})
+        b = {k: v for k, v in (body or {}).items() if k != "id"} if isinstance(body, dict) else {}
+        for f, ops in (self.transforms.get(name) or {}).items():
+            if f in b:
+                try:
+                    b[f] = OR.normalise(b[f], ops)
+                except OR.Unverifiable:
+                    self.unverified.add((name, f"unknown normaliser for {f}"))
+        rid = (resp or {}).get("id") or ((body or {}).get("id") if isinstance(body, dict) else None)
+        if eff == "create" or (eff == "upsert" and rid not in st):
+            if not (resp or {}).get("id") and eff == "create":
+                return "NO_ID"
+            st[rid] = dict(b)
+        elif eff in ("merge", "upsert"):
+            if rid in st:
+                st[rid].update(b)
+        elif eff == "delete":
+            st.pop(rid, None)
+        self.dirty_since_restart.add(ent)
+        return rid
+
+    def page_entity(self, page, controls):
+        if page in self.page_views:
+            return self.page_views[page]
+        ents = {(self.ops.get(c.get("op")) or {}).get("entity") for c in controls or [] if isinstance(c, dict)} - {None}
+        return next(iter(ents)) if len(ents) == 1 else None
+
+    def _cmp_set(self, v, exp, got, out, exact=True):
+        for rid, vals in exp.items():
+            if rid not in got:
+                out.append((v, rid, "missing"))
+            elif got[rid] is not None and not values_kept(vals, got[rid]):
+                out.append((v, rid, "values differ"))
+            elif got[rid] is None and vals and v != "db" and not v.startswith("page:"):
+                out.append((v, rid, "values not observable"))
+        if exact:
+            for rid in got:
+                if rid not in exp:
+                    out.append((v, rid, "unexpected record"))
+
+    def diff(self, do, ent, durable=False):
+        out = []
+        exp = self.state.get(ent, {})
+        full = self._full_views(ent)
+        for v in self.views_of(ent):
+            k = self.ops[v].get("kind")
+            if v in full:
+                self._cmp_set(v, exp, self.read_view(do, v, ent), out)
+            elif k == "search":
+                for rid, vals in sorted(exp.items()):
+                    q = {f: vals.get(f) for f in self.ops[v].get("required") or []}
+                    if any(x is None for x in q.values()):
+                        self.unverified.add((v, f"no query values for record {rid}"))
+                        continue
+                    o = do({"op": "api", "name": v, "body": q})
+                    self._ans(v, o, LIST_ANSWER_KEYS)
+                    got = o.get("records") if isinstance(o.get("records"), dict) else {i: None for i in o.get("items") or []}
+                    self._cmp_set(v, {rid: vals}, got, out, exact=False)
+            else:
+                for rid, vals in sorted(exp.items()):
+                    o = do({"op": "api", "name": v, "body": {"id": rid}})
+                    self._ans(v, o, RECORD_ANSWER_KEYS)
+                    if (o.get("code") or 0) == 404:
+                        out.append((v, rid, "missing"))
+                        continue
+                    r = o.get("record")
+                    if not isinstance(r, dict):
+                        if (o.get("code") or 0) >= 400:
+                            out.append((v, rid, "missing"))
+                        else:
+                            self.unverified.add((v, "detail answer without a record"))
+                        continue
+                    if r.get("id", rid) != rid or not values_kept(vals, r):
+                        out.append((v, rid, "values differ"))
+        for p in self.pages:
+            o = do({"op": "page", "page": p})
+            shown = {k: x for k, x in o.items() if k not in PAGE_PROTOCOL_KEYS} if isinstance(o, dict) else {}
+            if not shown:
+                continue
+            pe = self.page_entity(p, o.get("controls"))
+            if pe is None:
+                self.unverified.add((f"page:{p}", f"page displays {sorted(shown)} and its entity is not known (declare interfaces.page_views)"))
+                continue
+            if pe != ent:
+                continue
+            for k, x in shown.items():
+                if isinstance(x, list) and all(isinstance(i, str) for i in x):
+                    self._cmp_set(f"page:{p}", exp, {i: None for i in x}, out)
+                elif isinstance(x, dict) and all(isinstance(r, dict) for r in x.values()):
+                    self._cmp_set(f"page:{p}", exp, x, out)
+                else:
+                    self.unverified.add((f"page:{p}", f"displayed part {k!r} is not a list of record ids or a map of records"))
+        if durable or not full:
+            self._cmp_set("db", exp, self.read_view(do, "db", ent), out)
+        out += [(v, None, "observation failed") for v in sorted(self.failed_reads)]
+        self.failed_reads = set()
+        return out
+
+
+def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowModel | None = None) -> list[dict]:
+    """The manifest's journeys through the product's own interfaces; the model is SESSION-wide."""
+    ctl_op = _controls(manifest)
+    if model is not None:
+        model.baseline(act)
+    out = []
+    for j in manifest.get("journeys", []):
+        trace, ok, why, obs_j, unv = [], True, "", [], False
+        for st in j.get("steps", []):
+            d = st["do"]
+            if d == "ui":
+                o = act({"op": "click", "control": st["control"], "body": st.get("body")})
+                trace.append(("click", st["control"], o.get("status")))
+            elif d == "api":
+                o = act({"op": "api", "name": st["op"], "body": st.get("body")})
+                trace.append(("api", st["op"], o.get("code")))
+            elif d == "restart":
+                o = act({"op": "restart"})
+                trace.append(("restart", o.get("status")))
+            elif d in ("expect_listed", "expect_stored", "check"):
+                o = {}
+            elif d == "observe":
+                o = act(dict(st.get("action") or {}))
+                trace.append(("observe", (st.get("action") or {}).get("op"), o.get("code") or o.get("status")))
+            else:
+                o = {"status": "FAIL"}
+            resp = o.get("response") or o
+            if d in ("ui", "api"):
+                if o.get("status") == "DOWN" or (resp.get("code") or 0) >= 400 or (d == "ui" and not o.get("network") and not o.get("ui")):
+                    ok, why = False, f"step {d} {st.get('control') or st.get('op')}: {resp.get('code') or o.get('status')} network={o.get('network')}"
+                    break
+                name = st.get("op") if d == "api" else ctl_op.get(st.get("control"))
+                obs_j.append({"action": {"op": d, "name": name}, "observation": resp, "t_ms": o.get("t_ms"),
+                              "latency_ms": o.get("latency_ms"), "unauthenticated": False})
+                if model is not None and model.apply(name, st.get("body"), resp) == "NO_ID":
+                    ok, why = False, f"step {d} {name}: a create returned no id"
+                    break
+            elif d == "restart":
+                if o.get("status") != "PASS":
+                    ok, why = False, "restart failed"
+                    break
+            elif d == "expect_listed":
+                if model is None:
+                    ok, why, unv = False, "expect_listed needs the STATE_MODEL oracle (product profile)", True
+                    break
+                ent = (model.ops.get(st.get("op")) or {}).get("entity")
+                if not ent:
+                    ok, why = False, f"expect_listed {st.get('op')}: not a list operation of a known entity"
+                    break
+                diff = [x for x in model.diff(act, ent) if x[0] == st["op"]]
+                trace.append(("list", st["op"], len(diff)))
+                if diff:
+                    ok, why = False, f"view {st['op']} differs from the expected state: {diff[:3]}"
+                    break
+            elif d == "observe":
+                obs_j.append({"action": st.get("action"), "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
+                              "unauthenticated": bool((st.get("action") or {}).get("unauthenticated"))})
+            elif d == "check":
+                v, w = OR.evaluate(st.get("oracle"), obs_j)
+                trace.append(("check", (st.get("oracle") or {}).get("type"), v))
+                if v != "PASS":
+                    ok, why, unv = False, f"check {(st.get('oracle') or {}).get('type')}: {v} {w}", unv or v == "UNVERIFIABLE"
+                    break
+            elif d == "expect_stored":
+                if model is None:
+                    ok, why, unv = False, "expect_stored needs the STATE_MODEL oracle (product profile)", True
+                    break
+                diff = [x for x in model.diff(act, st.get("entity"), durable=True) if x[0] == "db"]
+                trace.append(("db", st.get("entity"), len(diff)))
+                if diff:
+                    ok, why = False, f"durable store differs from the expected state: {diff[:3]}"
+                    break
+            else:
+                ok, why = False, f"unknown step {d}"
+                break
+        out.append({"id": j["id"], "mandatory": j.get("mandatory", True), "criteria": list(j.get("criteria", [])),
+                    "verdict": "PASS" if ok else ("UNVERIFIABLE" if unv else "FAIL"), "reason": why, "trace": trace})
+    return out
+
+
+class _Exhausted(Exception):
+    pass
+
+
+class Explorer:
+    """Deterministic exploratory job over act() with generic oracles only (see module docstring)."""
+
+    def __init__(self, act, surfaces, budget=None):
+        self.act, self.surfaces, self.budget = act, surfaces, budget
+        self.trajectory, self.findings = [], []
+        self.complete = self.exhausted = False
+        self.used = 0
+        self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
+
+    def _do(self, a):
+        if self.budget is not None and self.used >= self.budget:
+            self.exhausted = True
+            raise _Exhausted()
+        self.used += 1
+        o = self.act(a)
+        self.trajectory.append({"action": a, "observation": {k: v for k, v in o.items() if k != "lines"}})
+        return o
+
+    def _find(self, cls, where, repro, detail=""):
+        if any(f["class"] == cls and f["where"] == where for f in self.findings):
+            return
+        self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": True,
+                              "detail": str(detail)[:300]})
+
+    def run(self):
+        try:
+            self._run()
+            self.complete = not self.exhausted
+        except _Exhausted:
+            self.complete = False
+        return self
+
+    def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
+        d = self.M.diff(self._do, ent, durable=durable)
+        if not d:
+            return True
+        failed = [x for x in d if x[2] == "observation failed"]
+        if failed:
+            self._find("OBSERVATION_FAILED", where, self.trajectory[-4:], failed[:3])
+        d = [x for x in d if x[2] != "observation failed"]
+        if not d:
+            return False
+        base = set(self.M._full_views(ent)) | {"db"}
+        core = [x for x in d if x[0] in base]
+        extra = [x for x in core if x[2] == "unexpected record"]
+        miss = [x for x in core if x[2] != "unexpected record"]
+        if miss:
+            self._find(cls_missing, where, self.trajectory[-4:], miss[:3])
+        if extra:
+            self._find("UNEXPECTED_STATE", where, self.trajectory[-4:], extra[:3])
+        if not core:
+            self._find("VIEW_MISMATCH", where, self.trajectory[-4:], d[:3])
+        for v, rid, why in core:
+            if why == "unexpected record":
+                self.M.state.setdefault(ent, {})[rid] = {}
+            elif v != "db":
+                self.M.state.get(ent, {}).pop(rid, None)
+        return False
+
+    def _restart_check(self, wrote_by):
+        self._do({"op": "restart"})
+        for ent in self.M.entities():
+            if not self._check(ent, wrote_by.get(ent, "restart"), "STATE_LOST_ON_RESTART", durable=True):
+                self.verified_writes -= {n for n, e in self._wents.items() if e == ent}
+
+    def _run(self):
+        sm = self._do({"op": "sitemap"})
+        apis = {o["name"]: o for o in list(self.surfaces.get("api", [])) + list(sm.get("api") or [])}
+        self.stateful = isinstance(self.surfaces.get("state"), ShadowModel)
+        self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()))
+        self.M.ops.update(apis)
+        self.M.pages = sorted(set(self.M.pages) | set(sm.get("pages") or []) | set(self.surfaces.get("pages") or []))
+        lists = sorted(n for n, o in apis.items() if o.get("kind") == "list")
+        served = sorted(set(sm.get("pages") or []))
+        declared_only = sorted(set(self.surfaces.get("pages", [])) - set(served))
+        if self.budget is None:
+            self.budget = min(EXPLORE_ACTIONS_PER_SURFACE * (len(served) + len(declared_only) + len(apis) + 1) * (len(lists) + 3) + 80,
+                              EXPLORE_MAX_ACTIONS)
+        if self.stateful:
+            self.M.baseline(self._do)
+            for ent in self.M.entities():
+                self._check(ent, "restart", "STATE_LOST_ON_RESTART", durable=True)
+        ex_bodies = self.surfaces.get("examples") or {}
+        self._wents, wrote_by = {}, {}
+        order = {"read": 0, "create": 1, "upsert": 1, "merge": 2, "delete": 3, None: 4}
+        for name in sorted(apis, key=lambda n: (order[effect_of(apis[n])], n)):
+            o = apis[name]
+            req, eff, ent = list(o.get("required") or []), effect_of(o), o.get("entity")
+            if eff != "read" and self.stateful:
+                self.write_ops.add(name)
+            if eff is None and self.stateful:
+                self.unclassified.add(name)
+            if eff in ("merge", "delete") or (eff is None and "id" in req):
+                ids = sorted(self.M.state.get(ent, {})) if ent else []
+                cands = [dict({f: synth_alt(f) for f in req if f != "id"}, id=ids[-1])] if ids else []
+            else:
+                cands = [{f: synth(f) for f in req}] + [b for b in ex_bodies.get(name, []) if isinstance(b, dict)]
+            if not cands:
+                cands = [{f: synth(f) for f in req}]
+            r, body, bad = {}, None, False
+            for b in cands:
+                r = self._do({"op": "api", "name": name, "body": b})
+                body = b
+                if r.get("status") == "DOWN" or (r.get("code") or 0) >= 500:
+                    self._find("SERVER_ERROR", name, self.trajectory[-1:])
+                    if r.get("status") == "DOWN":
+                        self._do({"op": "start"})
+                    bad = True
+                    break
+                if (r.get("code") or 0) < 400:
+                    break
+            if not bad and eff == "read" and (r.get("code") or 0) >= 400 and not o.get("required"):
+                self._find("OBSERVATION_FAILED", name, self.trajectory[-1:], f"read answered {r.get('code')}")
+            if self.stateful and not bad and eff not in (None, "read") and (r.get("code") or 0) < 300:
+                t = self.M.apply(name, body, r)
+                if t == "NO_ID":
+                    self._find("NOT_PERSISTED", name, self.trajectory[-1:], "create returned no id")
+                elif t is not None:
+                    self._wents[name] = ent
+                    wrote_by[ent] = name
+                    if self._check(ent, name):
+                        self.verified_writes.add(name)
+            if eff != "read" and not bad:
+                e = self._do({"op": "api", "name": name, "body": {}})
+                if e.get("status") == "DOWN" or (e.get("code") or 0) >= 500:
+                    self._find("SERVER_ERROR", name + " (invalid input)", self.trajectory[-1:])
+                    if e.get("status") == "DOWN":
+                        self._do({"op": "start"})
+                elif self.stateful and (e.get("code") or 0) < 300 and eff not in (None, "read"):
+                    if self.M.apply(name, {}, e) not in (None, "NO_ID"):
+                        self._check(ent, name)
+        if self.stateful and self._wents:
+            self._restart_check(wrote_by)
+        for page in served + declared_only:
+            o = self._do({"op": "page", "page": page})
+            if o.get("status") == "DOWN":
+                self._find("CRASH", page, self.trajectory[-3:])
+                return
+            for c in o.get("controls", []):
+                op = apis.get(c.get("op")) or {}
+                eff, ent = effect_of(op), op.get("entity")
+                fields = list(c.get("fields", []))
+                body = {f: synth(f) for f in fields}
+                if "id" in fields and ent and self.M.state.get(ent):
+                    body = dict({f: synth_alt(f) for f in fields if f != "id"}, id=sorted(self.M.state[ent])[-1])
+                snap = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists} if self.stateful else {}
+                r = self._do({"op": "click", "control": c["id"], "body": body})
+                if r.get("status") == "DOWN" or (r.get("response") or {}).get("code") == 502 and \
+                        "crash" in json.dumps(self._do({"op": "probe", "what": "health"})).lower():
+                    self._find("CRASH", c["id"], self.trajectory[-4:])
+                    self._do({"op": "start"})
+                    continue
+                if self._do({"op": "probe", "what": "health"}).get("status") != "PASS":
+                    self._find("CRASH", c["id"], self.trajectory[-4:])
+                    self._do({"op": "start"})
+                    continue
+                if not r.get("network"):
+                    if not r.get("ui"):
+                        self._find("CONTROL_NO_EFFECT", c["id"], self.trajectory[-2:], "no request and no UI change")
+                    continue
+                code = (r.get("response") or {}).get("code") or 0
+                if 400 <= code < 500:
+                    self._find("INTERFACE_MISMATCH", c["id"], self.trajectory[-2:])
+                    continue
+                if code >= 500:
+                    self._find("SERVER_ERROR", c["id"], self.trajectory[-2:])
+                    continue
+                if eff in (None, "read") or not self.stateful:
+                    if fields and eff is None and self.stateful:
+                        self.unclassified.add(c.get("op") or c["id"])
+                    continue
+                t = self.M.apply(c.get("op"), body, r.get("response") or {})
+                if t == "NO_ID" or not self._check(ent, c["id"]):
+                    after = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists}
+                    if t == "NO_ID" or after == snap:
+                        self._find("CONTROL_NO_EFFECT", c["id"], self.trajectory[-3:], "request had no visible effect")
+                    else:
+                        self._find("NOT_PERSISTED", c["id"], self.trajectory[-3:], "views differ from the expected state")
+                    continue
+                self._wents[c["id"]] = ent
+                wrote_by[ent] = c["id"]
+                e = self._do({"op": "click", "control": c["id"], "body": {}})
+                if e.get("status") == "DOWN" or ((e.get("response") or {}).get("code") or 0) >= 500:
+                    self._find("SERVER_ERROR", c["id"] + " (invalid input)", self.trajectory[-1:])
+                elif ((e.get("response") or {}).get("code") or 0) < 300 and \
+                        self.M.apply(c.get("op"), {}, e.get("response") or {}) not in (None, "NO_ID"):
+                    self._check(ent, c["id"])
+        if self.stateful and any(k not in apis for k in self._wents):
+            self._restart_check(wrote_by)
+
+
+def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None) -> dict:
+    """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model."""
+    from asmh.verify.product_runtime import run_lifecycle
+    ph = (lifecycle or run_lifecycle)(act, manifest)
+    obs = {"phases": ph, "journeys": [], "exploration": None}
+    if ph.get("START") == "PASS":
+        sm = act({"op": "sitemap"})
+        approved = list(manifest["interfaces"].get("api", []))
+        model = ShadowModel(approved + list(sm.get("api") or []),
+                            pages=set(manifest["interfaces"].get("pages", {})) | set(sm.get("pages") or []),
+                            page_views=manifest["interfaces"].get("page_views"),
+                            transforms={o["name"]: dict(o.get("transform") or {}) for o in approved if isinstance(o, dict) and o.get("name")}) \
+            if state_model_applies(manifest) else None
+        obs["journeys"] = run_journeys(act, manifest, model)
+        obs["checks"] = OR.run_checks(act, manifest, judge)
+        if ph.get("HEALTH") == "PASS":
+            act({"op": "restart"})
+        ex = Explorer(act, {"pages": sorted(manifest["interfaces"].get("pages", {})), "api": manifest["interfaces"].get("api", []),
+                            "examples": journey_examples(manifest), "state": model}).run()
+        obs["state_model"] = model is not None
+        rep_deps = act({"op": "probe", "what": "dependencies"}).get("dependencies") or []
+        obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
+        obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
+        obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
+        obs["exploration"] = {"completed": ex.complete or bool(ex.findings), "incomplete": not ex.complete, "budget": ex.budget,
+                              "actions": ex.used, "trajectory": ex.trajectory, "findings": ex.findings}
+    obs["logs"] = act({"op": "logs"}).get("lines", [])
+    return obs
+
+
+def derive_product_verdict(obs, manifest) -> dict:
+    """PASS only when every lifecycle phase PASSED, every mandatory journey and check ran and PASSED, the exploration completed with
+    no mandatory finding and nothing is unverified; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE."""
+    reasons = []
+    ph = (obs or {}).get("phases") or {}
+    for p in PHASES:
+        if ph.get(p) != "PASS":
+            reasons.append(f"phase {p}: {ph.get(p, 'MISSING')}")
+    js = {j.get("id"): j for j in (obs or {}).get("journeys") or [] if isinstance(j, dict)}
+    for j in manifest.get("journeys", []):
+        if j.get("mandatory", True):
+            r = js.get(j["id"])
+            if r is None:
+                reasons.append(f"journey {j['id']}: MISSING")
+            elif r.get("verdict") != "PASS":
+                reasons.append(f"journey {j['id']}: {'NOT_RUN (UNVERIFIABLE)' if r.get('verdict') == 'UNVERIFIABLE' else r.get('verdict')} {r.get('reason', '')}")
+    for c in (obs or {}).get("checks") or []:
+        if c.get("mandatory", True) and c.get("verdict") != "PASS":
+            reasons.append(f"check {c.get('id')}: {'NOT_RUN (UNVERIFIABLE)' if c.get('verdict') == 'UNVERIFIABLE' else c.get('verdict')} {c.get('reason', '')}")
+    cj = {c.get("id") for c in (obs or {}).get("checks") or []}
+    for c in manifest.get("checks") or []:
+        if c.get("mandatory", True) and c.get("id") not in cj and (obs or {}).get("phases", {}).get("START") == "PASS":
+            reasons.append(f"check {c.get('id')}: MISSING")
+    if (obs or {}).get("unverified_writes"):
+        reasons.append(f"write verification: NOT_RUN for operation(s) {obs['unverified_writes']} (effect unclassified, or neither the "
+                       "explorer nor a journey restart-checked them)")
+    if (obs or {}).get("unverified_views"):
+        reasons.append(f"view verification: NOT_RUN for {obs['unverified_views'][:5]} (a view the expected-state model cannot compare)")
+    if (obs or {}).get("persistence_check_declared") is False:
+        reasons.append("persistence across restart: NOT_RUN (the running product stores data and no journey checks it)")
+    ex = (obs or {}).get("exploration")
+    if not isinstance(ex, dict) or not ex.get("completed"):
+        reasons.append("exploration: MISSING")
+    elif ex.get("incomplete") and not ex.get("findings"):
+        reasons.append("exploration: NOT_RUN to completion (action budget exhausted)")
+    else:
+        for f in ex.get("findings") or []:
+            if f.get("mandatory", True):
+                reasons.append(f"exploration finding {f.get('class')} at {f.get('where')}")
+    definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
+    return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons}
+
+
+def route_defect(cls) -> str:
+    return DEFECT_ROUTES.get(cls, "REQUIREMENT_CLARIFICATION" if cls is None else "IMPLEMENTATION_REPAIR")
+
+
+def defects_from(obs) -> list[dict]:
+    out = []
+    ph = obs.get("phases") or {}
+    if ph.get("START") == "FAIL":
+        out.append({"class": "START_FAILURE", "where": "startup", "reproduction": [{"op": "build"}, {"op": "install"}, {"op": "start"}]})
+    if ph.get("DEPENDENCIES") == "FAIL":
+        out.append({"class": "DEPENDENCY_UNREACHABLE", "where": "dependencies", "reproduction": [{"op": "probe", "what": "dependency"}]})
+    for j in obs.get("journeys") or []:
+        if j["verdict"] != "PASS":
+            out.append({"class": "JOURNEY_FAILED", "where": j["id"], "reproduction": j["trace"], "criteria": j.get("criteria", [])})
+    for c in obs.get("checks") or []:
+        if c["verdict"] == "FAIL":
+            out.append({"class": "CHECK_FAILED", "where": c["id"], "reproduction": c["trace"], "criteria": c.get("criteria", []),
+                        "mandatory": c.get("mandatory", True)})
+    for f in (obs.get("exploration") or {}).get("findings") or []:
+        out.append(dict(f))
+    for d in out:
+        d["route"] = route_defect(d["class"])
+    return out
+
+
+def exercised(obs, ticket, comparisons=()) -> bool:
+    """Did this session re-run the check that found the ticket's defect? A missing check is never 'fixed'."""
+    cls, where = ticket.get("class"), str(ticket.get("where") or "")
+    ph, ex = obs.get("phases") or {}, obs.get("exploration") or {}
+    life = all(ph.get(p) == "PASS" for p in PHASES)
+    if cls == "JOURNEY_FAILED":
+        return life and any(j.get("id") == where for j in obs.get("journeys") or [])
+    if cls == "CHECK_FAILED":
+        return life and any(c.get("id") == where and c.get("verdict") in ("PASS", "FAIL") for c in obs.get("checks") or [])
+    if cls in ("START_FAILURE", "DEPENDENCY_UNREACHABLE"):
+        return all(p in ph for p in PHASES)
+    if cls in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION"):
+        return life and where in set(comparisons)
+    target = where.replace(" (invalid input)", "")
+    done = life and bool(ex.get("completed")) and not ex.get("incomplete")
+    if target == "restart":
+        return done and any(t["action"].get("op") == "restart" for t in ex.get("trajectory") or [])
+    acted = any(target in (t["action"].get("control"), t["action"].get("page"), t["action"].get("name") if t["action"].get("op") == "api" else None)
+                for t in ex.get("trajectory") or [])
+    return done and acted
+
+
+def regressions(obs, tickets, comparisons=()) -> dict:
+    found = {(d["class"], d.get("where")) for d in defects_from(obs)}
+    return {t["regression_test"]: ("RECURRED" if (t["class"], t.get("where")) in found else
+                                   "NOT_RECURRED" if exercised(obs, t, comparisons) else "NOT_CHECKED") for t in tickets}

@@ -1,0 +1,205 @@
+"""S1.4.2 signed policy bundle registry with embedded tests and deny floor (FR-POL-04, FR-POL-09; AT-FR-POL-04,
+AT-FR-POL-09 first half; K6 sections 4 and 6). Synthetic keys: alice (author), sam (security approver), mallory
+(author without approver role), bot (a SERVICE key that claims the approver role)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+
+import pytest
+
+from asmh.core.api import InMemoryStateStore
+from asmh.policy.api import (BASE_BUNDLE, REQUIRED_PACKAGES, BundleRefused, PolicyBundleRegistry, PolicyEngine,
+                             PolicyTrust, bundle_digest, read_bundle_files)
+from asmh.schemas import k5
+from tests.dev.policy_fixtures import action_input, copy_base, set_meta, sign
+
+
+@pytest.fixture
+def reg(policy_trust):
+    r = PolicyBundleRegistry(policy_trust)
+    yield r
+    r.close()
+
+
+def fresh(tmp_path, signed_base, name="b"):
+    d = tmp_path / name
+    shutil.copytree(signed_base, d)
+    return d
+
+
+def test_signed_and_reviewed_bundle_loads(reg, signed_base):
+    lb = reg.load(signed_base)
+    files = read_bundle_files(signed_base)
+    assert lb.digest == bundle_digest(files) and lb.version == json.loads((BASE_BUNDLE / "bundle.json").read_text())["version"]
+    assert (lb.author, lb.reviewer) == ("alice", "sam")
+    assert lb.tests_passed >= 24 and lb.examples_passed == 16
+    assert reg.load(signed_base) is lb                                    # same digest: idempotent
+
+
+def test_bundle_ref_is_what_runs_and_evidence_carry(reg, signed_base):
+    lb = reg.load(signed_base)
+    ks = k5()
+    common = ks.schema("common.schema.json")["$defs"]["policyBundle"]
+    assert set(lb.ref()) == set(common["required"])
+    for entity in ("entities/execution-run.schema.json", "entities/verification-evidence.schema.json"):
+        assert "policyBundle" in json.dumps(ks.schema(entity)), entity       # both records bind {version, digest}
+    d = PolicyEngine(reg, InMemoryStateStore()).decide(action_input("tool.call", "read_file", {"path": "a"}))
+    assert d["bundle"] == lb.ref()
+
+
+def test_unsigned_refused(reg, tmp_path, signed_base):
+    b = fresh(tmp_path, signed_base)
+    os.unlink(b / "signatures" / "bundle.dsse.json")
+    with pytest.raises(BundleRefused, match="unsigned"):
+        reg.load(b)
+    assert reg.active() is None
+
+
+@pytest.mark.parametrize("author,reviewer,match", [
+    ("alice", "alice", "same principal"),                 # self-review
+    ("alice", "mallory", "security_approver"),            # reviewer without the role
+    ("alice", "bot", "human"),                            # a service key claiming the approver role
+    ("bot", "sam", "human"),                              # agent/service authored policy
+])
+def test_unreviewed_or_wrongly_reviewed_refused(reg, policy_keys, tmp_path, author, reviewer, match):
+    b = copy_base(tmp_path / "b")
+    sign(b, policy_keys, author=author, reviewer=reviewer)
+    with pytest.raises(BundleRefused, match=match):
+        reg.load(b)
+
+
+def test_author_only_signature_is_unreviewed(reg, policy_keys, tmp_path):
+    from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope
+    from asmh.policy.bundle import bundle_meta, statement
+    b = copy_base(tmp_path / "b")
+    files = read_bundle_files(b)
+    meta = bundle_meta(files)
+    st = statement(meta["name"], meta["version"], bundle_digest(files), author="alice", reviewer="sam", decision_ref="x")
+    env = sign_envelope(json.dumps(st).encode(), IN_TOTO_PAYLOAD_TYPE, [policy_keys["alice"]])
+    (b / "signatures").mkdir()
+    (b / "signatures" / "bundle.dsse.json").write_text(json.dumps(env))
+    with pytest.raises(BundleRefused, match="unreviewed"):
+        reg.load(b)
+
+
+def test_unregistered_keys_refused(policy_keys, signed_base):
+    reg = PolicyBundleRegistry(PolicyTrust())                              # empty register (the real one, today)
+    try:
+        with pytest.raises(BundleRefused, match="registered key"):
+            reg.load(signed_base)
+    finally:
+        reg.close()
+
+
+@pytest.mark.parametrize("mutate", ["edit_policy", "edit_data", "edit_example", "extra_file", "symlink", "bad_sig"])
+def test_tampering_after_signing_refused(reg, tmp_path, signed_base, mutate):
+    b = fresh(tmp_path, signed_base)
+    if mutate == "edit_policy":
+        p = b / "policy" / "deploy.rego"
+        p.write_text(p.read_text().replace('"DENY"', '"ALLOW"'))
+    elif mutate == "edit_data":
+        d = json.loads((b / "data.json").read_text())
+        d["config"]["network"]["allowlist"].append("evil.example:443")
+        (b / "data.json").write_text(json.dumps(d))
+    elif mutate == "edit_example":
+        (b / "examples" / "decisions.json").write_text("[]")
+    elif mutate == "extra_file":
+        (b / "policy" / "zz_backdoor.rego").write_text("package asmh.backdoor\n")
+    elif mutate == "symlink":
+        os.symlink("/etc/passwd", b / "policy" / "link.rego")
+    elif mutate == "bad_sig":
+        env = json.loads((b / "signatures" / "bundle.dsse.json").read_text())
+        sig = env["signatures"][1]["sig"]
+        env["signatures"][1]["sig"] = ("A" if sig[0] != "A" else "B") + sig[1:]
+        (b / "signatures" / "bundle.dsse.json").write_text(json.dumps(env))
+    with pytest.raises(BundleRefused):
+        reg.load(b)
+
+
+def test_at_fr_pol_09_failing_embedded_test_refuses(reg, policy_keys, tmp_path):
+    b = copy_base(tmp_path / "b")
+    p = b / "policy" / "deploy.rego"                     # a policy change the embedded tests catch
+    p.write_text(p.read_text().replace('"decision": "DENY", "reason": "deploy_disabled_r31_until_phase_4"',
+                                       '"decision": "ALLOW", "reason": "deploy_disabled_r31_until_phase_4"'))
+    sign(b, policy_keys)                                 # properly signed and reviewed, still refused
+    with pytest.raises(BundleRefused, match="embedded policy tests failed"):
+        reg.load(b)
+
+
+def test_at_fr_pol_09_failing_decision_example_refuses(reg, policy_keys, tmp_path):
+    b = copy_base(tmp_path / "b")
+    ex = json.loads((b / "examples" / "decisions.json").read_text())
+    ex[0]["expect"]["decision"] = "DENY"
+    (b / "examples" / "decisions.json").write_text(json.dumps(ex))
+    sign(b, policy_keys)
+    with pytest.raises(BundleRefused, match="decision example"):
+        reg.load(b)
+
+
+def test_bundle_without_tests_or_examples_refused(reg, policy_keys, tmp_path):
+    b = copy_base(tmp_path / "b")
+    shutil.rmtree(b / "tests")
+    sign(b, policy_keys)
+    with pytest.raises(BundleRefused):
+        reg.load(b)
+    c = copy_base(tmp_path / "c")
+    shutil.rmtree(c / "examples")
+    sign(c, policy_keys)
+    with pytest.raises(BundleRefused, match="no decision examples"):
+        reg.load(c)
+
+
+def test_missing_required_package_refused(reg, policy_keys, tmp_path):
+    b = copy_base(tmp_path / "b")
+    os.unlink(b / "policy" / "spend.rego")
+    set_meta(b, packages=[p for p in REQUIRED_PACKAGES if p != "asmh.spend"],
+             mandatory=["asmh.deploy", "asmh.merge"])
+    with pytest.raises(BundleRefused, match="required K6 packages"):
+        sign(b, policy_keys)                       # the signing tool refuses it
+    with pytest.raises(BundleRefused, match="required K6 packages"):
+        reg.load(b)                                # and so does the registry, before any signature check
+
+
+def test_downgrade_replay_and_mandatory_removal_refused_previous_stays_active(reg, policy_keys, signed_base, tmp_path):
+    first = reg.load(signed_base)
+    old = copy_base(tmp_path / "old")
+    set_meta(old, version="0.9.0", serial=0)
+    sign(old, policy_keys)
+    with pytest.raises(BundleRefused, match="serial"):
+        reg.load(old)
+    loose = copy_base(tmp_path / "loose")
+    set_meta(loose, version="1.0.1", serial=2, mandatory=["asmh.merge"])   # drops deploy, creds, ... from mandatory
+    sign(loose, policy_keys)
+    with pytest.raises(BundleRefused, match="mandatory"):
+        reg.load(loose)
+    assert reg.active()[0] is first and reg.active()[1].alive()           # a refused load changes nothing
+    newer = copy_base(tmp_path / "newer")
+    set_meta(newer, version="1.0.2", serial=3)
+    sign(newer, policy_keys)
+    second = reg.load(newer)
+    assert reg.active()[0] is second and second.digest != first.digest
+    assert [h["result"] for h in reg.history] == ["ACTIVATED", "REFUSED", "REFUSED", "ACTIVATED"]
+
+
+def test_shipped_base_bundle_is_unsigned_until_the_owner_signs(reg):
+    assert not (BASE_BUNDLE / "signatures").exists()
+    with pytest.raises(BundleRefused, match="unsigned"):
+        reg.load(BASE_BUNDLE)
+
+
+def test_real_signer_register_is_owner_provisioned_and_empty():
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[2] / "governance" / "policies" / "policy-signers.json"
+    trust = PolicyTrust.from_file(p)
+    assert trust.entries == {}
+
+
+def test_generated_policy_data_in_sync():
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    r = subprocess.run([sys.executable, str(root / "tools" / "gen_policy_data.py"), "--check"], capture_output=True)
+    assert r.returncode == 0, r.stdout + r.stderr

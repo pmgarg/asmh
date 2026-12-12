@@ -1,0 +1,362 @@
+"""Trusted in-process test runner (S1.9.7; FR-VR-16, LLD C13.1 candidate_in_process profile).
+
+This file is NOT imported by ASMH: the verifier mounts it read-only into the in-process execution container and runs it
+as the container's entry point. It is the integrity half of the "one-way structured output channel".
+
+Inside one container (network none, read-only root, no persistence, per-criterion lifetime):
+
+* the PARENT process (uid 0 with only CAP_SETUID/CAP_SETGID, never anything else) runs pytest on the protected test
+  files and writes the JUnit report into /out/res (owned by uid 0, mode 0755);
+* the CHILD process drops to uid 10001 before it imports any candidate code, and serves requests over two pipes: import a
+  module, read an attribute, call a function, iterate, take a length. Only plain data crosses back: exact builtin types
+  (None, bool, int, float, str, bytes, list, tuple, dict, set, frozenset), tagged; any other value is an opaque handle on
+  which the parent allows attribute access, calls, iteration and len, but refuses equality, ordering, hashing and truth
+  (a candidate-defined __eq__ or __bool__ never decides a test).
+
+The candidate therefore never runs in the process that executes the assertions and writes the report: it cannot patch
+pytest, rewrite the test functions, overwrite the report (other uid, no CAP_DAC_OVERRIDE) or signal the parent (no
+CAP_KILL). The protected tests see the candidate's modules through import proxies (``import calc``, ``from calc import
+mul``); exceptions raised by candidate code come back as the builtin exception class, or as a stable synthetic subclass
+of the builtin bases for a candidate-defined exception class. Anything the proxy cannot carry fails the test (never
+passes it).
+
+Usage: python -P -s /runner/inproc_runner.py <pythonpath colon list relative to /ws> <pytest args...>
+"""
+import builtins
+import importlib.abc
+import importlib.machinery
+import json
+import math
+import os
+import struct
+import sys
+import types
+
+CHILD_UID = 10001
+MAX_MSG = 16 * 1024 * 1024
+MAX_DEPTH = 64
+
+
+# ------------------------------------------------------------------ framing
+def _send(fd, obj):
+    data = json.dumps(obj, separators=(",", ":"), allow_nan=False).encode()
+    if len(data) > MAX_MSG:
+        data = json.dumps({"err": {"name": "MemoryError", "bases": ["MemoryError"], "msg": "reply too large"}}).encode()
+    os.write(fd, struct.pack(">I", len(data)))
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        view = view[n:]
+
+
+def _recv(fd):
+    head = _read_exact(fd, 4)
+    if head is None:
+        return None
+    (n,) = struct.unpack(">I", head)
+    if n > MAX_MSG:
+        raise RuntimeError("message too large")
+    body = _read_exact(fd, n)
+    if body is None:
+        return None
+    return json.loads(body)
+
+
+def _read_exact(fd, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = os.read(fd, n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
+
+# ------------------------------------------------------------------ value encoding (child side)
+def _builtin_bases(cls):
+    return [c.__name__ for c in cls.__mro__ if c.__module__ == "builtins" and issubclass(c, BaseException)]
+
+
+class _Encoder:
+    def __init__(self):
+        self.refs = {}
+
+    def ref(self, obj):
+        rid = len(self.refs) + 1
+        self.refs[rid] = obj
+        kind = "module" if isinstance(obj, types.ModuleType) else "class" if isinstance(obj, type) else \
+            "callable" if callable(obj) else "object"
+        out = {"$t": "ref", "id": rid, "kind": kind,
+               "name": f"{getattr(obj, '__module__', '') or ''}.{getattr(obj, '__qualname__', type(obj).__qualname__)}"}
+        if isinstance(obj, type) and issubclass(obj, BaseException):
+            out["exc_bases"] = _builtin_bases(obj)
+        return out
+
+    def enc(self, v, depth=0):
+        if depth > MAX_DEPTH:
+            raise ValueError("value nested too deeply")
+        t = type(v)
+        if v is None or t is bool or t is int or t is str:
+            return v
+        if t is float:
+            return v if math.isfinite(v) else {"$t": "float", "v": repr(v)}
+        if t is bytes:
+            return {"$t": "bytes", "v": v.hex()}
+        if t is list:
+            return [self.enc(x, depth + 1) for x in v]
+        if t is tuple:
+            return {"$t": "tuple", "v": [self.enc(x, depth + 1) for x in v]}
+        if t is set or t is frozenset:
+            return {"$t": t.__name__, "v": [self.enc(x, depth + 1) for x in v]}
+        if t is dict:
+            return {"$t": "dict", "v": [[self.enc(k, depth + 1), self.enc(x, depth + 1)] for k, x in v.items()]}
+        return self.ref(v)
+
+    def dec(self, v):
+        if isinstance(v, list):
+            return [self.dec(x) for x in v]
+        if isinstance(v, dict):
+            t = v.get("$t")
+            if t == "ref":
+                return self.refs[v["id"]]
+            return _decode_tagged(v, self.dec)
+        return v
+
+
+def _decode_tagged(v, dec):
+    t = v["$t"]
+    if t == "float":
+        return float(v["v"])
+    if t == "bytes":
+        return bytes.fromhex(v["v"])
+    if t == "tuple":
+        return tuple(dec(x) for x in v["v"])
+    if t == "set":
+        return set(dec(x) for x in v["v"])
+    if t == "frozenset":
+        return frozenset(dec(x) for x in v["v"])
+    if t == "dict":
+        return {dec(k): dec(x) for k, x in v["v"]}
+    raise ValueError(f"unknown tag {t!r}")
+
+
+def _serve(rfd, wfd, pythonpath):
+    os.setgroups([])
+    os.setgid(CHILD_UID)
+    os.setuid(CHILD_UID)
+    if os.getuid() != CHILD_UID or os.geteuid() != CHILD_UID:
+        os._exit(70)
+    os.chdir("/ws")
+    sys.path[:0] = [os.path.join("/ws", p) for p in pythonpath]
+    E = _Encoder()
+    while True:
+        req = _recv(rfd)
+        if req is None:
+            os._exit(0)
+        try:
+            op = req["op"]
+            if op == "import":
+                import importlib
+                res = E.ref(importlib.import_module(req["name"]))
+            else:
+                target = E.refs[req["ref"]]
+                if op == "getattr":
+                    res = E.enc(getattr(target, req["name"]))
+                elif op == "call":
+                    args = [E.dec(a) for a in req["args"]]
+                    kwargs = {k: E.dec(a) for k, a in req["kwargs"].items()}
+                    res = E.enc(target(*args, **kwargs))
+                elif op == "iter":
+                    res = E.enc(list(iter(target)))
+                elif op == "len":
+                    res = E.enc(len(target))
+                elif op == "repr":
+                    res = E.enc(repr(target)[:2000])
+                else:
+                    raise ValueError(f"unknown op {op!r}")
+            reply = {"ok": res}
+        except BaseException as e:          # noqa: BLE001 - everything the candidate raises is reported as data
+            reply = {"err": {"name": f"{type(e).__module__}.{type(e).__qualname__}", "bases": _builtin_bases(type(e)),
+                             "msg": str(e)[:2000]}}
+        try:
+            _send(wfd, reply)
+        except (ValueError, TypeError) as e:
+            _send(wfd, {"err": {"name": "builtins.ValueError", "bases": ["ValueError"], "msg": f"unencodable reply: {e}"}})
+
+
+# ------------------------------------------------------------------ parent side: proxies
+class _Remote:
+    def __init__(self, wfd, rfd):
+        self.wfd, self.rfd = wfd, rfd
+        self.exc_types = {}
+
+    def ask(self, req):
+        _send(self.wfd, req)
+        rep = _recv(self.rfd)
+        if rep is None:
+            raise RuntimeError("candidate process ended")
+        if "err" in rep:
+            raise self.exc_type(rep["err"]["name"], rep["err"]["bases"])(rep["err"]["msg"])
+        return self.dec(rep["ok"])
+
+    def exc_type(self, name, bases):
+        mod, _, qual = name.rpartition(".")
+        if mod == "builtins" and isinstance(getattr(builtins, qual, None), type) and issubclass(getattr(builtins, qual), BaseException):
+            return getattr(builtins, qual)
+        if name not in self.exc_types:
+            bs = tuple(getattr(builtins, b) for b in bases if b not in ("BaseException", "object")
+                       and isinstance(getattr(builtins, b, None), type)) or (Exception,)
+            bs = tuple(b for b in bs if not any(b is not o and issubclass(o, b) for o in bs)) or (Exception,)
+            try:
+                self.exc_types[name] = type(qual or "CandidateError", bs, {"__module__": mod or "candidate"})
+            except TypeError:
+                self.exc_types[name] = type(qual or "CandidateError", (Exception,), {"__module__": mod or "candidate"})
+        return self.exc_types[name]
+
+    def enc(self, v, depth=0):
+        """Arguments sent to the candidate: plain data or handles the candidate gave us; anything else is refused."""
+        if depth > MAX_DEPTH:
+            raise ValueError("argument nested too deeply")
+        if isinstance(v, RemoteObject):
+            return {"$t": "ref", "id": object.__getattribute__(v, "_rid")}
+        if isinstance(v, RemoteModule):
+            return {"$t": "ref", "id": v.__dict__["_rid"]}
+        t = type(v)
+        if v is None or t in (bool, int, str):
+            return v
+        if t is float:
+            return v if math.isfinite(v) else {"$t": "float", "v": repr(v)}
+        if t is bytes:
+            return {"$t": "bytes", "v": v.hex()}
+        if t is list:
+            return [self.enc(x, depth + 1) for x in v]
+        if t is tuple:
+            return {"$t": "tuple", "v": [self.enc(x, depth + 1) for x in v]}
+        if t in (set, frozenset):
+            return {"$t": t.__name__, "v": [self.enc(x, depth + 1) for x in v]}
+        if t is dict:
+            return {"$t": "dict", "v": [[self.enc(k, depth + 1), self.enc(x, depth + 1)] for k, x in v.items()]}
+        raise TypeError(f"cannot pass a {t.__name__} to candidate code (plain data only)")
+
+    def dec(self, v):
+        if isinstance(v, list):
+            return [self.dec(x) for x in v]
+        if isinstance(v, dict):
+            if v.get("$t") == "ref":
+                if v.get("exc_bases") is not None:
+                    return self.exc_type(v["name"], v["exc_bases"])
+                return RemoteObject(self, v["id"], v["kind"], v["name"])
+            return _decode_tagged(v, self.dec)
+        return v
+
+
+def _refuse(*_a, **_k):
+    raise TypeError("a candidate object is not a value: compare its plain attributes or return values instead")
+
+
+class RemoteObject:
+    __slots__ = ("_remote", "_rid", "_kind", "_name")
+
+    def __init__(self, remote, rid, kind, name):
+        object.__setattr__(self, "_remote", remote)
+        object.__setattr__(self, "_rid", rid)
+        object.__setattr__(self, "_kind", kind)
+        object.__setattr__(self, "_name", name)
+
+    def __getattr__(self, name):
+        return object.__getattribute__(self, "_remote").ask({"op": "getattr", "ref": object.__getattribute__(self, "_rid"), "name": name})
+
+    def __call__(self, *args, **kwargs):
+        r = object.__getattribute__(self, "_remote")
+        return r.ask({"op": "call", "ref": object.__getattribute__(self, "_rid"), "args": [r.enc(a) for a in args],
+                      "kwargs": {k: r.enc(a) for k, a in kwargs.items()}})
+
+    def __iter__(self):
+        return iter(object.__getattribute__(self, "_remote").ask({"op": "iter", "ref": object.__getattribute__(self, "_rid")}))
+
+    def __len__(self):
+        n = object.__getattribute__(self, "_remote").ask({"op": "len", "ref": object.__getattribute__(self, "_rid")})
+        if type(n) is not int:
+            raise TypeError("len() of a candidate object is not an int")
+        return n
+
+    def __repr__(self):
+        return f"<candidate {object.__getattribute__(self, '_kind')} {object.__getattribute__(self, '_name')}>"
+
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __bool__ = __hash__ = __contains__ = _refuse
+
+
+class RemoteModule(types.ModuleType):
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return self.__dict__["_remote"].ask({"op": "getattr", "ref": self.__dict__["_rid"], "name": name})
+
+
+class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def __init__(self, remote, tops):
+        self.remote, self.tops = remote, tops
+
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in self.tops:
+            return importlib.machinery.ModuleSpec(name, self, is_package=True)
+        return None
+
+    def create_module(self, spec):
+        m = RemoteModule(spec.name)
+        ref = self.remote.ask({"op": "import", "name": spec.name})
+        m.__dict__["_remote"] = self.remote
+        m.__dict__["_rid"] = object.__getattribute__(ref, "_rid")
+        m.__path__ = []
+        return m
+
+    def exec_module(self, module):
+        return None
+
+
+def _candidate_tops(pythonpath):
+    tops = set()
+    for p in pythonpath:
+        d = os.path.join("/ws", p)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            if n.endswith(".py") and n[:-3].isidentifier():
+                tops.add(n[:-3])
+            elif n.isidentifier() and os.path.isdir(os.path.join(d, n)):
+                tops.add(n)
+    return tops - set(sys.stdlib_module_names) - {"pytest", "_pytest", "pluggy"}
+
+
+def main():
+    pythonpath = [p for p in sys.argv[1].split(":") if p]
+    args = sys.argv[2:]
+    os.umask(0o022)
+    os.makedirs("/out/res", mode=0o755)
+    req_r, req_w = os.pipe()
+    rep_r, rep_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(req_w)
+        os.close(rep_r)
+        try:
+            _serve(req_r, rep_w, pythonpath)
+        finally:
+            os._exit(0)
+    os.close(req_r)
+    os.close(rep_w)
+    remote = _Remote(req_w, rep_r)
+    os.chdir("/")
+    import importlib.util
+    import pytest                       # pytest and everything it imports come from the runner image, never the candidate
+    tops = {t for t in _candidate_tops(pythonpath) if t not in sys.modules and importlib.util.find_spec(t) is None}
+    sys.meta_path.insert(0, _Finder(remote, tops))
+    rc = pytest.main([*args, "--junitxml=/out/res/junit.xml"])
+    os.close(req_w)
+    sys.exit(int(rc))
+
+
+if __name__ == "__main__":
+    main()

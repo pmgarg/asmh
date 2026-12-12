@@ -1,0 +1,55 @@
+# Workstream B (S1.4.4, S1.5.1, S1.5.6) on the owner's self-hosted KVM runner: one microVM per Z4 role, each with the
+# role's drives and network class, runs the in-guest role probe (every role-matrix cell from inside the sandbox, and
+# that no sandbox reaches the signer). Runs ONLY on pushes to phase1/ws-b-* branches of this repository or a manual
+# dispatch; never on pull_request, so fork code never reaches the owner's machine. No model calls, no secrets.
+name: kvm-role-sandbox
+on:
+  push:
+    branches: ["phase1/ws-b-*"]
+    paths: ["asmh/security/**", "tools/role_sandbox.py", "tools/bench_env.py", "tools/build_trial_rootfs.sh",
+            ".github/workflows/kvm-role-sandbox.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  role-sandbox:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Role sandbox tool present on this commit
+        id: tool
+        run: |
+          if [ -f tools/role_sandbox.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "tools/role_sandbox.py is not on this commit, nothing to run"; fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: steps.tool.outputs.present == 'true'
+      - run: uv sync --frozen
+        if: steps.tool.outputs.present == 'true'
+      - name: Host prerequisites
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+          test -x /usr/local/sbin/asmh-bench-net || { echo "root helper not installed (tools/host/asmh-bench-net)"; exit 1; }
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        if: steps.tool.outputs.present == 'true'
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs
+        if: steps.tool.outputs.present == 'true'
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: One microVM per Z4 role, role probe inside each (no model spend)
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          uv run --frozen python -I tools/role_sandbox.py all --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/role-sandbox"
+      - name: Role sandbox report
+        if: always() && steps.tool.outputs.present == 'true'
+        run: |
+          ls "$RUNNER_TEMP/role-sandbox" 2>/dev/null || true
+          find "$RUNNER_TEMP/role-sandbox" -maxdepth 1 -name '*.json' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; 2>/dev/null || true

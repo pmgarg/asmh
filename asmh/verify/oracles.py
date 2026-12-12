@@ -1,0 +1,415 @@
+"""Product validation oracles (LLD C13.24, FR-VR-33; P01 §3.4.3, P06 §3.2, P07 §2.4, P10 §3.3).
+
+Every oracle reads recorded observations only and never calls the product. Each returns PASS, FAIL or UNVERIFIABLE; anything it
+cannot evaluate (unknown type, malformed specification, missing observation, non-finite number) is UNVERIFIABLE, never PASS.
+
+Semantics follow the reference kernel module ``design/baseline/tools/asmh_ref/oracles.py`` exactly (the tests compare both on
+random inputs). The STATE_MODEL oracle (the expected-state model of a record-keeping product) is evaluated by journeys and the
+exploratory session (S1.18.3), not here; JUDGED checks are decided by :func:`judged_verdict` over a qualified judge's item verdicts.
+"""
+from __future__ import annotations
+
+import json
+import math
+from typing import Callable, Mapping
+
+ORACLE_TYPES = ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "STATE_MACHINE", "PROTOCOL", "TEMPORAL", "PERFORMANCE", "VISUAL",
+                "SECURITY", "STATE_MODEL", "JUDGED", "DIFFERENTIAL")
+SOURCES = ("QA_AUTHORED", "CANDIDATE_SUITE")
+CHANNELS = ("BROWSER", "DESKTOP", "MOBILE", "API", "CLI", "TEST_HOST", "SIMULATOR", "HARDWARE")
+# the actions a check may take through each adapter channel (P01 App. A.2: traces must be reproducible through the public interface)
+PUBLIC_OPS = {"BROWSER": ("page", "click", "restart"), "DESKTOP": ("page", "click", "restart"), "MOBILE": ("page", "click", "restart"),
+              "API": ("api", "restart"), "CLI": ("cli", "restart"), "TEST_HOST": ("call",), "SIMULATOR": ("sim", "restart"),
+              "HARDWARE": ("device",)}
+# read-only white-box inspections: they may turn a PASS into FAIL (a contradiction), never make a criterion verified
+WHITE_BOX_OPS = ("logs", "db", "probe", "sitemap", "config", "source")
+NORMALISERS: dict[str, Callable] = {
+    "strip": lambda v: v.strip() if isinstance(v, str) else v,
+    "upper": lambda v: v.upper() if isinstance(v, str) else v,
+    "lower": lambda v: v.lower() if isinstance(v, str) else v,
+    "collapse_ws": lambda v: " ".join(v.split()) if isinstance(v, str) else v,
+}
+LIMIT_KEYS = {"time_ms": "TIME_LIMIT", "memory_mb": "MEMORY_LIMIT"}
+FAILURE_CLASSES = ("WRONG_ANSWER", "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "BUILD_ERROR", "NOT_RUN")
+
+
+class Unverifiable(Exception):
+    """The oracle cannot decide on these observations."""
+
+
+def _same(a, b) -> bool:
+    """JSON equality; a non-finite number is not JSON and is never equal to anything (ValueError -> UNVERIFIABLE)."""
+    return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
+
+
+def normalise(value, ops):
+    """Apply the declared normalisations (approved data contract) in order; an unknown normaliser is UNVERIFIABLE."""
+    for op in ops or []:
+        if isinstance(op, str) and op.startswith("round:") and op[6:].isdigit():
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                value = round(value, int(op[6:]))
+            continue
+        if op not in NORMALISERS:
+            raise Unverifiable(f"unknown normaliser {op!r}")
+        value = NORMALISERS[op](value)
+    return value
+
+
+def _get(obs, path):
+    cur = obs
+    for p in str(path).split(".") if path else []:
+        if isinstance(cur, dict) and p in cur:
+            cur = cur[p]
+        elif isinstance(cur, list) and p.isdigit() and int(p) < len(cur):
+            cur = cur[int(p)]
+        else:
+            raise Unverifiable(f"observation has no {path!r}")
+    return cur
+
+
+def _num(x, what) -> float:
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise Unverifiable(f"{what} is not a finite number: {x!r}")
+    return float(x)
+
+
+def _pick(observations, spec, key="observe"):
+    i = spec.get(key, -1)
+    if not isinstance(i, int) or not observations or not (-len(observations) <= i < len(observations)):
+        raise Unverifiable(f"no observation {i!r}")
+    return observations[i]["observation"]
+
+
+def _expected_output(obs, spec):
+    o = _pick(obs, spec)
+    got = normalise(_get(o, spec.get("field")), spec.get("normalise"))
+    if "expected" not in spec:
+        raise Unverifiable("no expected value in the oracle")          # registers STR-13: a missing expectation never passes
+    if o is None:
+        raise Unverifiable("no observation")
+    exp = normalise(spec.get("expected"), spec.get("normalise"))
+    return ("PASS", "") if _same(got, exp) else ("FAIL", f"{spec.get('field')}: expected {exp!r}, observed {got!r}")
+
+
+def _numerical(obs, spec):
+    o = _pick(obs, spec)
+    got, ref = _num(_get(o, spec.get("field")), "observed value"), _num(spec.get("reference"), "reference")
+    at, rt = _num(spec.get("abs_tol", 0.0), "abs_tol"), _num(spec.get("rel_tol", 0.0), "rel_tol")
+    if at < 0 or rt < 0:
+        raise Unverifiable("negative tolerance")
+    ok = abs(got - ref) <= at + rt * abs(ref)
+    return ("PASS", "") if ok else ("FAIL", f"{spec.get('field')}: {got} differs from {ref} beyond tolerance (abs {at}, rel {rt})")
+
+
+def _vals(obs, spec):
+    idx = spec.get("observations")
+    if not isinstance(idx, list) or len(idx) < 2:
+        raise Unverifiable("a property needs at least two observation indexes")
+    return [_get(_pick(obs, {"observe": i}), spec.get("field")) for i in idx]
+
+
+PROPERTIES: dict[str, Callable] = {
+    "equal": lambda v: all(_same(x, v[0]) for x in v),
+    "non_decreasing": lambda v: all(_num(a, "value") <= _num(b, "value") for a, b in zip(v, v[1:])),
+    "strictly_increasing": lambda v: all(_num(a, "value") < _num(b, "value") for a, b in zip(v, v[1:])),
+    "all_distinct": lambda v: len({json.dumps(x, sort_keys=True) for x in v}) == len(v),
+}
+
+
+def _property(obs, spec):
+    name = spec.get("property")
+    if name not in PROPERTIES:
+        raise Unverifiable(f"unknown property {name!r}")
+    return ("PASS", "") if PROPERTIES[name](_vals(obs, spec)) else ("FAIL", f"property {name} does not hold for {spec.get('field')}")
+
+
+def _sequence(obs, field):
+    seq = []
+    for o in obs:
+        v = o["observation"].get(field)
+        if isinstance(v, list):
+            seq += v
+        elif v is not None:
+            seq.append(v)
+    return seq
+
+
+def _state_machine(obs, spec, field="state"):
+    allowed = {tuple(t) for t in spec.get("transitions") or [] if isinstance(t, (list, tuple)) and len(t) == 2}
+    if not allowed or "initial" not in spec:
+        raise Unverifiable("state machine oracle needs transitions and an initial state")
+    seq = _sequence(obs, spec.get("field", field))
+    if not seq:
+        raise Unverifiable("no observed states")
+    if seq[0] != spec["initial"]:
+        return "FAIL", f"started in {seq[0]!r}, expected {spec['initial']!r}"
+    bad = [(a, b) for a, b in zip(seq, seq[1:]) if a != b and (a, b) not in allowed]
+    if bad:
+        return "FAIL", f"disallowed transitions {bad[:3]}"
+    final = spec.get("final")
+    if final is not None and seq[-1] not in (final if isinstance(final, list) else [final]):
+        return "FAIL", f"ended in {seq[-1]!r}"
+    return "PASS", ""
+
+
+def _protocol(obs, spec):
+    v, why = _state_machine(obs, dict(spec, field=spec.get("field", "message")), "message")
+    if v != "PASS":
+        return v, why
+    seq = _sequence(obs, spec.get("field", "message"))
+    miss = [m for m in spec.get("required") or [] if m not in seq]
+    return ("FAIL", f"required messages not observed: {miss}") if miss else ("PASS", "")
+
+
+def _temporal(obs, spec):
+    a, b, mx = spec.get("after"), spec.get("event"), _num(spec.get("max_ms"), "max_ms")
+    ts = [(o["observation"].get("event"), o.get("t_ms")) for o in obs]
+    ta = next((t for e, t in ts if e == a and t is not None), None)
+    tb = next((t for e, t in ts if e == b and t is not None and ta is not None and t >= ta), None)
+    if ta is None:
+        raise Unverifiable(f"event {a!r} not observed")
+    if tb is None:
+        return "FAIL", f"{b!r} not observed after {a!r}"
+    return ("PASS", "") if tb - ta <= mx else ("FAIL", f"{b!r} after {tb - ta} ms > {mx} ms")
+
+
+def _performance(obs, spec):
+    lat = [o.get("latency_ms") for o in obs if isinstance(o.get("latency_ms"), (int, float))]
+    n = int(spec.get("min_samples", 20))
+    q, bound = _num(spec.get("quantile", 0.95), "quantile"), _num(spec.get("max_ms"), "max_ms")
+    if len(lat) < n:
+        raise Unverifiable(f"{len(lat)} latency samples < {n}")
+    lat = sorted(lat)
+    k = min(len(lat) - 1, max(0, math.ceil(q * len(lat)) - 1))
+    return ("PASS", "") if lat[k] <= bound else ("FAIL", f"p{int(q * 100)} {lat[k]} ms > {bound} ms")
+
+
+def _visual(obs, spec):
+    shown = _get(_pick(obs, spec), spec.get("field", "rendered"))
+    exp = spec.get("expected_elements")
+    if not isinstance(exp, list) or not exp:
+        raise Unverifiable("visual oracle needs expected_elements")
+    text = json.dumps(shown, sort_keys=True)
+    miss = [e for e in exp if json.dumps(e)[1:-1] not in text]
+    return ("FAIL", f"not rendered: {miss[:3]}") if miss else ("PASS", "")
+
+
+def _security(obs, spec):
+    codes = [o["observation"].get("code") for o in obs if o.get("unauthenticated")]
+    if not codes:
+        raise Unverifiable("no unauthenticated action observed")
+    if any(c not in (401, 403) for c in codes):
+        return "FAIL", f"unauthenticated action answered {codes}"
+    leak = [m for m in spec.get("forbidden_markers") or [] for o in obs if m in json.dumps(o["observation"])]
+    return ("FAIL", f"forbidden marker in an answer: {leak[:2]}") if leak else ("PASS", "")
+
+
+def _differential(obs, spec):
+    rec, field, changes = spec.get("recording"), spec.get("field"), spec.get("documented_changes") or {}
+    if not isinstance(rec, list) or not rec:
+        raise Unverifiable("differential oracle needs a recorded reference")
+    if len(obs) != len(rec):
+        raise Unverifiable(f"{len(obs)} observations for {len(rec)} recorded reference observations")
+    if not isinstance(changes, dict):
+        raise Unverifiable("documented_changes must map an observation index to its documented new value")
+    diff = []
+    for i, (o, r) in enumerate(zip(obs, rec)):
+        got = normalise(_get(o["observation"], field), spec.get("normalise"))
+        exp = normalise(changes.get(str(i), r), spec.get("normalise"))
+        if not _same(got, exp):
+            diff.append((i, exp, got))
+    return ("FAIL", f"differs from the recorded reference at {diff[:3]}") if diff else ("PASS", "")
+
+
+EVALUATORS: dict[str, Callable] = {
+    "DIFFERENTIAL": _differential, "EXPECTED_OUTPUT": _expected_output, "NUMERICAL": _numerical, "PROPERTY": _property,
+    "STATE_MACHINE": _state_machine, "PROTOCOL": _protocol, "TEMPORAL": _temporal, "PERFORMANCE": _performance,
+    "VISUAL": _visual, "SECURITY": _security,
+}
+
+
+def evaluate(oracle, observations) -> tuple[str, str]:
+    """(verdict, reason). Fail closed: an unknown type, a malformed spec or a missing observation is UNVERIFIABLE."""
+    if not isinstance(oracle, dict) or oracle.get("type") not in EVALUATORS:
+        t = oracle.get("type") if isinstance(oracle, dict) else oracle
+        return "UNVERIFIABLE", f"oracle type {t!r} cannot be evaluated here"
+    try:
+        return EVALUATORS[oracle["type"]](observations, oracle)
+    except Unverifiable as e:
+        return "UNVERIFIABLE", str(e)
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError, OverflowError) as e:
+        return "UNVERIFIABLE", f"oracle could not be evaluated: {type(e).__name__}"
+
+
+def limit_errors(limits, where: str) -> list[str]:
+    if limits is None:
+        return []
+    if not isinstance(limits, dict) or not limits or any(k not in LIMIT_KEYS for k in limits):
+        return [f"{where}: limits {limits!r} may name only {sorted(LIMIT_KEYS)}"]
+    return [f"{where}: limit {k}={v!r} must be a positive number" for k, v in limits.items()
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0]
+
+
+def check_spec_errors(check, profile_oracles) -> list[str]:
+    """Registration-time checks of one non-journey obligation (FR-VR-33)."""
+    if not isinstance(check, dict):
+        return ["a check must be an object"]
+    E: list[str] = []
+    o = check.get("oracle") if isinstance(check.get("oracle"), dict) else {}
+    cid = check.get("id")
+    if check.get("source", "QA_AUTHORED") not in SOURCES:
+        E.append(f"check {cid}: unknown obligation source {check.get('source')!r}")
+    if o.get("type") == "JUDGED":
+        cl = o.get("checklist")
+        if not o.get("family") or not isinstance(cl, list) or not cl or not all(isinstance(i, dict) and i.get("item") for i in cl) \
+                or not any(i.get("critical") for i in cl):
+            E.append(f"check {cid}: a JUDGED oracle names a rubric family and a checklist with at least one critical item")
+    if o.get("type") not in ORACLE_TYPES or o.get("type") == "STATE_MODEL":
+        E.append(f"check {cid}: oracle type {o.get('type')!r} is not a check oracle")
+    elif o.get("type") not in (profile_oracles or ()):
+        E.append(f"check {cid}: oracle {o.get('type')} is not declared in the product profile")
+    if check.get("channel") not in CHANNELS:
+        E.append(f"check {cid}: unknown adapter channel {check.get('channel')!r}")
+    code_review = o.get("type") == "JUDGED" and any(isinstance(a, dict) and a.get("op") == "source" for a in check.get("corroborate") or [])
+    if not isinstance(check.get("actions"), list) or (not check["actions"] and not code_review):
+        E.append(f"check {cid}: no action on the product (only a JUDGED code review that inspects the source may have none)")
+    w = check.get("weight", 1)
+    if isinstance(w, bool) or not isinstance(w, (int, float)) or not 0 < w <= 100:
+        E.append(f"check {cid}: weight {w!r} must be a number in (0, 100]")
+    E += limit_errors(check.get("limits"), f"check {cid}")
+    pub = PUBLIC_OPS.get(check.get("channel"), ())
+    for a in check.get("actions") or [] if isinstance(check.get("actions"), list) else []:
+        if not isinstance(a, dict) or a.get("op") not in pub:
+            E.append(f"check {cid}: action {(a.get('op') if isinstance(a, dict) else a)!r} is not a public operation of channel "
+                     f"{check.get('channel')}")
+    for a in check.get("corroborate") or []:
+        if not isinstance(a, dict) or a.get("op") not in WHITE_BOX_OPS:
+            E.append(f"check {cid}: corroboration {a!r} is not a read-only white-box inspection {WHITE_BOX_OPS}")
+    co = check.get("corroboration_oracle")
+    if co is not None and (not isinstance(co, dict) or co.get("type") not in EVALUATORS):
+        E.append(f"check {cid}: corroboration oracle {co!r} cannot be evaluated")
+    for op in o.get("normalise") or []:
+        if op not in NORMALISERS and not (isinstance(op, str) and op.startswith("round:") and op[6:].isdigit()):
+            E.append(f"check {cid}: unknown normaliser {op!r}")
+    return E
+
+
+def judged_verdict(oracle: Mapping, result) -> tuple[str, str]:
+    """Deterministic decision over a judge's item verdicts (P06 §3.2): no qualified judge -> UNVERIFIABLE; a critical item FAIL ->
+    FAIL; a critical item not PASS -> UNVERIFIABLE; detail items never decide."""
+    if not isinstance(result, dict) or not result.get("qualified"):
+        why = result.get("reason", "none") if isinstance(result, dict) else "none"
+        return "UNVERIFIABLE", f"no judge qualified for rubric family {oracle.get('family')!r}: {why}"
+    got = result.get("items") if isinstance(result.get("items"), dict) else {}
+    crit = [i["item"] for i in oracle.get("checklist") or [] if i.get("critical")]
+    fail = [c for c in crit if got.get(c) == "FAIL"]
+    if fail:
+        return "FAIL", f"critical checklist items failed: {fail[:5]}"
+    unv = [c for c in crit if got.get(c) != "PASS"]
+    if unv:
+        return "UNVERIFIABLE", f"critical checklist items not verified: {unv[:5]}"
+    return "PASS", ""
+
+
+def resource_verdict(limits, observations):
+    """P10 Table 3: limits are product failures; a declared limit the adapter did not measure is UNVERIFIABLE."""
+    for key, cls in LIMIT_KEYS.items():
+        if key not in (limits or {}):
+            continue
+        vals = [x["observation"].get({"time_ms": "cost_ms", "memory_mb": "mem_mb"}[key]) for x in observations]
+        if not vals or any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) for v in vals):
+            return "UNVERIFIABLE", None, f"{key} limit declared but not measured on every action"
+        if max(vals) > limits[key]:
+            return "FAIL", cls, f"{cls}: {key} {max(vals)} > {limits[key]}"
+    return None, None, ""
+
+
+def failure_class(verdict, observations):
+    if verdict != "FAIL":
+        return None
+    for x in observations:
+        o = x["observation"]
+        if o.get("status") == "DOWN" or o.get("crash") or (o.get("code") or 0) >= 500 \
+                or ((o.get("response") or {}).get("code") or 0) >= 500:
+            return "RUNTIME_ERROR"
+    return "WRONG_ANSWER"
+
+
+def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> list[dict]:
+    """Execute every check of the manifest through the adapter and evaluate its oracle on the recorded observations. Black-box
+    observations through public operations decide; white-box corroboration can only turn PASS into FAIL; resource limits turn PASS into
+    FAIL (or UNVERIFIABLE when not measured)."""
+    out = []
+    env = manifest.get("environment") if isinstance(manifest.get("environment"), dict) else {}
+    env_limits = env.get("limits") or {}
+    for c in manifest.get("checks") or []:
+        observations, pub, nonpublic = [], PUBLIC_OPS.get(c.get("channel"), ()), []
+        for a in c.get("actions") or []:
+            a = dict(a) if isinstance(a, dict) else {"op": "invalid"}
+            if a.get("op") not in pub:
+                nonpublic.append(a.get("op"))
+                continue
+            o = act(a)
+            observations.append({"action": a, "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
+                                 "unauthenticated": bool(a.get("unauthenticated"))})
+        wb = []
+        for a in c.get("corroborate") or []:
+            if isinstance(a, dict) and a.get("op") in WHITE_BOX_OPS:
+                wb.append({"action": dict(a), "observation": act(dict(a)), "t_ms": None, "latency_ms": None, "unauthenticated": False})
+        cls = None
+        if nonpublic:
+            v, why = "UNVERIFIABLE", f"trace has non-public actions {nonpublic} and is not reproducible through the public interface"
+        elif (c.get("oracle") or {}).get("type") == "JUDGED":
+            v, why = judged_verdict(c["oracle"], judge(c, observations + wb) if judge is not None else None)
+        else:
+            v, why = evaluate(c.get("oracle"), observations)
+        lim = dict(env_limits, **(c.get("limits") or {})) if isinstance(c.get("limits") or {}, dict) else env_limits
+        if v in ("PASS", "FAIL") and lim and observations:
+            rv, rcls, rwhy = resource_verdict(lim, observations)
+            if rv == "FAIL":
+                v, why, cls = "FAIL", rwhy, rcls
+            elif rv == "UNVERIFIABLE" and v == "PASS":
+                v, why = "UNVERIFIABLE", rwhy
+        wv = None
+        if c.get("corroboration_oracle") is not None and wb:
+            wv, wwhy = evaluate(c["corroboration_oracle"], wb)
+            if v == "PASS" and wv == "FAIL":
+                v, why = "FAIL", f"white-box inspection contradicts the observed behaviour: {wwhy}"
+        out.append({"id": c.get("id"), "criteria": list(c.get("criteria") or []), "mandatory": c.get("mandatory", True),
+                    "oracle": (c.get("oracle") or {}).get("type"), "verdict": v, "reason": why,
+                    "white_box": {"inspections": len(wb), "verdict": wv}, "source": c.get("source", "QA_AUTHORED"),
+                    "weight": c.get("weight", 1), "failure_class": cls or failure_class(v, observations),
+                    "trace": [{"action": x["action"], "code": x["observation"].get("code"), "status": x["observation"].get("status")}
+                              for x in observations]})
+    return out
+
+
+def execution_score(checks) -> float | None:
+    """P10 §3.3: weighted pass fraction in [0, 1]; diagnostic only (the gate needs every mandatory obligation)."""
+    ws = [c.get("weight", 1) for c in checks or []]
+    if any(isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w < 0 for w in ws):
+        return None                                                       # registers STR-13: no score from weights it cannot read
+    tot = sum(float(c.get("weight", 1)) for c in checks or [])
+    return round(sum(float(c.get("weight", 1)) for c in checks or [] if c.get("verdict") == "PASS") / tot, 4) if tot else None
+
+
+def criteria_partition(obs, manifest) -> dict:
+    """P01 §3.4.3 / App. A.4: disjoint partition of the covered mandatory criteria into VERIFIED (every covering obligation ran in this
+    session and PASSED) and GAP (with reasons); the planner hand-off lists them as preservation constraints and update targets."""
+    res = {}
+    for items in ((obs or {}).get("journeys") or [], (obs or {}).get("checks") or []):
+        for r in items:
+            if isinstance(r, dict):
+                res[r.get("id")] = r
+    claims: dict[str, list] = {}
+    for items in (manifest.get("journeys") or [], manifest.get("checks") or []):
+        for j in items:
+            if not isinstance(j, dict) or not j.get("mandatory", True):
+                continue
+            for c in j.get("criteria") or []:
+                claims.setdefault(c, []).append(j.get("id"))
+    ver, gaps = [], []
+    for c, ids in sorted(claims.items()):
+        why = [f"{i}: {(res.get(i) or {}).get('verdict', 'MISSING')}" for i in ids if (res.get(i) or {}).get("verdict") != "PASS"]
+        (gaps.append({"criterion": c, "reasons": why}) if why else ver.append(c))
+    return {"verified": ver, "gaps": gaps, "planner_handoff": {"preservation_constraints": ver, "update_targets": [g["criterion"] for g in gaps]}}

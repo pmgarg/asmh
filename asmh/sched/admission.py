@@ -1,0 +1,227 @@
+"""Planner admission of task-graph proposals (S1.2.4; FR-TG-01, FR-TG-06, FR-TG-07; LLD C03.1, C02.9).
+
+A planner never creates tasks. Its run submits a `task_graph.update` proposal; the control plane admits it only if
+every check below passes, then commits all new tasks in one transaction (all or none); removals of unstarted tasks
+are recorded as cancel requests right after (the scheduler cancels them with T18):
+
+1. authority of the submitter: the proposing task holds a live lease and the fencing token is current (FR-CP-15);
+   its (role, task kind) pair is listed for `task_graph.update` in proposal-kinds.yaml; its project is the target;
+2. the body is valid against K5 `proposals/task-graph-update.schema.json` (unknown fields refused);
+3. bounded objectives (FR-TG-06): at most `max_objectives` objectives (default 3), every new task names one of them
+   and carries a non-empty observable completion check;
+4. kinds and roles (FR-TG-07): VERIFICATION_JOB only from the verification controller (AUTH-4); OPERATIONS,
+   DISCOVERY and PLANNING only from control-plane effects; the role follows the kind;
+5. links (FR-TG-01, AUTH-1/AUTH-2): specification-bound tasks link APPROVED, current, non-stale requirement
+   versions of this project; IMPLEMENTATION and REPAIR also link criteria of those versions; pre-specification tasks
+   link the accepted project request;
+6. graph (FR-TG-01): client refs unique; every dependency is a task of this proposal or a live task of this project
+   (dangling refused); removed tasks must be unstarted tasks of this project that nothing kept depends on; the
+   combined graph is acyclic (Kahn's algorithm).
+
+Not here: SR-24 (objectives of build work must be the planning cycle's derived priorities) belongs to the capability
+register and planning cycle (C03.6, S1.6.x/S1.2.x), and K10 incident repairs to phase 6 (R31).
+"""
+from __future__ import annotations
+
+from collections import deque
+from functools import lru_cache
+from importlib import resources
+from typing import Any, Mapping
+
+import yaml
+
+from asmh.core.api import (Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError, freeze, new_id,
+                           thaw)
+from asmh.schemas import k5
+from asmh.sched.leases import LeaseManager
+from asmh.sched.project import approved_requirement_refs
+from asmh.sched.scheduler import criterion_requirement, task_kinds
+
+PROPOSAL = "task_graph.update"
+BODY_SCHEMA = "proposals/task-graph-update.schema.json"
+MAX_OBJECTIVES = 3
+ROLE_OF = {"IMPLEMENTATION": "builder", "REPAIR": "builder", "DESIGN": "planner", "ELICITATION": "planner",
+           "RESEARCH": "research"}
+CONTROL_PLANE_KINDS = ("OPERATIONS", "DISCOVERY", "PLANNING")
+WORKSPACE = {"builder": "rw", "planner": "ro", "research": "none"}
+UNSTARTED = ("PENDING", "BLOCKED", "READY")
+DEAD = ("CANCELLED", "INVALIDATED")
+
+
+@lru_cache(maxsize=1)
+def proposal_kinds() -> dict:
+    src = resources.files("asmh.core").joinpath("contracts", "proposal-kinds.yaml")
+    return yaml.safe_load(src.read_text(encoding="utf-8"))["kinds"]
+
+
+class Rejected(ValidationError):
+    """A proposal refused with every reason found (422-style validation, nothing committed)."""
+
+    def __init__(self, reasons: list[str]):
+        super().__init__("; ".join(reasons), reasons=list(reasons))
+        self.reasons = list(reasons)
+
+
+def kahn_acyclic(nodes: set[str], edges: list[tuple[str, str]]) -> list[str]:
+    """Kahn's algorithm over (task, dependency) edges; returns the nodes left on a cycle (empty = acyclic)."""
+    indeg = {n: 0 for n in nodes}
+    out: dict[str, list[str]] = {n: [] for n in nodes}
+    for task, dep in edges:
+        indeg[task] += 1
+        out[dep].append(task)
+    q = deque(n for n, d in indeg.items() if d == 0)
+    seen = 0
+    while q:
+        n = q.popleft()
+        seen += 1
+        for m in out[n]:
+            indeg[m] -= 1
+            if indeg[m] == 0:
+                q.append(m)
+    return sorted(n for n, d in indeg.items() if d > 0)
+
+
+class PlannerAdmission:
+    def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES):
+        if type(max_objectives) is not int or not 1 <= max_objectives <= MAX_OBJECTIVES:
+            raise ValidationError("max_objectives is an integer from 1 to 3 (tighten-only)")
+        self.engine, self.leases, self.max_objectives = engine, leases, max_objectives
+        kinds = task_kinds()
+        self.pre_spec, self.spec_bound = set(kinds["pre_specification"]), set(kinds["specification_bound"])
+
+    def submit(self, task_id: str, token: Any, body: Mapping[str, Any], *, idempotency_key: str) -> list[str]:
+        """Admit and commit a task_graph.update from the run of `task_id`. Returns the new task ids in proposal
+        order; raises Conflict (stale token), PolicyDenied (authority) or Rejected (validation)."""
+        self.leases.lease_live(task_id, token)                                   # 1. fencing, FR-CP-15
+        body = thaw(body)
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            planner = view.projection("task", task_id)
+            plan = self._plan(view, planner, body)
+        tasks, items = plan
+        self.engine.create_many(items, project_id=planner.data["project_id"],
+                                actor={"id": task_id, "kind": "agent_role"}, idempotency_key=idempotency_key,
+                                scope_id=f"{PROPOSAL}:{task_id}")
+        for rid in body.get("remove_task_ids", []):                              # unstarted tasks: cancel request
+            self._request_cancel(rid, task_id)
+        return tasks
+
+    # ------------------------------------------------------------------------------------------------ checks
+    def _plan(self, view, planner, body):
+        d = thaw(planner.data)
+        allowed = proposal_kinds()[PROPOSAL]
+        if d.get("role") not in allowed["roles"] or d.get("kind") not in allowed["task_kinds"]:
+            raise PolicyDenied(f"{PROPOSAL} is not allowed for role {d.get('role')} on a {d.get('kind')} task")
+        if planner.state not in ("LEASED", "RUNNING"):
+            raise PolicyDenied(f"proposing task is {planner.state}, not running")
+        pid = d["project_id"]
+        errs = [f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}"
+                for e in k5().validator(BODY_SCHEMA).iter_errors(body)]
+        if errs:
+            raise Rejected(errs)
+        objectives = body["objectives"]
+        if len(objectives) > self.max_objectives:
+            errs.append(f"FR-TG-06: {len(objectives)} objectives exceed the bound {self.max_objectives}")
+        if len(set(objectives)) != len(objectives):
+            errs.append("FR-TG-06: duplicate objectives")
+        approved = {r["id"]: r["version"] for r in approved_requirement_refs(view, pid)}
+        project = view.projection("project", pid)
+        request_ok = project is not None and project.data.get("request_accepted") is True
+        refs = [a["client_ref"] for a in body["add_tasks"]]
+        if len(set(refs)) != len(refs):
+            errs.append("FR-TG-01: duplicate client_ref")
+        for a in body["add_tasks"]:
+            errs += self._task_errors(view, a, objectives, approved, request_ok)
+        existing = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}
+        removed = set(body.get("remove_task_ids", []))
+        for rid in sorted(removed):
+            t = existing.get(rid)
+            if t is None or t.state not in UNSTARTED:
+                errs.append(f"FR-TG-01: remove {rid}: not an unstarted task of this project")
+        ids = {r: new_id("tsk") for r in refs}
+        live = {i for i, t in existing.items() if t.state not in DEAD and i not in removed}
+        edges = []
+        for a in body["add_tasks"]:
+            for dep in a["depends_on"]:
+                if dep in ids:
+                    edges.append((ids[a["client_ref"]], ids[dep]))
+                elif dep in live:
+                    edges.append((ids[a["client_ref"]], dep))
+                else:
+                    errs.append(f"FR-TG-01: {a['client_ref']} depends on {dep!r}, which is neither in this proposal "
+                                f"nor a live task of this project (dangling)")
+        for tid in live:
+            for dep in existing[tid].data.get("depends_on", []):
+                if dep in removed:
+                    errs.append(f"FR-TG-01: {tid} still depends on removed task {dep}")
+                elif dep in live:
+                    edges.append((tid, dep))
+        cyc = kahn_acyclic(set(ids.values()) | live, edges)
+        if cyc:
+            back = {v: k for k, v in ids.items()}
+            errs.append(f"FR-TG-01: dependency cycle through {[back.get(n, n) for n in cyc]}")
+        if errs:
+            raise Rejected(errs)
+        items = []
+        for a in body["add_tasks"]:
+            kind = a["kind"]
+            items.append(("task", ids[a["client_ref"]], freeze({
+                "kind": kind, "role": a["role"], "objective": a["objective"],
+                "completion_check": a["completion_check"], "client_ref": a["client_ref"],
+                "authorization_basis": {"kind": "PROJECT_REQUEST" if kind in self.pre_spec and
+                                        not a["requirement_refs"] else "APPROVED_REQUIREMENTS"},
+                "requirement_refs": a["requirement_refs"],
+                "acceptance_criteria_refs": a.get("acceptance_criteria_refs", []),
+                "depends_on": [ids.get(x, x) for x in a["depends_on"]],
+                "interface_refs": a.get("interface_refs", []), "required_policies": a["required_policies"],
+                "risk_class": a["risk_class"], "budget": a["budget"], "workspace": WORKSPACE[a["role"]],
+                "created_by": planner.entity_id, "attempt": 0})))
+        return [ids[r] for r in refs], items
+
+    def _task_errors(self, view, a, objectives, approved, request_ok) -> list[str]:
+        c, kind, errs = a["client_ref"], a["kind"], []
+        if a["objective"] not in objectives:
+            errs.append(f"FR-TG-06: {c}: objective {a['objective']!r} is not one of this cycle's objectives")
+        if not a["completion_check"].strip():
+            errs.append(f"FR-TG-06: {c}: no observable completion check")
+        if kind == "VERIFICATION_JOB":
+            return errs + [f"AUTH-4: {c}: VERIFICATION_JOB is created only by the verification controller"]
+        if kind in CONTROL_PLANE_KINDS:
+            return errs + [f"FR-TG-07: {c}: {kind} tasks are created by the control plane, not by a planner"]
+        if a["role"] != ROLE_OF.get(kind):
+            errs.append(f"FR-TG-07: {c}: a {kind} task holds role {ROLE_OF.get(kind)}, not {a['role']}")
+        if "repairs_incident" in a:
+            errs.append(f"R31: {c}: incident repairs are planned by the incident's OPERATIONS task (phase 6)")
+        for r in a["requirement_refs"]:
+            if approved.get(r["id"]) != r["version"]:
+                errs.append(f"AUTH-2: {c}: requirement {r['id']} v{r['version']} is not an APPROVED, current, "
+                            f"non-stale version of this project")
+        if kind in self.spec_bound and not a["requirement_refs"]:
+            errs.append(f"FR-TG-01: {c}: specification-bound {kind} links no approved requirement version")
+        if kind in self.pre_spec and not a["requirement_refs"] and not request_ok:
+            errs.append(f"FR-TG-01: {c}: pre-specification {kind} needs the accepted project request")
+        if kind in ("IMPLEMENTATION", "REPAIR"):
+            crit = a.get("acceptance_criteria_refs", [])
+            ref_ids = {r["id"] for r in a["requirement_refs"]}
+            if not crit:
+                errs.append(f"AUTH-2: {c}: {kind} needs acceptance criteria")
+            for k in crit:
+                rid = criterion_requirement(k)
+                req = view.projection("requirement", rid) if rid in ref_ids else None
+                if req is None or k not in thaw(req.data).get("criteria", []):
+                    errs.append(f"AUTH-2: {c}: criterion {k} is not in a linked requirement version")
+        return errs
+
+    def _request_cancel(self, task_id: str, by: str) -> None:
+        for _ in range(3):
+            with self.engine.store.read() as u:
+                t = u.projections.get("task", task_id)
+            if t.state not in UNSTARTED:
+                return
+            try:
+                self.engine.record_data("task", task_id, {"cancel_requested": True, "cancel_reason": f"{PROPOSAL} {by}"},
+                                        expected_version=t.version, project_id=t.data["project_id"],
+                                        actor={"id": by, "kind": "agent_role"}, note="cancel requested by planner")
+                return
+            except Conflict:
+                continue

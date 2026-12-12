@@ -1,0 +1,186 @@
+"""RequirementsService: commits C06 records through the transition engine (S1.7.1-S1.7.5, S1.16.9, S1.17.7).
+
+The service never writes a projection directly: entities are created with `engine.create`, data changes are
+`engine.record_data` events and state changes are K2 transitions (Q01, Q06, T07), whose guards are re-evaluated in
+the committing transaction (C06 registers REQUIREMENT_GUARDS; other predicates belong to their owners). Approvals
+(C04, workstream B) and verification jobs (C13, workstream D) are reached through the ports below; the in-transaction
+`approval.request(SPEC)` effect of Q01 receives the binding and the assumptions to acknowledge in the command payload.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping, Protocol
+
+from asmh.core.api import Command, NotFound, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.req import intake, records
+from asmh.req.review import apply_quality_review
+
+ACTOR = {"id": "asmh-requirements", "kind": "service"}
+
+
+class ApprovalPort(Protocol):
+    def request(self, kind: str, subject: Mapping[str, Any], *, binds_digest: str, requested_by: str,
+                must_acknowledge: list[str] = ...) -> str: ...
+
+
+class JobPort(Protocol):
+    def order_review(self, subject: Mapping[str, Any], *, rubric_family: str) -> str: ...
+
+
+class RequirementsService:
+    def __init__(self, engine: TransitionEngine, *, approvals: ApprovalPort, jobs: JobPort,
+                 clock: Callable[[], str]):
+        self.engine, self.approvals, self.jobs, self.now = engine, approvals, jobs, clock
+
+    # ------------------------------------------------------------------------------------------- reads
+    def get(self, machine: str, entity_id: str):
+        with self.engine.store.read() as u:
+            p = u.projections.get(machine, entity_id)
+        if p is None:
+            raise NotFound(f"no {machine} {entity_id}")
+        return p
+
+    def _put(self, machine: str, entity_id: str, data: Mapping[str, Any], note: str):
+        p = self.get(machine, entity_id)
+        changed = {k: v for k, v in thaw(data).items() if thaw(p.data).get(k) != v}
+        return self.engine.record_data(machine, entity_id, changed, expected_version=p.version,
+                                       project_id=p.data.get("project_id") or "", actor=ACTOR, note=note)
+
+    # ------------------------------------------------------------------------------------------- requirements
+    def draft(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
+              elicitation_report: Mapping[str, Any] | None = None, elicitation_ref: Mapping[str, str] | None = None,
+              reports: tuple = ()) -> str:
+        rid = new_id("req")
+        data = records.requirement_draft(req_id=rid, project_id=task["project_id"], task=task, body=body,
+                                         reports=reports, elicitation_report=elicitation_report,
+                                         elicitation_ref=elicitation_ref, created_at=self.now())
+        self.engine.create("requirement", rid, project_id=task["project_id"], actor=ACTOR,
+                           idempotency_key=idempotency_key, data=data)
+        return rid
+
+    def new_version(self, old_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
+                    reports: tuple = ()) -> str:
+        old = self.get("requirement", old_id)
+        rid = new_id("req")
+        data = records.new_version(thaw(old.data), old.state, new_id=rid, task=task, body=body, reports=reports,
+                                   created_at=self.now())
+        self.engine.create("requirement", rid, project_id=task["project_id"], actor=ACTOR,
+                           idempotency_key=idempotency_key, data=data)
+        return rid
+
+    def derive(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str) -> str:
+        parent = self.get("requirement", body["parent"]["id"])
+        rid = new_id("req")
+        data = records.requirement_derive(req_id=rid, project_id=task["project_id"], task=task, body=body,
+                                          parent=thaw(parent.data), parent_state=parent.state, created_at=self.now())
+        if not data["needs_spec_approval"]:       # the agent's parent_criteria are not trusted (FR-RQ-11)
+            data["scope_job"] = self.jobs.order_review({"type": "requirement", "id": rid},
+                                                       rubric_family="derivation_scope")
+        self.engine.create("requirement", rid, project_id=task["project_id"], actor=ACTOR,
+                           idempotency_key=idempotency_key, data=data)
+        return rid
+
+    def record_scope_review(self, req_id: str, *, verdict: str, review_ref: str, calibrated: bool,
+                            decided_by: Mapping[str, str] | None = None, idempotency_key: str) -> str:
+        """Apply the REQUIREMENT_REVIEW result; within scope -> Q06 (guards re-checked), otherwise the child needs Q01
+        and a SPEC approval. Returns the requirement state."""
+        p = self.get("requirement", req_id)
+        if p.state != "DRAFT":
+            raise ValidationError(f"{req_id} is {p.state}")
+        data = records.record_scope_review(p.data, verdict=verdict, review_ref=review_ref, calibrated=calibrated,
+                                           decided_by=decided_by)
+        p = self._put("requirement", req_id, data, "scope review recorded")
+        if not data["scope_review"]["within_scope"]:
+            return p.state
+        r = self.engine.transition(Command("requirement", req_id, "Q06", p.version, ACTOR, idempotency_key,
+                                           p.data["project_id"], payload={"review_ref": review_ref}))
+        return r.state
+
+    def submit_spec(self, req_id: str, *, review: Mapping[str, Any], elicitation_report: Mapping[str, Any] | None,
+                    idempotency_key: str, assumptions: Mapping[str, Mapping[str, Any]] | None = None) -> str:
+        """Q01. The review report is attached first (a data event); Q01 then re-checks the guards in its own
+        transaction and records approval.request(SPEC) with what the approval binds."""
+        p = self.get("requirement", req_id)
+        errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
+        if errs:
+            raise ValidationError("; ".join(errs))
+        asm = assumptions if assumptions is not None else records.report_assumptions(
+            [elicitation_report] if elicitation_report else [])
+        p = self._put("requirement", req_id, {"review": thaw(review),
+                                              "blocking_ambiguity": bool(records.blocking_open(elicitation_report))},
+                      "automated review attached")
+        req = records.spec_approval_request(p.data, asm)
+        r = self.engine.transition(Command("requirement", req_id, "Q01", p.version, ACTOR, idempotency_key,
+                                           p.data["project_id"], payload={"approval": req}))
+        return r.state
+
+    def apply_quality_review(self, req_ids: list[str], result: Mapping[str, Any]) -> dict[str, list[str]]:
+        """S1.17.7: record the independent 29148 review on each requirement; defects block Q01 (spec_submit)."""
+        reqs = {r: thaw(self.get("requirement", r).data) for r in req_ids}
+        defects = apply_quality_review(reqs, result)
+        set_defects = defects.get("SET", [])
+        for r in req_ids:
+            own = defects.get(r, []) + [f"set {d}" for d in set_defects]
+            self._put("requirement", r, {"quality_defects": own, "quality_review": result.get("job_id")},
+                      "requirement quality review recorded")
+        return defects
+
+    def clarify(self, task: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+        req = self.get("requirement", body["requirement_ref"]["id"])
+        t = self.get("task", task["id"])
+        cons = thaw(t.data).get("consultations") or {}
+        con = cons.get(body["consultation_id"])
+        if con is None:
+            raise ValidationError(f"consultation {body['consultation_id']} unknown for task {task['id']}")
+        data = records.clarification(req.data, req.state, task=task, body=body, consultation=con)
+        self._put("requirement", req.entity_id, data, "clarification applied")
+        cons[body["consultation_id"]] = {**con, "used": True}
+        self._put("task", task["id"], {"consultations": cons}, "consultation answer applied")
+        return req.entity_id
+
+    # ------------------------------------------------------------------------------------------- consultation
+    def consult(self, task: Mapping[str, Any], run_id: str | None, body: Mapping[str, Any], *,
+                idempotency_key: str) -> str:
+        """Record the consultation on the task, request the owner's ASK approval and, when blocking, suspend the run
+        (T07 coupled with R05, reason CONSULTATION)."""
+        ref = body.get("requirement_ref")
+        req = self.get("requirement", ref["id"]) if ref else None
+        cid = new_id("evd")
+        rec = intake.consultation_record(consultation_id=cid, task=task, run_id=run_id, body=body,
+                                         requirement=thaw(req.data) if req else None,
+                                         requirement_state=req.state if req else None)
+        rec["approval"] = self.approvals.request("ASK", {"type": "task", "id": task["id"]},
+                                                 binds_digest=record_digest(rec), requested_by=task["id"])
+        t = self.get("task", task["id"])
+        cons = thaw(t.data).get("consultations") or {}
+        cons[cid] = rec
+        t = self._put("task", task["id"], {"consultations": cons}, "consultation requested")
+        if rec["blocking"]:
+            self.engine.transition(Command("task", task["id"], "T07", t.version, ACTOR, idempotency_key,
+                                           task["project_id"], payload={"reason": "CONSULTATION",
+                                                                        "consultation_id": cid}))
+        return cid
+
+    def answer(self, task_id: str, consultation_id: str, *, choice: str, principal: Mapping[str, str],
+               changes_scope: bool = False) -> dict[str, Any]:
+        t = self.get("task", task_id)
+        cons = thaw(t.data).get("consultations") or {}
+        if consultation_id not in cons:
+            raise NotFound(f"consultation {consultation_id}")
+        rec = intake.answer_consultation(cons[consultation_id], choice=choice, principal=principal,
+                                         changes_scope=changes_scope, at=self.now())
+        cons[consultation_id] = rec
+        self._put("task", task_id, {"consultations": cons}, "consultation answered")
+        return rec
+
+    # ------------------------------------------------------------------------------------------- discovery
+    def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
+        """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest
+        (P02 then needs that approval to be current)."""
+        pj = self.get("project", task["project_id"])
+        sub = intake.discovery_submission(task=task, body=body, project_state=pj.state, brownfield=brownfield)
+        self._put("project", task["project_id"], {"discovery_report": sub["report"],
+                                                  "discovery_report_digest": sub["binds_digest"]},
+                  "discovery report submitted")
+        return self.approvals.request("DISCOVERY", {"type": "project", "id": task["project_id"],
+                                                    "field": "discovery_report"},
+                                      binds_digest=sub["binds_digest"], requested_by=task["id"])

@@ -1,0 +1,172 @@
+"""Lease manager with fencing tokens, heartbeats and a reaper (S1.2.2; LLD C03.3, C03.11; FR-SM-08, FR-CP-15,
+NFR-RE-02).
+
+The lease lives on the task's controller-owned data, written only by the in-transaction effects this module owns
+(`lease.grant`, `lease.release`, `lease.revoke`, owner C03.leases; `expiry.increment`, owner C03.scheduler):
+
+* `lease_token`: monotonically increasing per task; `lease.grant` adds 1 and it never goes down;
+* `lease_id`, `lease_expires` (epoch seconds), `lease_expiries` (expiry restarts, LLD C03.3 infra limit).
+
+Authority ends at `lease_expires` whether or not the reaper has run (C03.11): `lease_live` refuses at and after
+expiry, in the same step as the token check, for every worker action. Renewal is accepted only from the current
+token holder before expiry and never extends a lease beyond the policy TTL from now. Tokens must be integers
+(a boolean is refused).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Callable
+
+from asmh.core.api import Command, Conflict, EffectContext, GuardContext, NotFound, TransitionEngine, thaw
+
+LEASE_TTL = 300.0          # NFR-RE-02 default 5 minutes (configurable)
+HEARTBEAT = 30.0           # NFR-RE-02 default 30 seconds
+EXPIRY_LIMIT = 3           # LLD C03.3: above 3 expiries the task fails with class INFRASTRUCTURE (TBC)
+REAPER = {"id": "lease-reaper", "kind": "service"}
+
+
+def _is_token(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+@dataclass(frozen=True)
+class LeaseView:
+    task_id: str
+    token: int
+    lease_id: str | None
+    expires: float | None
+    expiries: int
+
+    def live(self, now: float) -> bool:
+        return self.lease_id is not None and self.expires is not None and now < self.expires
+
+
+def lease_of(data) -> LeaseView:
+    d = thaw(data)
+    return LeaseView(d.get("_task_id", ""), int(d.get("lease_token", 0)), d.get("lease_id"), d.get("lease_expires"),
+                     int(d.get("lease_expiries", 0)))
+
+
+class LeaseManager:
+    def __init__(self, engine: TransitionEngine, *, ttl: float = LEASE_TTL, expiry_limit: int = EXPIRY_LIMIT,
+                 clock: Callable[[], float] | None = None):
+        self.engine, self.ttl, self.expiry_limit = engine, float(ttl), int(expiry_limit)
+        self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+
+    def now(self) -> float:
+        return self._clock()
+
+    # --------------------------------------------------------------------------------- effects (in txn)
+    def effects(self) -> dict[str, Callable[[EffectContext], None]]:
+        return {"lease.grant": self._grant, "lease.release": self._end, "lease.revoke": self._end,
+                "expiry.increment": self._expiry}
+
+    def _task_data(self, ctx: EffectContext) -> dict:
+        task_id = ctx.entity_id if ctx.machine == "task" else None
+        if task_id is None:
+            raise Conflict(f"lease effect {ctx.effect} on a {ctx.machine}")
+        return thaw(ctx.view.projection("task", task_id).data)
+
+    def _grant(self, ctx: EffectContext) -> None:
+        d = self._task_data(ctx)
+        ttl = self.ttl
+        requested = d.get("lease_ttl_requested")
+        if _is_token(requested) and 1 <= requested <= self.ttl:     # C03.11: requested length capped by policy
+            ttl = float(requested)
+        token = int(d.get("lease_token", 0)) + 1
+        ctx.patch(lease_token=token, lease_id=f"{ctx.entity_id}#{token}", lease_expires=self.now() + ttl)
+
+    def _end(self, ctx: EffectContext) -> None:
+        self._task_data(ctx)
+        ctx.patch(lease_id=None, lease_expires=None)
+
+    def _expiry(self, ctx: EffectContext) -> None:
+        d = self._task_data(ctx)
+        ctx.patch(lease_expiries=int(d.get("lease_expiries", 0)) + 1)
+
+    # ----------------------------------------------------------------------------------------- guards
+    def guards(self) -> dict[str, Callable[[GuardContext], object]]:
+        return {"lease_token_current": self._token_current, "lease_expiry_within_limit": self._within_limit,
+                "no_live_lease": self._no_live_lease}
+
+    def _no_live_lease(self, ctx: GuardContext):
+        """T18: cancellation without the run path only when no worker holds authority (as asmh_ref no_live_lease)."""
+        task = self._task_of(ctx)
+        if task.state in ("LEASED", "RUNNING") and lease_of(task.data).live(self.now()):
+            return False, "live lease"
+        return True
+
+    def _task_of(self, ctx: GuardContext):
+        if ctx.machine == "task":
+            return ctx.entity
+        task_id = ctx.entity.data.get("task_id")
+        task = ctx.view.projection("task", task_id) if task_id else None
+        if task is None:
+            raise NotFound(f"run {ctx.entity.entity_id} has no task")
+        return task
+
+    def _token_current(self, ctx: GuardContext):
+        task = self._task_of(ctx)
+        lease = lease_of(task.data)
+        tok = ctx.command.fencing_token
+        if not _is_token(tok) or tok != lease.token:
+            return False, f"fencing token {tok!r} is not the current token {lease.token}"
+        if not lease.live(self.now()):
+            return False, "lease expired"
+        return True
+
+    def _within_limit(self, ctx: GuardContext):
+        lease = lease_of(self._task_of(ctx).data)
+        if lease.expiries >= self.expiry_limit:
+            return False, f"lease-expiry restarts exhausted ({lease.expiries} of {self.expiry_limit})"
+        return True
+
+    # ----------------------------------------------------------------------------------- worker side
+    def lease_live(self, task_id: str, token) -> LeaseView:
+        """FR-CP-15: the check every worker action (proposal, tool fetch, checkpoint, token-bearing hook) makes in
+        the same step as its own work. Raises Conflict (409) on a stale or non-integer token or an expired lease."""
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", task_id)
+        if task is None:
+            raise NotFound(f"no task {task_id}")
+        lease = lease_of(task.data)
+        if not _is_token(token) or token != lease.token:
+            raise Conflict("stale fencing token", task_id=task_id)
+        if not lease.live(self.now()):
+            raise Conflict("lease expired: worker authority has ended", task_id=task_id)
+        return lease
+
+    def renew(self, task_id: str, token, *, ttl: float | None = None) -> LeaseView:
+        """Heartbeat: only the current token holder, only before expiry; never beyond the policy TTL from now."""
+        self.lease_live(task_id, token)
+        want = self.ttl if ttl is None else min(float(ttl), self.ttl)
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", task_id)
+        project = task.data.get("project_id")
+        self.engine.record_data("task", task_id, {"lease_expires": self.now() + want},
+                                expected_version=task.version, project_id=project, actor=REAPER, note="lease renewed")
+        return lease_of({**thaw(task.data), "lease_expires": self.now() + want})
+
+    # ----------------------------------------------------------------------------------------- reaper
+    def reap(self) -> list[str]:
+        """Expire every lease past its end: R14 on the current run, coupled with T05, T08 or T10 (LLD C03.3).
+        Returns the task ids whose lease was expired."""
+        now = self.now()
+        with self.engine.store.read() as u:
+            tasks = [t for t in u.projections.list("task") if t.state in ("LEASED", "RUNNING", "VERIFYING")]
+            runs = {t.entity_id: u.projections.get("execution_run", t.data.get("current_run_id") or "")
+                    for t in tasks}
+        expired = []
+        for t in tasks:
+            lease = lease_of(t.data)
+            if lease.lease_id is None or lease.expires is None or now < lease.expires:
+                continue
+            run = runs.get(t.entity_id)
+            if run is None or "R14" not in self.engine.k2.machine("execution_run").transitions or \
+                    run.state not in self.engine.k2.transition("R14").from_states:
+                continue
+            self.engine.transition(Command("execution_run", run.entity_id, "R14", run.version, REAPER,
+                                           f"expire:{t.entity_id}:{lease.token}", t.data.get("project_id")))
+            expired.append(t.entity_id)
+        return expired

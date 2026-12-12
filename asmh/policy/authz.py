@@ -1,0 +1,185 @@
+"""Per-operation API authorization (S1.4.5; FR-POL-10, FR-SM-03; LLD C04.5; K4 x-asmh-permission; boundary B1/B2).
+
+The API layer calls `ApiAuthorizer.authorize(...)` before any handler runs. The operation table is read from the
+packaged OpenAPI document (`asmh/policy/contracts/openapi.yaml`, byte-identical to the frozen K4 contract; a test checks
+it), so every operation is authorised by what the contract declares, never by handler code:
+
+* unknown method or path                                                   -> 404
+* run principal operations (`/v1/runs/{runId}/...`): only a run token, only for its own run, and only while its
+  fencing token is the run's current one                                   -> 403 / 403 / 409
+* human principal operations: never a run token; the caller must hold one of the operation's roles in the scope
+  (org roles for `scope: org` and for mutating operations without a project id; for project-less reads such as
+  GET /v1/projects, org roles plus the caller's project roles; project roles, plus org_admin, otherwise);
+  `role_from_record` takes the role from the approval record being decided                                  -> 403
+* mutating operations need an `Idempotency-Key` (min length 8) and a body valid against the declared request schema
+  (K5 `api/` or `runtime/`)                                                 -> 400
+* `separation_of_duties` operations are marked on the result; the decision itself enforces it (approval guards,
+  S1.4.3), and approval and waiver decisions carry `expected_binds_digest` (schema), which the approval service checks
+  (stale digest -> 409).
+
+Tokens are the verified claims of the identity provider (OIDC for humans; the run-scoped JWT for runs; issuing and
+verifying them is S1.5.2): this module decides what a verified identity may call.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+from importlib import resources
+from typing import Any, Callable, Mapping
+
+import yaml
+
+from asmh.core.api import AsmhError, Conflict, NotFound, ValidationError
+
+HTTP = ("get", "post", "put", "patch", "delete")
+ORG_WIDE = frozenset({"org_admin"})
+
+
+class Forbidden(AsmhError):
+    status, title, type_uri = 403, "Forbidden", "urn:asmh:problem:forbidden"
+
+
+@dataclass(frozen=True)
+class Operation:
+    method: str
+    path: str
+    principal: str
+    roles: frozenset[str]
+    scope: str
+    mutating: bool
+    separation_of_duties: bool
+    role_from_record: str | None
+    fencing: bool
+    body_schema: str | None
+    pattern: re.Pattern[str]
+
+
+@dataclass(frozen=True)
+class HumanToken:
+    """Verified OIDC claims: subject id, org roles, and roles per project id."""
+    subject: str
+    org_roles: frozenset[str] = frozenset()
+    project_roles: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RunToken:
+    """Verified run-scoped token claims: bound to one run and the fencing token it was issued for."""
+    run_id: str
+    project_id: str
+    fencing_token: int
+
+
+@dataclass(frozen=True)
+class Authorized:
+    operation: Operation
+    path_params: Mapping[str, str]
+    principal: Mapping[str, str]
+    roles_used: frozenset[str]
+
+
+@lru_cache(maxsize=1)
+def openapi() -> dict[str, Any]:
+    return yaml.safe_load(resources.files("asmh.policy").joinpath("contracts", "openapi.yaml").read_text("utf-8"))
+
+
+def _pattern(path: str) -> re.Pattern[str]:
+    out, pos = "", 0
+    for m in re.finditer(r"{(\w+)}", path):
+        out += re.escape(path[pos:m.start()]) + f"(?P<{m.group(1)}>[^/:]+)"
+        pos = m.end()
+    return re.compile("^" + out + re.escape(path[pos:]) + "$")
+
+
+def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
+    doc = doc or openapi()
+    ops = []
+    for path, items in doc["paths"].items():
+        for method, o in items.items():
+            if method not in HTTP:
+                continue
+            perm = o["x-asmh-permission"]
+            ref = (o.get("requestBody") or {}).get("content", {}).get("application/json", {}).get("schema", {})
+            ops.append(Operation(method.upper(), path, perm["principal"], frozenset(perm.get("roles", ())),
+                                 perm["scope"], bool(perm.get("mutating")), bool(perm.get("separation_of_duties")),
+                                 perm.get("role_from_record"), bool(perm.get("fencing")),
+                                 ref["$ref"].replace("schemas/", "", 1) if "$ref" in ref else None, _pattern(path)))
+    return ops
+
+
+class ApiAuthorizer:
+    def __init__(self, *, current_fencing: Callable[[str], int | None],
+                 record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None):
+        """`current_fencing(run_id)`: the run's current fencing token (None for an unknown or ended run).
+        `record_role(project_id, record_id, field)`: the role named by the record an operation decides."""
+        from asmh.schemas import k5
+        self.ops = ops if ops is not None else operations()
+        self.current_fencing, self.record_role = current_fencing, record_role
+        self._k5 = k5()
+
+    def match(self, method: str, path: str) -> tuple[Operation, dict[str, str]]:
+        for op in self.ops:
+            if op.method == method.upper():
+                m = op.pattern.match(path)
+                if m:
+                    return op, m.groupdict()
+        raise NotFound(f"no operation {method.upper()} {path}")
+
+    def authorize(self, method: str, path: str, token: HumanToken | RunToken | None, *,
+                  headers: Mapping[str, str] | None = None, body: Any = None) -> Authorized:
+        op, params = self.match(method, path)
+        if token is None:
+            raise Forbidden("no verified identity")
+        if op.principal == "run":
+            principal, used = self._run(op, params, token)
+        else:
+            principal, used = self._human(op, params, token)
+        if op.mutating:
+            key = {k.lower(): v for k, v in (headers or {}).items()}.get("idempotency-key")
+            if not isinstance(key, str) or len(key) < 8:
+                raise ValidationError(f"{op.method} {op.path} is mutating and needs an Idempotency-Key")
+            if op.body_schema is None:
+                raise ValidationError(f"{op.method} {op.path} declares no request schema (fail closed)")
+            errors = sorted(e.message for e in self._k5.validator(op.body_schema).iter_errors(body))
+            if errors:
+                raise ValidationError(f"request body violates {op.body_schema}: {errors[:3]}")
+        return Authorized(op, params, principal, used)
+
+    def _run(self, op: Operation, params: Mapping[str, str], token: Any) -> tuple[dict[str, str], frozenset[str]]:
+        if not isinstance(token, RunToken):
+            raise Forbidden("run endpoints accept only a run-scoped token (human tokens are refused)")
+        if params.get("runId") != token.run_id:
+            raise Forbidden("a run token is accepted only for its own run")
+        if op.fencing:
+            current = self.current_fencing(token.run_id)
+            if current is None or isinstance(token.fencing_token, bool) or token.fencing_token != current:
+                raise Conflict("stale fencing token", run_id=token.run_id)
+        return {"id": token.run_id, "kind": "agent_role"}, frozenset({"run_self"})
+
+    def _human(self, op: Operation, params: Mapping[str, str], token: Any) -> tuple[dict[str, str], frozenset[str]]:
+        if not isinstance(token, HumanToken):
+            raise Forbidden("a run token is refused on every human endpoint")
+        project = params.get("projectId")
+        if project is None and not op.mutating:
+            # K4: a project-less read such as GET /v1/projects is open to "any project role": the caller's org roles
+            # plus every project role it holds anywhere (the handler filters results to the caller's own projects).
+            # Project roles never stand in for org-only roles (org_admin).
+            held = frozenset(token.org_roles) | (frozenset().union(*token.project_roles.values()) - ORG_WIDE
+                                                 if token.project_roles else frozenset())
+        elif op.scope == "org" or project is None:
+            held = frozenset(token.org_roles)
+        else:
+            held = frozenset(token.project_roles.get(project, ())) | (frozenset(token.org_roles) & ORG_WIDE)
+        need = set(op.roles)
+        if op.role_from_record:
+            if project is None or "id" not in params:
+                raise Forbidden("role_from_record needs a project and a record id")
+            role = self.record_role(project, params["id"], op.role_from_record)
+            if role is None:
+                raise NotFound(f"record {params['id']} not found")
+            need = {role}
+        used = held & need
+        if not used:
+            raise Forbidden(f"{op.method} {op.path} needs one of {sorted(need)}; caller holds {sorted(held)}")
+        return {"id": token.subject, "kind": "human"}, used

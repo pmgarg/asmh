@@ -71,3 +71,65 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-11 20:55 UTC, CR-0006 approved** (cheap-model descriptive pipeline baseline in Phase 0; full baselines remeasured at S1.15.2). Run 48878798478 COMPLETE, USD 1.913 (plus 0.063 calibration). S0.3.5, S0.4.3, S0.3.7 CANDIDATE_READY on PR 15 (438f6ed). Handoff `governance/handoffs/cr-0006-baseline.md`.
 
 **2026-12-12 04:38 UTC, independent Phase 0 exit review 05 of 438f6ed: CRITERIA_NOT_MET** (IR18 grader isolation, IR19 cumulative regression and project metrics in the real executor, IR20 SR-23 fail closed, IR21 signed independent evidence, reviewer separation, owner reviews, exact-candidate CI). Corrections on the same branch; handoff `governance/handoffs/review-05-fixes.md`. Phase 0 is not accepted; Phase 1 is not authorised.
+
+**2026-12-12 07:54-07:58 UTC, owner decisions.** Parallel microVM trials approved (PR 17, `phase0/parallel-trials`,
+stacked on PR 16). Deadline: all nine phases within 20 days. Phase 1 starts now while phase 0 closes in parallel;
+phase 0 acceptance, the review 05 verdict and the phase 1 gate are unchanged. Phase 1 runs as four workstreams (A core
+state, transitions, scheduler; B policy, security, evidence and digital thread; C runtime adapters, requirements,
+context, API, router; D independent verification and gates) plus EXIT, on the delivery plan
+https://claude.ai/artifact/BoRZJQCtT23amsHrMLMWmJ.
+
+## Phase 0 closure (tracked separately)
+
+Authorisation to develop phase 1 is not phase 0 acceptance. Phase 0 stays NOT ACCEPTED until the review 05 findings
+(IR18-IR21) are independently resolved and the owner confirms; open independent-evidence obligations: authenticated
+reviewer records, reviewer separation, owner reviews (S0.1.4, protocol OI-3/OI-4), exact-candidate CI on the merged
+commit, Anthropic key rotation. PRs 16 and 17 carry the review 05 corrections and the multi-step rerun.
+
+## Phase 1 status rules (owner review 2026-12-12 09:34 UTC)
+
+* Story states: IMPLEMENTED (code and tests on the workstream branch), CANDIDATE_READY (full traceability: backlog
+  requirement ids, acceptance tests path::test, code refs, candidate commit SHA and its CI run), ACCEPTED (independent
+  verification by someone other than the builder; never set on a workstream branch). Checked by
+  `tools/check_phase_plan.py` in CI.
+* Before phase 1 exit, reconcile all 105 stories, the 152 phase 1 requirements, the research-mechanism obligations
+  (fidelity cards) and the applicable open risks.
+* 2026-12-31 is a delivery checkpoint, not a claim of production readiness. Phase 7 (multi-node, PostgreSQL,
+  Temporal) is a designed extension. Release, deploy and operations stay disabled at runtime (`asmh/core/enablement.py`)
+  and in CI until phases 4 and 6 deliver their controls; R31 stays OPEN.
+* Model spend: one owner-approved aggregate cap across all workstreams and runners (pending owner decision).
+
+## Phase 1
+
+Story ownership: `governance/plans/phase1-workstreams.json` (105 stories: A 26, B 27, C 24, D 25, EXIT 3), checked in
+CI by `tools/check_phase_plan.py` (one owner per story; CANDIDATE_READY needs tests and a handoff on the owner's
+branch; phases 2-8 stay NOT_STARTED; R31 open; `phase1/ws-*` branches change only their own packages; `asmh/release`
+and `asmh/ops` disabled until phases 4 and 6).
+
+| Batch | Stories | State | Handoff |
+|---|---|---|---|
+| WS-A 1 | S1.1.1, S1.1.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18, stacked on PR 17) | governance/handoffs/phase1-ws-a-batch-01.md |
+| WS-A 2 | S1.1.2 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-02.md |
+| WS-A 3 | S1.1.5, S1.1.4 | S1.1.5 CANDIDATE_READY; S1.1.4 IN_PROGRESS (sandbox-manager mount refusal is workstream B) | governance/handoffs/phase1-ws-a-batch-03.md |
+| WS-A 4 | S1.2.2, S1.3.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-04.md |
+| WS-A 5 | S1.2.3 (+ S1.2.7, S1.2.8 parts) | S1.2.3 CANDIDATE_READY; S1.2.7, S1.2.8 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-05.md |
+| WS-A 6 | S1.2.8 (+ AUTH-3/AUTH-4 and K5 reference forms in S1.2.3/S1.2.7) | S1.2.8 CANDIDATE_READY; S1.2.7 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-06.md |
+| WS-A 7 | S1.2.4, S1.2.7 | IMPLEMENTED on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-07.md |
+| WS-C 1 | S1.6.1, S1.6.6 | CANDIDATE_READY on `phase1/ws-c-adapters` (PR 20) (from `phase1/ws-a-core` ecdf9ab) | governance/handoffs/phase1-ws-c-batch-01.md |
+| WS-C 2 | S1.6.3, S1.6.4 | S1.6.4 CANDIDATE_READY; S1.6.3 IN_PROGRESS (subagent probe, FR-RT-13) on `phase1/ws-c-conformance` (PR 22) | governance/handoffs/phase1-ws-c-batch-02.md |
+| WS-C 3 | S1.8.1, S1.8.2, S1.8.3, S1.17.8 | CANDIDATE_READY on `phase1/ws-c-context` | governance/handoffs/phase1-ws-c-batch-03.md |
+| WS-C 4 | S1.6.5, S1.6.8, S1.14.4 | CANDIDATE_READY on `phase1/ws-c-router` | governance/handoffs/phase1-ws-c-batch-04.md |
+| WS-C 5 | S1.7.1, S1.7.3, S1.7.4, S1.16.9, S1.17.7 CANDIDATE_READY; S1.7.2, S1.7.5 IN_PROGRESS (integration with WS-A/WS-B) | on `phase1/ws-c-requirements` | governance/handoffs/phase1-ws-c-batch-05.md |
+
+**2026-12-12, workstream D batch 1** (branch `phase1/ws-d-batch-01`, stacked on `phase1/ws-a-core`): S1.11.1 gate
+applicability rules and pure evaluator, S1.11.2 non-waivable enforcement and waiver expiry, S1.11.3 version-bound
+approvals and staging/production readiness, in `asmh/gates`. CANDIDATE_READY, not accepted. Handoff
+`governance/handoffs/phase1-ws-d-batch-01.md`.
+
+**2026-12-12, workstream D batch 2** (branch `phase1/ws-d-batch-02`, stacked on batch 1): S1.16.4 obligation sets,
+S1.16.3 verification jobs and the TEST_AUTHORING profile, S1.9.10 diagnosis mapping, in `asmh/verify`.
+CANDIDATE_READY, not accepted. S1.9.8 held on CR-0007 (PROPOSED). Handoff `governance/handoffs/phase1-ws-d-batch-02.md`.
+
+**2026-12-12, workstream D batch 3** (branch `phase1/ws-d-batch-03`, stacked on batch 2): S1.9.3 defect-report
+sanitizer with cap, S1.9.4 trajectory monitor (seven shortcut behaviours). CANDIDATE_READY, not accepted. Handoff
+`governance/handoffs/phase1-ws-d-batch-03.md`.

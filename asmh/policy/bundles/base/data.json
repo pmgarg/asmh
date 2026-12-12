@@ -1,0 +1,298 @@
+{
+ "config": {
+  "autonomy": {
+   "rows": []
+  },
+  "creds": {
+   "scopes": [
+    "model-gateway",
+    "git-read",
+    "git-push-task-branch",
+    "package-registry-read"
+   ]
+  },
+  "deps": {
+   "registries": [
+    "pypi",
+    "npm"
+   ]
+  },
+  "network": {
+   "allowlist": [
+    "pypi.org:443",
+    "files.pythonhosted.org:443",
+    "registry.npmjs.org:443"
+   ]
+  },
+  "proposal_kinds": {
+   "adr.draft": {
+    "roles": [
+     "planner",
+     "research"
+    ],
+    "task_kinds": [
+     "DESIGN",
+     "RESEARCH"
+    ]
+   },
+   "artifact.register": {
+    "roles": [
+     "builder",
+     "research"
+    ],
+    "task_kinds": [
+     "IMPLEMENTATION",
+     "REPAIR",
+     "RESEARCH"
+    ]
+   },
+   "claim_verdict.submit": {
+    "roles": [
+     "verifier"
+    ],
+    "task_kinds": [
+     "VERIFICATION_JOB"
+    ]
+   },
+   "constraint.add": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DESIGN",
+     "ELICITATION"
+    ]
+   },
+   "consultation.request": {
+    "roles": [
+     "builder",
+     "planner",
+     "research"
+    ],
+    "task_kinds": [
+     "DESIGN",
+     "DISCOVERY",
+     "ELICITATION",
+     "IMPLEMENTATION",
+     "OPERATIONS",
+     "PLANNING",
+     "REPAIR",
+     "RESEARCH"
+    ]
+   },
+   "dependency.add": {
+    "roles": [
+     "builder"
+    ],
+    "task_kinds": [
+     "IMPLEMENTATION",
+     "OPERATIONS",
+     "REPAIR"
+    ]
+   },
+   "design_compilation.submit": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DESIGN"
+    ]
+   },
+   "discovery_report.submit": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DISCOVERY"
+    ]
+   },
+   "elicitation_report.submit": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "ELICITATION"
+    ]
+   },
+   "experiment_dependency.add": {
+    "roles": [
+     "research"
+    ],
+    "task_kinds": [
+     "RESEARCH"
+    ]
+   },
+   "implementation_provenance.submit": {
+    "roles": [
+     "builder"
+    ],
+    "task_kinds": [
+     "IMPLEMENTATION",
+     "REPAIR"
+    ]
+   },
+   "interface_contract.update": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DESIGN"
+    ]
+   },
+   "memory.propose": {
+    "roles": [
+     "builder",
+     "planner",
+     "research",
+     "verifier"
+    ],
+    "task_kinds": [
+     "DESIGN",
+     "DISCOVERY",
+     "ELICITATION",
+     "IMPLEMENTATION",
+     "OPERATIONS",
+     "PLANNING",
+     "REPAIR",
+     "RESEARCH",
+     "VERIFICATION_JOB"
+    ]
+   },
+   "merge.request": {
+    "roles": [
+     "builder"
+    ],
+    "task_kinds": [
+     "IMPLEMENTATION",
+     "REPAIR"
+    ]
+   },
+   "paper_contract.submit": {
+    "roles": [
+     "research"
+    ],
+    "task_kinds": [
+     "RESEARCH"
+    ]
+   },
+   "protected_test.submit": {
+    "roles": [
+     "verifier"
+    ],
+    "task_kinds": [
+     "VERIFICATION_JOB"
+    ]
+   },
+   "requirement.clarify": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "ELICITATION"
+    ]
+   },
+   "requirement.derive": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DESIGN"
+    ]
+   },
+   "requirement.draft": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DISCOVERY",
+     "ELICITATION"
+    ]
+   },
+   "research_evidence.add": {
+    "roles": [
+     "research"
+    ],
+    "task_kinds": [
+     "RESEARCH"
+    ]
+   },
+   "research_plan.update": {
+    "roles": [
+     "research"
+    ],
+    "task_kinds": [
+     "RESEARCH"
+    ]
+   },
+   "research_report.submit": {
+    "roles": [
+     "research"
+    ],
+    "task_kinds": [
+     "RESEARCH"
+    ]
+   },
+   "rubric_score.submit": {
+    "roles": [
+     "verifier"
+    ],
+    "task_kinds": [
+     "VERIFICATION_JOB"
+    ]
+   },
+   "spike_report.submit": {
+    "roles": [
+     "research"
+    ],
+    "task_kinds": [
+     "RESEARCH"
+    ]
+   },
+   "task_graph.update": {
+    "roles": [
+     "planner"
+    ],
+    "task_kinds": [
+     "DESIGN",
+     "DISCOVERY",
+     "PLANNING"
+    ]
+   },
+   "trace_link.discover": {
+    "roles": [
+     "verifier"
+    ],
+    "task_kinds": [
+     "VERIFICATION_JOB"
+    ]
+   },
+   "trace_link.propose": {
+    "roles": [
+     "builder",
+     "planner"
+    ],
+    "task_kinds": [
+     "DESIGN",
+     "IMPLEMENTATION",
+     "REPAIR"
+    ]
+   }
+  },
+  "services": {
+   "integration_controller": "asmh-integration-controller",
+   "memory": "asmh-memory-service",
+   "secret_broker": "asmh-secret-broker"
+  },
+  "tools": {
+   "registered": [
+    "edit_file",
+    "list_dir",
+    "read_file",
+    "run_tests",
+    "search",
+    "shell",
+    "write_file"
+   ]
+  }
+ }
+}
