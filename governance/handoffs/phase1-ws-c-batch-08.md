@@ -55,3 +55,10 @@ profile.
    `RunEndpoints(runs=EngineRunDirectory(...), sink=EngineRunSink(engine, pipeline=<C02.9 when it exists>))`.
 4. The flow then no longer fires R01, R03, T04 or R12 by hand. Use `RunLauncher.launch(run)` and
    `dispatcher.drain()`.
+
+## Follow-up: review job port carries the project (for D's ReviewJobService)
+
+`RequirementsService.derive` now calls `jobs.order_review(subject, rubric_family=..., project_id=task["project_id"])`.
+The scope review is ordered before the requirement exists, so D's service cannot look the project up and refuses
+(Unavailable) without it. Composition test doubles (`_NoReviewJobs` in asmh/sched/composition.py and `Jobs` in
+tests/dev/test_integration_flow.py, A's lane) need the `project_id` keyword too.
