@@ -1,0 +1,193 @@
+{
+ "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+ "format": "asmh-exit-evidence/2",
+ "obligation_id": "FR-EV-17",
+ "observations": [
+  {
+   "completed_at": "2026-12-12T16:30:21Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (7)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230566"
+  },
+  {
+   "completed_at": "2026-12-12T16:23:42Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "baseline-integrity",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230495"
+  },
+  {
+   "completed_at": "2026-12-12T16:32:07Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (4)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230476"
+  },
+  {
+   "completed_at": "2026-12-12T16:33:57Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (6)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230460"
+  },
+  {
+   "completed_at": "2026-12-12T16:36:58Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (0)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230439"
+  },
+  {
+   "completed_at": "2026-12-12T16:31:14Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (5)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230433"
+  },
+  {
+   "completed_at": "2026-12-12T16:33:32Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (3)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230371"
+  },
+  {
+   "completed_at": "2026-12-12T16:30:10Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (2)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230368"
+  },
+  {
+   "completed_at": "2026-12-12T16:24:00Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230357"
+  },
+  {
+   "completed_at": "2026-12-12T16:31:53Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "contract-validator-full (1)",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230351"
+  },
+  {
+   "completed_at": "2026-12-12T16:29:49Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "formal",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230328"
+  },
+  {
+   "completed_at": "2026-12-12T16:28:06Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "eval-corpus",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230301"
+  },
+  {
+   "completed_at": "2026-12-12T16:23:47Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "ajv-differential",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230295"
+  },
+  {
+   "completed_at": "2026-12-12T16:27:07Z",
+   "conclusion": "success",
+   "head_sha": "9d81885123b800d93592b9c1dd63251f06d7e61e",
+   "kind": "ci_check_run",
+   "name": "python",
+   "status": "completed",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48997233461/job/150705230079"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "1581b2c9e1948c2c6a8edef1d6bf804d1bcdf3f8",
+   "id": "48842217096",
+   "kind": "runner_run",
+   "name": "kvm-bench-env",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48842217096"
+  },
+  {
+   "conclusion": "success",
+   "event": "workflow_dispatch",
+   "head_sha": "03ea6a5c5c39d0bf333dd515b6dbc80880f4f427",
+   "id": "48878798478",
+   "kind": "runner_run",
+   "name": "kvm-bench-env",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48878798478"
+  },
+  {
+   "conclusion": "success",
+   "event": "workflow_dispatch",
+   "head_sha": "279e7afad970650e320a1a2322710d917532b7a6",
+   "id": "48933278735",
+   "kind": "runner_run",
+   "name": "kvm-bench-env",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48933278735"
+  },
+  {
+   "conclusion": "success",
+   "event": "workflow_dispatch",
+   "head_sha": "279e7afad970650e320a1a2322710d917532b7a6",
+   "id": "48933288088",
+   "kind": "runner_run",
+   "name": "kvm-bench-env",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48933288088"
+  },
+  {
+   "conclusion": "success",
+   "event": "workflow_dispatch",
+   "head_sha": "87e8aa9289c676e50e9571058277ddb3d68a09c7",
+   "id": "48991882568",
+   "kind": "runner_run",
+   "name": "kvm-bench-env",
+   "url": "https://github.com/pmgarg/asmh/actions/runs/48991882568"
+  }
+ ],
+ "outcome": "PASS",
+ "owner_confirmation": {
+  "confirmed": true,
+  "confirmed_at": "2026-12-12T17:21:59Z",
+  "phrase": "SIGN b0defad2bd48ecec",
+  "record_body_digest": "sha256:b0defad2bd48ecec245159855575703119d37a4be3b0292af531c06eb7aa2d1e"
+ },
+ "rationale": "ChatGPT final independent review 2026-12-12 candidate 9d81885: FR-EV-17 PASS",
+ "ref": "evidence:FR-EV-17:9d81885123b8",
+ "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgWXkbGYM60VIX6XkjtU8O6arBZu\nPAY6vUZ0V4b4NXTwwAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAz/4m3W6bUSoNAZvF2bDtumNBzTwEFKMuQ1B/mwUT3beWpY8hcLoRPC\nFtzdkc9QiJO85o5tePn6TNf7vbtvYAAw==\n-----END SSH SIGNATURE-----\n",
+ "signer": {
+  "identity": "owner-independent-verifier",
+  "key_id": "ssh-ed25519:SHA256:UnP3c33whLPLDB1Ps7cXt9KPkj10wl7tTe/pxcVal0M",
+  "role": "INDEPENDENT_VERIFIER"
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "closed_items": ["OI-1", "OI-2", "OI-3", "OI-4"],
+ "decision": "APPROVED",
+ "decision_ref": "owner decision card in the implementation thread, 2026-12-12 15:53 UTC: \"Approve this exact digest\"",
+ "format": "asmh-protocol-review/1",
+ "protocol": "asmh/evals/contracts/vertical-slice-protocol.yaml (ASMH-VS-PROTOCOL version 2)",
+ "protocol_digest": "sha256:2a6325fa4bc20307b7c41ca3bc223377eb7b9dec6a4dd135716c50e6883c4e5e",
+ "reviewed_at": "2026-12-12T15:53:50Z",
+ "reviewer": "Prateek (owner)",
+ "note": "Approves the pre-registration only. No slice is runtime-qualified; run_authorised still refuses every slice until a SliceQualification with real evidence exists. Any edit to the protocol voids this approval."
+}

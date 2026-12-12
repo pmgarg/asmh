@@ -1,0 +1,70 @@
+{
+ "configurations": {
+  "best_of_n": {
+   "cache_efficiency": 0.808349,
+   "charged_usd": 0.31028409,
+   "refused": 120,
+   "requests": 646,
+   "tokens": {
+    "agent_runtime": {
+     "cache_creation_input_tokens": 488346,
+     "cache_read_input_tokens": 2065114,
+     "input_tokens": 1272,
+     "output_tokens": 456925
+    }
+   },
+   "usage_missing": 0
+  },
+  "harness_scaling": {
+   "cache_efficiency": 0.82373,
+   "charged_usd": 0.469315275,
+   "refused": 192,
+   "requests": 1045,
+   "tokens": {
+    "agent_runtime": {
+     "cache_creation_input_tokens": 814929,
+     "cache_read_input_tokens": 3817775,
+     "input_tokens": 2034,
+     "output_tokens": 658136
+    }
+   },
+   "usage_missing": 0
+  },
+  "plain_agent": {
+   "cache_efficiency": 0.80675,
+   "charged_usd": 0.16863484,
+   "refused": 0,
+   "requests": 275,
+   "tokens": {
+    "agent_runtime": {
+     "cache_creation_input_tokens": 308134,
+     "cache_read_input_tokens": 1289109,
+     "input_tokens": 660,
+     "output_tokens": 234322
+    }
+   },
+   "usage_missing": 0
+  },
+  "sequential_refinement": {
+   "cache_efficiency": 0.824355,
+   "charged_usd": 0.17329029,
+   "refused": 0,
+   "requests": 290,
+   "tokens": {
+    "agent_runtime": {
+     "cache_creation_input_tokens": 279524,
+     "cache_read_input_tokens": 1315129,
+     "input_tokens": 690,
+     "output_tokens": 250259
+    }
+   },
+   "usage_missing": 0
+  }
+ },
+ "digest": "sha256:12d125e4a7b8d87b721db82a7537fad70e1ace75e0b772fe1aa75da49b7509f1",
+ "problems": [],
+ "report_digest": "sha256:10e4336a5c80a0d4b7c1e6111b215c0c69c23f3be5f8e2a0f4fe856650a760a5",
+ "report_file_sha256": "ded9698dd3791b0f936f0775fc08926675a6aadd461abba364b69190a4ba7ae3",
+ "run": "48933288088",
+ "source": "R3"
+}

@@ -14,10 +14,14 @@ Secrets
   provide the same file (for example a tmpfs mount); there is no way to pass a key as a command-line argument or an
   environment variable value, and no function prints or returns key bytes.
 * The register (governance/reviewers/register.json) is public: identity, role, key id (a SHA-256 fingerprint of the
-  key), algorithm, status. HMAC-SHA256 is accepted for the isolated Phase 0 environment; with HMAC the verifier needs
-  the key, so verification runs on the owner's evaluation account. The planned Ed25519 migration
-  (governance/reviewers/ed25519-migration.md) puts a public key in the register so that verification needs no
-  secret.
+  key), algorithm, status. Two algorithms:
+  - SSH-ED25519 (owner decision 2026-12-12): the signer makes an OpenSSH Ed25519 key on their own account
+    (`ssh-keygen -t ed25519`); only the public key goes in the register, so anyone, CI included, verifies with the
+    register alone. Signing and verification use OpenSSH's `ssh-keygen -Y sign|verify` (SSHSIG, namespace
+    SSH_NAMESPACE), so no cryptography library is added. The private key never leaves the signer's account; the
+    builder only ever sees the `.pub` line.
+  - HMAC-SHA256: accepted for the isolated Phase 0 environment; the verifier needs the key, so verification runs on
+    the owner's evaluation account.
 
 Records
 * `prepare_record` builds an unsigned record from the evaluation registry: exact task digest, exact admitted test
@@ -35,11 +39,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac as _hmac_mod
 import json
 import os
+import shutil
 import stat
+import subprocess
+import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -50,7 +58,10 @@ HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
 EVALUATION_SERVICE = "EVALUATION_SERVICE"           # review 05 IR20: signs evaluation evidence for SR-23
 INDEPENDENT_VERIFIER = "INDEPENDENT_VERIFIER"       # review 05 IR21: signs phase exit-obligation evidence
 ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER)
-ALGORITHMS = ("HMAC-SHA256",)                       # Ed25519 planned (no secret needed to verify)
+HMAC, SSH_ED25519 = "HMAC-SHA256", "SSH-ED25519"
+ALGORITHMS = (HMAC, SSH_ED25519)
+SSH_NAMESPACE = "asmh-review"                       # SSHSIG namespace: a signature for anything else never verifies
+SSH_TIMEOUT_S = 120
 VERDICTS = ("RELEVANT_ALL", "CHANGES_REQUIRED", "REJECTED")
 CREDENTIAL_FORMAT = "asmh-reviewer-credential/1"
 REGISTER_FORMAT = "asmh-reviewer-register/1"
@@ -61,6 +72,63 @@ KEY_BYTES = 32
 
 def key_id_of(key: bytes) -> str:
     return "hmac-sha256:" + hashlib.sha256(b"asmh-reviewer-key-id\0" + key).hexdigest()[:32]
+
+
+def _mac(key: bytes, body: Any) -> str:
+    return _hmac_mod.new(key, record_digest(body).encode(), hashlib.sha256).hexdigest()
+
+
+def _signed_bytes(body: Any) -> bytes:
+    """What every algorithm signs: the RFC 8785 record digest of the body (same input as the HMAC)."""
+    return record_digest(body).encode()
+
+
+# ------------------------------------------------------------------ SSH Ed25519 (public-key signatures)
+def _ssh_keygen() -> str:
+    exe = shutil.which("ssh-keygen")
+    if exe is None:
+        raise ValidationError("ssh-keygen (OpenSSH) is required for SSH-ED25519 signatures and is not installed")
+    return exe
+
+
+def parse_ssh_public_key(line: str) -> tuple[str, str]:
+    """`ssh-ed25519 <base64> [comment]` -> (canonical 'ssh-ed25519 <base64>', key id). Only Ed25519 keys."""
+    parts = line.strip().split() if isinstance(line, str) else []
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
+        raise ValidationError("public key must be an OpenSSH 'ssh-ed25519 AAAA...' line")
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+    except ValueError:
+        raise ValidationError("public key is not valid base64") from None
+    want = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    if not blob.startswith(want) or len(blob) != len(want) + 32:
+        raise ValidationError("public key blob is not an Ed25519 key")
+    fp = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return f"ssh-ed25519 {parts[1]}", f"ssh-ed25519:SHA256:{fp}"
+
+
+def ssh_sign(private_key: Path, body: Any) -> str:
+    """Sign the body digest with the signer's own OpenSSH key (ssh-keygen asks for its passphrase itself)."""
+    out = subprocess.run([_ssh_keygen(), "-q", "-Y", "sign", "-f", str(private_key), "-n", SSH_NAMESPACE],
+                         input=_signed_bytes(body), capture_output=True, timeout=SSH_TIMEOUT_S)
+    if out.returncode != 0 or b"BEGIN SSH SIGNATURE" not in out.stdout:
+        raise PolicyDenied("ssh-keygen could not sign: " + out.stderr.decode(errors="replace").strip()[:200])
+    return out.stdout.decode()
+
+
+def ssh_verify(public_key: str, identity: str, body: Any, signature: str) -> bool:
+    """True only if `signature` is an SSHSIG by exactly this public key over this body in SSH_NAMESPACE."""
+    if not isinstance(signature, str) or "BEGIN SSH SIGNATURE" not in signature:
+        return False
+    key, _ = parse_ssh_public_key(public_key)
+    principal = "asmh-signer"                        # the identity is bound by the register entry, not the file
+    with tempfile.TemporaryDirectory() as d:
+        allowed, sig = Path(d) / "allowed_signers", Path(d) / "sig"
+        allowed.write_text(f'{principal} namespaces="{SSH_NAMESPACE}" {key}\n', encoding="utf-8")
+        sig.write_text(signature, encoding="utf-8")
+        out = subprocess.run([_ssh_keygen(), "-Y", "verify", "-f", str(allowed), "-I", principal, "-n", SSH_NAMESPACE,
+                              "-s", str(sig)], input=_signed_bytes(body), capture_output=True, timeout=SSH_TIMEOUT_S)
+    return out.returncode == 0
 
 
 def _check_identity(identity: str, role: str) -> None:
@@ -79,29 +147,44 @@ class LoadedCredential:
     role: str
     key_id: str
     algorithm: str
-    _key: bytes
+    _key: bytes = b""                                # HMAC only
+    _ssh_key: Path | None = None                     # SSH-ED25519 only: path of the signer's own private key
 
     def __repr__(self) -> str:                      # never show key bytes
         return f"LoadedCredential({self.identity!r}, {self.role}, {self.key_id})"
+
+    def sign(self, body: Any) -> str:
+        """The signature over `body` with this credential's algorithm."""
+        if self.algorithm == SSH_ED25519:
+            return ssh_sign(self._ssh_key, body)
+        return _mac(self._key, body)
 
     def reviewer(self):
         """A ReviewerCredential for RELEVANCE_REVIEWER signing."""
         from asmh.evals.admission import ReviewerCredential
         if self.role != RELEVANCE_REVIEWER:
             raise PolicyDenied(f"a {self.role} credential cannot sign relevance reviews")
-        return ReviewerCredential(self.identity, self._key, role=self.role, key_id=self.key_id)
+        return ReviewerCredential(self.identity, self._key, role=self.role, key_id=self.key_id,
+                                  signer=None if self.algorithm == HMAC else self.sign)
 
     def holdout_author(self):
         """A HoldoutAuthor for signing held-out task packages (Z6)."""
         from asmh.evals.z6 import HoldoutAuthor
         if self.role != HELDOUT_TASK_AUTHOR:
             raise PolicyDenied(f"a {self.role} credential cannot sign held-out task packages")
-        return HoldoutAuthor(self.identity, self._key)
+        return HoldoutAuthor(self.identity, self._key, signer=None if self.algorithm == HMAC else self.sign)
 
 
-def provision(path: Path, identity: str, role: str, *, now: str | None = None) -> dict:
-    """Create a new credential file (mode 0600, never overwritten) and return its PUBLIC register entry."""
+def provision(path: Path, identity: str, role: str, *, now: str | None = None, algorithm: str = HMAC) -> dict:
+    """Create a new credential file (mode 0600, never overwritten) and return its PUBLIC register entry.
+    SSH-ED25519: a NEW dedicated OpenSSH Ed25519 key (never an existing system key) is generated next to the
+    credential file as `<path>.key` (+ `.key.pub`) by ssh-keygen; ssh-keygen asks for an optional passphrase."""
     _check_identity(identity, role)
+    Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)      # e.g. ~/.config/asmh on a new machine
+    if algorithm == SSH_ED25519:
+        return _provision_ssh(Path(path), identity, role, now=now)
+    if algorithm != HMAC:
+        raise ValidationError(f"algorithm must be one of {ALGORITHMS}")
     key = os.urandom(KEY_BYTES)
     body = {"format": CREDENTIAL_FORMAT, "identity": identity, "role": role, "algorithm": ALGORITHMS[0],
             "key_id": key_id_of(key), "key_b64": base64.b64encode(key).decode()}
@@ -115,26 +198,79 @@ def provision(path: Path, identity: str, role: str, *, now: str | None = None) -
             "status": "ACTIVE", "provisioned_at": now or _now()}
 
 
-def load_credential(path: Path) -> LoadedCredential:
-    """Read a credential file, refusing anything that is not a private regular file of the current user."""
-    path = Path(path)
+def _provision_ssh(path: Path, identity: str, role: str, *, now: str | None, passphrase: str | None = None) -> dict:
+    key_path = path.with_name(path.name + ".key")
+    if path.exists() or key_path.exists() or Path(str(key_path) + ".pub").exists():
+        raise FileExistsError(f"{path} or its key already exists (never overwritten)")
+    cmd = [_ssh_keygen(), "-q", "-t", "ed25519", "-C", f"asmh {role} {identity}", "-f", str(key_path)]
+    if passphrase is not None:                       # tests only; interactively ssh-keygen asks itself
+        cmd += ["-N", passphrase]
+    out = subprocess.run(cmd, timeout=SSH_TIMEOUT_S)
+    if out.returncode != 0 or not key_path.is_file():
+        raise ValidationError("ssh-keygen could not create the key")
+    os.chmod(key_path, 0o600)
+    entry = ssh_register_entry(Path(str(key_path) + ".pub").read_text(encoding="utf-8"), identity, role, now=now)
+    body = {"format": CREDENTIAL_FORMAT, "identity": identity, "role": role, "algorithm": SSH_ED25519,
+            "key_id": entry["key_id"], "ssh_private_key": key_path.name}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(body, f)
+    return entry
+
+
+def ssh_register_entry(public_key_line: str, identity: str, role: str, *, now: str | None = None) -> dict:
+    """The PUBLIC register entry for an OpenSSH Ed25519 public key (`<key>.pub`). No secret involved."""
+    _check_identity(identity, role)
+    key, kid = parse_ssh_public_key(public_key_line)
+    return {"identity": identity, "role": role, "algorithm": SSH_ED25519, "key_id": kid, "public_key": key,
+            "status": "ACTIVE", "provisioned_at": now or _now()}
+
+
+def _private_file(path: Path, what: str) -> None:
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        raise ValidationError(f"credential file {path} not found") from None
+        raise ValidationError(f"{what} {path} not found") from None
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise PolicyDenied("credential must be a regular file, not a link")
+        raise PolicyDenied(f"{what} must be a regular file, not a link")
     if st.st_uid != os.getuid():
-        raise PolicyDenied("credential file belongs to another user")
+        raise PolicyDenied(f"{what} belongs to another user")
     if st.st_mode & 0o077:
-        raise PolicyDenied("credential file is readable or writable by group or others (chmod 600)")
+        raise PolicyDenied(f"{what} is readable or writable by group or others (chmod 600)")
+
+
+def load_ssh_credential(private_key: Path, identity: str, role: str) -> LoadedCredential:
+    """The signer's own OpenSSH Ed25519 key: the private file must be private to the current user; its key id comes
+    from the matching `.pub` file. The private key is never read by this process (ssh-keygen reads it to sign)."""
+    _check_identity(identity, role)
+    private_key = Path(private_key)
+    _private_file(private_key, "private key file")
+    pub = private_key.with_name(private_key.name + ".pub")
+    if not pub.is_file():
+        raise ValidationError(f"public key {pub} not found next to the private key")
+    _, kid = parse_ssh_public_key(pub.read_text(encoding="utf-8"))
+    return LoadedCredential(identity, role, kid, SSH_ED25519, b"", private_key)
+
+
+def load_credential(path: Path) -> LoadedCredential:
+    """Read a credential file, refusing anything that is not a private regular file of the current user."""
+    path = Path(path)
+    _private_file(path, "credential file")
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
+        if body.get("algorithm") == SSH_ED25519 and body.get("format") == CREDENTIAL_FORMAT:
+            name = body["ssh_private_key"]
+            if not isinstance(name, str) or "/" in name or name in (".", ".."):
+                raise ValidationError("ssh_private_key must name a file next to the credential")
+            c = load_ssh_credential(path.with_name(name), body["identity"], body["role"])
+            if c.key_id != body["key_id"]:
+                raise ValidationError("credential key id does not match its public key")
+            return c
         key = base64.b64decode(body["key_b64"], validate=True)
         ident, role, alg, kid = body["identity"], body["role"], body["algorithm"], body["key_id"]
     except (ValueError, KeyError, TypeError):
         raise ValidationError("credential file is malformed") from None
-    if body.get("format") != CREDENTIAL_FORMAT or alg not in ALGORITHMS:
+    if body.get("format") != CREDENTIAL_FORMAT or alg != HMAC:
         raise ValidationError("credential file has an unknown format or algorithm")
     _check_identity(ident, role)
     if len(key) < KEY_BYTES or key_id_of(key) != kid:
@@ -155,7 +291,11 @@ class ReviewerRegister:
             if e.get("algorithm") not in ALGORITHMS or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"register entry {e.get('key_id')}: unknown algorithm or status")
             kid = e.get("key_id")
-            if not isinstance(kid, str) or not kid.startswith("hmac-sha256:"):
+            if e["algorithm"] == SSH_ED25519:
+                key, want = parse_ssh_public_key(e.get("public_key", ""))
+                if kid != want or e["public_key"] != key:
+                    raise ValidationError(f"register entry {kid}: key id is not the fingerprint of its public key")
+            elif not isinstance(kid, str) or not kid.startswith("hmac-sha256:") or "public_key" in e:
                 raise ValidationError("register entry has no valid key id")
             if kid in seen:
                 raise ValidationError(f"key id {kid} registered twice (one key, one identity, one role)")
@@ -229,16 +369,45 @@ class ReviewerTrust:
     def active(self, identity: str | None, role: str):
         return self.register.active(identity, role)
 
-    def key_for(self, identity: str, role: str, key_id: str) -> bytes:
+    def _entry(self, identity: str, role: str, key_id: str) -> Mapping[str, Any]:
         e = self.register.find(identity, role, key_id)
         if e is None:
             raise PolicyDenied(f"signer {identity!r} with key {key_id or '(none)'} is not registered as {role}")
         if e["status"] != "ACTIVE":
             raise PolicyDenied(f"credential {key_id} of {identity!r} is revoked")
+        return e
+
+    def verify(self, identity: str, role: str, key_id: str, body: Any, signature: Any, what: str) -> None:
+        """The one signature check for every record kind: ACTIVE register entry for this identity, role and key id,
+        then the entry's algorithm (SSH-ED25519 from the register alone; HMAC with a key this verifier holds)."""
+        e = self._entry(identity, role, key_id)
+        if e["algorithm"] == SSH_ED25519:
+            ok = ssh_verify(e["public_key"], identity, body, signature)
+        else:
+            ok = isinstance(signature, str) and _hmac_mod.compare_digest(signature,
+                                                                         _mac(self.key_for(identity, role, key_id),
+                                                                              body))
+        if not ok:
+            raise PolicyDenied(f"{what} signature invalid")
+
+    def key_for(self, identity: str, role: str, key_id: str) -> bytes:
+        e = self._entry(identity, role, key_id)
+        if e["algorithm"] != HMAC:
+            raise PolicyDenied(f"{key_id} is a public-key ({e['algorithm']}) signer: verify with the register")
         c = self._keys.get(key_id)
         if c is None:
             raise PolicyDenied(f"verifier holds no key for {key_id}")
         return c._key
+
+    def author_verifier(self):
+        """For Z6Ingestor: verify(author, body, signature) against the author's ACTIVE register entry (any
+        algorithm); raises PolicyDenied when the author is not an active HELDOUT_TASK_AUTHOR."""
+        def verify(author: str, body: Any, signature: Any) -> None:
+            e = self.active(author, HELDOUT_TASK_AUTHOR)
+            if e is None:
+                raise PolicyDenied(f"author {author!r} is not a registered holdout author")
+            self.verify(author, HELDOUT_TASK_AUTHOR, e["key_id"], body, signature, "package")
+        return verify
 
     def author_keys(self) -> dict[str, bytes]:
         """Keys of ACTIVE held-out task authors, for Z6Ingestor(author_keys=...)."""
@@ -311,6 +480,8 @@ def sign_record(record: Mapping[str, Any], credential: LoadedCredential, confirm
         raise PolicyDenied("owner did not confirm this exact record; nothing signed")
     out = {**record, "owner_confirmation": {"confirmed": True, "method": "interactive", "phrase": phrase,
                                             "record_body_digest": body_digest, "confirmed_at": now or _now()}}
+    if credential.role != RELEVANCE_REVIEWER:
+        raise PolicyDenied(f"a {credential.role} credential cannot sign relevance reviews")
     att = credential.reviewer().attest(record["task_digest"], tuple(record["admitted_tests"]),
                                        verdict=record["verdict"], review_author=record["review_author"],
                                        record_digest=record_digest({k: v for k, v in out.items()
@@ -336,8 +507,6 @@ def attestation_of(record: Mapping[str, Any]):
 
 def verify_record(record: Mapping[str, Any], registry: Mapping[str, Any], trust: ReviewerTrust):
     """Verify a signed record against the CURRENT registry and register; returns its ReviewAttestation."""
-    import hmac as _hmac
-    from asmh.evals.admission import _mac
     att = attestation_of(record)
     oc = record.get("owner_confirmation")
     if not isinstance(oc, Mapping) or oc.get("confirmed") is not True \
@@ -350,9 +519,7 @@ def verify_record(record: Mapping[str, Any], registry: Mapping[str, Any], trust:
     if (att.reviewer, att.role, att.key_id) != (s.get("identity"), s.get("role"), s.get("key_id")) \
             or att.review_author != record.get("review_author") or att.verdict != record.get("verdict"):
         raise PolicyDenied("attestation does not match the record's signer, author or verdict")
-    key = trust.key_for(att.reviewer, att.role, att.key_id)
-    if not _hmac.compare_digest(att.signature, _mac(key, att.body())):
-        raise PolicyDenied("record signature invalid")
+    trust.verify(att.reviewer, att.role, att.key_id, att.body(), att.signature, "record")
     e = _registry_entry(registry, record["task_id"])
     if e["task_digest"] != att.task_digest or sorted(e["admitted_tests"]) != sorted(att.tests) \
             or att.task_digest != record.get("task_digest") or sorted(att.tests) != record.get("admitted_tests"):
@@ -361,7 +528,8 @@ def verify_record(record: Mapping[str, Any], registry: Mapping[str, Any], trust:
 
 
 # ------------------------------------------------------------------ phase exit evidence (review 05 IR21)
-EVIDENCE_FORMAT = "asmh-exit-evidence/1"
+EVIDENCE_FORMAT = "asmh-exit-evidence/2"   # /2: the owner confirmation and verification time are signed (IR21)
+MAX_CLOCK_SKEW = timedelta(minutes=5)
 
 
 def candidate_ref(commit: str, tree: str) -> str:
@@ -387,7 +555,28 @@ def prepare_evidence(*, ref: str, obligation_id: str, candidate: str, outcome: s
 
 
 def _evidence_body(record: Mapping[str, Any]) -> dict:
+    """What the owner confirms: the record without confirmation and signature."""
     return {k: v for k, v in record.items() if k not in ("owner_confirmation", "signature")}
+
+
+def _evidence_signed_payload(record: Mapping[str, Any]) -> dict:
+    """What the verifier signs: the body AND the owner confirmation, including confirmed_at, which is the
+    verification time used for freshness. Nothing a resolver reads is outside the signature."""
+    return {k: v for k, v in record.items() if k != "signature"}
+
+
+def _evidence_phrase(body: Mapping[str, Any]) -> str:
+    return "SIGN " + record_digest(body).split(":", 1)[1][:16]
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    """A strict UTC timestamp YYYY-MM-DDTHH:MM:SSZ, else None."""
+    if not isinstance(value, str) or len(value) != 20 or not value.endswith("Z"):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confirm: Callable[[str], str],
@@ -402,16 +591,22 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
     if (s.get("identity"), s.get("role"), s.get("key_id")) != (credential.identity, credential.role,
                                                                credential.key_id):
         raise PolicyDenied("record names another signer, role or key")
+    if record.get("owner_confirmation") is not None:
+        raise ValidationError("not an unsigned exit-evidence record")
     body = _evidence_body(record)
-    phrase = "SIGN " + record_digest(body).split(":", 1)[1][:16]
+    phrase = _evidence_phrase(body)
+    confirmed_at = now or _now()
+    if _parse_utc(confirmed_at) is None:
+        raise ValidationError("confirmed_at must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
     typed = confirm(f"Obligation {record['obligation_id']} {record['outcome']}\nCandidate {record['candidate']}\n"
                     f"Observations: {len(record['observations'])}\nRecord digest {record_digest(body)}\n\n"
                     f"Type exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("owner did not confirm this exact record; nothing signed")
-    from asmh.evals.admission import _mac
-    return {**record, "owner_confirmation": {"confirmed": True, "phrase": phrase, "confirmed_at": now or _now()},
-            "signature": _mac(credential._key, body)}
+    out = {**record, "owner_confirmation": {"confirmed": True, "phrase": phrase,
+                                            "record_body_digest": record_digest(body),
+                                            "confirmed_at": confirmed_at}, "signature": None}
+    return {**out, "signature": credential.sign(_evidence_signed_payload(out))}
 
 
 class SignedEvidenceResolver:
@@ -419,27 +614,36 @@ class SignedEvidenceResolver:
     INDEPENDENT_VERIFIER key of the register (keys held by the verifier on the owner's evaluation account).
     Anything unsigned, unknown, revoked, mis-roled or tampered resolves as untrusted."""
 
-    def __init__(self, trust: ReviewerTrust, records: Iterable[Mapping[str, Any]]):
+    def __init__(self, trust: ReviewerTrust, records: Iterable[Mapping[str, Any]], *,
+                 now: datetime | None = None):
         self.trust = trust
         self.records = {r.get("ref"): r for r in records}
+        self.now = now
 
     def resolve(self, ref: str):
-        import hmac as _hmac
-        from asmh.evals.admission import _mac
         from asmh.evals.exit_report import EvidenceRecord
         r = self.records.get(ref)
         if r is None:
             return None
-        trusted = False
         s = r.get("signer") or {}
+        oc = r.get("owner_confirmation")
+        oc = oc if isinstance(oc, Mapping) else {}
+        verified_at = _parse_utc(oc.get("confirmed_at"))
+        now = self.now or datetime.now(timezone.utc)
+        trusted = False
         try:
-            key = self.trust.key_for(s.get("identity"), INDEPENDENT_VERIFIER, s.get("key_id"))
-            trusted = (s.get("role") == INDEPENDENT_VERIFIER and isinstance(r.get("signature"), str)
-                       and (r.get("owner_confirmation") or {}).get("confirmed") is True
-                       and _hmac.compare_digest(r["signature"], _mac(key, _evidence_body(r))))
+            body = _evidence_body(r)
+            self.trust.verify(s.get("identity"), INDEPENDENT_VERIFIER, s.get("key_id"),
+                              _evidence_signed_payload(r), r.get("signature"), "exit evidence")
+            trusted = (r.get("format") == EVIDENCE_FORMAT and s.get("role") == INDEPENDENT_VERIFIER
+                       and isinstance(r.get("signature"), str)
+                       and oc.get("confirmed") is True
+                       and oc.get("record_body_digest") == record_digest(body)
+                       and oc.get("phrase") == _evidence_phrase(body)
+                       and verified_at is not None and verified_at <= now + MAX_CLOCK_SKEW)
         except PolicyDenied:
             trusted = False
-        at = (r.get("owner_confirmation") or {}).get("confirmed_at") or "1970-01-01T00:00:00Z"
+        # An untrusted record keeps the epoch so it can never look fresh; a trusted one carries the SIGNED time.
+        at = verified_at if (trusted and verified_at is not None) else datetime(1970, 1, 1, tzinfo=timezone.utc)
         return EvidenceRecord(ref=ref, obligation_id=r.get("obligation_id"), candidate_digest=r.get("candidate"),
-                              outcome=r.get("outcome"), verified_at=datetime.fromisoformat(at.replace("Z", "+00:00")),
-                              verifier=s.get("identity"), trusted=trusted)
+                              outcome=r.get("outcome"), verified_at=at, verifier=s.get("identity"), trusted=trusted)

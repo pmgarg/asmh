@@ -129,14 +129,21 @@
    "note": "P01-P18 exercised from every source state; C03 predicates and effects real, other owners' predicates stubbed in tests and fail closed when unregistered"
   },
   "FR-CP-13": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/core/authority.py",
     "asmh/core/contracts/semantic-rules.yaml",
     "tools/run_contract_validator.py (CHK-13, CHK-14)"
    ],
-   "evidence": [],
-   "independent_review": null,
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-CP-13.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-CP-13.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "SR-00 production step implemented; SR-01..SR-25 computations are executable in the reference kernel only (CHK-13); their production implementations belong to the owning components in later phases"
   },
   "FR-CP-14": {
@@ -255,9 +262,17 @@
     "tools/run_contract_validator.py",
     ".github/workflows/ci.yml contract-validator-full"
    ],
-   "evidence": [],
-   "independent_review": null,
-   "note": "CR-0001 approved 2026-12-11 (totals derived from the contract: 106/106)"
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-SM-13.json"
+   ],
+   "note": "CR-0001 approved 2026-12-11 (totals derived from the contract: 106/106); phase 0 exit obligation ACCEPTED 2026-12-12 (CRITERIA_MET); later stories S1.16.5 still open",
+   "phase0_exit": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-SM-13.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
+   "independent_review": null
   },
   "FR-SM-14": {
    "status": "NOT_STARTED",
@@ -1095,10 +1110,21 @@
    "independent_review": null
   },
   "FR-VR-30": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/verify/formal/",
+    "tools/run_formal.py",
+    "tools/formal_conformance.py"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-VR-30.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-VR-30.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-VR-31": {
    "status": "NOT_STARTED",
@@ -1365,15 +1391,22 @@
    "independent_review": null
   },
   "FR-AD-01": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/gates/profiles.py",
     "asmh/gates/catalogue.py",
     "asmh/gates/profiles/web-saas/",
     "asmh/core/config.py"
    ],
-   "evidence": [],
-   "independent_review": null,
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-AD-01.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-AD-01.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "phase 0 bundle loader (S0.2.1); later stories of FR-AD-01 (check libraries, applicability rules at gate evaluation C14) not started"
   },
   "FR-AD-02": {
@@ -1389,10 +1422,21 @@
    "independent_review": null
   },
   "FR-AD-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/gates/standards.py",
+    "asmh/gates/contracts/standards-controls.json",
+    "tools/gen_standards_controls.py"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-AD-04.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-AD-04.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-AD-05": {
    "status": "NOT_STARTED",
@@ -1401,57 +1445,120 @@
    "independent_review": null
   },
   "FR-AD-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/gates/standards.py",
+    "asmh/gates/contracts/standards-controls.json"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-AD-06.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-AD-06.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-EV-01": {
    "status": "IN_PROGRESS",
    "code_refs": [
     "asmh/evals/runner.py (preflight, run_comparison)"
    ],
-   "evidence": [],
-   "independent_review": null,
-   "note": "runner refuses model/budget/mandatory-control mismatch; real trial executors arrive with S0.3.5 (blocked)"
-  },
-  "FR-EV-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-01.json"
+   ],
+   "note": "runner refuses model/budget/mandatory-control mismatch; real trial executors arrive with S0.3.5 (blocked); phase 0 exit obligation ACCEPTED 2026-12-12 (CRITERIA_MET); later stories S1.15.1 S1.15.2 still open",
+   "phase0_exit": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-01.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "independent_review": null
   },
+  "FR-EV-02": {
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/evals/sealed.py",
+    "asmh/evals/runner.py",
+    "tools/pipeline_baseline.py"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-02.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-02.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
+  },
   "FR-EV-03": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/evals/runner.py",
     "asmh/evals/stats.py"
    ],
-   "evidence": [],
-   "independent_review": null,
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-03.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-03.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "n, means and 95% bootstrap intervals in every report; >=5 trials enforced"
   },
   "FR-EV-04": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/evals/contracts/metric-catalogue.yaml",
     "asmh/evals/exit_report.py"
    ],
-   "evidence": [],
-   "independent_review": null,
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-04.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-04.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "catalogue defined; 'fully populated for the phase 0 baselines' needs S0.3.5 measurements (blocked)"
   },
   "FR-EV-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/evals/sealed.py",
+    "asmh/evals/z6.py"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-05.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-05.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-EV-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/evals/corpus.py",
+    "evals/corpus/"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-06.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-06.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-EV-07": {
    "status": "IN_PROGRESS",
@@ -1461,9 +1568,17 @@
     "tools/gen_exit_templates.py",
     "governance/exit-reports/templates/"
    ],
-   "evidence": [],
-   "independent_review": null,
-   "note": "three-section templates for phases 0-8; removable list restricted to optimisable capabilities; CHK-06 part verified by the baseline validator"
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-07.json"
+   ],
+   "note": "three-section templates for phases 0-8; removable list restricted to optimisable capabilities; CHK-06 part verified by the baseline validator; phase 0 exit obligation ACCEPTED 2026-12-12 (CRITERIA_MET); later stories S1.15.1 still open",
+   "phase0_exit": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-07.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
+   "independent_review": null
   },
   "FR-EV-08": {
    "status": "NOT_STARTED",
@@ -1472,20 +1587,37 @@
    "independent_review": null
   },
   "FR-EV-09": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/evals/validity.py",
+    "asmh/evals/corpus.py"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-09.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-09.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-EV-10": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/evals/capabilities.py",
     "asmh/core/config.py",
     "asmh/core/contracts/config.schema.json"
    ],
-   "evidence": [],
-   "independent_review": null,
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-10.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-10.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "registry + switch/tune done (S0.2.2; CR-0002 and CR-0003 approved); A-P02-2 promotion path belongs to C17.3 later"
   },
   "FR-EV-11": {
@@ -1495,20 +1627,37 @@
    "independent_review": null
   },
   "FR-EV-12": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "asmh/evals/scoring.py",
+    "asmh/evals/corpus.py"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-12.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-12.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "FR-EV-13": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/evals/stats.py",
     "asmh/evals/runner.py",
     "asmh/evals/exit_report.py"
    ],
-   "evidence": [],
-   "independent_review": null,
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-13.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-13.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "matched-budget baselines required by the runner; MMI + corrected intervals + Holm p in reports; noise-band wins refused"
   },
   "FR-EV-14": {
@@ -1532,7 +1681,16 @@
   "FR-EV-17": {
    "status": "NOT_STARTED",
    "code_refs": [],
-   "evidence": [],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/FR-EV-17.json"
+   ],
+   "note": "phase 0 exit obligation ACCEPTED 2026-12-12 (CRITERIA_MET); later stories S1.17.9 S2.7.4 S5.4.5 S5.4.6 still open",
+   "phase0_exit": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/FR-EV-17.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "independent_review": null
   },
   "FR-EV-18": {
@@ -1596,10 +1754,20 @@
    "independent_review": null
   },
   "NFR-SE-07": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "ACCEPTED",
+   "code_refs": [
+    "governance/security/security-architecture.md",
+    "governance/security/compliance-map.yaml"
+   ],
+   "evidence": [
+    "governance/phase-exits/phase-0/signed/NFR-SE-07.json"
+   ],
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/NFR-SE-07.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   }
   },
   "NFR-SE-08": {
    "status": "NOT_STARTED",
@@ -1709,7 +1877,7 @@
    "independent_review": null
   },
   "NFR-MT-01": {
-   "status": "IN_PROGRESS",
+   "status": "ACCEPTED",
    "code_refs": [
     "asmh/schemas/registry.py",
     "asmh/schemas/k5/",
@@ -1722,9 +1890,15 @@
     "tools/run_contract_validator.py"
    ],
    "evidence": [
-    "candidates/batch-01/"
+    "candidates/batch-01/",
+    "governance/phase-exits/phase-0/signed/NFR-MT-01.json"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/",
+    "signed_evidence": "governance/phase-exits/phase-0/signed/NFR-MT-01.json",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC"
+   },
    "note": "S0.1.1/2/3/5 candidate; Rego policies arrive with E1.4 (policy bundle), profiles with S0.2.1; requirement stays open until all its stories are accepted"
   },
   "NFR-MT-02": {
@@ -1742,11 +1916,18 @@
  },
  "stories": {
   "S0.1.1": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-01/"
+    "candidates/batch-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
     "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
@@ -1754,11 +1935,18 @@
    }
   },
   "S0.1.2": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-01/"
+    "candidates/batch-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
     "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
@@ -1766,11 +1954,18 @@
    }
   },
   "S0.1.3": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-01/"
+    "candidates/batch-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
     "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
@@ -1778,11 +1973,18 @@
    }
   },
   "S0.1.4": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "governance/security/"
+    "governance/security/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07c.md",
@@ -1790,14 +1992,22 @@
     "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
     "merged": "main d26a53c (PR 5)"
    },
-   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed; review 02 corrections IR09 (SEALED-1 retired) on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
+   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed; review 02 corrections IR09 (SEALED-1 retired) on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)",
+   "owner_decision": "APPROVED by Prateek 2026-12-12 14:08 UTC (against main 0713dac) subject to focused documentation updates; applied on governance/register-independent-verifier (handoff governance/handoffs/phase0-owner-decisions-2026-12-12.md). Status stays CANDIDATE_READY until the signed phase 0 exit decision."
   },
   "S0.1.5": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-01/"
+    "candidates/batch-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "commit": "1e1689f1801de719aa105c6db29d492325196ee1",
     "tree": "2b12586784f4fb52d5d400a010acbeca4f337002",
@@ -1805,12 +2015,19 @@
    }
   },
   "S0.2.1": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/batch-02b/",
-    "candidates/review-01/"
+    "candidates/review-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
@@ -1820,12 +2037,19 @@
    "note": "CR-0003 approved 2026-12-11; no conditional parts; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.2.2": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/batch-02b/",
-    "candidates/review-01/"
+    "candidates/review-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
@@ -1835,11 +2059,18 @@
    "note": "registry (baseline YAML + approved CR-0002 overlay) lists every FR-EV-10/A-GOV-2 capability; no mandatory key; mc flags per approved CR-0003; independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: CR-0004 floors on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.3.1": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-04/"
+    "candidates/batch-04/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-04",
     "handoff": "governance/handoffs/batch-04.md",
@@ -1849,11 +2080,18 @@
    "note": "review 02 corrections IR11, IR12, IR17 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: relevance gaps, expected-missing classifier, superseded oracles on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md); review 04: itsdangerous/rate-limiter/tenacity task corrections on phase0/review-04-fixes (governance/handoffs/review-04-fixes.md)"
   },
   "S0.3.2": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-04/"
+    "candidates/batch-04/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-04",
     "handoff": "governance/handoffs/batch-04.md",
@@ -1863,11 +2101,18 @@
    "note": "task admission review by the independent reviewer (P11#03, P21#09) open; review 02 corrections IR09, IR10, IR11 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: Z6 ingestion (synthetic fixtures) on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
   },
   "S0.3.3": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-04/"
+    "candidates/batch-04/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-04",
     "handoff": "governance/handoffs/batch-04.md",
@@ -1877,12 +2122,19 @@
    "note": "review 02 corrections IR12 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 04: reviewer credentials/register (asmh/evals/reviewers.py) and sealed single use in run_comparison on phase0/review-04-fixes"
   },
   "S0.3.4": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/batch-03/",
-    "candidates/review-01/"
+    "candidates/review-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
@@ -1892,12 +2144,19 @@
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner; review 03: authenticated digest-bound task admission on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md); review 04: run_comparison reserves/completes/aborts the sealed set; register-backed reviewer verification (phase0/review-04-fixes)"
   },
   "S0.3.5": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/cr-0006-baseline/",
-    "governance/handoffs/cr-0006-baseline.md"
+    "governance/handoffs/cr-0006-baseline.md",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2",
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
@@ -1910,12 +2169,19 @@
    }
   },
   "S0.3.6": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/batch-03/",
-    "candidates/review-01/"
+    "candidates/review-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
@@ -1925,15 +2191,22 @@
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.3.7": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "governance/handoffs/s0.3.7-isolation.md",
     "https://github.com/pmgarg/asmh/actions/runs/48842217096 (kvm-bench-env: MICROVM_NO_NETWORK + MICROVM_GATEWAY_ONLY on the owner's KVM runner)",
     "https://github.com/pmgarg/asmh/actions/runs/48859920265 (first real Pi trial through the gateway, USD 0.0047 of 5 cap)",
     "candidates/cr-0006-baseline/ (all 4 configurations, 220 trials, one environment digest sha256:712f4fe0...)",
-    "https://github.com/pmgarg/asmh/actions/runs/48871969401 (isolation stages on the final trial image)"
+    "https://github.com/pmgarg/asmh/actions/runs/48871969401 (isolation stages on the final trial image)",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
     "handoff": "governance/handoffs/cr-0006-baseline.md",
@@ -1945,11 +2218,18 @@
    }
   },
   "S0.3.8": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-04/"
+    "candidates/batch-04/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-04",
     "handoff": "governance/handoffs/batch-04.md",
@@ -1959,12 +2239,19 @@
    "note": "scores computed by code; populated with agent attempts only after S0.3.5; review 02 corrections IR13 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.3.9": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/batch-03/",
-    "candidates/review-01/"
+    "candidates/review-01/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/review-01-fixes",
     "handoff": "governance/handoffs/review-01-fixes.md",
@@ -1974,11 +2261,18 @@
    "note": "independent review 01 corrections (IR01-IR08) applied; IR07 blocked on owner"
   },
   "S0.4.1": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-02/"
+    "candidates/batch-02/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "note": "batch 2a on branch phase0/batch-02",
    "candidate": {
     "branch": "phase0/batch-02",
@@ -1988,11 +2282,18 @@
    }
   },
   "S0.4.2": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-02/"
+    "candidates/batch-02/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "note": "CR-0001 approved 2026-12-11",
    "candidate": {
     "branch": "phase0/batch-02",
@@ -2002,12 +2303,19 @@
    }
   },
   "S0.4.3": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
     "candidates/cr-0006-baseline/",
-    "governance/handoffs/cr-0006-baseline.md"
+    "governance/handoffs/cr-0006-baseline.md",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; SR-23 promotion check asmh/evals/promotion.py",
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
@@ -2020,11 +2328,18 @@
    }
   },
   "S0.5.1": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-07a/"
+    "candidates/batch-07a/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07a.md",
@@ -2035,11 +2350,18 @@
    "note": "scope-level records only; clause-level mapping needs licensed texts (R08 stays OPEN)"
   },
   "S0.5.2": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "asmh/evals/contracts/vertical-slice-protocol.yaml"
+    "asmh/evals/contracts/vertical-slice-protocol.yaml",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07c.md",
@@ -2047,14 +2369,22 @@
     "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
     "merged": "main d26a53c (PR 5)"
    },
-   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: review rate 75 USD/h, sensitivity on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
+   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: review rate 75 USD/h, sensitivity on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)",
+   "owner_decision": "OI-3 and OI-4 closed by owner decision 2026-12-12 14:08 UTC; protocol v2 submitted for digest approval (handoff governance/handoffs/phase0-owner-decisions-2026-12-12.md). No slice runtime-qualified."
   },
   "S0.5.3": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-07b/"
+    "candidates/batch-07b/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07b.md",
@@ -2065,11 +2395,18 @@
    "note": "13/13 injected faults found by TLC; 12/13 rejected by kernel cases; rollback fault = open R31 (RV30-RB-a); review 02 corrections IR15 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
   },
   "S0.5.4": {
-   "status": "CANDIDATE_READY",
+   "status": "ACCEPTED",
    "evidence": [
-    "candidates/batch-07a/"
+    "candidates/batch-07a/",
+    "governance/phase-exits/phase-0/"
    ],
-   "independent_review": null,
+   "independent_review": {
+    "reviewer": "ChatGPT (independent technical reviewer); signed by the owner as INDEPENDENT_VERIFIER owner-independent-verifier",
+    "exit_decision": "CRITERIA_MET",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "record": "governance/phase-exits/phase-0/",
+    "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
+   },
    "candidate": {
     "branch": "phase0/batch-07",
     "handoff": "governance/handoffs/batch-07a.md",
@@ -4494,10 +4831,17 @@
  },
  "phase_reviews": {
   "0": {
-   "mandatory": "NOT_RUN",
-   "functional": "NOT_RUN",
-   "optimization": "NOT_RUN",
-   "owner_approval": null
+   "mandatory": "PASS",
+   "functional": "PASS",
+   "optimization": "UNVERIFIABLE (CR-0006 descriptive pipeline baseline; remeasured at S1.15.2)",
+   "owner_approval": {
+    "by": "Prateek",
+    "at": "2026-12-12T17:26:54Z",
+    "decision": "ACCEPTED",
+    "candidate": "git:9d81885123b800d93592b9c1dd63251f06d7e61e:c75e10d8d67da186f3559c368640a20803fab371",
+    "exit_decision": "CRITERIA_MET",
+    "record": "governance/phase-exits/phase-0/ACCEPTANCE.md"
+   }
   },
   "1": {
    "mandatory": "NOT_RUN",
