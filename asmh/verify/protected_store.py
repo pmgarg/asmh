@@ -203,6 +203,11 @@ class ProtectedTestStore:
         self._gate(principal, "read_body", purpose, handle, {"controller", "reviewer"})
         return self._entry(handle).body
 
+    def record_of(self, principal: Mapping, handle: str, *, purpose: str) -> dict:
+        """The admitted K5 record of a test (contract, obligation, criterion); controller and reviewers only."""
+        self._gate(principal, "read_record", purpose, handle, {"controller", "reviewer"})
+        return dict(self._entry(handle).record)
+
     def criterion_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
         """The test files of ONE criterion, copied for one in-process run (C13.1, ISO-2); the exposure is logged."""
         self._gate(principal, "criterion_subset", purpose, criterion, {"controller"})
