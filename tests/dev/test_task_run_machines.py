@@ -91,16 +91,21 @@ def rejections(store, eid):
 
 # ------------------------------------------------------------------------------------------------ AT-FR-SM-01
 
+FACTS = {"T09": "TIMEOUT", "T10": "POLICY_DENIAL", "T13": "TEST_ASSERTION"}     # trigger-reported failure class
+SUSPENDED_FROM = {"T11": "RUNNING", "T22": "VERIFYING"}
+
+
 def _fire_listed(src, tid):
     """Fire a listed transition from `src` in some INV-01..06 consistent world; True if it committed to `to`."""
     for rs in RUN_STATES:
         w = World(InMemoryStateStore())
-        t = w.task(src, rs, lease_token=1, lease_id="x#1", lease_expires=2000.0)
+        t = w.task(src, rs, lease_token=1, lease_id="x#1", lease_expires=2000.0,
+                   **({"suspended_from": SUSPENDED_FROM[tid]} if tid in SUSPENDED_FROM else {}))
         if not pair_consistent("task", w.get("task", t), "execution_run",
                                w.get("execution_run", w.get("task", t).data.get("current_run_id", "")) if rs else None):
             continue
         try:
-            res = w.fire("task", t, tid)
+            res = w.fire("task", t, tid, guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {})
         except (Conflict, PreconditionFailed):
             continue
         if res.state == TASK_T[tid].to:
@@ -235,15 +240,11 @@ def test_attempts_counted_on_retry_and_reset_on_reopen(store):
 
 
 def test_attempt_limit_guard_decides_retry_versus_terminal(store):
-    def remaining(ctx):
-        d = ctx.entity.data
-        return int(d.get("attempt", 0)) < int(d.get("max_attempts", 3)), "attempts exhausted"
-
     def exhausted(ctx):
         d = ctx.entity.data
         return int(d.get("attempt", 0)) >= int(d.get("max_attempts", 3)), "attempts remain"
 
-    w = World(store, attempts_remaining=remaining, attempts_exhausted=exhausted)
+    w = World(store, attempts_exhausted=exhausted)                       # attempts_remaining: A's real guard
     t = w.task("FAILED_RETRYABLE", attempt=0, max_attempts=2)
     for _ in range(2):
         with pytest.raises(PreconditionFailed):
@@ -271,7 +272,8 @@ def test_every_terminal_cause_escalates_and_blocks_dependants(store, cause, src,
     c = w.task("RUNNING", "RUNNING", depends_on=[t])                      # running dependant: its own path decides
     d = w.task("PENDING")                                                 # unrelated
     e = w.task("PENDING", project=OTHER, depends_on=[t])                  # another project's task never touched
-    w.fire("task", t, tid, payload={"reason": cause})
+    w.fire("task", t, tid, payload={"reason": cause}, guard_inputs={"failure_class": {
+        "policy denial": "POLICY_DENIAL", "unrecoverable": "UNRECOVERABLE", "infra limit": "INFRA_LIMIT"}.get(cause)})
     assert w.get("task", t).state == "FAILED_TERMINAL"
     assert ("escalation.create", "task", t) in w.calls
     assert w.get("task", a).state == "BLOCKED" and list(w.get("task", a).data["blocked_by"]) == [t]
@@ -321,3 +323,38 @@ def test_rejected_run_without_a_runtime_name_fails_closed(store):
     with pytest.raises(Conflict, match="names no runtime"):
         w.fire("execution_run", r, "R02")
     assert w.get("task", t).state == "LEASED" and w.get("execution_run", r).state == "NEGOTIATING"
+
+
+# ------------------------------------------------------------------------------------------------ trigger facts
+
+@pytest.mark.parametrize("tid,src,run,ok,bad", [("T09", "RUNNING", "FAILED", "TIMEOUT", "POLICY_DENIAL"),
+                                                ("T13", "VERIFYING", None, "TEST_ASSERTION", "TIMEOUT"),
+                                                ("T10", "VERIFYING", None, "UNRECOVERABLE", "TEST_ASSERTION")])
+def test_failure_class_guards_read_the_trigger_fact(store, tid, src, run, ok, bad):
+    w = World(store)
+    t = w.task(src, run, lease_token=1)
+    for fc in (bad, None):
+        with pytest.raises(PreconditionFailed):
+            w.fire("task", t, tid, guard_inputs={"failure_class": fc} if fc else {})
+    w.fire("task", t, tid, guard_inputs={"failure_class": ok})
+    assert w.get("task", t).state == TASK_T[tid].to
+
+
+def test_resume_from_suspension_returns_to_where_it_was_suspended(store):
+    w = World(store)
+    t = w.task("SUSPENDED", suspended_from="VERIFYING")
+    with pytest.raises(PreconditionFailed):
+        w.fire("task", t, "T11")                                          # suspended from VERIFYING, not RUNNING
+    w.fire("task", t, "T22")
+    assert w.get("task", t).state == "VERIFYING"
+
+
+def test_cancel_confirmation_needs_the_run_cancelled(store):
+    w = World(store)
+    t = w.task("RUNNING", "RUNNING", lease_token=1)
+    with pytest.raises(PreconditionFailed):
+        w.fire("task", t, "T19")
+    r = w.get("task", t).data["current_run_id"]
+    w.put("execution_run", r, "CANCELLING", {})
+    w.fire("task", t, "T19")
+    assert w.get("task", t).state == "CANCELLED"

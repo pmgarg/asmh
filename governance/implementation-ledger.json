@@ -2235,7 +2235,8 @@
     "tests/dev/test_task_run_machines.py::test_all_144_task_state_pairs",
     "tests/dev/test_task_run_machines.py::test_run_machine_table_and_illegal_run_transitions",
     "tests/dev/test_task_run_machines.py::test_attempt_limit_guard_decides_retry_versus_terminal",
-    "tests/dev/test_task_run_machines.py::test_every_terminal_cause_escalates_and_blocks_dependants"
+    "tests/dev/test_task_run_machines.py::test_every_terminal_cause_escalates_and_blocks_dependants",
+    "tests/dev/test_task_run_machines.py::test_failure_class_guards_read_the_trigger_fact"
    ],
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS); backoff timing of T14 (min(2^attempt*30 s, 15 min), full jitter) is the scheduler's next step"
   },

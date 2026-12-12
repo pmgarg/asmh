@@ -20,7 +20,9 @@ authoriser read them (checkpoint 1 rule: the task holds the lease token, the run
 * runtime.exclude_if_rejected (T05): when the run was REJECTED in negotiation (R02 couples T05), its runtime is
   recorded in `rejected_runtimes` so the next negotiation excludes it.
 
-Guards (run machine): resume_supported / resume_not_supported (R06 / R08) follow the LLD guard text: the adapter
+Guards: attempts_remaining (T14; `attempt` < `max_attempts`, default 3), suspended_from(STATE) (T11/T22),
+run_cancelled (T19), and the TRIGGER_FACT failure-class guards retryable_class (T09), repairable_class (T13) and
+terminal_condition (T10), which read the failure class the trigger reported (command guard inputs). Run machine: resume_supported / resume_not_supported (R06 / R08) follow the LLD guard text: the adapter
 declared resume=session AND the checkpoint has an adapter_resume_token. Anything else is not resumable (fail safe:
 the run restarts from its checkpoint instead of resuming without a token).
 """
@@ -30,6 +32,12 @@ from typing import Callable
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, thaw
 
+# Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT; asmh_ref.predicates)
+RETRYABLE = frozenset({"TIMEOUT", "SANDBOX_OR_INFRA", "RUNTIME_EXCEPTION", "TEST_ASSERTION", "COMPILE_ERROR"})
+REPAIRABLE = frozenset({"TEST_ASSERTION", "COMPILE_ERROR", "INTERFACE_MISMATCH", "PASS_TO_PASS_BROKEN",
+                        "PERFORMANCE_TARGET_MISSED"})
+TERMINAL = frozenset({"POLICY_DENIAL", "UNRECOVERABLE", "INFRA_LIMIT"})
+MAX_ATTEMPTS = 3                       # LLD C03.4 default (TBC); the task's own max_attempts wins
 RUN_TERMINAL = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})
 BLOCKABLE = ("PENDING", "READY")
 
@@ -50,7 +58,11 @@ class TaskRunEffects:
                 "runtime.exclude_if_rejected": self.exclude_if_rejected}
 
     def guards(self) -> dict[str, Callable[[GuardContext], object]]:
-        return {"resume_supported": self.resume_supported, "resume_not_supported": self.resume_not_supported}
+        return {"resume_supported": self.resume_supported, "resume_not_supported": self.resume_not_supported,
+                "attempts_remaining": self.attempts_remaining, "suspended_from": self.suspended_from,
+                "run_cancelled": self.run_cancelled, "retryable_class": self._class_in("retryable", RETRYABLE),
+                "repairable_class": self._class_in("repairable", REPAIRABLE),
+                "terminal_condition": self._class_in("terminal", TERMINAL)}
 
     # ------------------------------------------------------------------------------------------------ runs
     @staticmethod
@@ -161,5 +173,31 @@ class TaskRunEffects:
     def resume_not_supported(ctx: GuardContext):
         return (not resumable(ctx.entity.data)), "runtime can resume"
 
+    @staticmethod
+    def attempts_remaining(ctx: GuardContext):
+        d = ctx.entity.data
+        n, cap = int(d.get("attempt", 0)), int(d.get("max_attempts", MAX_ATTEMPTS))
+        return n < cap, f"attempts exhausted ({n} of {cap})"
 
-__all__ = ["BLOCKABLE", "RUN_TERMINAL", "TaskRunEffects", "resumable"]
+    @staticmethod
+    def suspended_from(ctx: GuardContext):
+        return ctx.entity.data.get("suspended_from") == ctx.arg, f"suspended from {ctx.entity.data.get('suspended_from')}"
+
+    @staticmethod
+    def run_cancelled(ctx: GuardContext):
+        run_id = ctx.entity.data.get("current_run_id")
+        run = ctx.view.projection("execution_run", run_id) if isinstance(run_id, str) else None
+        # A finished run (e.g. COMPLETED while the task is VERIFYING) has nothing left to cancel; asmh_ref accepts
+        # only a missing run there, which makes T19 from VERIFYING unreachable (INV-01..06 require the COMPLETED run).
+        return run is None or run.state == "CANCELLING" or run.state in RUN_TERMINAL, "run not cancelled"
+
+    @staticmethod
+    def _class_in(kind: str, classes: frozenset):
+        """TRIGGER_FACT guards: the failure class the trigger reported (command guard inputs)."""
+        def guard(ctx: GuardContext):
+            fc = (ctx.command.guard_inputs or {}).get("failure_class")
+            return fc in classes, f"failure class {fc!r} is not {kind}"
+        return guard
+
+
+__all__ = ["BLOCKABLE", "MAX_ATTEMPTS", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]

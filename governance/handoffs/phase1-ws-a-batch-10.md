@@ -19,7 +19,13 @@ no owner before (the engine refused to commit T03, T10, T14, T15, T17, T18, T19,
   `resume: session` AND an `adapter_resume_token`. Deviation from asmh_ref, which defaults to resumable: here a run
   without both restarts from its checkpoint instead of resuming (fail safe).
 
-Tests `tests/dev/test_task_run_machines.py` (43, memory + SQLite): all 144 task state pairs (AT-FR-SM-01: listed
+Task guards owned by C03 that had no implementation: `attempts_remaining` (T14; K5 `attempt` < `max_attempts`,
+default 3), `suspended_from(STATE)` (T11/T22), `run_cancelled` (T19; a finished run counts as nothing to cancel:
+asmh_ref accepts only a missing run, which leaves T19 from VERIFYING unreachable because INV-01..06 require the
+COMPLETED run there), and the TRIGGER_FACT guards `retryable_class` (T09), `repairable_class` (T13),
+`terminal_condition` (T10), which read the failure class the trigger reported (command guard inputs; asmh_ref sets).
+
+Tests `tests/dev/test_task_run_machines.py` (53, memory + SQLite): all 144 task state pairs (AT-FR-SM-01: listed
 transitions commit in some INV-01..06-consistent world with guards holding; every other pair is refused and a
 `request.rejected` event is logged); run machine illegal edges (AT-FR-SM-02); run creation, resume, restart and refusal;
 attempt limit (AT-FR-SM-04 part; routing by failure class is D's S1.9.5); every FAILED_TERMINAL cause (T10 x3, T15,
