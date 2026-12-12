@@ -33,10 +33,16 @@
    "note": "event log (S1.1.1) and transitions recorded as events before projections (S1.1.2); nightly checkpoint job not yet"
   },
   "FR-CP-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/storage_guard.py",
+    "asmh/core/store.py"
+   ],
+   "evidence": [
+    "tests/dev/test_store_placement.py"
+   ],
+   "independent_review": null,
+   "note": "control-plane placement audit done; sandbox manager mount refusal pending (workstream B)"
   },
   "FR-CP-04": {
    "status": "NOT_STARTED",
@@ -51,10 +57,15 @@
    "independent_review": null
   },
   "FR-CP-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/intents.py"
+   ],
+   "evidence": [
+    "tests/dev/test_side_effects.py"
+   ],
+   "independent_review": null,
+   "note": "intents, executor, reconciler, recovery step 7 (S1.1.5); production target adapters later"
   },
   "FR-CP-07": {
    "status": "NOT_STARTED",
@@ -93,10 +104,16 @@
    "note": "SQLite and in-memory implementations pass one contract suite (S1.1.3)"
   },
   "FR-CP-11": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/core/intents.py",
+    "asmh/core/outbox.py"
+   ],
+   "evidence": [
+    "tests/dev/test_side_effects.py"
+   ],
+   "independent_review": null,
+   "note": "single dispatcher with registry-owner registration, executor sole external caller (S1.1.5)"
   },
   "FR-CP-12": {
    "status": "NOT_STARTED",
@@ -2042,14 +2059,29 @@
    }
   },
   "S1.1.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_store_placement.py",
+    "governance/handoffs/phase1-ws-a-batch-03.md"
+   ],
+   "independent_review": null,
+   "note": "control-plane placement audit done; the sandbox manager (C19, workstream B) must refuse mounts that reach the state directory (is_under_any)",
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-03.md"
+   }
   },
   "S1.1.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_side_effects.py",
+    "governance/handoffs/phase1-ws-a-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-03.md"
+   }
   },
   "S1.2.1": {
    "status": "NOT_STARTED",

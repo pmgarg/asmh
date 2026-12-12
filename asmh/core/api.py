@@ -2,7 +2,8 @@
 
 Exports the core interfaces (LLD-0.2, LLD-0.3), configuration handling (LLD-0.4) and the state store with its
 hash-chained event log (S1.1.1, S1.1.3; LLD C02.1) and the atomic transition function with rebuild and recovery
-(S1.1.2; LLD C02.2, C02.3, C02.7). The outbox dispatcher and side-effect executor follow in S1.1.5.
+(S1.1.2; LLD C02.2, C02.3, C02.7), the outbox dispatcher, intents, side-effect executor and reconciler (S1.1.5;
+LLD C02.6, C02.8) and the event-log placement audit (S1.1.4).
 """
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
@@ -16,6 +17,11 @@ from asmh.core.store import (DuplicateEvent, EventRepository, IdempotencyRecord,
                              SqliteStateStore, StateStore, UnitOfWork, projection)
 from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
                                    TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
+from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
+from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
+                               SideEffectExecutor, TargetAdapter, recover_intents, submit_intent)
+from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
+                                     prepare_state_dir, require_safe_store)
 
 __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_overrides", "config_model", "loosening",
                            "snapshot", "validate_config", "validate_partial", "FrozenDict", "freeze", "thaw",
@@ -25,4 +31,7 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "OutboxRepository", "Projection", "ProjectionRepository", "SqliteStateStore", "StateStore",
                            "UnitOfWork", "projection", "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
-                           "recover"]
+                           "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
+                           "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
+                           "submit_intent", "AccessFinding", "audit_store_access", "is_under_any",
+                           "prepare_state_dir", "require_safe_store"]

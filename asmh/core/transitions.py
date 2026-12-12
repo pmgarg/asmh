@@ -130,6 +130,13 @@ class EffectContext:
     def patch(self, **fields: Any) -> None:
         self._patch.update(fields)
 
+    def outbox(self, effect: str, args: Mapping[str, Any]) -> None:
+        """Record post-commit work for an outbox effect of the K2 effect registry (never performed here)."""
+        reg = self._e.k2.effect_registry.get(effect)
+        if reg is None or reg.get("timing") != "outbox":
+            raise Conflict(f"{effect} is not an outbox effect of the K2 effect registry")
+        self._u.outbox.add(self.event_id, effect, args)
+
     def put_entity(self, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
                    expected_version: int) -> Projection:
         return self._e._write_entity(self._u, self.command, entity_type, entity_id, state, data, expected_version,
@@ -200,6 +207,17 @@ class TransitionEngine:
             resp = {"events": [ev_id], "state": p.state, "version": p.version}
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))
+
+    def record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
+                    project_id: str, actor: Mapping[str, str], note: str) -> Projection:
+        """Controller-owned data change without a state change (receipts, links); recorded as an event."""
+        with self.store.transaction() as u:
+            cur = u.projections.get(machine, entity_id)
+            if cur is None:
+                raise NotFound(f"no {machine} {entity_id}")
+            cmd = Command(machine, entity_id, "", expected_version, actor, "", project_id)
+            return self._write_entity(u, cmd, machine, entity_id, cur.state, {**thaw(cur.data), **thaw(patch)},
+                                      expected_version, causation_id=None, note=note)[0]
 
     def _write_entity(self, u, cmd: Command, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
                       expected_version: int, *, causation_id: str | None, note: str,

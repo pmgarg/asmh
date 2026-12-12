@@ -657,9 +657,16 @@ class SqliteStateStore(StateStore):
     are serialised by SQLite (`BEGIN IMMEDIATE`)."""
 
     def __init__(self, path: str | os.PathLike, *, verify_on_open: bool = True, busy_timeout_ms: int = 2000,
-                 checkpoints=(), checkpoint_key: bytes | None = None, **kw):
+                 checkpoints=(), checkpoint_key: bytes | None = None, sandbox_roots=(), sandbox_uids=(),
+                 sandbox_gids=(), **kw):
         super().__init__(**kw)
         self.path = os.fspath(path)
+        placement = dict(sandbox_roots=tuple(sandbox_roots), sandbox_uids=tuple(sandbox_uids),
+                         sandbox_gids=tuple(sandbox_gids))
+        if any(placement.values()):                 # FR-CP-03: refuse a log a sandbox identity could reach
+            from asmh.core.storage_guard import require_safe_store
+            if os.path.exists(self.path):
+                require_safe_store(self.path, **placement)
         self._lock = threading.RLock()
         self._in_txn = False
         self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False,
@@ -689,6 +696,13 @@ class SqliteStateStore(StateStore):
                 raise Unavailable(f"store schema version {row and row[0]} is not {SCHEMA_VERSION}")
         if self._exec("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise Unavailable("SQLite WAL mode is not available for this path")
+        for suffix in ("", "-wal", "-shm"):          # owner-only files (FR-CP-03)
+            try:
+                os.chmod(self.path + suffix, 0o600)
+            except OSError:
+                pass
+        if any(placement.values()):
+            require_safe_store(self.path, **placement)
         if verify_on_open:
             self.verify_or_read_only(checkpoints=checkpoints, checkpoint_key=checkpoint_key)
 

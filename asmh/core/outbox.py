@@ -1,0 +1,110 @@
+"""Single outbox dispatcher with effect ownership (S1.1.5; LLD C02.8; FR-CP-11, INV-10).
+
+Each post-commit (`outbox`) effect of the K2 effect registry has exactly one owning module. An owner registers its
+handler with `register(effect, owner, handler)`; the owner name must be the registry's owner, a second registration
+for the same effect is refused, and in-transaction effects cannot be registered here. The dispatcher is the only
+component that calls these handlers.
+
+Delivery is at least once: a handler may run again after a crash or when several dispatcher processes see the same
+row, so every handler is idempotent by `(event_id, effect)` or by its own key (the side-effect executor by intent
+state, LLD C02.6). Failures are retried with capped exponential backoff and jitter; after the store's maximum attempts
+the row is parked and an alert is raised; a row is never dropped.
+"""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+
+from asmh.core.frozen import thaw
+from asmh.core.interfaces import Conflict, ValidationError
+from asmh.core.statemachines import K2Model, k2
+from asmh.core.store import OUTBOX_PARKED, OutboxItem, StateStore
+
+Handler = Callable[[OutboxItem], None]
+
+
+@dataclass(frozen=True)
+class DispatchReport:
+    done: int
+    failed: int
+    parked: int
+    unowned: int
+
+
+class OutboxDispatcher:
+    def __init__(self, store: StateStore, *, model: K2Model | None = None,
+                 clock: Callable[[], float] | None = None, base_delay: float = 1.0, max_delay: float = 300.0,
+                 alert: Callable[[OutboxItem], None] | None = None, rng: random.Random | None = None):
+        self.store, self.k2 = store, model or k2()
+        self._handlers: dict[str, tuple[str, Handler]] = {}
+        self._clock = clock or (lambda: store._clock().timestamp())
+        self.base_delay, self.max_delay = base_delay, max_delay
+        self._alert = alert or (lambda item: None)
+        self._rng = rng or random.Random()
+
+    def register(self, effect: str, owner: str, handler: Handler) -> None:
+        reg = self.k2.effect_registry.get(effect)
+        if reg is None:
+            raise ValidationError(f"{effect} is not in the K2 effect registry")
+        if reg.get("timing") != "outbox":
+            raise ValidationError(f"{effect} runs inside the transaction; the dispatcher never performs it")
+        if reg.get("owner") != owner:
+            raise ValidationError(f"{effect} is owned by {reg.get('owner')}, not {owner} (FR-CP-11)")
+        if effect in self._handlers:
+            raise Conflict(f"{effect} already has a handler (one owner per effect, FR-CP-11)")
+        self._handlers[effect] = (owner, handler)
+
+    def owners(self) -> Mapping[str, str]:
+        return {e: o for e, (o, _) in self._handlers.items()}
+
+    def _delay(self, attempts: int) -> float:
+        d = min(self.max_delay, self.base_delay * (2 ** max(0, attempts - 1)))
+        return d * self._rng.uniform(0.5, 1.0)
+
+    def dispatch_once(self, limit: int = 100) -> DispatchReport:
+        now = self._clock()
+        with self.store.read() as u:
+            due = u.outbox.due(now, limit)
+        done = failed = parked = unowned = 0
+        for item in due:
+            effect = item.effect.split("(", 1)[0].strip()
+            entry = self._handlers.get(effect)
+            if entry is None:
+                # No owner in this process: leave the row for the process that owns it; never drop it.
+                unowned += 1
+                continue
+            try:
+                entry[1](item)
+            except Exception as exc:  # noqa: BLE001 - any handler failure is retried, then parked
+                with self.store.transaction() as u:
+                    cur = u.outbox.get(item.event_id, item.effect)
+                    if cur is None or cur.state != "PENDING":
+                        continue
+                    new = u.outbox.record_failure(item.event_id, item.effect, f"{type(exc).__name__}: {exc}",
+                                                  now + self._delay(cur.attempts + 1))
+                failed += 1
+                if new.state == OUTBOX_PARKED:
+                    parked += 1
+                    self._alert(new)
+                continue
+            with self.store.transaction() as u:
+                cur = u.outbox.get(item.event_id, item.effect)
+                if cur is not None and cur.state == "PENDING":
+                    u.outbox.mark_done(item.event_id, item.effect)
+            done += 1
+        return DispatchReport(done, failed, parked, unowned)
+
+    def drain(self, max_rounds: int = 100) -> int:
+        """Dispatch until nothing due is handled (tests and recovery step 6). Returns the rows completed."""
+        total = 0
+        for _ in range(max_rounds):
+            r = self.dispatch_once()
+            total += r.done
+            if r.done == 0 and r.failed == 0:
+                break
+        return total
+
+
+def item_args(item: OutboxItem) -> dict[str, Any]:
+    return thaw(item.args)
