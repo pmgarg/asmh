@@ -219,7 +219,7 @@ def test_second_adapter_runs_through_the_unchanged_control_plane(docker_ready, t
                            effects={e: (lambda ctx: None) for e in in_txn})
     prj, actor = new_id("prj"), {"id": "scheduler", "kind": "service"}
     t, r = new_id("tsk"), new_id("run")
-    eng.create("task", t, project_id=prj, actor=actor, idempotency_key="c", data={"current_run_id": r})
+    eng.create("task", t, project_id=prj, actor=actor, idempotency_key="c", data={"current_run_id": r, "lease_token": 1})
     eng.create("execution_run", r, project_id=prj, actor=actor, idempotency_key="c",
                data={"task_id": t, "fencing_token": 1, "runtime": {"name": "docker", "version": "x",
                                                                    "adapter_digest": a.digest}})

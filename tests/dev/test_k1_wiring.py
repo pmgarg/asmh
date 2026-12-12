@@ -31,7 +31,9 @@ def store(request, tmp_path):
 
 def _seed(eng, adapter, token=1):
     t, r = new_id("tsk"), new_id("run")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={"current_run_id": r})
+    # LLD C02.2: a run is fenced by its task's current lease; the run copies the task's lease_token.
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c",
+               data={"current_run_id": r, "lease_token": token})
     eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c",
                data={"task_id": t, "fencing_token": token,
                      "runtime": {"name": "proc-loop", "version": "1.0", "adapter_digest": adapter.digest}})
@@ -109,6 +111,9 @@ def test_effect_queued_under_an_old_lease_is_dropped(store):
         cur = u.projections.get("execution_run", r)
         eng._write_entity(u, Command("execution_run", r, "", 0, ACTOR, "fx2", PRJ), "execution_run", r, cur.state,
                           {**dict(cur.data), "fencing_token": 2}, cur.version, causation_id=None, note="new lease")
+        tcur = u.projections.get("task", t)
+        eng._write_entity(u, Command("task", t, "", 0, ACTOR, "fx3", PRJ), "task", t, tcur.state,
+                          {**dict(tcur.data), "lease_token": 2}, tcur.version, causation_id=None, note="new lease")
 
     def build(*a):
         raise AssertionError("a stale dispatch must not build a request")
