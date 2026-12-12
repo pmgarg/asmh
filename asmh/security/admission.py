@@ -159,6 +159,9 @@ class OrgContext:
     min_age_days: int = 30
     no_attestation_ecosystems: frozenset[str] = frozenset()
     script_approvals: frozenset[tuple[str, str]] = frozenset()
+    # S1.17.5 (FR-POL-13): the project's supplier register (asmh.policy.api.SupplierRegister or any object with
+    # qualified(kind, identity)); the PACKAGE supplier of a dependency is "<ecosystem>:<registry>".
+    suppliers: Any = None
     recorded_licence_texts: frozenset[str] = frozenset()
 
 
@@ -200,6 +203,8 @@ def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgConte
     src = dep.get("source") or {}
     if src.get("kind") != "registry" or src.get("registry") not in org.approved_registries.get(eco, frozenset()):
         deny.append(("UNAPPROVED_SOURCE", f"source {src!r} is not an approved registry or proxy for {eco}"))
+    elif org.suppliers is not None and not org.suppliers.qualified("PACKAGE", f"{eco}:{src.get('registry')}"):
+        deny.append(("UNQUALIFIED_SUPPLIER", f"package supplier {eco}:{src.get('registry')} is not qualified"))
     if not dep.get("modelled", True):
         if not (dep.get("sha256") and ver and src.get("kind") == "registry"):
             deny.append(("UNMODELLED_UNVERIFIED", "unmodelled dependency without identity and integrity hash"))

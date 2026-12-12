@@ -3303,9 +3303,30 @@
    "independent_review": null
   },
   "S1.17.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_ai_governance.py",
+    "governance/handoffs/phase1-ws-b-batch-07.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+   },
+   "requirements": [
+    "FR-POL-12"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_ai_governance.py::test_profile_needs_every_element_with_a_named_human_owner",
+    "tests/dev/test_ai_governance.py::test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused",
+    "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
+    "tests/dev/test_ai_governance.py::test_risk_class_and_unobservable_version",
+    "tests/dev/test_ai_governance.py::test_inventory_writes_are_human_and_complete"
+   ],
+   "code_refs": [
+    "asmh/security/ai_governance.py",
+    "asmh/security/model_routes.py"
+   ]
   },
   "S1.17.4": {
    "status": "NOT_STARTED",
@@ -3313,9 +3334,39 @@
    "independent_review": null
   },
   "S1.17.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_risk_supplier_baseline.py",
+    "governance/handoffs/phase1-ws-b-batch-07.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md"
+   },
+   "requirements": [
+    "FR-POL-13"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
+    "tests/dev/test_risk_supplier_baseline.py::test_acceptance_is_human_and_by_the_owner_only",
+    "tests/dev/test_risk_supplier_baseline.py::test_mitigation_cannot_drop_its_controls",
+    "tests/dev/test_risk_supplier_baseline.py::test_change_after_acceptance_and_review_date_invalidate",
+    "tests/dev/test_risk_supplier_baseline.py::test_register_validation",
+    "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_unqualified_supplier_is_refused",
+    "tests/dev/test_risk_supplier_baseline.py::test_supplier_qualification_needs_a_human_and_a_complete_record",
+    "tests/dev/test_risk_supplier_baseline.py::test_dependency_admission_refuses_an_unqualified_package_supplier",
+    "tests/dev/test_risk_supplier_baseline.py::test_model_inventory_refuses_a_model_from_an_unqualified_supplier",
+    "tests/dev/test_risk_supplier_baseline.py::test_baseline_covers_every_item_together",
+    "tests/dev/test_risk_supplier_baseline.py::test_any_item_change_creates_a_new_baseline_and_stales_bound_evidence",
+    "tests/dev/test_risk_supplier_baseline.py::test_sr25_mandatory_feasibility_filters_before_weighted_scoring",
+    "tests/dev/test_risk_supplier_baseline.py::test_sr25_coverage_ties_and_no_eligible"
+   ],
+   "code_refs": [
+    "asmh/policy/risk.py",
+    "asmh/security/admission.py",
+    "asmh/security/ai_governance.py"
+   ]
   },
   "S1.17.6": {
    "status": "NOT_STARTED",

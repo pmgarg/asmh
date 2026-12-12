@@ -42,3 +42,6 @@ from asmh.security.privacy import Kms, ProtectedStore, probe_tls, tls13_server_c
 from asmh.security.restore import backup_all, restore_drill  # noqa: F401,E402
 
 __all__ += ["Kms", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill"]
+from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
+
+__all__ += ["ModelInventory", "validate_profile"]

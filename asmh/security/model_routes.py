@@ -134,6 +134,11 @@ class RoutedGateway:
     routes: tuple[ModelRoute, ...]
     ledger: Mapping[str, Any]
     transports: Mapping[str, Transport] = field(default_factory=dict)
+    # S1.17.3 (FR-POL-12): when set, every request's model must be inventoried and QUALIFIED for this risk class at
+    # the version the provider currently serves (`observed_version(model)`, e.g. from the conformance probe).
+    inventory: Any = None
+    risk_class: str = "LOW"
+    observed_version: Any = None
 
     def __post_init__(self):
         self.route = choose_route(self.routes, self.requirements)
@@ -142,6 +147,14 @@ class RoutedGateway:
         self.redactions = 0
 
     def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+        if self.inventory is not None:
+            from asmh.security.ai_governance import request_model
+            model = request_model(body)
+            if model is None:
+                raise PolicyDenied("request names no valid model")
+            self.inventory.require(provider=self.route.gateway.upstream_host, model_id=model,
+                                   observed_version=None if self.observed_version is None
+                                   else self.observed_version(model), risk_class=self.risk_class)
         clean, n = redact_request(body)
         self.redactions += n
         return self.gateway.handle(path, headers, clean)

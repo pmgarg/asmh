@@ -34,3 +34,7 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "LoadedBundle", "PolicyBundleRe
            "dispatch_by_machine", "find_grant", "k5_view", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
            "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
+from asmh.policy.risk import (ConfigurationBaselines, RiskRegister, SupplierRegister,  # noqa: F401,E402
+                              select_architecture)
+
+__all__ += ["ConfigurationBaselines", "RiskRegister", "SupplierRegister", "select_architecture"]
