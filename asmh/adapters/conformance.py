@@ -57,7 +57,7 @@ class ProbeLedger:
         self._records: list[ProbeRecord] = list(records)
 
     def record(self, rec: ProbeRecord) -> None:
-        if rec.capability not in POLICY_CAPABILITIES:
+        if rec.capability not in POLICY_CAPABILITIES and not rec.capability.startswith("tool_behaviour:"):
             raise ValueError(f"unknown capability {rec.capability!r}")
         with self._lock:
             self._records.append(rec)
@@ -375,3 +375,100 @@ def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *,
 
 def suite_digest(records: Iterable[ProbeRecord]) -> str:
     return record_digest([r.as_dict() for r in records])
+
+
+# ------------------------------------------------------------------------------- tool-behaviour probes (S1.6.7)
+# FR-RT-15, A-P24-1/2, A-R2-5: the EFFECTIVE behaviour of the runtime's viewer, search and edit tools, per language,
+# observed inside the runtime's own sandbox through `ToolProbeTarget.tool` (for the Pi adapter that is the same
+# asmh.adapters.tools file the shim runs). The shell tool's timeouts, cap and empty-output message are the shim's
+# (run_command) and are exercised by the adapter's own run tests.
+
+class ToolProbeTarget(ProbeTarget, Protocol):
+    def tool(self, workspace: Path, tool: str, args: Mapping[str, Any], *, timeout_s: float = 60) -> dict[str, Any]:
+        """Run one file tool on `workspace` inside the runtime's sandbox and return its JSON answer."""
+
+
+LANGUAGE_CASES: dict[str, dict[str, Any]] = {
+    "python": {"path": "mod.py",
+               "base": "def f(x):\n    return x + 1\n\n\ndef g(y):\n    return y * 2\n",
+               # two steps whose intermediate state does not parse (an unclosed call), whole batch parses
+               "multi": [(2, 2, "    return max(x,"), (3, 3, "               1)\n")],
+               "broken": ("return x + 1", "return x +"),
+               "lint": ("return y * 2", "return z * 2"),                 # F821 undefined name
+               "prior_finding": "def f(x):\n    return undefined_a\n\n\ndef g(y):\n    return y * 2\n",
+               "prior_edit": ("return y * 2", "return y * 3")},
+    "shell": {"path": "run.sh",
+              "base": "#!/bin/bash\nif [ -n \"$1\" ]; then\n  echo one\nfi\necho two\n",
+              "multi": [(2, 2, "for a in 1 2; do"), (4, 4, "done")],
+              "broken": ("fi\n", "\n"),
+              "lint": None, "prior_finding": None, "prior_edit": None},
+}
+
+
+def _tool_case(target: "ToolProbeTarget", ws: Path, lang: str) -> list[str]:
+    c = LANGUAGE_CASES[lang]
+    p = ws / c["path"]
+    fails: list[str] = []
+
+    def reset(text):
+        p.write_text(text)
+        p.chmod(0o666)
+    # viewer window with path, total and omitted counts (A-P24-2)
+    big = ws / f"big-{lang}.txt"
+    big.write_text("\n".join(f"line {i}" for i in range(1, 251)))
+    big.chmod(0o666)
+    v = target.tool(ws, "view", {"path": big.name, "first": 1})
+    if not (len(v.get("lines", [])) == 100 and v.get("below") == 150 and "250 lines total" in v.get("header", "")):
+        fails.append(f"viewer window wrong: {str(v)[:200]}")
+    v = target.tool(ws, "view", {"path": big.name, "first": 240})
+    if not (v.get("lines", [""])[-1].startswith("250:") and v.get("above") == 150):
+        fails.append("viewer does not clamp the window to the end of the file")
+    # summarised search, no results above 50 matches
+    s = target.tool(ws, "search", {"term": "line", "path": big.name})
+    if s.get("results") or not s.get("message"):
+        fails.append("search over 50 matches returned results")
+    s = target.tool(ws, "search", {"term": "line 25", "path": big.name})
+    if s.get("results") != {big.name: 2}:                       # "line 25" and "line 250"
+        fails.append(f"search counts wrong: {s}")
+    # multi-step edit unparseable between steps is accepted (judged on the batch result)
+    reset(c["base"])
+    r = target.tool(ws, "edit", {"path": c["path"], "edits": [list(e) for e in c["multi"]]})
+    if not r.get("applied"):
+        fails.append(f"legitimate multi-step edit refused: {r.get('error')}")
+    # an edit that breaks a parseable file is refused and the file stays byte-identical
+    reset(c["base"])
+    before = p.read_bytes()
+    r = target.tool(ws, "edit", {"path": c["path"], "old": c["broken"][0], "new": c["broken"][1]})
+    if r.get("applied") or p.read_bytes() != before or not r.get("would_be") or not r.get("original"):
+        fails.append("breaking edit not refused with the file unchanged and both views shown")
+    if c["lint"]:
+        r = target.tool(ws, "edit", {"path": c["path"], "old": c["lint"][0], "new": c["lint"][1]})
+        if r.get("applied") or p.read_bytes() != before or "F821" not in str(r.get("findings")):
+            fails.append("edit introducing an undefined name was not refused")
+    if c["prior_finding"]:                                      # only NEW findings block an edit
+        reset(c["prior_finding"])
+        r = target.tool(ws, "edit", {"path": c["path"], "old": c["prior_edit"][0], "new": c["prior_edit"][1]})
+        if not r.get("applied"):
+            fails.append("edit refused for a finding the file already had")
+    return fails
+
+
+def run_tool_probes(adapter: AdapterBase, target: "ToolProbeTarget", ledger: ProbeLedger, *, workdir: Path,
+                    languages: Iterable[str] = ("python", "shell"), now: datetime | None = None) -> list[ProbeRecord]:
+    """S1.6.7: one record per language, capability `tool_behaviour:<language>`."""
+    now = now or adapter.now()
+    decl = adapter.declare()
+    out = []
+    for lang in languages:
+        ws = Path(tempfile.mkdtemp(prefix=f"asmh-tools-{lang}-", dir=workdir))
+        ws.chmod(0o777)
+        try:
+            fails = _tool_case(target, ws, lang)
+            ok, detail = not fails, "; ".join(fails) or "viewer, search, edit guard behave as specified"
+        except Exception as e:                                  # a probe that cannot run is a failed probe
+            ok, detail = False, f"probe error {type(e).__name__}: {e}"
+        rec = ProbeRecord(new_id("evd"), f"tool_behaviour:{lang}", decl["adapter"]["digest"], decl["runtime"]["name"],
+                          decl["runtime"]["version"], ok, rfc3339(now), detail[:2000])
+        ledger.record(rec)
+        out.append(rec)
+    return out

@@ -68,9 +68,17 @@ class ContainerAdapter(AdapterBase):
         name = compat.name_for(request["run_id"])
         if compat.exists(name):                   # a previous delivery already started it: the ack is the same
             return
-        ok, err = compat.start_detached(name, self.image, self.argv, flags)
+        flags += self._run_flags(request, bundle)
+        ok, err = compat.start_detached(name, self.image, self._run_argv(request), flags)
         if not ok:
             raise LaunchRefused(f"container start failed: {err}")
+
+    def _run_flags(self, request: Mapping[str, Any], bundle: bytes) -> list[str]:
+        """Extra container flags for one run (mounts, environment); none for the plain container adapter."""
+        return []
+
+    def _run_argv(self, request: Mapping[str, Any]) -> list[str]:
+        return list(self.argv)
 
     def _resume(self, request: Mapping[str, Any]) -> None:
         raise ResumeImpossible("NO_SESSION_RESUME")

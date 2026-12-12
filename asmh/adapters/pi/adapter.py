@@ -1,0 +1,178 @@
+"""Pi runtime adapter, the first runtime adapter (S1.6.2, S1.16.7; OD-1 default Pi; FR-RT-11, FR-RT-12, FR-RT-16,
+FR-AD-03; LLD C11.2, C11.6).
+
+A ContainerAdapter whose container runs Pi under the in-sandbox shim (asmh/adapters/pi/runtime.py):
+
+* sandbox: `--network none`, read-only root, all capabilities dropped, non-root user; the workspace and context
+  bundle are the only data mounts; the asmh source is mounted read-only so the shim, tools and Pi extension that run
+  are exactly the files hashed into the adapter digest;
+* two per-run Unix sockets are the only channels out: control.sock serves the B2 run endpoints (`RunEndpoints`) and
+  model.sock relays to the model gateway, which applies mw.budget and books usage;
+* the run token for B2 is written to a per-run config file readable only through the run directory mount;
+* Pi gets only the five harness tools; the middleware manifest named in the start request must pass SR-22 or the
+  start is refused (MIDDLEWARE_MANIFEST_REJECTED).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.adapters import middleware
+from asmh.adapters.container import compat
+from asmh.adapters.container.adapter import ContainerAdapter
+from asmh.adapters.endpoints import RunEndpoints
+from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, forward_unix_to_tcp, serve_json
+from asmh.adapters.sdk import LaunchRefused
+from asmh.adapters.tools import TOOLS
+from asmh.core.interfaces import record_digest
+
+IMAGE = "asmh-pi-runtime:dev"
+PI_VERSION = "0.73.1"
+SRC = Path(__file__).resolve().parents[2]                     # the asmh package directory
+CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
+              "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
+              "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
+              "context/bundle.py")
+HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
+    ("before_context_build", "control_plane.bundle", True), ("before_model_call", "gateway.request", False),
+    ("after_model_response", "gateway.response", False), ("before_tool_call", "shim.tool", True),
+    ("after_tool_result", "shim.tool_result", True), ("before_checkpoint", "shim.checkpoint", False),
+    ("before_completion", "shim.result", False), ("after_verification", "control_plane.verify", False))]
+
+
+def code_digest() -> str:
+    h = hashlib.sha256()
+    for rel in CODE_FILES:
+        h.update(rel.encode() + b"\0" + (SRC / rel).read_bytes())
+    return "sha256:" + h.hexdigest()
+
+
+def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
+    data = json.loads(bundle)
+    parts = [f"## {ref}\n{text}" for ref, text in data.get("contents", {}).items()]
+    return ("You are the builder for one task. The task context follows; the same bundle is at "
+            "/asmh/context-bundle. Use only the provided tools. Stop when the objective is met.\n\n" + "\n\n".join(parts))
+
+
+class PiAdapter(ContainerAdapter):
+    def __init__(self, *, workspace_root: Path, model_profiles: Sequence[str], bundle_resolver: Callable[[str], bytes],
+                 endpoints: RunEndpoints, token_for: Callable[[str], str],
+                 manifest_resolver: Callable[[Mapping[str, str]], Mapping[str, Any] | None],
+                 model_upstream: tuple, model_id_of: Callable[[Mapping[str, Any]], str] | None = None,
+                 prompt_of: Callable[[Mapping[str, Any], bytes], str] = default_prompt,
+                 image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800, **kw: Any):
+        super().__init__(image=image, runtime_argv=["python3", "-m", "asmh.adapters.pi.runtime",
+                                                    "/asmh/run/config.json"],
+                         workspace_root=workspace_root, model_profiles=model_profiles,
+                         bundle_resolver=bundle_resolver, network="none", tools=TOOLS, **kw)
+        self.endpoints, self.token_for, self.manifests = endpoints, token_for, manifest_resolver
+        self.upstream, self.prompt_of, self.canaries = model_upstream, prompt_of, list(canaries)
+        self.model_id_of = model_id_of or (lambda m: m["model_id"])
+        self.run_timeout_s = run_timeout_s
+        self._runs: dict[str, dict[str, Any]] = {}
+        self._runs_lock = threading.Lock()
+        self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
+
+    def _declaration(self) -> dict[str, Any]:
+        d = super()._declaration()
+        config = {"image": self.image, "pi": PI_VERSION, "network": self.network, "code": code_digest()}
+        d["runtime"] = {"name": "pi", "version": PI_VERSION}
+        d["adapter"] = {"name": "asmh-pi", "version": "0.1.0", "digest": record_digest(config)}
+        d["capabilities"] = sorted(set(d["capabilities"]) | {"tool_policy_hook"})
+        d["policy_hooks"] = ["pre_tool", "post_tool", "permission_request"]
+        d["lifecycle_hooks"] = HOOKS
+        return d
+
+    # ------------------------------------------------------------------------------------------- per-run channels
+    def _control(self, path: str, headers: Mapping[str, str], body: Any) -> tuple[int, Any]:
+        parts = path.strip("/").split("/")
+        if len(parts) != 4 or parts[:2] != ["v1", "runs"]:
+            return 404, {"title": "not a run endpoint"}
+        auth = headers.get(TOKEN_HEADER) or headers.get(TOKEN_HEADER.lower()) or ""
+        token = auth[7:] if auth.startswith("Bearer ") else None
+        key = headers.get(KEY_HEADER) or headers.get(KEY_HEADER.lower())
+        r = self.endpoints.handle(parts[3], parts[2], token=token, idempotency_key=key, body=body)
+        return r.status, r.body
+
+    def _run_flags(self, request: Mapping[str, Any], bundle: bytes) -> list[str]:
+        ref = request.get("middleware_manifest")
+        man = self.manifests(ref) if ref else None
+        errs = ["middleware manifest not found"] if man is None else middleware.sr22_problems(man)
+        if man is not None and middleware.manifest_digest(man) != ref["digest"]:
+            errs.append("middleware manifest digest does not match the start request")
+        if errs:
+            raise LaunchRefused("MIDDLEWARE_MANIFEST_REJECTED: " + "; ".join(errs[:3]))
+        rid = request["run_id"]
+        run_dir = self._runs_root / rid
+        sock = run_dir / "sock"
+        sock.mkdir(parents=True, exist_ok=True)
+        sock.chmod(0o777)
+        srv, _ = serve_json(sock / "control.sock", self._control)
+        if self.upstream[0] == "unix":                # the gateway already listens on a Unix socket
+            stop = None
+            upstream_mount = ["-v", f"{self.upstream[1]}:/asmh/sock-model/model.sock"]
+            model_sock = "/asmh/sock-model/model.sock"
+        else:                                         # ("tcp", host, port): relay model.sock to the gateway
+            stop = forward_unix_to_tcp(sock / "model.sock", self.upstream[1], int(self.upstream[2]))
+            upstream_mount, model_sock = [], "/asmh/sock/model.sock"
+        lim = request["limits"]
+        cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": request.get("project_id", ""),
+               "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
+               "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
+               "prompt": self.prompt_of(request, bundle),
+               "tools": [t for t in TOOLS if t in request["tool_allowlist"]],
+               "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
+               "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
+               "run_timeout_s": self.run_timeout_s}
+        (run_dir / "config.json").write_text(json.dumps(cfg))
+        (run_dir / "config.json").chmod(0o644)
+        with self._runs_lock:
+            self._runs[rid] = {"server": srv, "stop": stop, "dir": run_dir}
+        return ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                "-v", f"{sock}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro",
+                *upstream_mount]
+
+    def _cleanup(self, run_id: str) -> None:
+        with self._runs_lock:
+            r = self._runs.pop(run_id, None)
+        if r:
+            r["server"].shutdown()
+            r["server"].server_close()
+            if r["stop"] is not None:
+                r["stop"].set()
+            shutil.rmtree(r["dir"], ignore_errors=True)
+
+    def finished(self, run_id: str) -> None:
+        """Tear down a run's channels once its container has exited (the result is already recorded)."""
+        self._cleanup(run_id)
+
+    def _cancel(self, request: Mapping[str, Any], timeout_s: float):
+        try:
+            return super()._cancel(request, timeout_s)
+        finally:
+            self._cleanup(request["run_id"])
+
+    def destroy(self, run_id: str, *, reason: str) -> None:
+        super().destroy(run_id, reason=reason)
+        self._cleanup(run_id)
+
+    # ------------------------------------------------------------------------------------------- probe target
+    def exec(self, argv: list[str], *, workspace: Path, workspace_mode: str, timeout_s: float) -> tuple[int, str]:
+        flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode=workspace_mode,
+                                     bundle=None)
+        flags += ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1"]
+        return compat.run_once(self.image, argv, flags, timeout_s)
+
+    def tool(self, workspace: Path, tool: str, args: Mapping[str, Any], *, timeout_s: float = 60) -> dict[str, Any]:
+        """ToolProbeTarget: the same tools module the shim runs, inside a fresh sandbox of this runtime."""
+        code, out = self.exec(["python3", "-m", "asmh.adapters.tools", "/workspace", tool, json.dumps(dict(args))],
+                              workspace=workspace, workspace_mode="rw", timeout_s=timeout_s)
+        try:
+            return json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": f"tool {tool} gave no JSON answer (exit {code}): {out[-300:]}"}

@@ -1,0 +1,291 @@
+"""S1.6.2 first runtime adapter (Pi), S1.6.7 tool-behaviour probes, S1.16.7 middleware binding.
+
+The Pi runtime, the ASMH Pi extension, the shim, the harness tools, the sandbox and the B2 endpoints are real. Only
+the model is scripted (tests/dev/scripted_model.py), so these tests show the plumbing and enforcement, never model
+quality. The Pi image is built by tools/build_pi_image.sh when missing (pinned Node, Pi lockfile, pyflakes hash)."""
+import json
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from asmh.adapters import middleware
+from asmh.adapters.endpoints import RunEndpoints
+from asmh.adapters.pi.adapter import IMAGE, PiAdapter
+from asmh.adapters.sdk import start_idempotency_key
+from asmh.core.api import InMemoryStateStore
+from asmh.core.interfaces import bytes_digest, new_id
+from tests.dev.k1_support import Clock, Decider, Runs, Sink, start_request
+from tests.dev.scripted_model import ScriptedModel
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILE = "art_01JF0000000000000000000000"
+CANARY = "asmh-canary-7f3c9a1e5b"
+
+
+@pytest.fixture(scope="module")
+def pi_image():
+    if shutil.which("docker") is None:
+        pytest.fail("Docker is required for the Pi adapter tests (CI python job provides it)")
+    if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0:
+        r = subprocess.run([str(ROOT / "tools/build_pi_image.sh"), IMAGE], capture_output=True, text=True, timeout=1200)
+        assert r.returncode == 0, r.stderr[-2000:]
+    return IMAGE
+
+
+MANIFEST = middleware.adapter_manifest(project_id=new_id("prj"), produced_by={"principal": {"id": "c11",
+                                                                                         "kind": "service"}},
+                                       created_at="2026-12-12T09:00:00Z")
+MREF = {"artifact_id": new_id("art"), "digest": middleware.manifest_digest(MANIFEST)}
+
+
+class Env:
+    def __init__(self, tmp_path, script, *, decider=None, manifest=MANIFEST):
+        self.clock = Clock()
+        self.runs = Runs(self.clock)
+        self.sink = Sink()
+        self.ep = RunEndpoints(store=InMemoryStateStore(), runs=self.runs, sink=self.sink,
+                               policy=decider or Decider(), clock=self.clock)
+        sockdir = tmp_path / "model"
+        sockdir.mkdir()
+        sockdir.chmod(0o777)
+        self.model = ScriptedModel(sockdir / "model.sock", script)
+        self.bundles = {}
+        self.adapter = PiAdapter(workspace_root=tmp_path / "ws", model_profiles=[PROFILE],
+                                 bundle_resolver=lambda ref: self.bundles[ref], endpoints=self.ep,
+                                 token_for=lambda rid: f"tok-{rid}",
+                                 manifest_resolver=lambda ref: manifest if ref == MREF else None,
+                                 model_upstream=("unix", str(sockdir / "model.sock")), canaries=[CANARY],
+                                 clock=self.clock, run_timeout_s=240)
+        self.view = self.runs.add()
+        self.ws = tmp_path / "ws" / "wt" / "1"
+        self.ws.mkdir(parents=True)
+        self.ws.chmod(0o777)
+        subprocess.run(["git", "init", "-q", str(self.ws)], check=True)
+
+    def seed(self, files):
+        for rel, text in files.items():
+            (self.ws / rel).write_text(text)
+        g = ["git", "-C", str(self.ws), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(g + ["add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-q", "-m", "seed"], check=True)
+        subprocess.run(["chmod", "-R", "a+rwX", str(self.ws)], check=True)
+
+    def start(self, objective="Fix calc.py so the tests pass.", **over):
+        blob = json.dumps({"manifest": {}, "contents": {"objective": objective}}).encode()
+        self.bundles["bundle/1"] = blob
+        v = self.view
+        req = start_request(v.run_id, v.task_id, v.fencing_token, clock=self.clock,
+                            tool_allowlist=["view", "search", "edit", "write", "shell"],
+                            context_bundle={"ref": "bundle/1", "digest": bytes_digest(blob)},
+                            middleware_manifest=MREF, **over)
+        req["idempotency_key"] = start_idempotency_key(v.run_id, v.fencing_token)
+        return self.adapter.start(req)
+
+    def wait(self, timeout=240):
+        t0 = time.monotonic()
+        while self.adapter.alive(self.view.run_id) and time.monotonic() - t0 < timeout:
+            time.sleep(0.5)
+        logs = subprocess.run(["docker", "logs", f"asmh-{self.view.run_id.lower()}"], capture_output=True, text=True)
+        return logs.stdout + logs.stderr
+
+    def close(self):
+        self.adapter.destroy(self.view.run_id, reason="test cleanup")
+        self.model.close()
+        self.ep.close()
+
+
+def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
+    script = [
+        {"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
+        {"tools": [{"name": "edit", "input": {"path": "calc.py", "old": "return a - b", "new": "return a +"}}]},
+        {"tools": [{"name": "edit", "input": {"path": "calc.py", "old": "return a - b", "new": "return a + b"}}]},
+        {"tools": [{"name": "shell", "input": {"command": "python3 -c 'import calc; print(calc.add(2, 3))'"}}]},
+        {"tools": [{"name": "shell", "input": {"command": "true"}}]},
+        {"text": "Fixed add()."},
+    ]
+    env = Env(tmp_path, script)
+    try:
+        env.seed({"calc.py": "def add(a, b):\n    return a - b\n"})
+        assert env.start()["status"] == "STARTED"
+        logs = env.wait()
+        results = env.model.tool_results()
+        assert len(results) == 5, (results, logs)
+        assert "[File: calc.py (3 lines total)]" in results[0]
+        assert "NOT been applied" in results[1]                          # syntax guard refused the broken edit
+        assert '"applied": true' in results[2]
+        assert "5" in results[3] and "[exit code: 0]" in results[3]
+        assert "produced no output" in results[4]                          # explicit empty-output message
+        assert (env.ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
+        assert ("result", env.view.run_id, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
+        req = env.model.requests[0]
+        assert sorted(t["name"] for t in req["tools"]) == ["edit", "search", "shell", "view", "write"]
+    finally:
+        env.close()
+
+
+def test_hung_command_is_killed_and_output_capped_and_secrets_redacted(pi_image, tmp_path):
+    script = [
+        {"tools": [{"name": "shell", "input": {"command": "sleep 30"}}]},
+        {"tools": [{"name": "shell", "input": {"command": "python3 -c \"print('x' * 20000)\""}}]},
+        {"tools": [{"name": "shell", "input": {"command": f"echo {CANARY}"}}]},
+        {"text": "done"},
+    ]
+    env = Env(tmp_path, script)
+    try:
+        assert env.start(limits={"cmd_idle_s": 2, "cmd_abs_s": 4, "output_cap_tokens": 2000, "subagent_depth": 1,
+                                 "subagent_concurrency": 2})["status"] == "STARTED"
+        logs = env.wait()
+        r = env.model.tool_results()
+        assert len(r) == 3, (r, logs)
+        assert "command killed after idle timeout" in r[0]
+        assert "exceeds the cap" in r[1] and len(r[1]) < 3000
+        assert CANARY not in r[2] and "redacted" in r[2]
+        assert list((env.ws / ".asmh" / "outputs").iterdir())
+    finally:
+        env.close()
+
+
+def test_policy_denial_blocks_the_tool_before_it_runs(pi_image, tmp_path):
+    script = [{"tools": [{"name": "write", "input": {"path": "x.txt", "content": "hello"}}]}, {"text": "done"}]
+    env = Env(tmp_path, script, decider=Decider(verdict="DENY"))
+    try:
+        env.start()
+        logs = env.wait()
+        r = env.model.tool_results()
+        assert r and "policy DENY" in r[0], (r, logs)
+        assert not (env.ws / "x.txt").exists()
+    finally:
+        env.close()
+
+
+def test_start_refused_without_a_bound_middleware_manifest(pi_image, tmp_path):
+    bad = json.loads(json.dumps(MANIFEST))
+    bad["entries"] = [e for e in bad["entries"] if e["id"] != "mw.secret_scan"]
+    env = Env(tmp_path, [], manifest=bad)
+    try:
+        ack = env.start()
+        assert ack["status"] == "REFUSED" and "MIDDLEWARE_MANIFEST_REJECTED" in ack["reason"]
+        assert not env.adapter.alive(env.view.run_id)
+    finally:
+        env.close()
+
+
+# --------------------------------------------------------------------------------------------- S1.6.7 tool probes
+
+def test_tool_behaviour_probes_pass_for_pi_in_python_and_shell(pi_image, tmp_path):
+    from asmh.adapters.conformance import ProbeLedger, run_tool_probes
+    env = Env(tmp_path, [])
+    try:
+        led = ProbeLedger()
+        recs = run_tool_probes(env.adapter, env.adapter, led, workdir=tmp_path)
+        assert {r.capability: r.passed for r in recs} == {"tool_behaviour:python": True,
+                                                          "tool_behaviour:shell": True}, [r.detail for r in recs]
+        assert all(r.runtime_name == "pi" for r in recs)
+    finally:
+        env.close()
+
+
+def test_tool_probe_fails_a_runtime_whose_edit_guard_is_off(tmp_path):
+    """A probe target whose edit tool applies everything (a runtime without the syntax guard) fails the probe."""
+    from asmh.adapters import tools as T
+    from asmh.adapters.conformance import ProbeLedger, run_tool_probes
+
+    class NoGuard:
+        def tool(self, workspace, tool, args, timeout_s=60):
+            if tool == "edit" and "old" in args:
+                p = workspace / args["path"]
+                p.write_text(p.read_text().replace(args["old"], args["new"], 1))
+                return {"applied": True}
+            return T.run_tool(workspace, tool, dict(args))
+    env_clock = Clock()
+    from tests.dev.k1_support import ProcessAdapter
+    recs = run_tool_probes(ProcessAdapter(clock=env_clock), NoGuard(), ProbeLedger(), workdir=tmp_path,
+                           now=env_clock())
+    assert not any(r.passed for r in recs) and "breaking edit" in recs[0].detail
+
+
+# --------------------------------------------------------------------------------------------- tools (host side)
+
+def test_edit_guard_fails_closed_without_the_linter(monkeypatch, tmp_path):
+    import builtins
+    from asmh.adapters import tools as T
+    real = builtins.__import__
+
+    def no_pyflakes(name, *a, **k):
+        if name.startswith("pyflakes"):
+            raise ImportError("no pyflakes")
+        return real(name, *a, **k)
+    (tmp_path / "m.py").write_text("x = 1\n")
+    monkeypatch.setattr(builtins, "__import__", no_pyflakes)
+    r = T.run_tool(tmp_path, "edit", {"path": "m.py", "old": "x = 1", "new": "x = 2"})
+    assert not r["applied"] and "GUARD_UNAVAILABLE" in str(r["findings"])
+    assert (tmp_path / "m.py").read_text() == "x = 1\n"
+
+
+@pytest.mark.parametrize("path,text", [("tool", "#!/usr/bin/env python3\nimport os\n"),
+                                       ("s.pyw", "x = 1\n"), ("SConstruct", "env = 1\n"),
+                                       ("b.py", "﻿x = 1\n")])
+def test_language_detection_keeps_the_guard_on(path, text, tmp_path):
+    from asmh.adapters import tools as T
+    (tmp_path / path).write_text(text)
+    first = text.splitlines()[-1]
+    r = T.run_tool(tmp_path, "edit", {"path": path, "old": first, "new": first + " +"})
+    assert not r["applied"], path
+
+
+def test_e111_and_write_guard(tmp_path):
+    from asmh.adapters import tools as T
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n")
+    r = T.run_tool(tmp_path, "edit", {"path": "a.py", "old": "    return 1", "new": "  return 1"})
+    assert not r["applied"] and "E111" in str(r["findings"])
+    r = T.run_tool(tmp_path, "write", {"path": "new.py", "content": "print(undefined_name)\n"})
+    assert not r["applied"] and not (tmp_path / "new.py").exists()
+    assert T.run_tool(tmp_path, "write", {"path": "ok.py", "content": "print(1)\n"})["applied"]
+    with pytest.raises(PermissionError):
+        T.run_tool(tmp_path, "view", {"path": "../etc/passwd"})
+    assert len(T.TOOLS) <= 6
+
+
+# --------------------------------------------------------------------------------------------- S1.16.7 middleware
+
+def test_packaged_baseline_is_the_frozen_contract():
+    assert middleware.baseline_bytes() == (ROOT / "design/baseline/05-contracts/middleware-baseline.yaml").read_bytes()
+
+
+def test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel():
+    import importlib
+    import sys
+    import yaml
+    sys.path.insert(0, str(ROOT / "design/baseline/tools"))
+    try:
+        S = importlib.import_module("asmh_ref.semantic")
+    finally:
+        sys.path.pop(0)
+    base = yaml.safe_load(middleware.baseline_bytes())
+    assert middleware.sr22_problems(MANIFEST) == [] and S.sr22_middleware(MANIFEST, base) == []
+    mutations = {
+        "missing": lambda m: m["entries"].pop(1),
+        "unprotected": lambda m: m["entries"][0].update(protected=False),
+        "native": lambda m: m["entries"][2].update(enforcement_site="RUNTIME_NATIVE"),
+        "non_blocking": lambda m: m["entries"][3].update(mode="NON_BLOCKING"),
+        "digest": lambda m: m["entries"][4].update(digest="sha256:" + "0" * 64),
+        "optional_unevaluated": lambda m: m["entries"].append(dict(m["entries"][0], id="mw.extra", protected=False,
+                                                                     scope="PROJECT", order=99)),
+    }
+    for name, mut in mutations.items():
+        m = json.loads(json.dumps(MANIFEST))
+        mut(m)
+        ours, ref = middleware.sr22_problems(m), S.sr22_middleware(m, base)
+        assert ours and ref, name                              # both refuse every mutation
+    m = json.loads(json.dumps(MANIFEST))
+    m["entries"].append(dict(m["entries"][0], id="mw.project-hook", protected=False, scope="RUN", order=0))
+    m["entries"][0]["order"] = 7
+    assert any("run first" in e for e in middleware.sr22_problems(m))   # ordering: mandatory first at the hook
+
+
+def test_sr23_rejects_changes_to_mandatory_implementation_paths():
+    assert middleware.sr23_problems(["harness/middleware/policy.py", "README.md"])
+    assert middleware.sr23_problems(["asmh/adapters/pi/runtime.py"]) == []
