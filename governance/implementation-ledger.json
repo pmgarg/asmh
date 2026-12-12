@@ -432,12 +432,14 @@
    "status": "IN_PROGRESS",
    "code_refs": [
     "asmh/adapters/sdk.py",
-    "asmh/adapters/manager.py"
+    "asmh/adapters/manager.py",
+    "asmh/adapters/wiring.py"
    ],
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "K1 SDK and manager done (S1.6.1); 'passes for the first adapter' needs the Pi adapter (S1.6.2)"
@@ -462,7 +464,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "start-request schema-validated, any missing field refused, bundle digest verified (S1.6.1)"
@@ -476,7 +479,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "both resume outcomes and RESTART start done; R08/R10 restart-run creation is the core transition function (WS-A)"
@@ -490,7 +494,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "cancel with deadline, process-group kill, forced destroy on deadline miss; microVM destroy wiring with C19 (WS-B)"
@@ -504,7 +509,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "run-result schema validation and artifact digests done"
@@ -518,7 +524,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "malformed results rejected and recorded OUTPUT_INVALID, fuzz-tested; never repaired"
@@ -532,7 +539,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "telemetry endpoint with required span attributes; OTel pipeline and trace completeness are S1.14.2"
@@ -569,7 +577,8 @@
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
-    "tests/dev/test_k1_parity.py"
+    "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py"
    ],
    "independent_review": null,
    "note": "op table = k1-operations.yaml = B2 = OpenAPI run paths; header required; CHK-01/CHK-03 green (S1.6.6)"
@@ -2291,6 +2300,7 @@
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
     "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py",
     "governance/handoffs/phase1-ws-c-batch-01.md"
    ],
    "independent_review": null,
@@ -2325,6 +2335,7 @@
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_shim.py",
     "tests/dev/test_k1_parity.py",
+    "tests/dev/test_k1_wiring.py",
     "governance/handoffs/phase1-ws-c-batch-01.md"
    ],
    "independent_review": null,
