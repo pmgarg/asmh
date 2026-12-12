@@ -2403,59 +2403,357 @@
    "independent_review": null
   },
   "S1.4.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_policy_engine.py",
+    "tests/dev/test_policy_floor.py",
+    "tests/dev/test_policy_bundles.py",
+    "governance/handoffs/phase1-ws-b-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-01.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-POL-01",
+    "FR-POL-02",
+    "FR-POL-03",
+    "NFR-PF-01"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_policy_engine.py::test_k6_action_list_is_complete",
+    "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+    "tests/dev/test_policy_engine.py::test_at_fr_pol_02_every_outcome_logged_with_all_fields",
+    "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+    "tests/dev/test_policy_engine.py::test_chaos_pdp_down",
+    "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+    "tests/dev/test_policy_engine.py::test_chaos_corrupt_bundle_and_no_bundle",
+    "tests/dev/test_policy_engine.py::test_invalid_input_and_digest_mismatch_denied",
+    "tests/dev/test_policy_engine.py::test_no_project_means_no_log_and_no_execution",
+    "tests/dev/test_policy_engine.py::test_log_failure_prevents_execution",
+    "tests/dev/test_policy_engine.py::test_caller_cannot_hide_prior_denials_and_retry_after_deny",
+    "tests/dev/test_policy_engine.py::test_secrets_redacted_in_decision_log",
+    "tests/dev/test_policy_engine.py::test_risk_hint_only_tightens",
+    "tests/dev/test_policy_engine.py::test_modify_executes_only_the_modified_action",
+    "tests/dev/test_policy_engine.py::test_nfr_pf_01_latency_p95_under_50ms",
+    "tests/dev/test_policy_floor.py::test_floor_function_refuses",
+    "tests/dev/test_policy_floor.py::test_floor_positive_controls",
+    "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration"
+   ],
+   "code_refs": [
+    "asmh/policy/engine.py",
+    "asmh/policy/pep.py",
+    "asmh/policy/pdp.py",
+    "asmh/policy/floor.py"
+   ]
   },
   "S1.4.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_policy_engine.py",
+    "tests/dev/test_policy_floor.py",
+    "tests/dev/test_policy_bundles.py",
+    "governance/handoffs/phase1-ws-b-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-01.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-POL-04",
+    "FR-POL-09"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_policy_bundles.py::test_signed_and_reviewed_bundle_loads",
+    "tests/dev/test_policy_bundles.py::test_bundle_ref_is_what_runs_and_evidence_carry",
+    "tests/dev/test_policy_bundles.py::test_unsigned_refused",
+    "tests/dev/test_policy_bundles.py::test_unreviewed_or_wrongly_reviewed_refused",
+    "tests/dev/test_policy_bundles.py::test_author_only_signature_is_unreviewed",
+    "tests/dev/test_policy_bundles.py::test_unregistered_keys_refused",
+    "tests/dev/test_policy_bundles.py::test_tampering_after_signing_refused",
+    "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_embedded_test_refuses",
+    "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_decision_example_refuses",
+    "tests/dev/test_policy_bundles.py::test_bundle_without_tests_or_examples_refused",
+    "tests/dev/test_policy_bundles.py::test_missing_required_package_refused",
+    "tests/dev/test_policy_bundles.py::test_downgrade_replay_and_mandatory_removal_refused_previous_stays_active",
+    "tests/dev/test_policy_bundles.py::test_shipped_base_bundle_is_unsigned_until_the_owner_signs",
+    "tests/dev/test_policy_bundles.py::test_real_signer_register_is_owner_provisioned_and_empty",
+    "tests/dev/test_policy_bundles.py::test_generated_policy_data_in_sync",
+    "tests/dev/test_policy_floor.py::test_floor_function_refuses",
+    "tests/dev/test_policy_floor.py::test_floor_positive_controls",
+    "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration"
+   ],
+   "code_refs": [
+    "asmh/policy/bundle.py",
+    "asmh/policy/bundles/base",
+    "asmh/security/toolchain.py",
+    "asmh/security/dsse.py"
+   ]
   },
   "S1.4.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_approvals.py",
+    "governance/handoffs/phase1-ws-b-batch-03.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-03.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390"
+   },
+   "requirements": [
+    "FR-POL-05",
+    "FR-POL-06",
+    "FR-POL-08",
+    "FR-GT-04"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_approvals.py::test_grant_records_the_human_decision_and_validates_against_k5",
+    "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+    "tests/dev/test_approvals.py::test_at_fr_pol_06_author_approval_refused_for_every_kind",
+    "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+    "tests/dev/test_approvals.py::test_guard_inputs_cannot_impersonate_a_human",
+    "tests/dev/test_approvals.py::test_required_role_is_enforced",
+    "tests/dev/test_approvals.py::test_required_role_must_belong_to_the_kind",
+    "tests/dev/test_approvals.py::test_release_approvals_cannot_be_requested_while_releases_are_off",
+    "tests/dev/test_approvals.py::test_reviewer_rule_applies_to_release_records",
+    "tests/dev/test_approvals.py::test_stale_expected_binds_digest_is_409",
+    "tests/dev/test_approvals.py::test_subject_changed_while_reading_refuses_the_grant_and_marks_it_stale",
+    "tests/dev/test_approvals.py::test_grant_stops_counting_when_the_subject_changes",
+    "tests/dev/test_approvals.py::test_binds_canonical_form_is_order_independent_and_closed",
+    "tests/dev/test_approvals.py::test_no_binds_provider_fails_closed",
+    "tests/dev/test_approvals.py::test_at_fr_pol_05_deny_and_expiry_and_expired_cannot_be_granted",
+    "tests/dev/test_approvals.py::test_granted_approval_past_expiry_is_not_current",
+    "tests/dev/test_approvals.py::test_revoke_needs_an_authorised_human",
+    "tests/dev/test_approvals.py::test_spec_grant_must_acknowledge_every_unvalidated_assumption",
+    "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
+    "tests/dev/test_approvals.py::test_effect_carries_the_spec_payload_into_the_record",
+    "tests/dev/test_approvals.py::test_effect_refuses_a_payload_that_disagrees",
+    "tests/dev/test_approvals.py::test_effect_without_a_binds_provider_refuses_the_whole_transition",
+    "tests/dev/test_approvals.py::test_escalation_create_then_owner_reopens_the_task",
+    "tests/dev/test_approvals.py::test_shared_predicate_fails_closed_for_machines_without_an_owner",
+    "tests/dev/test_approvals.py::test_waivers_are_unauthorised_until_c14",
+    "tests/dev/test_approvals.py::test_non_waivable_or_unknown_items_are_denied_by_rule",
+    "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
+    "tests/dev/test_approvals.py::test_rule_deny_without_session_needs_a_non_waivable_item",
+    "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_grant",
+    "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
+    "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
+    "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run",
+    "tests/dev/test_approvals.py::test_policy_allow_current_rechecks_inside_the_claim_without_nested_writes"
+   ],
+   "code_refs": [
+    "asmh/policy/approvals.py",
+    "asmh/policy/pep.py"
+   ]
   },
   "S1.4.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_roles.py",
+    "tests/dev/test_role_sandbox.py"
+   ],
    "independent_review": null
   },
   "S1.4.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_api_authz.py",
+    "governance/handoffs/phase1-ws-b-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-04.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-POL-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_api_authz.py::test_packaged_openapi_is_the_frozen_k4_contract",
+    "tests/dev/test_api_authz.py::test_chk03_green_on_the_packaged_document_and_live",
+    "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint",
+    "tests/dev/test_api_authz.py::test_at_fr_pol_10_human_token_refused_on_run_endpoints",
+    "tests/dev/test_api_authz.py::test_run_token_only_for_its_own_run_with_the_current_fencing_token",
+    "tests/dev/test_api_authz.py::test_every_human_operation_needs_one_of_its_roles_in_scope",
+    "tests/dev/test_api_authz.py::test_mutating_human_operations_need_an_idempotency_key",
+    "tests/dev/test_api_authz.py::test_role_from_record_and_unknown_routes",
+    "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409"
+   ],
+   "code_refs": [
+    "asmh/policy/authz.py",
+    "asmh/policy/contracts/openapi.yaml"
+   ]
   },
   "S1.4.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_autonomy.py",
+    "governance/handoffs/phase1-ws-b-batch-04.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-04.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-POL-11"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_autonomy.py::test_web_saas_matrix_loads_and_is_digest_pinned",
+    "tests/dev/test_autonomy.py::test_at_fr_pol_11_loosening_or_malformed_rows_refused_at_load",
+    "tests/dev/test_autonomy.py::test_duplicate_ids_and_bad_header_refused",
+    "tests/dev/test_autonomy.py::test_at_fr_pol_11_decisions_cite_the_matrix_entry",
+    "tests/dev/test_autonomy.py::test_web_saas_matrix_compiles_into_a_loadable_bundle",
+    "tests/dev/test_autonomy.py::test_a_signed_bundle_whose_data_loosens_is_refused_and_the_previous_stays_active"
+   ],
+   "code_refs": [
+    "asmh/policy/autonomy.py",
+    "asmh/policy/bundles/base/policy/autonomy.rego"
+   ]
   },
   "S1.5.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_roles.py",
+    "tests/dev/test_role_sandbox.py"
+   ],
    "independent_review": null
   },
   "S1.5.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_egress_proxy.py",
+    "tests/dev/test_role_sandbox.py",
+    "governance/handoffs/phase1-ws-b-batch-05c.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05c.md"
+   },
+   "requirements": [
+    "NFR-SE-01",
+    "NFR-SE-03",
+    "FR-RT-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_egress_proxy.py::test_no_token_or_wrong_audience_is_refused",
+    "tests/dev/test_egress_proxy.py::test_allowlisted_forward_is_logged_with_run_id",
+    "tests/dev/test_egress_proxy.py::test_default_deny_and_deny_floor",
+    "tests/dev/test_egress_proxy.py::test_allowlist_is_per_project",
+    "tests/dev/test_egress_proxy.py::test_classes_without_proxy_route_get_nothing",
+    "tests/dev/test_egress_proxy.py::test_registry_class_reaches_only_registries",
+    "tests/dev/test_egress_proxy.py::test_connect_tunnel_is_not_intercepted_and_refuses_credentials",
+    "tests/dev/test_egress_proxy.py::test_credential_injected_at_proxy_and_never_returned",
+    "tests/dev/test_egress_proxy.py::test_credential_misuse_is_refused_before_the_vault_is_read",
+    "tests/dev/test_egress_proxy.py::test_redirect_is_returned_not_followed",
+    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm"
+   ],
+   "code_refs": [
+    "asmh/security/egress_proxy.py",
+    "asmh/security/broker.py",
+    "tools/role_sandbox.py",
+    "asmh/security/probes/role_probe.py"
+   ]
   },
   "S1.5.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_identity_tools.py",
+    "governance/handoffs/phase1-ws-b-batch-05a.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
+    "commit": "26da4a554964f806903c313646e68bbb739bb377",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
+   },
+   "requirements": [
+    "NFR-SE-02",
+    "NFR-SE-03"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_identity_tools.py::test_token_is_short_lived_lease_bound_and_audience_scoped",
+    "tests/dev/test_identity_tools.py::test_no_lease_no_identity_and_revocation_by_fencing",
+    "tests/dev/test_identity_tools.py::test_forged_or_altered_tokens_refused",
+    "tests/dev/test_identity_tools.py::test_key_rotation_old_key_still_verifies_until_removed",
+    "tests/dev/test_identity_tools.py::test_run_token_flows_into_the_api_authorizer_and_never_reaches_another_run",
+    "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call"
+   ],
+   "code_refs": [
+    "asmh/security/identity.py"
+   ]
   },
   "S1.5.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_model_routes.py",
+    "governance/handoffs/phase1-ws-b-batch-05b.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05b.md"
+   },
+   "requirements": [
+    "NFR-SE-05",
+    "NFR-PR-06",
+    "FR-MR-01"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
+    "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
+    "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
+    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
+    "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap"
+   ],
+   "code_refs": [
+    "asmh/security/model_routes.py",
+    "asmh/security/gateway.py"
+   ]
   },
   "S1.5.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_identity_tools.py",
+    "governance/handoffs/phase1-ws-b-batch-05a.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
+    "commit": "26da4a554964f806903c313646e68bbb739bb377",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
+   },
+   "requirements": [
+    "NFR-SE-04"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_identity_tools.py::test_packaged_registry_matches_its_generator_and_the_policy_bundle",
+    "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
+    "tests/dev/test_identity_tools.py::test_third_party_quarantined_until_scanned_and_reviewed_by_another_human",
+    "tests/dev/test_identity_tools.py::test_registry_entries_are_validated",
+    "tests/dev/test_identity_tools.py::test_mcp_entry_must_pin_its_tool_list"
+   ],
+   "code_refs": [
+    "asmh/security/tools.py",
+    "asmh/security/contracts/builtin-tools.yaml",
+    "asmh/security/contracts/tool-registry.json",
+    "tools/gen_tool_registry.py"
+   ]
   },
   "S1.5.6": {
    "status": "NOT_STARTED",
@@ -2463,9 +2761,28 @@
    "independent_review": null
   },
   "S1.5.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_identity_tools.py",
+    "governance/handoffs/phase1-ws-b-batch-05a.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
+    "commit": "26da4a554964f806903c313646e68bbb739bb377",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
+   },
+   "requirements": [
+    "NFR-SE-08"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_identity_tools.py::test_at_nfr_se_08_signer_identities_and_isolation_check",
+    "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities"
+   ],
+   "code_refs": [
+    "asmh/security/signer.py"
+   ]
   },
   "S1.6.1": {
    "status": "CANDIDATE_READY",
@@ -2974,14 +3291,64 @@
    "independent_review": null
   },
   "S1.10.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_evidence.py",
+    "tests/dev/jcs_reference.py",
+    "governance/handoffs/phase1-ws-b-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-02.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-VR-10",
+    "FR-VR-11"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_evidence.py::test_produce_and_verify_round_trip",
+    "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities",
+    "tests/dev/test_evidence.py::test_producer_refuses_invalid_record",
+    "tests/dev/test_evidence.py::test_verifier_rejects",
+    "tests/dev/test_evidence.py::test_trust_policy_without_signers_fails_closed",
+    "tests/dev/test_evidence.py::test_rfc8785_appendix_b_numbers_both_implementations",
+    "tests/dev/test_evidence.py::test_rfc8785_section_3_2_2_example_both_implementations",
+    "tests/dev/test_evidence.py::test_cross_implementation_canonicalisation",
+    "tests/dev/test_evidence.py::test_evidence_payload_is_canonical_and_round_trips",
+    "tests/dev/test_evidence.py::test_revocation_signers"
+   ],
+   "code_refs": [
+    "asmh/thread/evidence.py",
+    "asmh/security/signer.py"
+   ]
   },
   "S1.10.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_evidence.py",
+    "tests/dev/jcs_reference.py",
+    "governance/handoffs/phase1-ws-b-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-02.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-VR-11"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_evidence.py::test_status_current_stale_revoked_and_gate",
+    "tests/dev/test_evidence.py::test_revocation_signers"
+   ],
+   "code_refs": [
+    "asmh/thread/evidence.py"
+   ]
   },
   "S1.11.1": {
    "status": "NOT_STARTED",
@@ -3004,9 +3371,29 @@
    "independent_review": null
   },
   "S1.12.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_evidence.py",
+    "tests/dev/jcs_reference.py",
+    "governance/handoffs/phase1-ws-b-batch-02.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-02.md",
+    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+   },
+   "requirements": [
+    "FR-DT-03"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_evidence.py::test_artifact_store_write_once",
+    "tests/dev/test_evidence.py::test_evidence_store_append_only"
+   ],
+   "code_refs": [
+    "asmh/thread/stores.py"
+   ]
   },
   "S1.12.3": {
    "status": "NOT_STARTED",

@@ -1,0 +1,159 @@
+# Embedded bundle tests (LLD C04.2, FR-POL-09): `opa test` runs these when the registry loads the bundle; any failure
+# refuses the bundle.
+package asmh.main_test
+
+import rego.v1
+
+import data.asmh.main
+
+base_input := {
+	"action": {"type": "tool.call", "target": "read_file", "params_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "params": {}},
+	"subject": {"principal": "builder-1", "kind": "agent_role", "role": "builder", "run_id": "run_01J0000000000000000000000A", "task_id": "tsk_01J0000000000000000000000A", "task_kind": "IMPLEMENTATION", "fencing_token": 1},
+	"project": {"id": "prj_01J0000000000000000000000A", "profile": ["web_saas"], "risk_class": "LOW", "lifecycle_state": "IMPLEMENTATION"},
+	"data_classes": ["SOURCE_CODE"],
+	"budget": {"remaining_usd": 10},
+	"context": {"time": "2026-12-12T00:00:00Z"},
+	"history": {"prior_denials_same_params": 0},
+}
+
+with_action(t, target, params) := object.union(base_input, {"action": {"type": t, "target": target, "params_digest": base_input.action.params_digest, "params": params}})
+
+as_service(inp, name) := object.union(inp, {"subject": {"principal": name, "kind": "service", "role": "service"}})
+
+as_human(inp, role) := object.union(inp, {"subject": {"principal": "alice", "kind": "human", "role": role}})
+
+test_registered_tool_allowed if {
+	d := main.decision with input as base_input
+	d.decision == "ALLOW"
+}
+
+test_unregistered_tool_denied if {
+	d := main.decision with input as with_action("tool.call", "rm_everything", {})
+	d.decision == "DENY"
+	"tool_unregistered" in d.reasons
+}
+
+test_shell_network_modified if {
+	d := main.decision with input as with_action("tool.call", "shell", {"argv": ["pytest"], "network": "host"})
+	d.decision == "MODIFY"
+	d.modified_action.params.network == "none"
+	not d.ask
+}
+
+test_egress_default_deny if {
+	d := main.decision with input as with_action("net.egress", "example.com", {"host": "example.com", "port": 443})
+	d.decision == "DENY"
+}
+
+test_egress_allowlisted if {
+	d := main.decision with input as with_action("net.egress", "pypi.org", {"host": "PyPI.org", "port": 443})
+	d.decision == "ALLOW"
+}
+
+test_dep_unpinned_denied if {
+	d := main.decision with input as with_action("dep.add", "requests", {"name": "requests", "version": ">=2", "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry": "pypi"})
+	d.decision == "DENY"
+}
+
+test_dep_high_risk_asks if {
+	inp := object.union(with_action("dep.add", "requests", {"name": "requests", "version": "2.32.3", "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "registry": "pypi"}), {"project": {"risk_class": "HIGH"}})
+	d := main.decision with input as inp
+	d.decision == "ASK"
+	d.ask.approval_kind == "ASK"
+}
+
+test_merge_by_agent_denied if {
+	d := main.decision with input as with_action("git.merge", "repo", {"source": "b", "target": "main"})
+	d.decision == "DENY"
+}
+
+test_merge_deferred_on_unreconciled_intent if {
+	d := main.decision with input as as_service(with_action("git.merge", "repo", {"unreconciled_intents": 1}), "asmh-integration-controller")
+	d.decision == "DEFER"
+	d.defer.until_condition == "no_unreconciled_intent"
+}
+
+test_merge_by_controller_allowed if {
+	d := main.decision with input as as_service(with_action("git.merge", "repo", {"unreconciled_intents": 0}), "asmh-integration-controller")
+	d.decision == "ALLOW"
+}
+
+test_deploy_always_denied_r31 if {
+	d := main.decision with input as as_human(with_action("deploy", "staging", {}), "release_approver")
+	d.decision == "DENY"
+}
+
+test_spend_over_budget_denied if {
+	d := main.decision with input as with_action("spend.reserve", "acct", {"amount_usd": 11})
+	d.decision == "DENY"
+}
+
+test_spend_within_budget_allowed if {
+	d := main.decision with input as with_action("spend.reserve", "acct", {"amount_usd": 1.5})
+	d.decision == "ALLOW"
+}
+
+test_memory_write_by_agent_denied if {
+	d := main.decision with input as with_action("memory.write", "m", {"project_id": "prj_01J0000000000000000000000A"})
+	d.decision == "DENY"
+}
+
+test_memory_write_cross_project_denied if {
+	d := main.decision with input as as_service(with_action("memory.write", "m", {"project_id": "prj_01J0000000000000000000000B"}), "asmh-memory-service")
+	d.decision == "DENY"
+}
+
+test_cred_issue_only_broker if {
+	d := main.decision with input as with_action("cred.issue", "c", {"scope": "git-read"})
+	d.decision == "DENY"
+	e := main.decision with input as as_service(with_action("cred.issue", "c", {"scope": "git-read"}), "asmh-secret-broker")
+	e.decision == "ALLOW"
+}
+
+test_secret_to_model_denied if {
+	d := main.decision with input as object.union(with_action("model.call", "m", {}), {"data_classes": ["SECRET"]})
+	d.decision == "DENY"
+}
+
+test_agent_approval_denied if {
+	d := main.decision with input as with_action("approval.grant", "apr", {})
+	d.decision == "DENY"
+}
+
+test_waiver_denied_until_c14 if {
+	d := main.decision with input as as_human(with_action("waiver.grant", "w", {}), "owner")
+	d.decision == "DENY"
+}
+
+test_policy_change_asks_security_approver if {
+	d := main.decision with input as as_human(with_action("policy.change", "bundle", {}), "owner")
+	d.decision == "ASK"
+	d.ask.approval_kind == "POLICY_CHANGE"
+}
+
+test_proposal_commit_listed_triple if {
+	d := main.decision with input as with_action("proposal.commit", "p", {"kind": "merge.request"})
+	d.decision == "ALLOW"
+}
+
+test_proposal_commit_unlisted_triple if {
+	inp := object.union(with_action("proposal.commit", "p", {"kind": "merge.request"}), {"subject": {"task_kind": "PLANNING", "role": "planner"}})
+	d := main.decision with input as inp
+	d.decision == "DENY"
+}
+
+test_unknown_action_type_no_rule if {
+	d := main.decision with input as with_action("teleport", "x", {})
+	d.decision == "DENY"
+	d.reasons == ["no_rule"]
+}
+
+test_worst_wins_and_autonomy_only_tightens if {
+	rows := [{"id": "r1", "task_kind": "*", "action_type": "tool.call", "risk_class": "*", "decision": "DENY"}]
+	d := main.decision with input as base_input with data.config.autonomy.rows as rows
+	d.decision == "DENY"
+	d.reasons == ["autonomy_matrix:r1"]
+	allow_rows := [{"id": "r2", "task_kind": "*", "action_type": "*", "risk_class": "*", "decision": "ALLOW"}]
+	e := main.decision with input as with_action("teleport", "x", {}) with data.config.autonomy.rows as allow_rows
+	e.decision == "DENY"
+}
