@@ -8,14 +8,14 @@ their tips).
 |---|---|
 | base main (checkpoint 5, PR 40) | d34e727 |
 | governance/phase1-controls (TLA+ tools v1.7.4 pin test; CR-0009 implementation record + reference-suite diff) | 887615d |
-| A phase1/ws-a-core (CR-0009 reference-kernel overlay `tools/asmh_ref_cr0009.py` + fixtures) | aa33369 |
+| A phase1/ws-a-core (CR-0009 reference-kernel overlay `tools/asmh_ref_cr0009.py` + fixtures; ledger: 7 A stories CANDIDATE_READY on aa33369, push CI 49027716130 green) | c53a045 |
 | B phase1/ws-b-policy (asmh.security.api exports the routed model gateway for the composition root) | 07b5dff |
-| C phase1/ws-c-flow (batch 11: PiAdapter's only model path is the run's gateway via `model_gateway_for`; C flow stories CANDIDATE_READY on CI 49025574509) | d9d5bf5 |
+| C phase1/ws-c-flow (batch 11: PiAdapter's only model path is the run's gateway via `model_gateway_for`; C flow stories CANDIDATE_READY on CI 49025574509; S1.6.2 composition item exercised by the test below) | 7c609bf |
 | D phase1/ws-d-batch-18 (S1.17.4: record:threat_model validated against the packaged CR-0008 schema; K5 envelope, no self-review) | 6342a37 |
 
 Result: full suite on the composed tree before the B/C ledger-and-export tips (`ASMH_REQUIRE_GRADER=1`, Docker
 grader and Pi images, OpenSSH): **7,009 passed, 0 failed, 0 skipped** (15.7 min). After that run B 07b5dff (8 lines
-of exports in asmh/security/api.py), C d9d5bf5 (ledger and handoff only) and the A composition change below were
+of exports in asmh/security/api.py), C d9d5bf5/7c609bf and A c53a045 (ledger and handoff only) and the A composition change below were
 merged; the integration flow, runflow and Pi adapter modules (105 passed) and every gateway/route/budget test (145
 passed) were re-run. The PR's CI validates the exact merged tree. Import contract kept, phase plan check PASS,
 protected paths unchanged.
@@ -38,8 +38,8 @@ protected paths unchanged.
 
 ## Ledger on this tree (105 phase 1 stories)
 
-CANDIDATE_READY 57, IMPLEMENTED 29, IN_PROGRESS 8, NOT_STARTED 11; none ACCEPTED (owner decision at the phase 1
-exit). Rule 8 scope among CANDIDATE_READY: COMPONENT 41, INTEGRATED 6, UNSCOPED 10.
+CANDIDATE_READY 64, IMPLEMENTED 22, IN_PROGRESS 8, NOT_STARTED 11; none ACCEPTED (owner decision at the phase 1
+exit). Rule 8 scope among CANDIDATE_READY: COMPONENT 44, INTEGRATED 6, UNSCOPED 14.
 
 ## Stand-ins the integrated flow still uses (test-only CheckpointControlPlane)
 
@@ -52,6 +52,6 @@ three with C's real implementations.
 
 | Item | Owner |
 |---|---|
-| Close S1.6.2's integration_pending item with the integrated test above | C |
+| S1.6.2's last integration_pending item: a Pi run whose run state comes from the composed ControlPlane (not the K1 double) | C |
 | Kill drill against the full composed plane; S1.2.6, S1.2.9, S1.17.2, S1.17.11, S1.1.4 | A |
 | Candidate commit and green push CI recorded for stories still IMPLEMENTED | each owner |
