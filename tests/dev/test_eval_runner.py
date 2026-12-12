@@ -487,10 +487,14 @@ class SlowTable(Table):
         try:
             time.sleep(random.uniform(0, 0.004))
             if (c.id, task, trial) == self.raise_at:
+                with self.lock:
+                    self.started_at_raise = len(self.calls)
                 raise RuntimeError("provider key found in guest output")
             tr = super().run(c, task, trial, budget, admitted)
             if (c.id, task, trial) == self.overspend:
                 tr = TrialResult(tr.outcomes, budget * 3, tr.status, tr.detail, tr.environment_digest)
+                with self.lock:
+                    self.started_at_overspend_return = len(self.calls)
             return tr
         finally:
             with self.lock:
@@ -513,7 +517,10 @@ def test_parallel_overspend_stops_new_trials_and_records_running_ones():
     rep = run_comparison(spec(), ex, VERIFIER, parallel=3)
     assert rep["status"] == "INVALID" and any("above reservation" in v["reason"] for v in rep["budget_violations"])
     started = len(ex.calls)
-    assert started < 4 * 12 * 5 and started <= 5 + 2 + 3     # at most the in-flight window after the violation
+    # Trials already running when the violating trial returns finish and are recorded; once the runner has seen the
+    # violation nothing new starts. The runner sees it at its next wake-up, so at most parallel - 1 more trials can
+    # start between the return and that wake-up (each freed slot is refilled once before the stop check).
+    assert started < 4 * 12 * 5 and started <= ex.started_at_overspend_return + 3 - 1
     recorded = sum(c["n_trials"] for c in rep["configurations"])
     assert recorded == started                               # every started trial is reported with its spend
     assert sum(c["spend_usd"] for c in rep["configurations"]) == pytest.approx(started - 1 + 3)
@@ -523,7 +530,7 @@ def test_parallel_executor_error_is_raised_after_running_trials_finish():
     ex = SlowTable(RATES, raise_at=("asmh", "task-00", 3))
     with pytest.raises(RuntimeError, match="provider key"):
         run_comparison(spec(), ex, VERIFIER, parallel=3)
-    assert ex.live == 0 and len(ex.calls) <= 3 + 2
+    assert ex.live == 0 and len(ex.calls) <= ex.started_at_raise + 3 - 1     # see the overspend test
 
 
 def test_parallel_reservations_never_exceed_the_matched_budget():
