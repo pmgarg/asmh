@@ -83,3 +83,8 @@ and `asmh/ops` disabled until phases 4 and 6).
 | WS-A 1 | S1.1.1, S1.1.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18, stacked on PR 17) | governance/handoffs/phase1-ws-a-batch-01.md |
 | WS-A 2 | S1.1.2 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-02.md |
 | WS-A 3 | S1.1.5, S1.1.4 | S1.1.5 CANDIDATE_READY; S1.1.4 IN_PROGRESS (sandbox-manager mount refusal is workstream B) | governance/handoffs/phase1-ws-a-batch-03.md |
+
+**2026-12-12, workstream D batch 1** (branch `phase1/ws-d-batch-01`, stacked on `phase1/ws-a-core`): S1.11.1 gate
+applicability rules and pure evaluator, S1.11.2 non-waivable enforcement and waiver expiry, S1.11.3 version-bound
+approvals and staging/production readiness, in `asmh/gates`. CANDIDATE_READY, not accepted. Handoff
+`governance/handoffs/phase1-ws-d-batch-01.md`.

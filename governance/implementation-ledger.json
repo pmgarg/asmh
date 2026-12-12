@@ -1101,40 +1101,71 @@
    "independent_review": null
   },
   "FR-GT-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/evaluator.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "pure evaluator; gate.evaluate outbox handler wiring waits for the evidence store (E1.10, WS-B)"
   },
   "FR-GT-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/applicability.py",
+    "tools/check_gate_state_writers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "AST build rule instead of import-linter (see handoff)"
   },
   "FR-GT-03": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
+   "status": "CANDIDATE_READY",
+   "code_refs": [
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
    "independent_review": null
   },
   "FR-GT-04": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/evaluator.py",
+    "asmh/gates/waivers.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_waivers.py"
+   ],
+   "independent_review": null,
+   "note": "expiry decided at evaluation and by due_expiries; scheduling the job at next_expiry is a scheduler registration (WS-A sched) still to wire; S1.4.3 shares the AT"
   },
   "FR-GT-05": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "stale_on_change decides A04/W05; applying them in the same transaction as the change is the transition engine (WS-A) calling it"
   },
   "FR-GT-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/approvals.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_readiness.py"
+   ],
+   "independent_review": null,
+   "note": "readiness checks done; release L03/L08 guards call them in phase 4 (release paths disabled, R31)"
   },
   "FR-RL-01": {
    "status": "NOT_STARTED",
@@ -1323,10 +1354,15 @@
    "note": "phase 0 bundle loader (S0.2.1); later stories of FR-AD-01 (check libraries, applicability rules at gate evaluation C14) not started"
   },
   "FR-AD-02": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/gates/applicability.py"
+   ],
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py"
+   ],
+   "independent_review": null,
+   "note": "gate applicability rules versioned and recorded; extra checks, research and verification depth selection belong to other stories"
   },
   "FR-AD-03": {
    "status": "NOT_STARTED",
@@ -2364,19 +2400,41 @@
    "independent_review": null
   },
   "S1.11.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_gate_evaluator.py",
+    "tools/check_gate_state_writers.py",
+    "governance/handoffs/phase1-ws-d-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md"
+   }
   },
   "S1.11.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_gate_waivers.py",
+    "governance/handoffs/phase1-ws-d-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md"
+   }
   },
   "S1.11.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_gate_readiness.py",
+    "governance/handoffs/phase1-ws-d-batch-01.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-d-batch-01",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-01.md"
+   }
   },
   "S1.12.1": {
    "status": "NOT_STARTED",
