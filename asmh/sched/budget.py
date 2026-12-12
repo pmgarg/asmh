@@ -9,15 +9,16 @@
   T07 with reason BUDGET_EXHAUSTED from RUNNING (R05 couples: checkpoint written, sandbox paused or destroyed) or
   VERIFYING. T07's effects release the lease and create the owner's escalation (B's escalation.create). Nothing else
   changes: no gate, approval or evidence is touched, and no mandatory control is skipped or downgraded (FR-CP-08).
-  T07 needs `checkpoint_current` (S1.3.1); until a checkpoint exists the suspension is refused (fail closed) and the
-  run's next reservation keeps failing, so nothing is spent past the limit.
+  T07 needs `checkpoint_current` (S1.3.1): without a current checkpoint the suspension is refused, the call is still
+  refused (BudgetExhausted with `suspended: False` and the reason), and every later reservation keeps failing, so
+  nothing is spent past the limit.
 """
 from __future__ import annotations
 
 from typing import Any, Mapping
 
 from asmh.core.api import BUDGET_DIMENSIONS as DIMENSIONS
-from asmh.core.api import (BudgetExhausted, BudgetLedger, Command, Conflict, GuardContext, ReadView, ValidationError,
+from asmh.core.api import (AsmhError, BudgetExhausted, BudgetLedger, Command, Conflict, GuardContext, ReadView, ValidationError,
                            budget_amounts as amounts, budget_headroom as headroom)
 
 FIRST_CALL_FLOOR = {"tokens": 1, "cost_usd": 0, "wall_seconds": 1}     # a lease must leave room for some work
@@ -53,7 +54,12 @@ class BudgetControl:
         except BudgetExhausted as exc:
             task_id = exc.extensions.get("task_id")
             if isinstance(task_id, str):
-                self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail])
+                try:
+                    self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail])
+                    exc.extensions["suspended"] = True
+                except AsmhError as why:          # e.g. no current checkpoint: the call stays refused regardless
+                    exc.extensions["suspended"] = False
+                    exc.extensions["suspension_refused"] = f"{type(why).__name__}: {why.detail}"
             raise
 
     def exhausted(self, task_id: str, *, reasons: list[str]) -> dict:
