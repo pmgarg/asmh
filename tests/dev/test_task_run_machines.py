@@ -218,6 +218,92 @@ def test_unresumable_suspended_run_is_superseded_by_a_restart(store, run_data):
     assert new.data["restart_of"] == old and new.data["fencing_token"] == 4
 
 
+def _restart_checks(w, t, old, seq):
+    task = w.get("task", t)
+    new = w.get("execution_run", task.data["current_run_id"])
+    assert new.entity_id != old and new.state == "REQUESTED" and new.data["mode"] == "RESTART"
+    assert new.data["restart_of"] == old and new.data["checkpoint_seq"] == seq
+    assert new.data["fencing_token"] == task.data["lease_token"]
+    assert w.get("execution_run", old).state in ("EXPIRED", "FAILED", "SUPERSEDED")       # never resumed
+    return new
+
+
+def test_recovery_after_lease_expiry_restarts_from_the_checkpoint(store):
+    """FR-SM-11 / review A01: an EXPIRED run is never resumed, even if it declared session resume."""
+    w = World(store)
+    t = w.task("RUNNING", "RUNNING", lease_token=2, lease_expiries=0)
+    old = w.get("task", t).data["current_run_id"]
+    w.put("execution_run", old, "RUNNING", {"checkpoint_seq": 5, "resume": "session", "adapter_resume_token": "rt"})
+    w.fire("execution_run", old, "R14")                                   # T08 couples: task back to READY
+    assert w.get("task", t).state == "READY"
+    w.fire("task", t, "T03")
+    _restart_checks(w, t, old, 5)
+
+
+def test_recovery_after_a_failed_run_restarts_from_the_checkpoint(store):
+    w = World(store)
+    t = w.task("RUNNING", "RUNNING", lease_token=2)
+    old = w.get("task", t).data["current_run_id"]
+    w.put("execution_run", old, "RUNNING", {"checkpoint_seq": 2})
+    w.fire("execution_run", old, "R13", guard_inputs={"failure_class": "RUNTIME_EXCEPTION"})   # T09 couples
+    assert w.get("task", t).state == "FAILED_RETRYABLE"
+    w.fire("task", t, "T14")
+    w.fire("task", t, "T03")
+    _restart_checks(w, t, old, 2)
+
+
+def test_resume_refusal_restarts_from_the_checkpoint(store):
+    w = World(store)
+    t = w.task("READY", "SUSPENDED", lease_token=3)
+    old = w.get("task", t).data["current_run_id"]
+    w.put("execution_run", old, "SUSPENDED", {"resume": "none", "checkpoint_seq": 4})
+    w.fire("task", t, "T03")                                              # R08 supersedes in the same transaction
+    _restart_checks(w, t, old, 4)
+
+
+def test_a_run_without_a_recorded_checkpoint_restarts_from_the_tasks_start(store):
+    w = World(store)
+    t = w.task("READY", "EXPIRED", lease_token=2)
+    old = w.get("task", t).data["current_run_id"]
+    w.fire("task", t, "T03")
+    _restart_checks(w, t, old, 0)
+
+
+@pytest.mark.parametrize("prev", ["REJECTED", "CANCELLED", "COMPLETED"])
+def test_nothing_to_restart_from_starts_a_fresh_run(store, prev):
+    """Adapter refusal in negotiation (REJECTED): nothing ran; CANCELLED / COMPLETED: no recovery."""
+    w = World(store)
+    t = w.task("READY", prev, lease_token=2)
+    old = w.get("task", t).data["current_run_id"]
+    w.fire("task", t, "T03")
+    new = w.get("execution_run", w.get("task", t).data["current_run_id"])
+    assert new.entity_id != old and new.data["mode"] == "START" and "restart_of" not in new.data
+
+
+def test_control_plane_crash_recovery_restarts_and_never_resumes(tmp_path):
+    """A crash with a live run: the restarted control plane recovers its projections from the log, the lease expires
+    (R14 + T08), and the next lease RESTARTs from the run's checkpoint."""
+    from asmh.core.transitions import recover
+    path = tmp_path / "crash.db"
+    w = World(SqliteStateStore(path))
+    t = w.task("RUNNING", "RUNNING", lease_token=2)
+    old = w.get("task", t).data["current_run_id"]
+    w.put("execution_run", old, "RUNNING", {"checkpoint_seq": 7, "resume": "session", "adapter_resume_token": "rt"})
+    w.store.close()                                                       # crash: nothing in memory survives
+    store = SqliteStateStore(path)
+    try:
+        rep = recover(store)
+        assert rep.chain_ok and not rep.read_only
+        w2 = World(store)
+        assert w2.get("task", t).state == "RUNNING" and w2.get("execution_run", old).state == "RUNNING"
+        w2.fire("execution_run", old, "R14")
+        w2.fire("task", t, "T03")
+        new = _restart_checks(w2, t, old, 7)
+        assert new.data["mode"] != "RESUME" and w2.get("execution_run", old).state == "EXPIRED"
+    finally:
+        store.close()
+
+
 def test_lease_refused_while_the_task_still_has_a_live_run(store):
     w = World(store)
     t = w.task("READY", "RUNNING", lease_token=2)

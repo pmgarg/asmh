@@ -8,9 +8,9 @@ carries `task_id` and `fencing_token` (the task's lease token when the run was i
 authoriser read them (checkpoint 1 rule: the task holds the lease token, the run copies it).
 
 * run.create_or_resume (T03): the task's current run is resumed when it is SUSPENDED and resumable (R06 couples in
-  the same transaction and moves it to RESUMING); otherwise a new REQUESTED run is created (mode START, or RESTART
-  with `restart_of` when a suspended run could not be resumed: R08 then supersedes the old run in the same
-  transaction). The outbox effect runtime.negotiate follows from R01, never from here.
+  the same transaction and moves it to RESUMING); otherwise a new REQUESTED run is created: RESTART with
+  `restart_of` and `checkpoint_seq` after an EXPIRED, FAILED or SUPERSEDED run or a suspended run that could not be
+  resumed (R08 then supersedes it in the same transaction); START otherwise (FR-SM-11). The outbox effect runtime.negotiate follows from R01, never from here.
 * run.create_restart (R10): a new REQUESTED run (mode RESTART) under the SAME lease token, from the superseded one.
 * attempt.increment (T14) / attempt.reset (T17): the repair-attempt counter; a reopened task (T17, owner decision)
   also gets a fresh lease-expiry budget (as asmh_ref eff_attempt_reset).
@@ -42,6 +42,14 @@ TERMINAL = frozenset({"POLICY_DENIAL", "UNRECOVERABLE", "INFRA_LIMIT"})
 MAX_ATTEMPTS = 3                       # LLD C03.4 default (TBC); the task's own max_attempts wins
 RUN_TERMINAL = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})
 BLOCKABLE = ("PENDING", "READY")
+RESTART_FROM = frozenset({"EXPIRED", "FAILED", "SUPERSEDED", "SUSPENDED"})   # SUSPENDED only when not resumable
+
+
+def _checkpoint_seq(run) -> int:
+    """The last checkpoint the old run recorded (K5 execution-run checkpoint_seq); 0 = the task's starting point when
+    the run wrote none (the K1 checkpoint writer, S1.3.1, records it on the run)."""
+    seq = None if run is None else run.data.get("checkpoint_seq")
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0
 
 
 def resumable(run_data) -> bool:
@@ -81,7 +89,8 @@ class TaskRunEffects:
             raise Conflict(f"{ctx.effect} applies to a task, not a {ctx.machine}")
         return ctx.view.projection("task", ctx.entity_id)
 
-    def _new_run(self, ctx: EffectContext, task, *, token, mode: str, restart_of: str | None) -> str:
+    def _new_run(self, ctx: EffectContext, task, *, token, mode: str, restart_of: str | None,
+                 checkpoint_seq: int | None = None) -> str:
         d = thaw(task.data)
         run_id = new_id("run")
         data = {"task_id": task.entity_id, "task_ref": {"id": task.entity_id, "version": task.version},
@@ -90,6 +99,7 @@ class TaskRunEffects:
                 "created_by_event": ctx.event_id}
         if restart_of:
             data["restart_of"] = restart_of
+            data["checkpoint_seq"] = checkpoint_seq if checkpoint_seq is not None else 0     # K5: RESTART needs both
         if self.runtime_for is not None:
             rt = thaw(self.runtime_for(d))
             if not isinstance(rt, dict) or not isinstance(rt.get("name"), str) or not rt["name"]:
@@ -112,9 +122,13 @@ class TaskRunEffects:
             ctx.put_entity("execution_run", cur.entity_id, cur.state,
                            {**thaw(cur.data), "fencing_token": token, "mode": "RESUME"}, cur.version)
             return                                       # R06 couples and moves it to RESUMING in this transaction
-        restart_of = cur.entity_id if cur is not None and cur.state == "SUSPENDED" else None
+        # FR-SM-11 / K1 (mid-phase review A01): a run that ended EXPIRED, FAILED or SUPERSEDED, or a SUSPENDED one
+        # that cannot be resumed (R08 supersedes it in this transaction), is never resumed: the next run RESTARTs
+        # from its last checkpoint with restart_of set. REJECTED (refused in negotiation: nothing ran), CANCELLED
+        # and COMPLETED (a repair attempt after verification) leave nothing to restart from: a fresh START.
+        restart_of = cur.entity_id if cur is not None and cur.state in RESTART_FROM else None
         run_id = self._new_run(ctx, task, token=token, mode="RESTART" if restart_of else "START",
-                               restart_of=restart_of)
+                               restart_of=restart_of, checkpoint_seq=_checkpoint_seq(cur) if restart_of else None)
         ctx.patch(current_run_id=run_id)
 
     def create_restart(self, ctx: EffectContext) -> None:
@@ -126,7 +140,7 @@ class TaskRunEffects:
         if task is None or task.data.get("current_run_id") != old.entity_id:
             raise Conflict(f"run {old.entity_id} is not its task's current run: no restart")
         run_id = self._new_run(ctx, task, token=task.data.get("lease_token"), mode="RESTART",
-                               restart_of=old.entity_id)
+                               restart_of=old.entity_id, checkpoint_seq=_checkpoint_seq(old))
         ctx.put_entity("task", task.entity_id, task.state, {**thaw(task.data), "current_run_id": run_id},
                        task.version)
 
