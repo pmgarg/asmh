@@ -43,6 +43,7 @@ from typing import Iterable, Mapping, Protocol
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.schemas import k5
+from asmh.verify import isolation as ISO
 from asmh.verify import mutation as MU
 from asmh.verify.policy import in_domain, policy_threshold
 
@@ -52,6 +53,25 @@ RUNNER_IMAGE = os.environ.get("ASMH_EVAL_RUNNER_IMAGE", "asmh-eval-runner:dev")
 ISOLATION_FLAGS = ("--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                    "--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "512", "--ipc", "none",
                    "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--user", "10001:10001", "--env-file", "/dev/null")
+# candidate_in_process (protected tests present): the trusted runner starts as uid 0 holding ONLY CAP_SETUID/CAP_SETGID,
+# forks the candidate side, which drops to uid 10001 before importing candidate code (asmh/verify/inproc_runner.py)
+IN_PROCESS_FLAGS = ISOLATION_FLAGS[:-4] + ("--user", "0:0", "--cap-add", "SETUID", "--cap-add", "SETGID",
+                                           "--env-file", "/dev/null")
+RUNNER_SCRIPT = Path(__file__).resolve().parent / "inproc_runner.py"
+# candidate_blackbox: the candidate service on a per-run --internal network, reachable only by the controller's test
+# driver; the driver runs the protected black-box test (no candidate code) and writes the report
+BLACKBOX_FLAGS = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "1g", "--memory-swap", "1g",
+                  "--cpus", "1", "--pids-limit", "256", "--ipc", "none", "--read-only", "--tmpfs", "/tmp:rw,size=128m",
+                  "--user", "10001:10001", "--env-file", "/dev/null")
+DRIVER_BOOT = ("import os, socket, sys, time\n"
+               "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
+               "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
+               "while True:\n"
+               "    try:\n        socket.create_connection((h, p), timeout=1).close(); break\n"
+               "    except OSError:\n"
+               "        if time.time() > end: sys.exit(3)\n"
+               "        time.sleep(0.2)\n"
+               "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
 BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
         "sys.exit(pytest.main(sys.argv[2:]))")
 
@@ -208,11 +228,28 @@ class Executor(Protocol):
     def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult: ...
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult: ...
+    def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
+                 timeout_s: int) -> ExecResult: ...
     def identity(self) -> dict: ...
 
 
 class ExecutorUnavailable(RuntimeError):
     """No isolated executor: candidate code is never run elsewhere, and infrastructure trouble is never a FAIL."""
+
+
+def _trusted_report(out: Path) -> str | None:
+    """The JUnit report of the in-process runner, only if the runner (container uid 0) wrote it: res/ and junit.xml
+    owned by uid 0, no symlinks. Anything else (absent, replaced, written by the candidate side) is unreadable output
+    (UNVERIFIABLE), never a result."""
+    res, f = out / "res", out / "res" / "junit.xml"
+    try:
+        if res.is_symlink() or f.is_symlink() or not res.is_dir() or not f.is_file():
+            return None
+        if res.lstat().st_uid != 0 or f.lstat().st_uid != 0 or res.lstat().st_mode & 0o022 or f.lstat().st_mode & 0o022:
+            return None
+        return f.read_text(errors="replace")
+    except OSError:
+        return None
 
 
 @dataclass
@@ -226,22 +263,72 @@ class DockerExecutor:
             raise ExecutorUnavailable(f"isolated executor image {self.image} unavailable")
         return {"image": self.image, "image_id": r.stdout.strip(), "flags": list(ISOLATION_FLAGS), "boot": BOOT}
 
-    def _run(self, mounts: list[str], argv: list[str], timeout_s: int, out: Path | None) -> ExecResult:
+    def _run(self, mounts: list[str], argv: list[str], timeout_s: int, out: Path | None, profile: str,
+             flags: tuple[str, ...] = ISOLATION_FLAGS) -> ExecResult:
         self.identity()
-        cmd = ["docker", "run", "--stop-timeout", "1", *ISOLATION_FLAGS, *mounts, "-w", "/ws",
+        cmd = ["docker", "run", "--stop-timeout", "1", *flags, *mounts, "-w", "/ws",
                "-e", "PYTHONHASHSEED=0", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
                "-e", "TZ=UTC", "-e", "HOME=/tmp", self.image, "timeout", "-s", "KILL", str(timeout_s), *argv]
+        ISO.enforce(cmd, profile)                     # runtime CHK-12: refuse rather than run a drifted container
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 60,
                                env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
         except subprocess.TimeoutExpired:
             return ExecResult(None, True, None, "host timeout")
-        junit = (out / "junit.xml").read_text(errors="replace") if out and (out / "junit.xml").exists() else None
+        junit = None
+        if out is not None and flags is IN_PROCESS_FLAGS:
+            junit = _trusted_report(out)
+        elif out is not None and (out / "junit.xml").exists():
+            junit = (out / "junit.xml").read_text(errors="replace")
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
         return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
 
     def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult:
-        return self._run(["-v", f"{workspace}:/ws"], command, timeout_s, None)
+        return self._run(["-v", f"{workspace}:/ws"], command, timeout_s, None, "candidate_build")
+
+    def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
+                 timeout_s: int) -> ExecResult:
+        """candidate_blackbox: start the candidate's service, drive it with the protected test from a separate driver
+        container over a per-run internal network. The candidate holds no test file and no route anywhere else."""
+        import uuid
+        self.identity()
+        tag = uuid.uuid4().hex[:12]
+        net, cand = f"asmh-vb-{tag}", f"asmh-vb-{tag}-cand"
+        env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
+        out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
+        out.chmod(0o777)
+        nets = frozenset({net})
+        try:
+            cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
+                        "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", "-w", "/ws",
+                        "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", self.image, "timeout", "-s", "KILL",
+                        str(timeout_s + 30), *service_command]
+            ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets)
+            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", net],
+                           check=True, capture_output=True, env=env, timeout=60)
+            subprocess.run(cand_cmd, check=True, capture_output=True, env=env, timeout=60)
+            cmd = ["docker", "run", "--rm", "--stop-timeout", "1", "--network", net, *BLACKBOX_FLAGS,
+                   "-v", f"{protected}:/protected:ro", "-v", f"{out}:/out", "-w", "/tmp",
+                   "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "ASMH_TARGET_HOST=candidate",
+                   "-e", f"ASMH_TARGET_PORT={int(port)}", "-e", f"ASMH_TARGET=http://candidate:{int(port)}",
+                   self.image, "timeout", "-s", "KILL", str(timeout_s), "python", "-I", "-c", DRIVER_BOOT,
+                   "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--noconftest", "-c", "/dev/null",
+                   "--rootdir", "/protected", "--junitxml=/out/junit.xml", *targets]
+            ISO.enforce(cmd, "blackbox_driver", internal_networks=nets)
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 90, env=env)
+            except subprocess.TimeoutExpired:
+                return ExecResult(None, True, None, "host timeout")
+            logs = subprocess.run(["docker", "logs", "--tail", "50", cand], capture_output=True, env=env, timeout=60)
+            junit = (out / "junit.xml").read_text(errors="replace") if (out / "junit.xml").is_file() else None
+            tail = (r.stdout + r.stderr + logs.stdout + logs.stderr).decode(errors="replace")[-2000:]
+            if r.returncode == 3 and junit is None:
+                tail = "candidate service never became ready on its test interface\n" + tail
+            return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
+        finally:
+            subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
+            subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
+            shutil.rmtree(out, ignore_errors=True)
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult:
@@ -250,12 +337,17 @@ class DockerExecutor:
         try:
             mounts = ["-v", f"{workspace}:/ws", "-v", f"{out}:/out"]
             args = ["-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--import-mode=importlib",
-                    "--rootdir", "/ws", "--junitxml=/out/junit.xml"]
-            if protected is not None:
-                mounts += ["-v", f"{protected}:/protected:ro"]
-                args += ["--noconftest", "-c", "/dev/null"]
-            argv = ["python", "-P", "-s", "-c", BOOT, ":".join(f"/ws/{p}" for p in pythonpath), *args, *targets]
-            return self._run(mounts, argv, timeout_s, out)
+                    "--rootdir", "/ws"]
+            if protected is None:            # the candidate's own tests (level 1): candidate code throughout
+                argv = ["python", "-P", "-s", "-c", BOOT, ":".join(f"/ws/{p}" for p in pythonpath), *args,
+                        "--junitxml=/out/junit.xml", *targets]
+                return self._run(mounts, argv, timeout_s, out, "candidate_own_tests")
+            # protected tests (levels 2 and 3): the trusted runner keeps candidate code out of the test process
+            out.chmod(0o1777)                # sticky: the candidate side cannot rename or replace the runner's report dir
+            mounts += ["-v", f"{protected}:/protected:ro", "-v", f"{RUNNER_SCRIPT}:/runner/inproc_runner.py:ro"]
+            argv = ["python", "-P", "-s", "/runner/inproc_runner.py", ":".join(pythonpath), *args, "--noconftest",
+                    "-c", "/dev/null", *targets]
+            return self._run(mounts, argv, timeout_s, out, "candidate_in_process", IN_PROCESS_FLAGS)
         finally:
             shutil.rmtree(out, ignore_errors=True)
 
@@ -333,6 +425,8 @@ class VerificationPlan:
     timeout_s: int = 300
     security_relevant: bool = False
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
+    service_command: tuple[str, ...] = ()       # the candidate's test interface for BLACK_BOX protected tests
+    service_port: int = 8080
     max_mutants: int = MU.MAX_MUTANTS           # level 3 mutant cap (controller record)
     min_mutation_score: float | None = None     # may only raise the policy minimum
 
@@ -463,6 +557,8 @@ class VerifierService:
         out = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
+            files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
+                                                    f"{plan.task_id}"))
             files = {h: b for h, b in files.items() if not handles or h in handles}
             if not files:
                 out.append(CheckResult(2, crit, "UNVERIFIABLE", "NOT_RUN", "no current protected test for the "
@@ -479,6 +575,16 @@ class VerifierService:
                 (prot / f"test_{h}.py").write_bytes(body)
                 for p in (prot, prot / f"test_{h}.py"):
                     p.chmod(0o555 if p.is_dir() else 0o444)
+                if rec.get("mode") == "BLACK_BOX":
+                    if not plan.service_command:
+                        out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
+                                               "test interface (service command)", rec["obligation_id"], crit))
+                        continue
+                    res = self.executor.blackbox(_copy(fc, base / f"l2-{h}"), list(plan.service_command),
+                                                 plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s)
+                    o, fcls, d = _suite_outcome(res, declared_tests(body.decode(errors="replace")))
+                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit))
+                    continue
                 res = self.executor.pytest(_copy(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py"],
                                            list(plan.pythonpath), plan.timeout_s, protected=prot)
                 o, fcls, d = _suite_outcome(res, declared_tests(body.decode(errors="replace")))

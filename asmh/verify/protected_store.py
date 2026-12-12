@@ -214,6 +214,13 @@ class ProtectedTestStore:
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
                 and e.record["mode"] == "IN_PROCESS"}
 
+    def blackbox_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
+        """The BLACK_BOX test files of ONE criterion, for the controller's test driver only (candidate_blackbox: the
+        candidate never receives them, it is reached over its test interface); the access is logged."""
+        self._gate(principal, "blackbox_subset", purpose, criterion, {"controller"})
+        return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
+                and e.record["mode"] == "BLACK_BOX"}
+
     def status(self, handle: str) -> str:
         e = self._entry(handle)
         return "STALE" if e.stale else e.record["status"]

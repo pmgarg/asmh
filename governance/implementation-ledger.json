@@ -2793,9 +2793,39 @@
    "note": "level 3 (mutation testing of the tier 2 suite, threshold enforced) implemented; level 4 semantic judge needs the calibrated_judge capability (phase 4) and rubric scoring S1.9.8 (CR-0007 owner decision): routes to HUMAN_REVIEW, run stays UNVERIFIABLE (handoff batch 10)"
   },
   "S1.9.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-11.md",
+    "tests/dev/test_verify_isolation.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-16"
+   ],
+   "code_refs": [
+    "asmh/verify/isolation.py",
+    "asmh/verify/inproc_runner.py",
+    "asmh/verify/service.py",
+    "asmh/verify/protected_store.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_verify_isolation.py::test_chk12_contract_check_passes",
+    "tests/dev/test_verify_isolation.py::test_executor_argv_conform_to_their_profiles",
+    "tests/dev/test_verify_isolation.py::test_drifted_containers_are_refused",
+    "tests/dev/test_verify_isolation.py::test_executor_refuses_before_docker_runs",
+    "tests/dev/test_verify_isolation.py::test_every_container_of_a_real_run_was_checked",
+    "tests/dev/test_verify_isolation.py::test_wrong_candidate_cannot_forge_a_pass",
+    "tests/dev/test_verify_isolation.py::test_trusted_runner_keeps_correct_candidates_passing",
+    "tests/dev/test_verify_isolation.py::test_candidate_sees_only_its_own_criterion_subset",
+    "tests/dev/test_verify_isolation.py::test_blackbox_correct_service_passes_and_wrong_one_fails",
+    "tests/dev/test_verify_isolation.py::test_blackbox_service_that_never_listens_is_not_a_pass",
+    "tests/dev/test_verify_isolation.py::test_blackbox_without_a_test_interface_is_unverifiable",
+    "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-11",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-11.md"
+   }
   },
   "S1.9.8": {
    "status": "IN_PROGRESS",
