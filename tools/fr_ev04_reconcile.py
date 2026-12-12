@@ -220,7 +220,9 @@ def main(argv=None) -> int:
                            "report_digest": _load(v[0])["report_digest"]} for k, v in SOURCES.items()},
            "metrics": {m: res[m] for m in want}}
     if usage:
-        doc["sources"].update({u["source"]: {"usage_summary_of_run": u["run"], "digest": u["digest"]} for u in usage})
+        for u in usage:
+            doc["sources"][u["source"]]["usage_summary"] = {"run": u["run"], "digest": u["digest"],
+                                                            "problems": len(u.get("problems", []))}
     counts: dict[str, int] = {}
     for m in want:
         counts[res[m]["status"]] = counts.get(res[m]["status"], 0) + 1
