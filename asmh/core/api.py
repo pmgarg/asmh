@@ -20,6 +20,10 @@ from asmh.core.enablement import (DISABLED, OPERATIONS_RUN_STATES, RELEASE_INTEN
 from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
                                    TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
 from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
+from asmh.core.budget import DIMENSIONS as BUDGET_DIMENSIONS  # noqa: F401
+from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
+from asmh.core.budget import account as budget_account, amounts as budget_amounts  # noqa: F401
+from asmh.core.budget import headroom as budget_headroom  # noqa: F401
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, recover_intents, submit_intent)
@@ -34,6 +38,8 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "OutboxRepository", "Projection", "ProjectionRepository", "SqliteStateStore", "StateStore",
                            "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
                            "subject_refusal", "OPERATIONS_RUN_STATES",
+                           "BUDGET_DIMENSIONS", "BudgetExhausted", "BudgetLedger", "budget_account", "budget_amounts",
+                           "budget_headroom",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",

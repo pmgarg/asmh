@@ -2648,12 +2648,19 @@
     "tests/dev/test_retry_backoff.py::test_replan_and_escalation_do_not_wait_for_the_backoff",
     "tests/dev/test_retry_backoff.py::test_backoff_never_bypasses_the_retry_guards",
     "tests/dev/test_retry_backoff.py::test_the_drawn_delay_survives_a_scheduler_restart",
-    "tests/dev/test_task_run_machines.py::test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed"
+    "tests/dev/test_task_run_machines.py::test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed",
+    "tests/dev/test_task_run_machines.py::test_cancel_of_a_live_run_is_refused_until_the_run_is_confirmed_cancelled",
+    "tests/dev/test_task_run_machines.py::test_confirmed_run_cancellation_cancels_the_task_in_the_same_transaction",
+    "tests/dev/test_task_run_machines.py::test_a_run_that_never_started_is_cancelled_with_the_task",
+    "tests/dev/test_task_run_machines.py::test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verification_job",
+    "tests/dev/test_task_binds.py::test_binds_are_fixed_inside_the_escalating_transaction",
+    "tests/dev/test_task_binds.py::test_each_escalation_has_its_own_binds_even_when_everything_else_repeats",
+    "tests/dev/test_task_binds.py::test_a_changed_failure_budget_or_basis_makes_the_binds_differ"
    ],
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md"
    }
   },
   "S1.2.2": {
@@ -2910,9 +2917,45 @@
    ]
   },
   "S1.3.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_budget_ledger.py",
+    "governance/handoffs/phase1-ws-a-batch-14.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-07",
+    "FR-CP-08"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_budget_ledger.py::test_reserve_settle_release_keep_run_and_project_accounts_in_step",
+    "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
+    "tests/dev/test_budget_ledger.py::test_the_project_budget_caps_the_sum_of_its_runs",
+    "tests/dev/test_budget_ledger.py::test_actual_spend_over_the_reservation_is_booked_and_stops_the_next_call",
+    "tests/dev/test_budget_ledger.py::test_no_budget_means_no_spend",
+    "tests/dev/test_budget_ledger.py::test_amounts_are_validated",
+    "tests/dev/test_budget_ledger.py::test_a_finished_run_cannot_spend",
+    "tests/dev/test_budget_ledger.py::test_lease_needs_headroom_for_the_first_call",
+    "tests/dev/test_budget_ledger.py::test_no_budget_no_lease",
+    "tests/dev/test_budget_ledger.py::test_first_call_estimate_bigger_than_the_run_budget_is_refused",
+    "tests/dev/test_budget_ledger.py::test_exhaustion_suspends_with_an_escalation_and_touches_no_gate",
+    "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
+    "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget"
+   ],
+   "code_refs": [
+    "asmh/core/budget.py",
+    "asmh/sched/budget.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose BudgetControl.guards() (budget_reserved) in ControlPlane, dropping the stand-in",
+    "B/C: the model gateway (B RoutedGateway, C Pi model channel) and tool broker call BudgetControl.reserve_or_suspend before each call and BudgetLedger.settle/release after it",
+    "A: T07 needs checkpoint_current (S1.3.1); until then a budget suspension is refused (fail closed) and spend stays blocked"
+   ]
   },
   "S1.3.5": {
    "status": "IN_PROGRESS",
@@ -2929,12 +2972,17 @@
    "acceptance_tests": [
     "tests/dev/test_task_run_machines.py::test_resumable_suspended_run_is_resumed_under_the_new_token",
     "tests/dev/test_task_run_machines.py::test_unresumable_suspended_run_is_superseded_by_a_restart",
-    "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease"
+    "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease",
+    "tests/dev/test_task_run_machines.py::test_recovery_after_lease_expiry_restarts_from_the_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_recovery_after_a_failed_run_restarts_from_the_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
+    "tests/dev/test_task_run_machines.py::test_nothing_to_restart_from_starts_a_fresh_run"
    ],
-   "note": "resume vs restart decision and restart runs done; restart FROM a checkpoint needs S1.3.1 checkpoints",
+   "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq is 0 until the S1.3.1 checkpoint writer records checkpoints on runs, so restart FROM a real checkpoint still needs S1.3.1",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-10.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md"
    }
   },
   "S1.4.1": {
