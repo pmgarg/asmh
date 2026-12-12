@@ -129,6 +129,8 @@ def test_exit_evidence_signed_with_ed25519_resolves_trusted_from_the_register(en
     assert SignedEvidenceResolver(env["trust"], [s]).resolve(ref).trusted is True
     tampered = {**s, "outcome": "FAIL"}
     assert SignedEvidenceResolver(env["trust"], [tampered]).resolve(ref).trusted is False
+    redated = {**s, "owner_confirmation": {**s["owner_confirmation"], "confirmed_at": "2099-01-01T00:00:00Z"}}
+    assert SignedEvidenceResolver(env["trust"], [redated]).resolve(ref).trusted is False     # IR21: time is signed
 
 
 def test_holdout_author_signatures_verify_through_the_register(env):
