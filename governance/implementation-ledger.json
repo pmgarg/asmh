@@ -3267,9 +3267,50 @@
    "independent_review": null
   },
   "S1.17.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-13.md",
+    "tests/dev/test_threat_model.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-28"
+   ],
+   "code_refs": [
+    "asmh/verify/threat_model.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_threat_model.py::test_web_saas_spec_is_blocked_without_a_current_reviewed_threat_model",
+    "tests/dev/test_threat_model.py::test_profile_check_also_requires_it_and_other_products_do_not",
+    "tests/dev/test_threat_model.py::test_review_needs_a_different_human_with_a_review_role",
+    "tests/dev/test_threat_model.py::test_a_newer_unreviewed_model_replaces_the_reviewed_one",
+    "tests/dev/test_threat_model.py::test_incomplete_models_are_refused",
+    "tests/dev/test_threat_model.py::test_altered_record_is_not_current",
+    "tests/dev/test_threat_model.py::test_derived_obligations_are_mandatory_security_gate_items",
+    "tests/dev/test_threat_model.py::test_asvs_chapters_follow_the_model",
+    "tests/dev/test_threat_model.py::test_records_persist"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-13",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-13.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "compose threat_model.spec_binds into the SPEC approval binds (ApprovalGuards / binds providers), so approval_current(SPEC) fails without a current reviewed threat model and goes stale when it changes",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "C",
+     "item": "threat-model submission and review through the API/CLI with B's role records; requirement-set digest from asmh.req",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "SECURITY gate built with with_threat_model_items in gate.evaluate",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.17.5": {
    "status": "NOT_STARTED",
@@ -3277,9 +3318,47 @@
    "independent_review": null
   },
   "S1.17.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "governance/handoffs/phase1-ws-d-batch-13.md",
+    "tests/dev/test_test_plan.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-VR-29"
+   ],
+   "code_refs": [
+    "asmh/verify/test_plan.py"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria",
+    "tests/dev/test_test_plan.py::test_nfrs_need_a_25010_characteristic_and_measurable_acceptance",
+    "tests/dev/test_test_plan.py::test_inputs_are_checked_and_the_plan_goes_stale_when_they_change",
+    "tests/dev/test_test_plan.py::test_profile_checks_must_match_the_executable_profile",
+    "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate",
+    "tests/dev/test_test_plan.py::test_check_results_are_never_assumed"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-d-batch-13",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-13.md"
+   },
+   "integration_pending": [
+    {
+     "with": "B",
+     "item": "risks from asmh.policy.risk RiskRegister entries",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "C",
+     "item": "NFRs with ISO 25010 characteristic and measurable acceptance from asmh.req",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "profile gate items fed by profile_gate_evidence_outcomes in gate.evaluate; browser/load environments reported by the runner",
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+    }
+   ]
   },
   "S1.17.7": {
    "status": "NOT_STARTED",

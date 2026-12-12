@@ -474,7 +474,50 @@ def _probe_rubrics():
     return bad
 
 
+def _probe_threat_model():
+    import test_threat_model as TT
+    from asmh.verify import threat_model as TMm
+    bad = []
+    for reqs in (None, NAN, "", TT.REQS2):
+        reg = TT.registry()
+        TT.reviewed(reg)
+        if reqs != TT.REQS and TMm.spec_threat_model_ready(reg, reqs, profiles=TT.WEB)[0]:
+            bad.append(("ready", reqs))
+    for profiles in (TT.WEB, ["WEB-SAAS", "web-saas"], ("web-saas", None)):
+        if not non_positive(lambda: TMm.spec_threat_model_ready(TT.registry(), TT.REQS, profiles=profiles), lambda v: v[0]):
+            bad.append(("empty registry", profiles))
+    reg = TT.registry()
+    reg.submit(TT.model(), TT.ALICE)
+    if reg.current(TT.REQS)[0] is not None:
+        bad.append("unreviewed current")
+    return bad
+
+
+def _probe_test_plan():
+    import test_test_plan as TTP
+    from asmh.verify import test_plan as TPm
+    bad = []
+    p = TTP.plan()
+    for env in ({}, {"browser": 1, "product_runtime": "yes", "load_generator": NAN}, {"browser": None}):
+        for res in (TTP.ALL_PASS, {}):
+            if not non_positive(lambda: TPm.profile_gate_evidence_outcomes(p, env, res), lambda v: v and set(v.values()) == {"PASS"}):
+                bad.append(("gate outcomes", env, res))
+    for res in ({c: "pass" for c in TTP.ALL_PASS}, {c: True for c in TTP.ALL_PASS}, {c: "SKIPPED" for c in TTP.ALL_PASS}):
+        out = TPm.profile_check_outcomes(p, TTP.ENV_ALL, res)
+        if any(v[0] == "PASS" for v in out.values()):
+            bad.append(("check outcomes", res))
+    for args in ((TTP.RISKS[1:], TTP.NFRS, TTP.WEB), (TTP.RISKS, [], TTP.WEB), (TTP.RISKS, TTP.NFRS, None)):
+        if TPm.plan_current(p, *args):
+            bad.append(("plan_current", len(args[0])))
+    return bad
+
+
 PROBES = {
+    "verify.test_plan:profile_check_outcomes": _probe_test_plan,
+    "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,
+    "verify.test_plan:plan_current": _probe_test_plan,
+    "verify.threat_model:spec_threat_model_ready": _probe_threat_model,
+    "verify.threat_model:ThreatModelRegistry.current": _probe_threat_model,
     "verify.rubrics:item_verdict": _probe_rubrics,
     "verify.rubrics:RubricScorer.submit": _probe_rubrics,
     "verify.rubrics:RubricScorer.outcome": _probe_rubrics,

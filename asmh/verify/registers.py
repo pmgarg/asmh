@@ -89,7 +89,9 @@ THRESHOLD_SITES = {
     "verify.product_runtime:application-runtime-manifest.resource_budgets": ("HUMAN_APPROVED", None, None),  # declared (R13)
     "verify.rubrics:derive.pass_threshold": ("RUBRIC_ARTIFACT", None, None),   # versioned rubric, K5 [0, 1]; mandatory never averaged
     "verify.rubrics:PASSING_SCORE": ("CONTROLLER_RECORD", None, None),
-    "verify.recovery:MAX_UNKNOWN_DIAGNOSES": ("CONTROLLER_RECORD", None, None),  # owner direction 2026-12-12         # reference rounds 5-6 passing-claim score
+    "verify.recovery:MAX_UNKNOWN_DIAGNOSES": ("CONTROLLER_RECORD", None, None),  # owner direction 2026-12-12
+    "verify.test_plan:risk_priority": ("CONTROLLER_RECORD", None, None),             # likelihood x impact table
+    "verify.test_plan:WEB_SAAS_CHECK_ITEMS": ("CONTROLLER_RECORD", None, None),      # check -> profile gate item         # reference rounds 5-6 passing-claim score
 }
 
 # ------------------------------------------------------------------------------------------------ type 7: fail-open comparators
@@ -126,6 +128,11 @@ COMPARATORS = {
     "verify.validation:_level_ok": True,
     "verify.validation:VerifierValidation.promotable": True,
     "verify.validation:VerifierValidation.level_usable": "READY",
+    "verify.test_plan:profile_check_outcomes": "PASS",
+    "verify.test_plan:profile_gate_evidence_outcomes": "PASS",
+    "verify.test_plan:plan_current": True,
+    "verify.threat_model:spec_threat_model_ready": True,
+    "verify.threat_model:ThreatModelRegistry.current": "a current record",
     "verify.rubrics:item_verdict": "PASS",
     "verify.rubrics:RubricScorer.submit": "verdict PASS",
     "verify.rubrics:RubricScorer.outcome": "PASS",
