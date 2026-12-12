@@ -3208,7 +3208,7 @@
    ]
   },
   "S1.13.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_telemetry_redaction.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -3216,7 +3216,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "d653bff87183b35835288b24fc3292f886c21b54",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48981912864"
    },
    "requirements": [
     "NFR-PR-05"
