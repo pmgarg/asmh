@@ -1,0 +1,13 @@
+{
+ "_doc": "Aggregate model-spend ledger (owner review 2026-12-12 item 7). One owner-approved cap covers all phase 1 model work across every workstream and runner; per-run limits do not replace it. Every paid run reserves its own budget cap here BEFORE it starts (tools/model_budget.py check, called by the runner workflow), and its actual spend is recorded after the run. Protected path: only governance/* branches, merged by the owner, change this file.",
+ "cap_usd": 75.0,
+ "cap_decision": "owner card 2026-12-12 09:45 UTC: 'USD 75 total' for all phase 1 work across every workstream and runner",
+ "scope": "phase 1",
+ "entries": [],
+ "before_scope": [
+  {"run": "https://github.com/pmgarg/asmh/actions/runs/48859920265", "purpose": "S0.3.7 first real trial", "usd": 0.0047},
+  {"run": "https://github.com/pmgarg/asmh/actions/runs/48873889308", "purpose": "CR-0006 calibration", "usd": 0.063},
+  {"run": "https://github.com/pmgarg/asmh/actions/runs/48878798478", "purpose": "CR-0006 pipeline baseline", "usd": 1.913},
+  {"run": "https://github.com/pmgarg/asmh/actions/runs/48933288088", "purpose": "review 05 multi-step rerun", "usd": 1.1215}
+ ]
+}
