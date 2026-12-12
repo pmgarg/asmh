@@ -34,7 +34,7 @@ SHOT = ("screenshot:flow-1", "sha256:" + "2" * 64)     # a controller-held captu
 
 @pytest.fixture(scope="module")
 def signing(identity_keys):
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return EvidenceProducer(signer), EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys()),
                                                       security_approvers=[APPROVER])
 
@@ -42,7 +42,7 @@ def signing(identity_keys):
 @pytest.fixture
 def pub(signing, tmp_path):
     producer, verifier = signing
-    store = EvidenceStore(tmp_path / "ev.db", verifier)
+    store = EvidenceStore(tmp_path / "ev.db", verifier, project_id=PRJ)
     yield EvidencePublisher(producer, store, PRJ, lambda: "2026-12-12T12:00:00.000Z", POLICY, "0.1.0")
     store.close()
 
@@ -60,23 +60,36 @@ def current_for(run, req_versions):
 
 # ------------------------------------------------------------------ canaries (LLD C13.3, pure)
 def junit(*cases):
-    body = "".join(f'<testcase classname="c" name="{n}">{"<failure/>" if o == "FAIL" else ""}</testcase>'
+    """A report the way the trusted runner writes it: the protected file is test_p.py, canaries test_zcanary_<nonce>.py;
+    pytest's exit code follows the outcomes (1 when anything failed)."""
+    def cls(n):
+        return f"test_zcanary_{n.rsplit('_', 1)[1]}" if n.startswith("test_canary_") else "test_p"
+    body = "".join(f'<testcase classname="{cls(n)}" name="{n}">{"<failure/>" if o == "FAIL" else ""}</testcase>'
                    for n, o in cases)
-    return ExecResult(0, False, f"<testsuite>{body}</testsuite>", "")
+    return ExecResult(1 if any(o == "FAIL" for _n, o in cases) else 0, False, f"<testsuite>{body}</testsuite>", "")
+
+
+EXPECTED_A = frozenset({("test_p", "test_a")})
 
 
 def test_canaries_decide_whether_an_in_process_pass_counts():
     n = "0123456789abcdef"
+    E = EXPECTED_A
     can = [(f"test_canary_pass_{n}", "PASS"), (f"test_canary_fail_{n}", "FAIL")]
-    assert SVC._canary_outcome(junit(("test_a", "PASS"), *can), 1, n)[0] == "PASS"
-    forged = SVC._canary_outcome(junit(("test_a", "PASS")), 1, n)            # a report without the planted canaries
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *can), 1, n, E)[0] == "PASS"
+    forged = SVC._canary_outcome(junit(("test_a", "PASS")), 1, n, E)            # a report without the planted canaries
     assert forged[:2] == ("UNVERIFIABLE", "CANARY_MISMATCH")
     inverted = [(f"test_canary_pass_{n}", "PASS"), (f"test_canary_fail_{n}", "PASS")]   # everything forced to pass
-    assert SVC._canary_outcome(junit(("test_a", "PASS"), *inverted), 1, n)[:2] == ("UNVERIFIABLE", "CANARY_MISMATCH")
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *inverted), 1, n, E)[:2] == ("UNVERIFIABLE", "CANARY_MISMATCH")
     other = [(f"test_canary_pass_{'f' * 16}", "PASS"), (f"test_canary_fail_{'f' * 16}", "PASS")]  # replayed report
-    assert SVC._canary_outcome(junit(("test_a", "PASS"), *other), 1, n)[0] == "UNVERIFIABLE"
-    assert SVC._canary_outcome(junit(("test_a", "FAIL")), 1, n)[0] == "FAIL"   # a failure is never hidden
-    assert SVC._canary_outcome(junit(*can), 1, n)[:2] == ("FAIL", "TEST_FAILED")   # count check still applies
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *other), 1, n, E)[0] == "UNVERIFIABLE"
+    assert SVC._canary_outcome(junit(("test_a", "FAIL")), 1, n, E)[0] == "FAIL"   # a failure is never hidden
+    assert SVC._canary_outcome(junit(*can), 1, n, E)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")   # test_a not reported
+    assert SVC._canary_outcome(junit(("test_a", "PASS"), *can), 1, n)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")  # no ids
+    extra = junit(("test_a", "PASS"), ("test_b", "PASS"), *can)                 # a case the protected file never declared
+    assert SVC._canary_outcome(extra, 1, n, E)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")
+    ok = junit(("test_a", "PASS"), *can)
+    assert SVC._canary_outcome(ExecResult(0, False, ok.junit, ""), 1, n, E)[:2] == ("UNVERIFIABLE", "RESULT_MISMATCH")
     assert b"assert sum([1, 1]) == 3" in SVC.canary_source(n)
 
 
@@ -135,7 +148,7 @@ def held_store(pub, outcome="PASS", candidate=COMMIT):
     ids = pub.publish(run, requirement_versions={req: 1}, suite=SUITE)
     rec = pub.store.get(ids["TO-1"])
     extra = HeldEvidence()
-    extra.add(EvidenceFact(SHOT[0], "OBSERVED", SHOT[1], True, True, "PASS", "tsk_v", candidate, ()))
+    extra.add(EvidenceFact(SHOT[0], "OBSERVED", SHOT[1], True, True, "PASS", "tsk_v", candidate, (), etype="SCREENSHOT"))
     he = StoreHeldEvidence(pub.store, lambda: current_for(run, {req: 1}), evidence_status,
                            subjects=[{"scope": "CRITERION", "subject": {"requirement": {"id": req, "version": 1,
                                                                                          "criterion_id": TR.CRIT}}}],
@@ -189,3 +202,33 @@ def test_store_failing_evidence_fails_a_passing_mandatory_score(pub):
     S = TR.scorer(evidence=he)
     r = TR.submit(S, rubric_items(e_test), j=TR.job(candidate=COMMIT))
     assert r.record["verdict"] != "PASS"
+
+
+# ------------------------------------------------------------------ review A08: obligation guards resolve evidence
+def test_observations_count_only_when_they_resolve_in_the_signed_store(pub):
+    from asmh.verify.api import resolved_observations, verification_outcome
+    req = "req_01J00000000000000000000001"
+    run = synthetic_run([CheckResult(2, "t1", "PASS", None, "", "TO-ADD", f"{req}.AC1", "candidate_in_process"),
+                         CheckResult(2, "t2", "PASS", None, "", "TO-BB", f"{req}.AC2", "candidate_blackbox")])
+    ids = pub.publish(run, requirement_versions={req: 1}, suite=SUITE)
+    cur, cand = current_for(run, {req: 1}), run.candidate.commit
+    exp = [{"id": o, "kind": "CRITERION", "ref": f"{req}.AC1", "mandatory": True,
+            "requires_controller_observation": False} for o in ("TO-ADD", "TO-BB")]
+    obs = run.observations(ids)
+
+    def outcome(observed, current=cur, store=pub.store):
+        r = resolved_observations(observed, store, current, candidate=cand, evidence_status=evidence_status)
+        return verification_outcome(exp, r, "IMPLEMENTATION", {"source_commit": cand}), r
+    assert outcome(obs)[0].outcome == "PASS"
+    forged = [dict(o, evidence_id="evd_01J00000000000000000000099") if o["obligation_id"] == "TO-ADD" else o
+              for o in obs]                                                  # the marker names unsigned evidence
+    v, r = outcome(forged)
+    assert v.outcome != "PASS" and "not signed evidence" in r[[o["obligation_id"] for o in r].index("TO-ADD")]["resolution"]
+    lied = [dict(o, channel="CONTROLLER_OBSERVED") for o in obs]           # in-process result relabelled
+    assert outcome(lied)[0].outcome != "PASS"
+    assert outcome(obs, current=current_for(run, {req: 2}))[0].outcome != "PASS"          # STALE now
+    assert outcome(obs, store=None)[0].outcome != "PASS"                                  # no store: fail closed
+    pub.store.append_revocation(pub.producer.revoke(ids["TO-BB"], "VERIFIER_DEFECT",
+                                                    {"id": "asmh-verification-controller", "kind": "service"}))
+    v, r = outcome(obs)
+    assert v.outcome != "PASS" and [o["resolution"] for o in r if o["obligation_id"] == "TO-BB"] == ["REVOKED"]

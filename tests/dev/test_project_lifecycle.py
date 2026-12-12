@@ -277,3 +277,20 @@ def test_release_and_operations_paths_fail_closed_at_the_runtime_phase(store):
     assert w.proj("task", ops).state == "BLOCKED"
     with pytest.raises(PolicyDenied, match="phase 6"):
         w.set("task", ops, "LEASED")
+
+
+_PB = {"tokens": 10, "cost_usd": 1.0, "wall_seconds": 60}
+_PL = {"tokens": 5, "cost_usd": 0.1, "wall_seconds": 30}
+
+
+@pytest.mark.parametrize("project_data,expected", [({"budget": _PB}, _PB), ({"budget": _PB, "planning_budget": _PL}, _PL),
+                                                   ({}, None)])
+def test_planning_tasks_run_under_the_projects_planning_budget(store, project_data, expected):
+    """S1.3.4: a control-plane task carries a budget (planning_budget, else the project budget); without one the
+    T03 guard budget_reserved refuses its lease."""
+    w = World(store)
+    if project_data:
+        w.set("project", w.prj, **project_data)
+    w.fire("P01")
+    (disc,) = w.tasks().values()
+    assert thaw(disc.data).get("budget") == expected

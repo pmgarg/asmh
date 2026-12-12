@@ -8,6 +8,12 @@ EvidenceStore: append-only SQLite (WAL, synchronous=FULL). Rows are DSSE envelop
 (evidence_id, subject, outcome) for evidence and (revocation_id, evidence_id) for revocations. Only VERIFIED envelopes
 are appended (the caller passes the verifier). Inserting an id that exists is refused (a byte-identical repeat is a
 no-op); UPDATE and DELETE are blocked by triggers. Revocation is a new row, never a change to the evidence row.
+
+Owner review A11: a store is bound to ONE project (`project_id`): it refuses evidence of another project, its subject
+index key starts with the project, and every read (get, by_subject) returns only that project's records, verified on
+read. A revocation is followed, after it commits, by every registered `on_revocation(evidence_id)` listener (the
+composition wires gate and approval invalidation); consumers also re-derive status at use (REVOKED never satisfies),
+so a persisted PASS is never authoritative by itself.
 """
 from __future__ import annotations
 
@@ -18,9 +24,9 @@ import sqlite3
 import stat
 import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, NotFound, ValidationError, canonical_json
+from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, canonical_json
 
 _HEX = set("0123456789abcdef")
 
@@ -102,7 +108,7 @@ CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence
 
 
 def subject_key(record: Mapping[str, Any]) -> str:
-    """Index key of what evidence is about: requirement criterion or gate item, plus scope."""
+    """Index key of what evidence is about: project, scope, and the requirement criterion or gate item."""
     s = record["subject"]
     if "requirement" in s:
         r = s["requirement"]
@@ -111,11 +117,18 @@ def subject_key(record: Mapping[str, Any]) -> str:
         about = f"gate:{s['gate_item']['gate']}/{s['gate_item']['item']}"
     else:
         about = "commit:" + s["source_commit"]
-    return f"{record['scope']}|{about}"
+    project = record.get("project_id")
+    if not isinstance(project, str) or not project:
+        raise ValidationError("an evidence subject is always project-scoped")
+    return f"{project}|{record['scope']}|{about}"
 
 
 class EvidenceStore:
-    def __init__(self, path: str | os.PathLike, verifier: Any):
+    def __init__(self, path: str | os.PathLike, verifier: Any, *, project_id: str):
+        if not isinstance(project_id, str) or not project_id.startswith("prj_"):
+            raise ValidationError("an evidence store is bound to one project (prj_ id)")
+        self.project_id = project_id
+        self._listeners: list[Callable[[str], None]] = []
         self.verifier = verifier
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
@@ -138,9 +151,15 @@ class EvidenceStore:
             self._conn.execute("INSERT INTO evidence (record_id, kind, evidence_id, subject_key, outcome, signer, "
                                "payload_digest, envelope) VALUES (?,?,?,?,?,?,?,?)", row)
 
+    def on_revocation(self, listener: Callable[[str], None]) -> None:
+        """Called with the evidence id after each NEW signed revocation is stored (gate/approval invalidation)."""
+        self._listeners.append(listener)
+
     def append_evidence(self, envelope: Mapping[str, Any]) -> str:
         v = self.verifier.verify_evidence(envelope)
         rec = v.record
+        if rec["project_id"] != self.project_id:
+            raise PolicyDenied(f"evidence of project {rec['project_id']} refused by the store of {self.project_id}")
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
                       v.signer_identity, v.payload_digest, env_text))
@@ -149,10 +168,13 @@ class EvidenceStore:
     def append_revocation(self, envelope: Mapping[str, Any]) -> str:
         v = self.verifier.verify_revocation(envelope)
         rec = v.record
-        if self._row(rec["evidence_id"], "EVIDENCE") is None:
-            raise NotFound(f"revocation names unknown evidence {rec['evidence_id']}")
+        self.get(rec["evidence_id"])                 # this project's, verified (NotFound otherwise)
+        new = self._conn.execute("SELECT 1 FROM evidence WHERE record_id = ?", (rec["revocation_id"],)).fetchone() is None
         self._insert((rec["revocation_id"], "REVOCATION", rec["evidence_id"], "", None, v.signer_identity,
                       v.payload_digest, canonical_json(envelope).decode("utf-8")))
+        if new:
+            for listener in list(self._listeners):
+                listener(rec["evidence_id"])
         return rec["revocation_id"]
 
     def _row(self, evidence_id: str, kind: str):
@@ -164,7 +186,10 @@ class EvidenceStore:
         row = self._row(evidence_id, "EVIDENCE")
         if row is None:
             raise NotFound(f"evidence {evidence_id} not found")
-        return self.verifier.verify_evidence(json.loads(row[0])).record
+        rec = self.verifier.verify_evidence(json.loads(row[0])).record
+        if rec["project_id"] != self.project_id:
+            raise NotFound(f"evidence {evidence_id} not found in project {self.project_id}")
+        return rec
 
     def revoked_ids(self) -> set[str]:
         out = set()
@@ -173,7 +198,11 @@ class EvidenceStore:
         return out
 
     def by_subject(self, record_like: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-        key = subject_key(record_like)
+        """This project's evidence about exactly the subject of `record_like` (its project_id, when given, must be
+        this store's)."""
+        if record_like.get("project_id", self.project_id) != self.project_id:
+            raise PolicyDenied("cross-project evidence lookup refused")
+        key = subject_key({**record_like, "project_id": self.project_id})
         rows = self._conn.execute("SELECT envelope FROM evidence WHERE subject_key = ? AND kind = 'EVIDENCE' "
                                   "ORDER BY seq", (key,)).fetchall()
         return [self.verifier.verify_evidence(json.loads(e)).record for (e,) in rows]

@@ -18,7 +18,9 @@ run with the run's data classes, taken from the task's context bundle:
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -139,8 +141,18 @@ class RoutedGateway:
     inventory: Any = None
     risk_class: str = "LOW"
     observed_version: Any = None
+    # S1.3.4 (A's per-run / per-project budget ledger, FR-CP-07/08): when set, every forwarded call first reserves its
+    # MAXIMUM figures for `run_id` (asmh.sched.api.BudgetControl.reserve_or_suspend: refusal suspends the task and
+    # nothing is forwarded), then settles with the provider-reported figures (unknown usage books the whole maximum),
+    # or releases the reservation when the gateway refused the call before forwarding it.
+    run_budget: Any = None
+    run_id: str | None = None
+    max_wall_seconds: float = 600.0
 
     def __post_init__(self):
+        if self.run_budget is not None and not (isinstance(self.run_id, str) and self.run_id.startswith("run_")):
+            raise ValidationError("a run budget needs the run id it reserves for")
+        self._calls = 0
         self.route = choose_route(self.routes, self.requirements)
         aggregate_cover(self.ledger, self.run, self.route.gateway.budget_usd)
         self.gateway = ModelGateway(self.route.gateway, transport=self.transports.get(self.route.name))
@@ -157,4 +169,44 @@ class RoutedGateway:
                                    else self.observed_version(model), risk_class=self.risk_class)
         clean, n = redact_request(body)
         self.redactions += n
-        return self.gateway.handle(path, headers, clean)
+        if self.run_budget is None:
+            return self.gateway.handle(path, headers, clean)
+        return self._budgeted(path, headers, clean)
+
+    def _budgeted(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+        from asmh.core.api import BudgetExhausted
+        from asmh.security.gateway import OVERHEAD_TOKENS, check_request, worst_case_usd
+        cfg = self.route.gateway
+        try:
+            model, max_tokens = check_request(cfg, path, body)
+        except (PolicyDenied, ValidationError):
+            return self.gateway.handle(path, headers, body)        # refused by the gateway itself: nothing to reserve
+        maximum = {"tokens": len(body) + OVERHEAD_TOKENS + max_tokens,
+                   "cost_usd": worst_case_usd(body, max_tokens, cfg.prices[model]),
+                   "wall_seconds": self.max_wall_seconds}
+        self._calls += 1
+        key = f"model:{self.run_id}:{self._calls}:{hashlib.sha256(body).hexdigest()[:16]}"
+        try:
+            rid = self.run_budget.reserve_or_suspend(self.run_id, maximum, purpose="model", idempotency_key=key)
+        except BudgetExhausted as e:
+            return 429, "application/json", json.dumps({"error": {"type": "budget_exhausted",
+                                                                  "message": str(e)}}).encode()
+        n_before, t0 = len(self.gateway.records), time.monotonic()
+        try:
+            out = self.gateway.handle(path, headers, body)
+        except BaseException:
+            self.run_budget.ledger.settle(rid, maximum)            # outcome unknown: book the whole maximum
+            raise
+        recs = self.gateway.records[n_before:]
+        rec = recs[-1] if recs else None
+        if rec is None or rec.status in (403, 429) and rec.charged_usd == 0:
+            self.run_budget.ledger.release(rid)                    # never forwarded
+            return out
+        if rec.usage_reported:
+            tokens = rec.input_tokens + rec.output_tokens + rec.cache_creation_input_tokens + \
+                rec.cache_read_input_tokens
+        else:
+            tokens = maximum["tokens"]
+        self.run_budget.ledger.settle(rid, {"tokens": tokens, "cost_usd": rec.charged_usd,
+                                            "wall_seconds": time.monotonic() - t0})
+        return out

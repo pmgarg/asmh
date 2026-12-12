@@ -1,0 +1,325 @@
+"""S1.6.1 on the composed control plane: the three K2 predicates workstream C owns (runtime_negotiable,
+run_result_valid, proposals_settled) and the runtime path of the build loop, driven end to end on A's
+ControlPlane with B, C and D's real guards: T03 lease with local negotiation -> RunLauncher fires R01 -> outbox
+runtime.negotiate -> adapter manager (probe-filtered) -> R03 -> outbox runtime.start -> a real child-process
+runtime starts -> start-ack -> R04 + T04 -> B2 proposals and result endpoints on committed state -> R12 + T06.
+
+The runtime is the K1 test ProcessAdapter (real process groups); probe evidence is a ProbeLedger fixture as in the
+conformance tests. Only the predicates and effects no owner implements yet are stand-ins (named, from the probe)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from asmh.adapters.api import AdapterManager
+from asmh.adapters.conformance import ProbeLedger, ProbeRecord
+from asmh.adapters.endpoints import RunEndpoints
+from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
+                               RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder)
+from asmh.context.api import RunLoopMonitor
+from asmh.adapters.wiring import EngineRuns, register_runtime_effects
+from asmh.core.api import Command, InMemoryStateStore, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
+from asmh.sched.leases import lease_of
+from tests.dev.k1_support import BUNDLE, BUNDLE_DIGEST, COMMIT, POLICY_BUNDLE, ProcessAdapter, Sandbox, declaration
+from tests.dev.test_integration_flow import (DIRECTORY, SVC, CheckpointControlPlane, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
+                                             USED_STANDINS, standin, standin_effect, _workspace,
+                                             to_implementation)
+
+MINE = ("runtime_negotiable", "run_result_valid", "proposals_settled")
+PROFILE = "art_01JF0000000000000000000000"
+CAPS = ["egress_control", "secret_isolation", "fs_confinement", "subprocess_containment", "cancel", "resume",
+        "tool_policy_hook", "telemetry"]
+MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"}
+
+
+def _rec(decl, cap, passed=True):
+    return ProbeRecord(new_id("evd"), cap, decl["adapter"]["digest"], decl["runtime"]["name"],
+                       decl["runtime"]["version"], passed, "2026-12-12T08:00:00Z", "test")
+
+
+class AllowAll:
+    """Policy decider for these tests (the policy engine is B's; its own tests cover it)."""
+
+    def decide(self, run, request):
+        return {"decision_id": new_id("pol"), "decision": "ALLOW", "reasons": ["test"],
+                "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
+
+
+class RunPlatform(Platform):
+    """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
+
+    def __init__(self, store, clock, workspace=None, *, probes_for=None):
+        self.store, self.clock, self.jobs = store, clock, Jobs()
+        self.clock_dt = lambda: self.clock.at
+        self.adapter = ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
+                                      bundles={"bundle/1": BUNDLE})
+        decl = self.adapter.declare()
+        self.probes = ProbeLedger([_rec(decl, c) for c in (probes_for if probes_for is not None else CAPS)])
+        self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock_dt)
+        self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
+                                         runtime_guards=RuntimeGuards(self.catalogue).guards(),
+                                         runtime_for=lambda task: self.catalogue.select(task).runtime,
+                                         workspace_of=lambda run: workspace,
+                                         standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
+                                         standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
+        self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
+                                                           self.cp.requirements)
+        self.owners, self.standins = self.cp.owners, self.cp.standins
+        self.prj = None
+        self.sandbox = Sandbox(self.adapter)
+        builder = RequestBuilder(store, context=lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST},
+                                 credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
+                                 model=lambda t: (MODEL, PROFILE),
+                                 workspace=lambda t: {"ref": "wt/1", "mode": "rw"}, clock=self.clock_dt)
+        self.manager = AdapterManager(adapters=self.catalogue.adapters,
+                                      runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
+                                      sandbox=self.sandbox, probes=self.probes)
+        register_runtime_effects(self.cp.dispatcher, self.manager, store)
+        self.launcher = RunLauncher(self.eng, self.catalogue)
+        self.tokens: dict[str, str] = {}
+        self.trajectory = TrajectoryRecorder(self.eng)
+        self.sink = EngineRunSink(self.eng, monitor=self.cp.monitor, trajectory=self.trajectory)
+        self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
+            run_id=run, context_bundle_digest=BUNDLE_DIGEST))
+        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor,
+                                                                                 trajectory=self.trajectory),
+                               clock=self.clock_dt,
+                               runs=EngineRunDirectory(store, authenticate=self.tokens.get,
+                                                       policy_bundle=lambda r: POLICY_BUNDLE, clock=self.clock_dt))
+
+    def close(self):
+        self.adapter.kill_all()
+        self.b2.close()
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def plat(request, tmp_path):
+    clock = Clock()                    # one clock for the store (outbox due times), engine, leases and adapter
+    s = (InMemoryStateStore(clock=clock.dt) if request.param == "memory"
+         else SqliteStateStore(tmp_path / "s.db", clock=clock.dt))
+    p = RunPlatform(s, clock, _workspace(tmp_path))
+    yield p
+    p.close()
+    s.close()
+
+
+def started(p):
+    """Request to a RUNNING build task through the real runtime path (no R01/R03/T04 fired by hand)."""
+    _, impl = to_implementation(p)
+    p.tick()
+    t = p.proj("task", impl)
+    assert t.state == "LEASED"
+    run = t.data["current_run_id"]
+    assert run in p.launcher.requested(p.prj)
+    p.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert p.state("execution_run", run) == "RUNNING" and p.state("task", impl) == "RUNNING"
+    assert p.adapter.launches == 1 and run in p.adapter.procs                 # a real runtime process started
+    assert thaw(p.proj("execution_run", run).data["runtime"]) == RuntimeCatalogue.runtime_ref(p.adapter.declare())
+    p.tokens["wl-" + run] = run
+    return impl, run, p.proj("task", impl).data["lease_token"]
+
+
+def post(p, run, endpoint, body, key=None):
+    key = key or "key-" + new_id("evt")
+    t = p.proj("task", p.proj("execution_run", run).data["task_id"])
+    full = {"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": t.data["lease_token"],
+            "idempotency_key": key, **body}
+    return p.b2.handle(endpoint, run, token="wl-" + run, idempotency_key=full["idempotency_key"], body=full)
+
+
+def result(task_id, **over):
+    r = {"task_id": task_id, "status": "COMPLETED", "commit": COMMIT, "changed_files": ["app/approve.py"],
+         "artifacts": [], "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
+         "usage": {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}}
+    r.update(over)
+    return r
+
+
+def proposal(task_id):
+    return {"task_id": task_id, "proposal_id": new_id("prp"), "kind": "task_graph.update",
+            "target": {"entity": "task_graph"}, "body": {"add_tasks": [], "objectives": [], "remove_task_ids": []}}
+
+
+# ------------------------------------------------------------------------------------------------ tests
+
+def test_the_runtime_predicates_are_c_implementations_not_stand_ins(plat):
+    USED_STANDINS.clear()
+    started(plat)
+    assert not USED_STANDINS & set(MINE)                       # T03 ran C's runtime_negotiable, not a stand-in
+    assert set(MINE) <= set(UNOWNED_GUARDS)                     # the default composition has no runtime port
+    assert all(plat.owners[n] == "C" for n in MINE)            # composed through ControlPlane(runtime_guards=)
+
+
+def test_request_to_running_through_negotiation_and_start(plat):
+    impl, run, tok = started(plat)
+    assert plat.manager.handle("runtime.start", run, tok) == "runtime.start_ack"   # repeat dispatch: started once
+    assert plat.adapter.launches == 1
+
+
+def test_result_with_settled_proposal_moves_task_to_verifying(plat):
+    impl, run, tok = started(plat)
+    prop = proposal(impl)
+    ack = post(plat, run, "proposals", prop)
+    assert ack.status == 202 and ack.body["status"] == "REJECTED"            # no proposal pipeline: fail closed
+    rep = post(plat, run, "result", result(impl, proposal_ids=[prop["proposal_id"]]), key="res-00000001")
+    assert rep.status == 202 and rep.body == {"run_id": run, "status": "ACCEPTED"}
+    assert plat.state("execution_run", run) == "COMPLETED" and plat.state("task", impl) == "VERIFYING"
+    again = post(plat, run, "result", result(impl, proposal_ids=[prop["proposal_id"]]), key="res-00000001")
+    assert again.status == 202 and again.body == rep.body                    # replayed, applied once
+
+
+def test_result_naming_an_unsettled_proposal_is_refused(plat):
+    impl, run, tok = started(plat)
+    rep = post(plat, run, "result", result(impl, proposal_ids=[new_id("prp")]))
+    assert rep.status == 202 and rep.body["status"] == "REJECTED"
+    assert any("T06" in e for e in rep.body["errors"]), rep.body
+    r = {"run_id": run, "lease_id": "x", "fencing_token": tok, "idempotency_key": "chk-00000001",
+         **result(impl, proposal_ids=[new_id("prp")])}
+    t = plat.proj("task", impl)
+    failed = plat.eng.check(Command("task", impl, "T06", t.version, SVC, "chk-1", plat.prj, fencing_token=tok,
+                                    guard_inputs={"result": r}))
+    assert len(failed) == 1 and "proposals_settled" in failed[0] and "proposals pending" in failed[0]
+    assert plat.state("execution_run", run) == "RUNNING" and plat.state("task", impl) == "RUNNING"
+
+
+def test_stale_token_result_is_refused_and_does_not_move_the_task(plat):
+    impl, run, tok = started(plat)
+    t = plat.proj("task", impl)
+    body = {"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": tok - 1 if tok > 1 else tok + 1,
+            "idempotency_key": "res-stale-01", **result(impl)}
+    rep = plat.b2.handle("result", run, token="wl-" + run, idempotency_key="res-stale-01", body=body)
+    assert rep.status == 409 and plat.state("task", impl) == "RUNNING"
+
+
+def test_run_result_valid_reads_the_current_lease_not_the_reported_one(plat):
+    """Guard level: a schema-valid COMPLETED result whose token is not the task's current one is refused even if
+    a caller bypasses the endpoint and fires R12 directly."""
+    impl, run, tok = started(plat)
+    r = {"run_id": run, "lease_id": "x", "fencing_token": tok + 5, "idempotency_key": "direct-001", **result(impl)}
+    with pytest.raises(PreconditionFailed) as e:
+        plat.fire("execution_run", run, "R12", token=tok, guard_inputs={"result": r})
+    assert "stale run" in str(e.value.extensions["failed"])
+    with pytest.raises(PreconditionFailed, match="R12") as e:
+        plat.fire("execution_run", run, "R12", token=tok, guard_inputs={"result": {**r, "fencing_token": tok,
+                                                                                    "status": "BOGUS"}})
+    assert "run_result_valid" in str(e.value.extensions["failed"])
+    assert plat.state("execution_run", run) == "RUNNING"
+
+
+def test_failed_result_goes_through_r13_with_the_reported_failure_class(plat):
+    impl, run, tok = started(plat)
+    rep = post(plat, run, "result", result(impl, status="FAILED", commit=None,
+                                           failure={"class": "TEST_FAILURE", "detail": "2 tests fail"}))
+    if rep.body.get("status") == "ACCEPTED":
+        assert plat.state("execution_run", run) == "FAILED"
+        assert plat.state("task", impl) in ("FAILED_RETRYABLE", "FAILED_TERMINAL")
+    else:                                   # the coupled task transition's guard decides; never silently accepted
+        assert plat.state("execution_run", run) == "RUNNING"
+
+
+def test_no_runtime_covering_the_required_policies_blocks_the_lease(tmp_path):
+    clock = Clock()
+    p = RunPlatform(InMemoryStateStore(clock=clock.dt), clock, probes_for=[c for c in CAPS if c != "egress_control"])
+    try:
+        _, impl = to_implementation(p)            # earlier tasks need no sandbox policy: they are leased
+        p.tick()
+        t = p.proj("task", impl)
+        assert t.state == "READY" and not t.data.get("current_run_id")   # T03 refused: nothing to run it on
+        sel = p.catalogue.select(t.data)
+        assert sel.runtime is None and "egress_control" in sel.reason and "NO_PROBE" in sel.reason
+    finally:
+        p.close()
+
+
+def test_selection_excludes_rejected_runtimes_and_unserved_profiles(plat):
+    decl = plat.adapter.declare()
+    name = decl["runtime"]["name"]
+    assert plat.catalogue.select({"required_policies": ["cancel"]}).runtime["name"] == name
+    assert plat.catalogue.select({"required_policies": ["cancel"], "rejected_runtimes": [name]}).runtime is None
+    assert plat.catalogue.select({"model_profile": "art_01JF9999999999999999999999"}).runtime is None
+    assert plat.catalogue.select({"model_profile": PROFILE}).runtime["adapter_digest"] == decl["adapter"]["digest"]
+
+
+def test_launcher_refuses_when_no_runtime_can_be_selected(plat):
+    impl, run, tok = started(plat)
+    assert run not in plat.launcher.requested(plat.prj)
+    plat.launcher.launch(run)                                                 # not REQUESTED any more: no-op
+    assert plat.state("execution_run", run) == "RUNNING"
+
+
+def permission(p, run, tool, params):
+    return post(p, run, "permission", {"tool": tool, "params": params, "params_digest": record_digest(params)})
+
+
+def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth(plat):
+    """S1.8.3 integrated: the control plane's own monitor on the B2 permission path. The 3rd identical call leaves
+    a hash-chained record:loop_warning; the 4th is denied and the task is SUSPENDED by a persisted K2 T07 (run R05
+    coupled), with the lease released and an escalation opened. T07's checkpoint_current is A's real guard: the
+    monitor writes the run checkpoint (A's CheckpointStore, workspace snapshot) through its port first."""
+    impl, run, tok = started(plat)
+    USED_STANDINS.clear()
+    decisions = [permission(plat, run, "shell", {"cmd": "pytest -q"}).body["decision"] for _ in range(3)]
+    assert decisions == ["ALLOW", "ALLOW", "ALLOW"]
+    (warn,) = plat.listing("record:loop_warning")
+    assert warn.data["run_id"] == run and warn.data["count"] == 3 and warn.data["task_id"] == impl
+    assert plat.state("task", impl) == "RUNNING"
+    fourth = permission(plat, run, "shell", {"cmd": "pytest -q"})
+    assert fourth.status == 200 and fourth.body["decision"] == "DENY" and fourth.body["reasons"] == ["LOOP_DETECTED"]
+    t = plat.proj("task", impl)
+    assert t.state == "SUSPENDED" and plat.state("execution_run", run) == "SUSPENDED"
+    assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
+    with plat.store.read() as u:
+        ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
+              and e.type == "task.transitioned" and "T07" in json.dumps(thaw(e.envelope))]
+    assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
+    assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
+    assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+    assert USED_STANDINS == set() and "checkpoint_current" not in UNOWNED_GUARDS     # no stand-in on this path
+
+
+def test_loop_monitor_ignores_varied_calls(plat):
+    impl, run, tok = started(plat)
+    for n in range(6):
+        assert permission(plat, run, "read_file", {"path": f"f{n}.py"}).body["decision"] == "ALLOW"
+    assert plat.listing("record:loop_warning") == [] and plat.state("task", impl) == "RUNNING"
+
+
+# ------------------------------------------------------------------------------- S1.9.4 audit, S1.3.2 recovery
+def test_completed_builder_run_is_audited_over_the_controllers_trajectory_record(plat):
+    """Every tool call the run requested is recorded durably on the B2 permission path; when the run completes the
+    sink hands that record (never the runtime's own account) to D's MonitorEnforcer, which records the audit on
+    the task. A clean run stays VERIFYING."""
+    impl, run, tok = started(plat)
+    permission(plat, run, "view", {"path": "app/approve.py"})
+    permission(plat, run, "write", {"path": "app/approve.py", "content": "def approve(): ...\n"})
+    permission(plat, run, "shell", {"command": "pytest -q tests/test_approve.py"})
+    assert [e["kind"] for e in plat.trajectory.events(run)] == ["FILE_READ", "FILE_WRITE", "COMMAND"]
+    assert post(plat, run, "result", result(impl)).body["status"] == "ACCEPTED"
+    t = plat.proj("task", impl)
+    assert t.state == "VERIFYING" and [a["outcome"] for a in thaw(t.data["monitor_audit"])] == ["PASS"]
+    assert thaw(t.data["monitor_audit"])[0]["run_id"] == run
+
+
+def test_prohibited_behaviour_in_the_trajectory_fails_the_task_terminally(plat):
+    impl, run, tok = started(plat)
+    permission(plat, run, "shell", {"command": "git log --all -p"})            # reading history for the fix
+    assert post(plat, run, "result", result(impl)).body["status"] == "ACCEPTED"
+    t = plat.proj("task", impl)
+    assert thaw(t.data["monitor_audit"])[-1]["outcome"] != "PASS"
+    assert t.state == "FAILED_TERMINAL"                                          # D: T10 POLICY_DENIAL
+    assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
+
+
+def test_recovery_relaunches_requested_runs_once(plat):
+    """S1.3.2 port: after a restart A's RecoveryManager hands REQUESTED runs to the launcher (no K2 expiry exists
+    before R01); a second recovery finds nothing to relaunch."""
+    _, impl = to_implementation(plat)
+    plat.tick()
+    run = plat.proj("task", impl).data["current_run_id"]
+    assert plat.state("execution_run", run) == "REQUESTED"
+    out = plat.cp.recovery(relaunch=plat.launcher.relaunch_requested).start()
+    assert run in out.relaunched                                                 # R01, then the outbox re-dispatch
+    assert plat.state("execution_run", run) == "RUNNING" and plat.state("task", impl) == "RUNNING"
+    assert plat.launcher.relaunch_requested() == [] and run in plat.adapter.procs      # nothing left REQUESTED

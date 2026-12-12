@@ -17,8 +17,10 @@ the record binds, the change's authors and reviewers (separation of duties) and 
 acknowledge. A subject's CURRENT binds come from `SubjectBinds` providers registered by the components that own the
 subject (requirements, releases, tasks, intents); a subject type without a provider fails closed.
 
-Owner decision 2026-12-11: waivers and legal exceptions are unauthorised until C14, so W01 is refused unless the
-composition root passes `waivers_enabled=True` (which needs a recorded owner decision). Denying and revoking stay open.
+Owner decision 2026-12-11: waivers and legal exceptions are unauthorised until C14, so W01 is refused unless a
+`WaiverAuthority` (asmh/policy/waiver_authority.py: a signed owner authorization verified against owner keys of the
+signer register, plus available trusted C14 records, both re-checked at every W01) allows it for the project. There is
+no boolean switch (owner review A06): `waivers_enabled=True` is refused. Denying and revoking stay open.
 Release intents are refused at I01 and STAGING_DEPLOY/RELEASE approvals cannot be requested while
 asmh.core.enablement keeps release paths off (risk R31).
 """
@@ -99,6 +101,39 @@ def canonical_binds(binds: Mapping[str, Any]) -> dict[str, Any]:
 
 def binds_digest(binds: Mapping[str, Any]) -> str:
     return record_digest(canonical_binds(binds))
+
+
+def merge_binds(*parts: Mapping[str, Any]) -> dict[str, Any]:
+    """Union of several canonical binds (e.g. a requirement's own binds plus its threat model digest for SPEC):
+    requirement versions, artifact digests and evidence ids are unioned; two different policy bundle digests, or two
+    versions of the same requirement, are refused."""
+    reqs: dict[str, int] = {}
+    out: dict[str, Any] = {}
+    for b in parts:
+        c = canonical_binds(b)
+        for r in c.get("requirement_versions", []):
+            if reqs.setdefault(r["id"], r["version"]) != r["version"]:
+                raise ValidationError(f"binds name two versions of requirement {r['id']}")
+        for k in ("artifact_digests", "evidence_ids"):
+            if k in c:
+                out[k] = sorted(set(out.get(k, [])) | set(c[k]))
+        if "policy_bundle_digest" in c:
+            if out.setdefault("policy_bundle_digest", c["policy_bundle_digest"]) != c["policy_bundle_digest"]:
+                raise ValidationError("binds name two policy bundle digests")
+    if reqs:
+        out["requirement_versions"] = [{"id": i, "version": v} for i, v in reqs.items()]
+    return canonical_binds(out)
+
+
+def compose_binds(*providers: Callable[[Any, str], Mapping[str, Any] | None]) -> Callable[[Any, str], Any]:
+    """One binds provider from several for the same subject type. If any provider cannot establish its binds (None)
+    the whole binding is unknown (None: approvals refuse, fail closed); a provider that raises refuses the request."""
+    def provider(view: Any, subject_id: str) -> dict[str, Any] | None:
+        parts = [p(view, subject_id) for p in providers]
+        if any(x is None for x in parts):
+            return None
+        return merge_binds(*parts)
+    return provider
 
 
 @lru_cache(maxsize=1)
@@ -182,10 +217,17 @@ class ApprovalGuards:
     directory: Directory
     subject_binds: Mapping[str, SubjectBinds] = field(default_factory=dict)
     clock: Callable[[], datetime] = _now
-    waivers_enabled: bool = False
+    waivers_enabled: bool = False          # kept only to refuse True: enablement is evidence, not a flag (A06)
     policy_engine: Any = None
     decision_context: Callable[[GuardContext], "Mapping[str, Any] | None"] | None = None
     merge_binding_current: Guard | None = None
+    waiver_authority: Any = None           # asmh.policy.waiver_authority.WaiverAuthority
+    revoked_evidence: Callable[[], "set[str]"] | None = None   # signed revocations (EvidenceStore.revoked_ids)
+
+    def __post_init__(self):
+        if self.waivers_enabled:
+            raise PolicyDenied("waivers cannot be enabled by a flag: pass a WaiverAuthority built from a signed owner "
+                               "authorization and trusted C14 records (owner review A06)")
 
     def current_digest(self, view: ReadView, subject: tuple[str, str] | None) -> str | None:
         if subject is None:
@@ -202,8 +244,12 @@ class ApprovalGuards:
         ap = (ctx.command.guard_inputs or {}).get("approver")
         roles = self.directory.human_roles(ap)
         if ctx.machine == "waiver":
-            if ctx.transition.id == "W01" and not self.waivers_enabled:
-                return False, "waivers are unauthorised until C14 (owner decision 2026-12-11)"
+            if ctx.transition.id == "W01":
+                if self.waiver_authority is None:
+                    return False, "waivers are unauthorised until C14 (owner decision 2026-12-11)"
+                ok, why = self.waiver_authority.allows(data.get("project_id") or ctx.command.project_id)
+                if not ok:
+                    return False, why
             need = data.get("required_role")
             return _r(need in WAIVER_AUTHORITIES and need in roles,
                       f"approver roles {sorted(roles)} cannot decide a waiver needing {need}")
@@ -264,12 +310,31 @@ class ApprovalGuards:
         if kind not in APPROVER_ROLES or current is None:
             return False, f"no current {kind} approval (unknown kind or subject has no binds provider)"
         now = self.clock()
+        revoked_hit = []
         for p in ctx.view.projections("approval"):
             d = p.data
             if (p.state == "GRANTED" and d.get("kind") == kind and _subject(d) == subject
                     and d.get("binds_digest") == current and _parse(d["expires_at"]) > now):
+                bad = self.revoked_bound_evidence(d)
+                if bad:
+                    revoked_hit.extend(bad)
+                    continue
                 return True, ""
+        if revoked_hit:
+            return False, f"the {kind} approval binds revoked or unverifiable evidence {sorted(set(revoked_hit))}"
         return False, f"no GRANTED {kind} approval bound to the current digest"
+
+    def revoked_bound_evidence(self, data: Mapping[str, Any]) -> list[str]:
+        """Evidence ids an approval binds that a signed revocation names (owner review A11: a revocation stops every
+        approval that relied on the evidence, at use time, without waiting for a recomputation). An approval binding
+        evidence with no revocation source wired is not usable (fail closed)."""
+        ids = list((data.get("binds") or {}).get("evidence_ids") or [])
+        if not ids:
+            return []
+        if self.revoked_evidence is None:
+            return ids
+        revoked = self.revoked_evidence()
+        return [i for i in ids if i in revoked]
 
     def policy_allow_current(self, ctx: GuardContext):
         """I01: the intent's action re-decided now (same pipeline, current bundle). ASK counts only with a covering

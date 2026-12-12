@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.asmh.local/v1/artifacts/threat-model.cr-0008.schema.json",
+  "title": "Threat model (CR-0008 overlay)",
+  "description": "Product threat model (LLD C13.20, FR-VR-28) as a typed, versioned K5 artifact (LLD-0.5). Approved under CR-0008 (owner decision 2026-12-12 19:52 UTC). Its digest is what SPEC approval binds and what the derived SEC-TM-* obligations cite. Field names follow the interim validator in asmh/verify/threat_model.py: interfaces = external_interfaces, requirements_digest = requirement_set_digest, stride_exclusions = STRIDE exclusions with rationale.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "artifact_type",
+    "schema_version",
+    "project_id",
+    "version",
+    "created_at",
+    "produced_by",
+    "requirements_digest",
+    "asvs_level",
+    "assets",
+    "identities",
+    "trust_boundaries",
+    "interfaces",
+    "data_flows",
+    "abuse_cases",
+    "stride_exclusions"
+  ],
+  "properties": {
+    "artifact_type": {
+      "const": "ThreatModel"
+    },
+    "schema_version": {
+      "const": "1.0.0-draft.6+CR-0008"
+    },
+    "project_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "../common.schema.json#/$defs/version"
+    },
+    "created_at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+    },
+    "produced_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal"
+      ],
+      "properties": {
+        "principal": {
+          "$ref": "../common.schema.json#/$defs/principal"
+        },
+        "run_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "../common.schema.json#/$defs/id"
+        }
+      }
+    },
+    "requirements_digest": {
+      "$ref": "../common.schema.json#/$defs/digest",
+      "description": "Digest of the CURRENT requirement set the model was built against (C13.20)."
+    },
+    "asvs_level": {
+      "type": "integer",
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
+    "assets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "sensitivity"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sensitivity": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ]
+          },
+          "tenant_scoped": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "identities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "kind": {
+            "enum": [
+              "END_USER",
+              "ADMIN",
+              "SERVICE",
+              "ANONYMOUS",
+              "OPERATOR"
+            ]
+          }
+        }
+      }
+    },
+    "trust_boundaries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "exposure"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "kind": {
+            "enum": [
+              "HTTP_API",
+              "WEB_UI",
+              "CLI",
+              "JOB",
+              "FILE_IMPORT",
+              "WEBHOOK",
+              "MESSAGE"
+            ]
+          },
+          "exposure": {
+            "enum": [
+              "EXTERNAL",
+              "INTERNAL"
+            ]
+          }
+        }
+      },
+      "description": "External and internal interfaces of the product."
+    },
+    "data_flows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "source",
+          "target",
+          "assets",
+          "crosses"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "target": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "interface": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+            }
+          },
+          "crosses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+            }
+          }
+        }
+      }
+    },
+    "abuse_cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "stride",
+          "boundary",
+          "asset",
+          "description",
+          "mitigation"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "stride": {
+            "enum": [
+              "SPOOFING",
+              "TAMPERING",
+              "REPUDIATION",
+              "INFORMATION_DISCLOSURE",
+              "DENIAL_OF_SERVICE",
+              "ELEVATION_OF_PRIVILEGE"
+            ]
+          },
+          "boundary": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "interface": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "asset": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mitigation": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "stride_exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "boundary",
+          "stride",
+          "rationale"
+        ],
+        "properties": {
+          "boundary": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "stride": {
+            "enum": [
+              "SPOOFING",
+              "TAMPERING",
+              "REPUDIATION",
+              "INFORMATION_DISCLOSURE",
+              "DENIAL_OF_SERVICE",
+              "ELEVATION_OF_PRIVILEGE"
+            ]
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 20
+          }
+        }
+      },
+      "description": "A STRIDE category of a boundary not covered by an abuse case, excluded with a rationale."
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "reviewed_at"
+      ],
+      "description": "Human review; the reviewer is a registered security, architect, qa or owner principal and is not the author (produced_by.principal), checked by the registry, not expressible here.",
+      "properties": {
+        "reviewer": {
+          "allOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/principal"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "human"
+                }
+              }
+            }
+          ]
+        },
+        "reviewed_at": {
+          "$ref": "../common.schema.json#/$defs/timestamp"
+        }
+      }
+    }
+  }
+}

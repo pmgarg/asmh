@@ -17,9 +17,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import AsmhError, ValidationError
 from asmh.schemas import k5
 
 CONTROLLER = "CONTROLLER_OBSERVED"
@@ -94,6 +94,46 @@ def derive_obligations(expected: Iterable[Mapping], observed: Iterable[Mapping],
     mand_missing = any(byid[m]["mandatory"] for m in missing)
     mandatory_pass = complete and not failing and not mand_missing
     return ObligationDerivation(tuple(missing), complete, mandatory_pass, tuple(failing), tuple(ignored))
+
+
+def resolved_observations(observed: Iterable[Mapping], store: Any, current: Any, *, candidate: str | None,
+                          evidence_status: Callable[[Mapping, Any, Iterable[str]], str]) -> list[dict]:
+    """Review A08: the obligation guards (obligations_complete, mandatory_obligations_pass) must not trust the
+    obligation-set marker. Every observation, whatever its channel, is re-resolved in B's signed evidence store; it keeps
+    ``current`` True only if the record verifies on read, is CURRENT now, names the set's candidate and carries the
+    observation's outcome and channel. Anything else is ``current`` False with the reason (``resolution``), so
+    ``verification_outcome`` treats it as missing (INV-14: CURRENT signed evidence for every expected obligation).
+    No store: nothing resolves (fail closed)."""
+    out = []
+    try:
+        revoked = set(store.revoked_ids()) if store is not None else None
+    except AsmhError:
+        revoked = None
+    for o in observed:
+        o = dict(o)
+        why = None
+        if store is None or revoked is None:
+            why = "no readable evidence store (fail closed)"
+        else:
+            try:
+                rec = store.get(o.get("evidence_id"))
+            except AsmhError as e:
+                rec, why = None, f"not signed evidence in the store ({type(e).__name__})"
+            if rec is not None:
+                status = evidence_status(rec, current, revoked)
+                if status != "CURRENT":
+                    why = status
+                elif candidate is None or rec["subject"]["source_commit"] != candidate or \
+                        o.get("candidate", candidate) != candidate:
+                    why = "evidence of another candidate"
+                elif rec["result"]["outcome"] != o.get("outcome"):
+                    why = f"observation claims {o.get('outcome')}, signed evidence says {rec['result']['outcome']}"
+                elif (rec.get("observation") or {}).get("channel") != o.get("channel"):
+                    why = "observation channel differs from the signed record"
+        if why:
+            o["current"], o["resolution"] = False, why
+        out.append(o)
+    return out
 
 
 def build_obligation_set(*, project_id: str, version: int, created_at: str, task_id: str, candidate: Mapping,

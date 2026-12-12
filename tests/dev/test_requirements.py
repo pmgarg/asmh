@@ -146,8 +146,8 @@ class Jobs:                            # stand-in for the WS-D verification cont
     def __init__(self):
         self.ordered = []
 
-    def order_review(self, subject, *, rubric_family):
-        self.ordered.append((subject, rubric_family))
+    def order_review(self, subject, *, rubric_family, project_id):
+        self.ordered.append((subject, rubric_family, project_id))
         return new_id("tsk")
 
 
@@ -308,6 +308,7 @@ def test_child_within_scope_waits_for_independent_review_then_q06(env):
     child = svc.derive(DESIGN, _derive_body(pid, [pdata["criteria"][0]]), idempotency_key="c")
     d = svc.get("requirement", child).data
     assert d["derived_from"]["adds_behaviour"] is False and jobs.ordered[0][1] == "derivation_scope"
+    assert jobs.ordered[0][2] == DESIGN["project_id"]          # D's review service needs the project (fail closed)
     p = svc.get("requirement", child)
     with pytest.raises(PreconditionFailed):                   # no confirmed review yet
         svc.engine.transition(Command("requirement", child, "Q06", p.version, {"id": "x", "kind": "service"}, "q", PRJ))

@@ -3,19 +3,29 @@
 ONE place wires the real components of every workstream onto one TransitionEngine, so the integration checkpoint,
 the API process and the scheduler process run the same composition:
 
-  A  asmh.sched   lease manager (fencing), scheduler guards, project lifecycle, task/run effects, maintenance jobs,
+  A  asmh.sched   lease manager (fencing), scheduler guards and recovery backoff, project lifecycle, task/run effects,
+                  replanner (invalidation fan-out), project capability register and convergence, maintenance jobs,
                   integration merge adapter with B's source track
   B  asmh.policy  approval guards (+ machine-scoped dispatch), in-transaction approval/escalation effects,
-                  ApprovalService (decisions, expiry)
-  C  asmh.req     requirement guards and RequirementsService; asmh.arch capability register; asmh.api K4 API
+                  ApprovalService (decisions, expiry), SPEC binds = requirement binds + D's threat-model binds
+     asmh.thread  evidence_current_signed (T12) over the signed evidence store
+  C  asmh.req     requirement guards and RequirementsService; asmh.arch capability register; asmh.api K4 API;
+     asmh.adapters runtime guards (runtime_negotiable, run_result_valid, proposals_settled) and the runtime path
   D  asmh.verify  obligation guards (independent verification) and recovery guards over a persisted DiagnosisBook;
+                  review-job service (C's JobPort), verification controller (T12 producer);
      asmh.gates   GateService (gate.evaluate outbox handler, waiver expiry job) over B's signed evidence store
 
 Rules
 * Each guard predicate has exactly one owner; a predicate offered by two owners is refused at composition.
+* A guard or in-transaction effect name may be registered ONCE, whatever owner label offers it (mid-phase review
+  A08): a second registration is refused, even from the same workstream.
 * A predicate or in-transaction effect that no owner implements is LEFT OUT: the engine then refuses every
-  transition that needs it (fail closed). `standin_guards` / `standin_effects` exist only for the integration
-  checkpoint and tests, are recorded in `standins`, and can never replace an owned implementation.
+  transition that needs it (fail closed). This production composition takes NO stand-ins (review A08): it has no
+  parameter for them, `standins` is always empty, and there is no waiver switch (review A06): W01 counts only
+  through B's WaiverAuthority (a signed owner authorization re-checked against trusted C14 records at every W01);
+  none is composed unless the owner provides one. The integration checkpoint's stand-in composition is a test-only
+  subclass, CheckpointControlPlane in tests/dev/test_integration_flow.py (not packaged), which also checks that no
+  module under asmh/ subclasses ControlPlane or overrides its stand-in hook.
 * Gate state is evaluated only by GateService (C14.evaluator); the composition never writes gate records itself.
 """
 from __future__ import annotations
@@ -26,20 +36,28 @@ from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.core.api import (OutboxDispatcher, StateStore, TransitionEngine, Unavailable, ValidationError, k2,
-                           record_digest, thaw)
+from asmh.core.api import (Checkpoints, OutboxDispatcher, ReadView, StateStore, TransitionEngine, Unavailable, ValidationError,
+                           k2, record_digest, thaw)
 
-from asmh.gates.api import GateService, StoreEvidence, core_catalogue
-from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
+from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
+from asmh.adapters.api import AdapterManager, EngineRuns, register_runtime_effects
+from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
+                             make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
-from asmh.sched.project import ProjectLifecycle
+from asmh.sched.convergence import ProjectCapabilities
+from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
+from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
-from asmh.sched.task_effects import TaskRunEffects
-from asmh.thread.api import evidence_status
-from asmh.verify.api import RECOVERY_GUARDS, DiagnosisBook, FailureFacts, verification_outcome
+from asmh.sched.task_effects import TaskRunEffects, task_binds
+from asmh.sched.budget import BudgetControl
+from asmh.sched.recovery import RecoveryManager
+from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
+from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
+                             MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
+                             threat_model, verification_outcome)
 
 K2 = k2()
 PREDICATES = frozenset(p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre)
@@ -70,18 +88,11 @@ def project_binds(view, project_id):
     return {"artifact_digests": [digest]} if digest else None
 
 
-def task_binds(view, task_id):
-    """Binds of a task-scoped approval (ESCALATION, ASK): the task's identity. Not its version: the effects of the
-    escalating transition itself (lease.revoke after escalation.create) change the version in the same transaction."""
-    t = view.projection("task", task_id)
-    return None if t is None else {"artifact_digests": [record_digest({"task": task_id})]}
-
-
 class _NoReviewJobs:
     """C's JobPort until D's review-job service is composed: ordering a review is refused (fail closed)."""
 
-    def order_review(self, subject, *, rubric_family):
-        raise Unavailable("review jobs are not composed yet (D S1.9.1); the review cannot be ordered")
+    def order_review(self, subject, *, rubric_family, project_id=None):
+        raise Unavailable("no review budget configured: review jobs are not composed; the review cannot be ordered")
 
 
 class ApprovalsPort:
@@ -106,54 +117,93 @@ class ControlPlane:
     clock: Clock
     binds: Mapping[str, Callable] = field(default_factory=dict)
     review_jobs: Any = None
-    standin_guards: Mapping[str, Callable] = field(default_factory=dict)
-    standin_effects: Mapping[str, Callable] = field(default_factory=dict)
     lease_ttl: float = 300.0
-    waivers_enabled: bool = False
+    # Environment ports (the process that runs the control plane supplies them; absent = fail closed):
+    evidence_store_of: Callable[[str], Any] | None = None          # project -> B's EvidenceStore (T12, capabilities)
+    current_versions_of: Callable[[str, Mapping], Any] | None = None   # (project, task data) -> CurrentVersions
+    criterion_results: Callable | None = None                      # capability register evidence per criterion
+    profiles_of: Callable[[str], Any] = lambda _pid: ()            # project -> active profiles (threat model rule)
+    trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
+    revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
+    waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
+    workspace_of: Callable[[Mapping], Any] | None = None           # run data -> its Git work tree (checkpoints)
+    review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
+    runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
+    runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
 
     def __post_init__(self):
-        self.subject_binds = {"project": project_binds, "requirement": requirement_binds, "artifact": design_binds,
-                              "task": task_binds, **dict(self.binds)}
+        self.subject_binds = {"project": project_binds, "artifact": design_binds, "task": task_binds,
+                              "requirement": compose_binds(requirement_binds,
+                                                           threat_model.spec_binds_provider(self.profiles_of)),
+                              **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
-        self.task_effects = TaskRunEffects()
+        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for)
+        self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
+        self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results,
+                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
-                                              waivers_enabled=self.waivers_enabled)
+                                              waiver_authority=self.waiver_authority,
+                                              revoked_evidence=self.revoked_evidence)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
-        parts = (("A", self.leases.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
+        scoped = {n: dict(ps) for n, ps in self.approval_guards.machine_scoped().items()}       # B: approval, waiver
+        for n, ps in self.replanner.machine_scoped().items():                                  # A: task
+            clash = set(scoped.setdefault(n, {})) & set(ps)
+            if clash:
+                raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
+            scoped[n].update(ps)
+        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of)
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
-                 ("B", {n: dispatch_by_machine(n, ps) for n, ps in self.approval_guards.machine_scoped().items()}),
-                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("D", self._verification_guards()))
+                 ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
+                 ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
+                                       self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
+                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
+                 ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
             for name, fn in part.items():
-                if name in self.owners and self.owners[name] != owner:
-                    raise ValidationError(f"guard {name} offered by {self.owners[name]} and {owner}: one owner each")
+                if name in guards:
+                    raise ValidationError(f"guard {name} offered twice ({self.owners[name]}, then {owner}): "
+                                          "one registration each")
                 self.owners[name], guards[name] = owner, fn
         effects: dict[str, Callable] = {}
         for part in (self.leases.effects(), self.lifecycle.effects(), self.task_effects.effects(),
+                     self.replanner.effects(), self.capabilities.effects(), thread_effects(),
                      make_effects(self.subject_binds, clock=self.clock.dt)):
             for name, fn in part.items():
                 if name in effects:
                     raise ValidationError(f"in-transaction effect {name} has two owners")
                 effects[name] = fn
-        clash = (set(self.standin_guards) & set(guards)) | (set(self.standin_effects) & set(effects))
-        if clash:
-            raise ValidationError(f"stand-ins may not replace owned implementations: {sorted(clash)}")
         self.unowned_predicates = tuple(sorted(PREDICATES - set(guards)))
         self.unowned_effects = tuple(sorted(IN_TXN - set(effects)))
-        self.standins = tuple(sorted(set(self.standin_guards) | set(self.standin_effects)))
-        guards.update(self.standin_guards)
-        effects.update(self.standin_effects)
+        standin_guards, standin_effects = self._standin_parts()
+        clash = (set(standin_guards) & set(guards)) | (set(standin_effects) & set(effects))
+        if clash:
+            raise ValidationError(f"stand-ins may not replace owned implementations: {sorted(clash)}")
+        self.standins = tuple(sorted(set(standin_guards) | set(standin_effects)))
+        guards.update(standin_guards)
+        effects.update(standin_effects)
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
-        self.leases.engine = self.lifecycle.engine = self.engine
+        self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
+        self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
+        self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
+        self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
+        if self.review_jobs is None and self.review_budget is not None:
+            self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._gates: dict[str, GateService] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
+        self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
+
+    def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
+        """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
+        this; no module under asmh/ may (checked there)."""
+        return {}, {}
 
     # ------------------------------------------------------------------------------------------- D guards
     def book(self, project_id: str) -> DiagnosisBook:
@@ -165,10 +215,18 @@ class ControlPlane:
     def _verification_guards(self) -> dict[str, Callable]:
         def verified(key):
             def guard(ctx):
-                obs = thaw(ctx.entity.data).get("obligation_set")
+                d = thaw(ctx.entity.data)
+                obs, stop = d.get("obligation_set"), d.get("verification_stop")
+                if isinstance(stop, Mapping) and stop.get("run_id") == d.get("current_run_id"):
+                    return False, "the verification job of this run was stopped: a late result never counts (A02)"
                 if obs is None or obs.get("by") != VERIFICATION_CONTROLLER:
                     return False, "no obligation set recorded by the verification controller"
-                out = verification_outcome(obs["expected"], obs["observed"], ctx.entity.data.get("kind"),
+                pid = d.get("project_id") or ctx.command.project_id        # review A08: only observations that
+                store = self.evidence_store_of(pid) if self.evidence_store_of else None   # resolve in B's store
+                current = self.current_versions_of(pid, d) if self.current_versions_of else CurrentVersions()
+                observed = resolved_observations(obs["observed"], store, current, candidate=obs["candidate"],
+                                                 evidence_status=evidence_status)
+                out = verification_outcome(obs["expected"], observed, ctx.entity.data.get("kind"),
                                            {"source_commit": obs["candidate"]})
                 return out.guards[key], "; ".join(out.reasons)
             return guard
@@ -200,9 +258,53 @@ class ControlPlane:
             raise ValidationError(f"{subject['type']} {subject['id']} has no project")
         return pid
 
+    # ------------------------------------------------------------------------------------------- convergence (A)
+    def _hold(self, project_id: str, reason: str) -> None:
+        with self.store.read() as u:
+            p = u.projections.get("project", project_id)
+        self.lifecycle.hold(project_id, reason, actor={"id": CONTROL_PLANE, "kind": "service"},
+                            expected_version=p.version)
+
+    def _escalate(self, project_id: str, payload: Mapping[str, Any]) -> str:
+        """Convergence STALLED: an ESCALATION approval for the owner on the project, bound to the project's
+        current binds (no binds: refused, fail closed). The register record carries the summary; the request is
+        idempotent on it."""
+        with self.store.read() as u:
+            binds = self.subject_binds["project"](ReadView(u), project_id)
+        if binds is None:
+            raise Unavailable(f"project {project_id} has no binds for an escalation")
+        return self.approvals.request(project_id=project_id, kind="ESCALATION",
+                                      scope={"action": "approve.ESCALATION", "target": f"project/{project_id}"},
+                                      binds=binds, subject=("project", project_id),
+                                      requested_by={"id": CONTROL_PLANE, "kind": "service"},
+                                      idempotency_key=record_digest(thaw(payload)))
+
+    # ------------------------------------------------------------------------------------------- recovery (A)
+    def recovery(self, *, relaunch: Callable[[], list[str]] | None = None, checkpoints=(),
+                 checkpoint_key: bytes | None = None, alert: Callable[[str], None] | None = None) -> RecoveryManager:
+        """LLD C02.7 on start: chain check (read-only on failure), rebuild, lease expiry through the reaper, outbox
+        re-dispatch through this process's dispatcher, EXECUTING intents to UNKNOWN. `relaunch` is C's
+        RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01)."""
+        return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
+                               checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
+
     # ------------------------------------------------------------------------------------------- per project
-    def scheduler(self, project_id: str) -> Scheduler:
-        return Scheduler(self.engine, project_id)
+    def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
+        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
+
+    def verification(self, verifier: Any, publisher: Any) -> VerificationController:
+        """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
+        verification controller; B's evidence_current_signed (composed above) decides T12."""
+        return VerificationController(self.engine, verifier, publisher, self.clock.iso)
+
+    def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any
+                     ) -> AdapterManager:
+        """C's runtime path: the adapter manager over committed runs, owning the runtime outbox effects."""
+        manager = AdapterManager(adapters=adapters, runs=EngineRuns(store=self.store, engine=self.engine,
+                                                                    request_builder=request_builder),
+                                 sandbox=sandbox, probes=probes)
+        register_runtime_effects(self.dispatcher, manager, self.store)
+        return manager
 
     def gates(self, project_id: str, *, inputs: Callable, evidence_store: Any, catalogue: Any = None,
               current_binds: Callable | None = None) -> GateService:
@@ -214,6 +316,7 @@ class ControlPlane:
         svc = GateService(self.engine, catalogue or core_catalogue(), project_id, inputs=inputs,
                           evidence=StoreEvidence(evidence_store, evidence_status),
                           current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt)
+        svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         self._gates[project_id] = svc
         return svc
 

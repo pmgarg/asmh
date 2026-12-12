@@ -8,9 +8,9 @@ carries `task_id` and `fencing_token` (the task's lease token when the run was i
 authoriser read them (checkpoint 1 rule: the task holds the lease token, the run copies it).
 
 * run.create_or_resume (T03): the task's current run is resumed when it is SUSPENDED and resumable (R06 couples in
-  the same transaction and moves it to RESUMING); otherwise a new REQUESTED run is created (mode START, or RESTART
-  with `restart_of` when a suspended run could not be resumed: R08 then supersedes the old run in the same
-  transaction). The outbox effect runtime.negotiate follows from R01, never from here.
+  the same transaction and moves it to RESUMING); otherwise a new REQUESTED run is created: RESTART with
+  `restart_of` and `checkpoint_seq` after an EXPIRED, FAILED or SUPERSEDED run or a suspended run that could not be
+  resumed (R08 then supersedes it in the same transaction); START otherwise (FR-SM-11). The outbox effect runtime.negotiate follows from R01, never from here.
 * run.create_restart (R10): a new REQUESTED run (mode RESTART) under the SAME lease token, from the superseded one.
 * attempt.increment (T14) / attempt.reset (T17): the repair-attempt counter; a reopened task (T17, owner decision)
   also gets a fresh lease-expiry budget (as asmh_ref eff_attempt_reset).
@@ -28,9 +28,11 @@ the run restarts from its checkpoint instead of resuming without a token).
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Mapping
 
-from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, thaw
+from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_digest, thaw
+
+VERIFICATION_CONTROLLER = "asmh-verification-controller"   # D's CONTROLLER identity (asmh.verify.jobs)
 
 # Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT; asmh_ref.predicates)
 RETRYABLE = frozenset({"TIMEOUT", "SANDBOX_OR_INFRA", "RUNTIME_EXCEPTION", "TEST_ASSERTION", "COMPILE_ERROR"})
@@ -40,6 +42,14 @@ TERMINAL = frozenset({"POLICY_DENIAL", "UNRECOVERABLE", "INFRA_LIMIT"})
 MAX_ATTEMPTS = 3                       # LLD C03.4 default (TBC); the task's own max_attempts wins
 RUN_TERMINAL = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})
 BLOCKABLE = ("PENDING", "READY")
+RESTART_FROM = frozenset({"EXPIRED", "FAILED", "SUPERSEDED", "SUSPENDED"})   # SUSPENDED only when not resumable
+
+
+def _checkpoint_seq(run) -> int:
+    """The last checkpoint the old run recorded (K5 execution-run checkpoint_seq); 0 = the task's starting point when
+    the run wrote none (the K1 checkpoint writer, S1.3.1, records it on the run)."""
+    seq = None if run is None else run.data.get("checkpoint_seq")
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0
 
 
 def resumable(run_data) -> bool:
@@ -49,7 +59,15 @@ def resumable(run_data) -> bool:
 
 
 class TaskRunEffects:
-    """Owner of the C03.scheduler in-transaction effects and the run resume guards."""
+    """Owner of the C03.scheduler in-transaction effects and the run resume guards.
+
+    `runtime_for(task_data) -> {name, version, adapter_digest} | None` (optional; the composition root passes the K1
+    local negotiation, C's RuntimeCatalogue.select(...).runtime): a new run records the runtime T03's
+    runtime_negotiable guard just accepted, as K5 execution_run.runtime requires. Given and returning no runtime
+    with a name, the lease transaction fails closed."""
+
+    def __init__(self, runtime_for: Callable[[dict], Mapping[str, str] | None] | None = None):
+        self.runtime_for = runtime_for
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
         return {"run.create_or_resume": self.create_or_resume, "run.create_restart": self.create_restart,
@@ -71,8 +89,8 @@ class TaskRunEffects:
             raise Conflict(f"{ctx.effect} applies to a task, not a {ctx.machine}")
         return ctx.view.projection("task", ctx.entity_id)
 
-    @staticmethod
-    def _new_run(ctx: EffectContext, task, *, token, mode: str, restart_of: str | None) -> str:
+    def _new_run(self, ctx: EffectContext, task, *, token, mode: str, restart_of: str | None,
+                 checkpoint_seq: int | None = None) -> str:
         d = thaw(task.data)
         run_id = new_id("run")
         data = {"task_id": task.entity_id, "task_ref": {"id": task.entity_id, "version": task.version},
@@ -81,6 +99,12 @@ class TaskRunEffects:
                 "created_by_event": ctx.event_id}
         if restart_of:
             data["restart_of"] = restart_of
+            data["checkpoint_seq"] = checkpoint_seq if checkpoint_seq is not None else 0     # K5: RESTART needs both
+        if self.runtime_for is not None:
+            rt = thaw(self.runtime_for(d))
+            if not isinstance(rt, dict) or not isinstance(rt.get("name"), str) or not rt["name"]:
+                raise Conflict(f"no runtime negotiates locally for task {task.entity_id} (fail closed)")
+            data["runtime"] = rt
         ctx.put_entity("execution_run", run_id, "REQUESTED", data, 0)
         return run_id
 
@@ -98,9 +122,13 @@ class TaskRunEffects:
             ctx.put_entity("execution_run", cur.entity_id, cur.state,
                            {**thaw(cur.data), "fencing_token": token, "mode": "RESUME"}, cur.version)
             return                                       # R06 couples and moves it to RESUMING in this transaction
-        restart_of = cur.entity_id if cur is not None and cur.state == "SUSPENDED" else None
+        # FR-SM-11 / K1 (mid-phase review A01): a run that ended EXPIRED, FAILED or SUPERSEDED, or a SUSPENDED one
+        # that cannot be resumed (R08 supersedes it in this transaction), is never resumed: the next run RESTARTs
+        # from its last checkpoint with restart_of set. REJECTED (refused in negotiation: nothing ran), CANCELLED
+        # and COMPLETED (a repair attempt after verification) leave nothing to restart from: a fresh START.
+        restart_of = cur.entity_id if cur is not None and cur.state in RESTART_FROM else None
         run_id = self._new_run(ctx, task, token=token, mode="RESTART" if restart_of else "START",
-                               restart_of=restart_of)
+                               restart_of=restart_of, checkpoint_seq=_checkpoint_seq(cur) if restart_of else None)
         ctx.patch(current_run_id=run_id)
 
     def create_restart(self, ctx: EffectContext) -> None:
@@ -112,18 +140,18 @@ class TaskRunEffects:
         if task is None or task.data.get("current_run_id") != old.entity_id:
             raise Conflict(f"run {old.entity_id} is not its task's current run: no restart")
         run_id = self._new_run(ctx, task, token=task.data.get("lease_token"), mode="RESTART",
-                               restart_of=old.entity_id)
+                               restart_of=old.entity_id, checkpoint_seq=_checkpoint_seq(old))
         ctx.put_entity("task", task.entity_id, task.state, {**thaw(task.data), "current_run_id": run_id},
                        task.version)
 
     # ------------------------------------------------------------------------------------------------ attempts
     def attempt_increment(self, ctx: EffectContext) -> None:
         d = thaw(self._task(ctx).data)
-        ctx.patch(attempt=int(d.get("attempt", 0)) + 1)
+        ctx.patch(attempt=int(d.get("attempt", 0)) + 1, retry_backoff=None)     # the scheduler's backoff is spent
 
     def attempt_reset(self, ctx: EffectContext) -> None:
         self._task(ctx)
-        ctx.patch(attempt=0, lease_expiries=0)
+        ctx.patch(attempt=0, lease_expiries=0, retry_backoff=None)
 
     # ------------------------------------------------------------------------------------------------ dependants
     def dependants_block(self, ctx: EffectContext) -> None:
@@ -185,11 +213,31 @@ class TaskRunEffects:
 
     @staticmethod
     def run_cancelled(ctx: GuardContext):
-        run_id = ctx.entity.data.get("current_run_id")
+        """T19 (mid-phase review A02; K2 guard: "run reached CANCELLED (adapter confirmed, or cancel timeout passed
+        with lease and credentials revoked and sandbox destroyed); for VERIFYING the verification job was stopped").
+
+        * LEASED / RUNNING: the run is CANCELLED (R11 applied first, from the adapter's confirmation or the
+          cancel-timeout path), or it never started (REQUESTED / NEGOTIATING: R16 couples in the same transaction).
+          A run still CANCELLING is NOT confirmed and is refused; any other run state belongs to another path.
+        * VERIFYING: the COMPLETED run stays (INV-01..06), and the verification controller must have recorded that
+          it stopped the verification job of THIS run (`verification_stop` {by, run_id, stopped_at}); the
+          composition's obligation guards then refuse any later result for that run (no late T12/T13).
+        """
+        d = ctx.entity.data
+        run_id = d.get("current_run_id")
         run = ctx.view.projection("execution_run", run_id) if isinstance(run_id, str) else None
-        # A finished run (e.g. COMPLETED while the task is VERIFYING) has nothing left to cancel; asmh_ref accepts
-        # only a missing run there, which makes T19 from VERIFYING unreachable (INV-01..06 require the COMPLETED run).
-        return run is None or run.state == "CANCELLING" or run.state in RUN_TERMINAL, "run not cancelled"
+        if ctx.entity.state == "VERIFYING":
+            stop = d.get("verification_stop")
+            if not isinstance(stop, Mapping) or stop.get("by") != VERIFICATION_CONTROLLER:
+                return False, "verification job not stopped by the verification controller"
+            if stop.get("run_id") != run_id:
+                return False, f"verification stop is for run {stop.get('run_id')}, not the current run {run_id}"
+            return True, "verification job stopped"
+        if run is None:
+            return True, "no run was issued"
+        if run.state in ("CANCELLED", "REQUESTED", "NEGOTIATING"):
+            return True, f"run {run.state}"
+        return False, f"run {run.state}: cancellation not confirmed"
 
     @staticmethod
     def _class_in(kind: str, classes: frozenset):
@@ -201,3 +249,42 @@ class TaskRunEffects:
 
 
 __all__ = ["BLOCKABLE", "MAX_ATTEMPTS", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]
+
+
+# --------------------------------------------------------------------------------------------- approval binds (A03)
+# What a task-scoped approval (ESCALATION, ASK, suspension resolution) is bound to (mid-phase review A03). The task's
+# version is NOT bound: effects of the escalating transition itself (lease.revoke after escalation.create at T10,
+# lease.release before it at T07) change it inside the same transaction. Everything bound below is fixed by then.
+TASK_BASIS_KEYS = ("project_id", "kind", "role", "objective", "requirement_refs", "acceptance_criteria_refs",
+                   "component_refs", "interface_refs", "depends_on", "authorization_basis", "assurance_type",
+                   "completion_check", "required_policies", "data_class", "risk_class", "budget",
+                   "experiment_budget", "nversion_group", "created_by", "digest")
+TASK_FAILURE_KEYS = ("last_failure", "last_failure_class", "rejected_runtimes")
+
+
+def task_binding(data: Mapping) -> dict:
+    """The bound facts of a task: the escalation generation the engine stamps before escalation.create runs, the
+    immutable task basis, the failure evidence that led here and the attempt budget at the time."""
+    d = thaw(data)
+    return {"escalation": d.get("escalation"),
+            "basis": {k: d.get(k) for k in TASK_BASIS_KEYS},
+            "failure": {k: d.get(k) for k in TASK_FAILURE_KEYS},
+            "attempt_budget": {"attempt": int(d.get("attempt", 0)),
+                               "max_attempts": int(d.get("max_attempts", MAX_ATTEMPTS))}}
+
+
+def task_binds(view, task_id: str) -> dict | None:
+    """B's SubjectBinds provider for subject type task: the requirement versions the task builds on plus one digest
+    over task_binding(). A granted approval stays current only for the escalation it was requested for: a later
+    escalation (new generation), a new failure, a different attempt budget or a changed basis makes it stale."""
+    t = view.projection("task", task_id)
+    if t is None:
+        return None
+    binding = task_binding(t.data)
+    binds: dict = {"artifact_digests": [record_digest({"task": task_id, **binding})]}
+    refs = [r for r in binding["basis"]["requirement_refs"] or () if isinstance(r, Mapping)
+            and isinstance(r.get("id"), str) and isinstance(r.get("version"), int)]
+    if refs:
+        binds["requirement_versions"] = [{"id": r["id"], "version": r["version"]} for r in refs]
+    return binds
+

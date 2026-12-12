@@ -488,6 +488,17 @@ def _probe_rubrics():
     for sid in ("never", None, NAN, ""):
         if S2.outcome(sid) == "PASS":
             bad.append(("outcome", sid))
+        if not non_positive(lambda: S2.recheck(sid), lambda v: v[0]):
+            bad.append(("recheck", sid))
+    h = TR.held()
+    S3 = TR.scorer(evidence=h)
+    r = TR.submit(S3)
+    h.retire(TR.E_TEST[0])                                  # evidence gone after scoring: neither recheck nor outcome passes
+    if not non_positive(lambda: S3.recheck(r.id), lambda v: v[0]) or S3.outcome(r.id) == "PASS":
+        bad.append(("recheck after retire", r.id))
+    S3._scores[r.id] = RBm.ScoreRecord(**{**S3._scores[r.id].__dict__, "context": None})
+    if not non_positive(lambda: S3.recheck(r.id), lambda v: v[0]):
+        bad.append(("recheck without context", r.id))
     return bad
 
 
@@ -538,6 +549,7 @@ PROBES = {
     "verify.rubrics:item_verdict": _probe_rubrics,
     "verify.rubrics:RubricScorer.submit": _probe_rubrics,
     "verify.rubrics:RubricScorer.outcome": _probe_rubrics,
+    "verify.rubrics:RubricScorer.recheck": _probe_rubrics,
     "verify.mutation:mutation_outcome": _probe_mutation_outcome,
     "verify.validation:derive_verifier_validation": _probe_validation,
     "verify.validation:_level_ok": _probe_validation,

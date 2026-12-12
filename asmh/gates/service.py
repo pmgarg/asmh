@@ -15,6 +15,21 @@ gates of one subject as ONE controller record `record:gate_status` keyed by the 
 `art_` id now, a release's `rel_` id from phase 4): one hash-chained event per change, carrying the K2 gate
 transitions (`transition_for`) that moved each gate, so the gate machine's history is replayable from the log.
 
+Review A04 (owner, 2026-12-12):
+* gate.state_changed semantics: every write carries ``state_changes``, one K5 ``gate.state_changed`` payload per gate
+  that changed state in it ({gate, from, to, transitions, trigger, subject}), so each per-gate K2 change is logged in
+  the hash-chained event of that write (aggregated storage, per-gate log).
+* One snapshot: an evaluation reads the composition inputs ONCE and the evidence store ONCE (items and the binds the
+  record keeps come from the same records), never a second read between evaluating and recording.
+* Invalidation: a new version of a bound dependency (``stale_mark``, in the version-change transaction) and a signed
+  evidence revocation (``evidence_revoked``, connected to B's ``EvidenceStore.on_revocation``) move the gates that rest
+  on it to STALE (G07) and log it.
+* The persisted record is history, not authority: ``current`` re-evaluates from the trusted sources now (recording any
+  change) and is what a consumer uses; ``status`` only reads the log's latest projection.
+* Gate use (owner review A11): a record counts only if B's ``gate_use_problems`` accepts it for this project and the
+  artifact digests the gate requires (``GateInputs.required_artifacts``; none -> no usable evidence, fail closed),
+  apart from staleness and revocation, which the evaluator turns into STALE / FAIL itself.
+
 Waivers are unauthorised until C14 (owner decision 2026-12-11: W01 is refused unless the composition root enables
 waivers), so in phase 1 the `gate.evaluate` effect is reached only through W03/W04/W05 of a waiver that some later
 phase activated; the handler is registered anyway so no outbox row is left unowned.
@@ -28,6 +43,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import Command, Conflict, ReadView, ValidationError, record_digest, thaw
 from asmh.gates.applicability import ApplicabilityContext
 from asmh.gates.catalogue import GateCatalogue
+from asmh.thread.api import gate_use_problems
 from asmh.gates.evaluator import (DEFAULT_TRUSTED_VERIFIERS, GateEvaluation, GateRecords, ItemEvidence, WaiverView,
                                   evaluate_gate, parse_time, transition_for)
 
@@ -49,28 +65,46 @@ class GateInputs:
     current: Any                                   # asmh.thread.api.CurrentVersions: the versions in force now
     blocked_inputs: tuple[str, ...] = ()
     stale_bindings: tuple[str, ...] = ()
+    binds: tuple[Mapping[str, str], ...] = ()      # extra dependency nodes {type, id} the subject binds (FR-GT-05)
+    required_artifacts: tuple[str, ...] = ()       # artifact digests the gate's evidence must cover (A11; none: fail closed)
 
 
 class StoreEvidence:
     """Gate-item evidence from B's evidence store. Only records of the current source commit belong to this
     evaluation (earlier candidates' records are superseded, not stale); status is derived, signatures re-verified
-    on read (a tampered row raises instead of being served)."""
+    on read (a tampered row raises instead of being served). A record of another project, or one that does not cover
+    every artifact digest the gate requires, is not gate evidence (B's gate_use_problems, owner review A11)."""
 
-    def __init__(self, store: Any, evidence_status: Callable[[Mapping, Any, Iterable[str]], str]):
-        self.store, self.evidence_status = store, evidence_status
+    def __init__(self, store: Any, evidence_status: Callable[[Mapping, Any, Iterable[str]], str],
+                 use_problems: Callable[..., list[str]] = gate_use_problems):
+        self.store, self.evidence_status, self.use_problems = store, evidence_status, use_problems
 
-    def items(self, gate: str, item_ids: Iterable[str], current: Any) -> list[ItemEvidence]:
+    def snapshot(self, gate: str, item_ids: Iterable[str], inputs: "GateInputs", project_id: str
+                 ) -> tuple[list[ItemEvidence], list[dict]]:
+        """ONE read of the store for one evaluation: (item evidence, dependency nodes those same records bind)."""
+        current = inputs.current
         revoked = self.store.revoked_ids()
-        out = []
+        items, nodes = [], []
         for item in item_ids:
             like = {"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": gate, "item": item}}}
             for rec in self.store.by_subject(like):
                 if rec["subject"]["source_commit"] != getattr(current, "source_commit", None):
                     continue
-                out.append(ItemEvidence(rec["id"], gate, item, rec["result"]["outcome"],
-                                        self.evidence_status(rec, current, revoked), True,
-                                        rec["verifier"]["identity"]))
-        return out
+                why = [w for w in self.use_problems(rec, current, revoked, project_id=project_id,
+                                                    required_artifacts=inputs.required_artifacts)
+                       if not (w == "REVOKED" or w.startswith("STALE") or w.startswith("outcome "))]
+                if why:
+                    continue                         # not gate evidence at all (project, artifact coverage)
+                items.append(ItemEvidence(rec["id"], gate, item, rec["result"]["outcome"],
+                                          self.evidence_status(rec, current, revoked), True,
+                                          rec["verifier"]["identity"]))
+                req = rec["subject"].get("requirement")
+                if req:
+                    nodes.append({"type": "REQUIREMENT", "id": req["id"]})
+                nodes += [{"type": "COMMIT", "id": rec["subject"]["source_commit"]},
+                          {"type": "TEST", "id": rec["test_suite"]["suite_id"]},
+                          {"type": "POLICY", "id": rec["policy_bundle"]["digest"]}]
+        return items, nodes
 
 
 @dataclass
@@ -99,28 +133,42 @@ class GateService:
                                       cur is not None and cur == d.get("binds_digest")))
         return out
 
-    def evaluate(self, subject_id: str, gate: str) -> GateEvaluation:
+    def _snapshot(self, subject_id: str, gate: str) -> tuple[GateEvaluation, list[tuple[str, str]]]:
+        """One consistent snapshot: inputs read once, evidence read once; returns the evaluation and the binds of the
+        very records it used."""
         if gate not in self.catalogue.gates:
             raise ValidationError(f"unknown gate {gate}")
         inp = self.inputs(subject_id)
         if not isinstance(inp, GateInputs):
             raise ValidationError("the gate inputs provider must return GateInputs (fail closed)")
         items = [i.id for i in self.catalogue.items_of(gate)]
-        recs = GateRecords(gate, inp.release_state, inp.context,
-                           evidence=self.evidence.items(gate, items, inp.current),
+        evidence, nodes = self.evidence.snapshot(gate, items, inp, self.project_id)
+        recs = GateRecords(gate, inp.release_state, inp.context, evidence=evidence,
                            blocked_inputs=inp.blocked_inputs, stale_bindings=inp.stale_bindings,
                            waivers=self.waivers(subject_id, gate), trusted_verifiers=self.trusted_verifiers)
-        return evaluate_gate(self.catalogue, recs, self.clock())
+        ev = evaluate_gate(self.catalogue, recs, self.clock())
+        binds = sorted({(str(n["type"]), str(n["id"])) for n in [*map(dict, inp.binds), *nodes]})
+        return ev, binds
+
+    def evaluate(self, subject_id: str, gate: str) -> GateEvaluation:
+        return self._snapshot(subject_id, gate)[0]
 
     def status(self, subject_id: str) -> dict:
+        """The latest recorded gate states (history: a consumer that decides uses ``current``)."""
         with self.engine.store.read() as u:
             p = u.projections.get(f"record:{RECORD}", subject_id)
         return thaw(p.data) if p is not None else {}
 
+    def current(self, subject_id: str, gate: str) -> GateEvaluation:
+        """The gate as it stands NOW, recomputed from the trusted sources (never the persisted state); a change since
+        the last record is recorded first."""
+        ev, _moves = self.record(subject_id, gate, "gate.evaluate")
+        return ev
+
     # ------------------------------------------------------------------ recording a state change
     def record(self, subject_id: str, gate: str, trigger: str = EFFECT) -> tuple[GateEvaluation, tuple[str, ...]]:
         """Evaluate and record. Idempotent: the same inputs leave the record unchanged (at-least-once delivery)."""
-        ev = self.evaluate(subject_id, gate)
+        ev, binds = self._snapshot(subject_id, gate)
         with self.engine.store.read() as u:
             p = u.projections.get(f"record:{RECORD}", subject_id)
         data = thaw(p.data) if p is not None else {"subject_id": subject_id, "gates": {}}
@@ -130,17 +178,54 @@ class GateService:
         state = ev.state if moves or prev is None else prev
         entry = {"state": state, "evaluated_state": ev.state, "transitions": list(moves), "trigger": trigger,
                  "reasons": list(ev.reasons), "evidence_ids": list(ev.evidence_ids), "waiver_ids": list(ev.waiver_ids),
-                 "inputs_digest": ev.inputs_digest, "stage": ev.stage}
+                 "inputs_digest": ev.inputs_digest, "stage": ev.stage,
+                 "binds": [{"type": t, "id": i} for t, i in binds]}
         old = data["gates"].get(gate) or {}
         same = {k: v for k, v in old.items() if k not in ("evaluated_at", "inputs_digest", "trigger", "transitions")}
         if prev is not None and not moves and same == {k: v for k, v in entry.items()
                                                        if k not in ("inputs_digest", "trigger", "transitions")}:
             return ev, ()                              # nothing changed: a redelivery or a no-op re-evaluation
         data["gates"][gate] = {**entry, "evaluated_at": ev.evaluated_at}
+        data["state_changes"] = [state_changed(subject_id, gate, prev, state, moves, trigger)] if state != prev else []
         self.engine.put_record(RECORD, subject_id, data, project_id=self.project_id, actor=EVALUATOR,
                                idempotency_key=record_digest([gate, ev.inputs_digest, trigger, prev]),
                                expected_version=p.version if p is not None else 0)
         return ev, moves
+
+    # ------------------------------------------------------------------ evidence revocation (B's on_revocation)
+    def evidence_revoked(self, evidence_id: str) -> list[str]:
+        """B's ``EvidenceStore.on_revocation`` listener: every gate of this project whose recorded state rests on the
+        revoked record moves to STALE (G07, trigger evidence.revoked) and the change is logged; the next evaluation
+        recomputes it (a revoked record never decides an item). Returns the gates marked as "subject/gate"."""
+        marked = []
+        with self.engine.store.read() as u:
+            rows = [p for p in u.projections.list(f"record:{RECORD}") if p.data.get("project_id") == self.project_id]
+        for p in rows:
+            d = thaw(p.data)
+            hit = [g for g, e in sorted((d.get("gates") or {}).items())
+                   if evidence_id in (e.get("evidence_ids") or ()) and e.get("state") in STALE_FROM]
+            if not hit:
+                continue
+            changes = []
+            for g in hit:
+                e = d["gates"][g]
+                changes.append(state_changed(p.entity_id, g, e["state"], "STALE", ("G07",), "evidence.revoked"))
+                d["gates"][g] = {**e, "state": "STALE", "evaluated_state": "STALE", "transitions": ["G07"],
+                                 "trigger": "evidence.revoked", "reasons": [f"evidence revoked: {evidence_id}"]}
+            d["state_changes"] = changes
+            try:
+                self.engine.put_record(RECORD, p.entity_id, d, project_id=self.project_id, actor=EVALUATOR,
+                                       idempotency_key=f"revoked:{evidence_id}:{p.version}", expected_version=p.version)
+            except Conflict:                     # a concurrent evaluation wrote first: it already read the revocation
+                continue
+            marked += [f"{p.entity_id}/{g}" for g in hit]
+        return marked
+
+    def connect_revocations(self, store: Any) -> None:
+        """Connect to B's signed evidence store (``on_revocation``), as the composition root does."""
+        if not callable(getattr(store, "on_revocation", None)):
+            raise ValidationError("the evidence store offers no revocation listener (fail closed)")
+        store.on_revocation(self.evidence_revoked)
 
     # ------------------------------------------------------------------ K2 gate.evaluate (outbox, C14.evaluator)
     def handle(self, item: Any) -> None:
@@ -183,5 +268,44 @@ class GateService:
         jobs.register("waiver_expiry", every_s, self.expire_waivers)
 
 
-__all__ = ["CLOCK", "EFFECT", "EVALUATOR", "GateInputs", "GateService", "OWNER", "RECORD", "StoreEvidence",
-           "WAIVER_TRIGGER"]
+# ------------------------------------------------------------------ FR-GT-05: STALE in the version-change transaction
+STALE_FROM = ("PASS", "FAIL", "WAIVED", "PENDING")       # K2 G07 from-states
+
+
+def state_changed(subject_id: str, gate: str, frm: str | None, to: str, transitions: Iterable[str],
+                  trigger: str) -> dict:
+    """The K5 ``gate.state_changed`` payload of one gate's K2 change (logged inside the record's event)."""
+    return {"type": "gate.state_changed", "subject": subject_id, "gate": gate, "from": frm, "to": to,
+            "transitions": list(transitions), "trigger": trigger}
+
+
+def stale_mark(ctx: Any, changed: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """The replanner's in-transaction mark (A's Replanner(marks=[stale_mark])): every gate of the project whose
+    recorded binds include a changed node moves to STALE by G07 in the SAME transaction as the new version (FR-GT-05).
+    A gate in BLOCKED, NOT_APPLICABLE or STALE has no G07 edge and stays; a later evaluation records its new state.
+    Returns the (subject id, gate) pairs marked."""
+    hit = {(str(c.get("type")), str(c.get("id"))) for c in changed}
+    project_id = ctx.command.project_id
+    marked = []
+    for p in ctx.view.projections(f"record:{RECORD}"):
+        d = thaw(p.data)
+        if d.get("project_id") != project_id:
+            continue
+        changed_gates, changes = [], []
+        for gate, g in sorted((d.get("gates") or {}).items()):
+            bound = {(b["type"], b["id"]) for b in g.get("binds", [])}
+            if g.get("state") in STALE_FROM and bound & hit:
+                changes.append(state_changed(p.entity_id, gate, g["state"], "STALE", ("G07",), "dependency.new_version"))
+                d["gates"][gate] = {**g, "state": "STALE", "evaluated_state": "STALE", "transitions": ["G07"],
+                                    "trigger": "dependency.new_version",
+                                    "reasons": [f"binding changed: {t} {i}" for t, i in sorted(bound & hit)]}
+                changed_gates.append(gate)
+        if changed_gates:
+            d["state_changes"] = changes
+            ctx.put_entity(f"record:{RECORD}", p.entity_id, p.state, d, p.version)
+            marked += [(p.entity_id, gname) for gname in changed_gates]
+    return marked
+
+
+__all__ = ["CLOCK", "EFFECT", "EVALUATOR", "GateInputs", "GateService", "OWNER", "RECORD", "STALE_FROM", "StoreEvidence",
+           "WAIVER_TRIGGER", "stale_mark", "state_changed"]

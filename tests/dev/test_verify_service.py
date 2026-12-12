@@ -189,9 +189,13 @@ def test_correct_candidate_passes_levels_1_and_2(tmp_path):
     assert {x.obligation_id: x.outcome for x in r.results if x.level == 2} == {"TO-ADD": "PASS", "TO-MUL": "PASS"}
     assert r.regression.scope == "FULL_SUITE" and r.executor["flags"][:3] == ["--rm", "--network", "none"]
     obs = r.observations({"TO-ADD": "evd_01J00000000000000000000001", "TO-MUL": "evd_01J00000000000000000000002"})
-    exp = [{"id": o, "kind": "CRITERION", "ref": c, "mandatory": True, "requires_controller_observation": True}
+    assert {o["channel"] for o in obs} == {"CANDIDATE_REPORTED"} and {o["candidate"] for o in obs} == {r.candidate.commit}
+    exp = [{"id": o, "kind": "CRITERION", "ref": c, "mandatory": True, "requires_controller_observation": False}
            for o, c in (("TO-ADD", C1), ("TO-MUL", C2))]
     assert verification_outcome(exp, obs, "IMPLEMENTATION").outcome == "PASS"
+    # LLD C13.3: in-process (candidate-reported) results never satisfy an obligation needing controller observation
+    tier2 = [dict(e, requires_controller_observation=True) for e in exp]
+    assert verification_outcome(tier2, obs, "IMPLEMENTATION").outcome == "FAIL"
     assert snapshot_problems(r.candidate) == []
 
 
@@ -272,3 +276,81 @@ def test_every_protected_exposure_is_logged(tmp_path):
     subset = [r for r in st.access_log() if r.action == "criterion_subset"]
     assert [r.target for r in subset] == [C1, C2] and all(r.allowed and "level 2" in r.purpose for r in subset)
     assert st.verify_log() == []
+
+
+# ------------------------------------------------------------------ review A10: exact result binding, level 3 per criterion
+from asmh.verify import service as SV  # noqa: E402
+
+EXP = frozenset({("test_t", "test_a"), ("test_t.TestK", "test_m")})
+
+
+@pytest.mark.parametrize("cases, code, why", [
+    ([("test_t", "test_a", "PASS")], 0, "not reported"),                                              # missing
+    ([("test_t", "test_a", "PASS"), ("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "PASS")], 0, "duplicate"),
+    ([("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "PASS"), ("test_t", "test_x", "PASS")], 0, "unexpected"),
+    ([("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "PASS"), ("", "test_a", "PASS")], 0, "malformed"),
+    ([("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "MAYBE")], 0, "malformed"),
+    ([("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "PASS")], 1, "exit code"),
+    ([("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "PASS")], 5, "exit code"),
+    ([("test_t", "test_a", "PASS"), ("test_t.TestK", "test_m", "PASS")], None, "exit code"),
+])
+def test_reports_that_do_not_bind_to_the_exact_protected_ids_are_refused(cases, code, why):
+    assert why in (SV.result_problems(cases, EXP, code) or "")
+    assert SV._suite_outcome(SV.ExecResult(code, False, None, ""), 2, cases, EXP)[:2] == ("UNVERIFIABLE",
+                                                                                         "RESULT_MISMATCH")
+
+
+def test_exact_report_binds_and_parametrized_cases_count_for_their_function():
+    ok = [("test_t", "test_a[1]", "PASS"), ("test_t", "test_a[2]", "PASS"), ("test_t.TestK", "test_m", "PASS")]
+    assert SV.result_problems(ok, EXP, 0) is None
+    assert SV._suite_outcome(SV.ExecResult(0, False, None, ""), 2, ok, EXP)[0] == "PASS"
+    assert SV.expected_test_ids("test_t", "def test_a(x): pass\nclass TestK:\n    def test_m(self): pass\n"
+                                "def helper(): pass\n") == EXP
+    failing = [("test_t", "test_a", "FAIL"), ("test_t", "test_zz", "PASS")]            # a reported failure stays FAIL
+    assert SV._suite_outcome(SV.ExecResult(1, False, None, ""), 2, failing, EXP)[0] == "FAIL"
+
+
+class RecordingExecutor:
+    """Executor double that records what each protected run could see; every protected test passes."""
+
+    def __init__(self):
+        self.runs = []
+
+    def identity(self):
+        return {"double": True}
+
+    def build(self, workspace, command, timeout_s):
+        return SV.ExecResult(0, False, None, "")
+
+    def pytest(self, workspace, targets, pythonpath, timeout_s, protected=None):
+        files = sorted(p.name for p in protected.iterdir()) if protected is not None else []
+        self.runs.append((str(workspace), str(protected), files))
+        cases = []
+        for t in targets:
+            name = Path(t).name
+            src = (protected / name).read_text() if protected is not None else (Path(workspace) / t).read_text()
+            for cls, fn in sorted(SV.expected_test_ids(name[:-3], src)):
+                cases.append((cls, fn, "FAIL" if fn.startswith("test_canary_fail_") else "PASS"))
+        xml = "<testsuite>" + "".join(
+            f'<testcase classname="{c}" name="{n}">{"<failure/>" if st == "FAIL" else ""}</testcase>'
+            for c, n, st in cases) + "</testsuite>"
+        return SV.ExecResult(1 if any(st == "FAIL" for *_x, st in cases) else 0, False, xml, "")
+
+
+def test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates(tmp_path):
+    from test_verify_mutation import STRONG, store_with
+    repo, sha = make_repo(tmp_path, GOOD)
+    (tmp_path / "work").mkdir()
+    ex = RecordingExecutor()
+    r = SV.VerifierService(ex, store_with(STRONG), tmp_path / "work").verify(
+        repo=repo, commit=sha, plan=plan(risk_class="HIGH"), builder=BUILDER, candidate_run="run_a", verifying_run="run_v")
+    l3 = [x for x in r.results if x.level == 3]
+    assert len(l3) == 1 and l3[0].check == "mutation" and "2 criteria run separately" in l3[0].detail
+    prot_runs = [x for x in ex.runs if x[1] != "None"]
+    level3 = [x for x in prot_runs if "prot-l3-" in x[1]]
+    assert level3 and len({w for w, _p, _f in level3}) == len(level3)          # a fresh workspace per run
+    assert len({p for _w, p, _f in level3}) == len(level3)                     # a fresh protected directory per run
+    for _w, _p, files in level3:                                               # one criterion's file + its own canary
+        assert len([f for f in files if not f.startswith("test_zcanary_")]) == 1
+        assert len([f for f in files if f.startswith("test_zcanary_")]) == 1
+    assert l3[0].outcome == "FAIL"           # every mutant survives a double that passes everything: score 0, aggregated

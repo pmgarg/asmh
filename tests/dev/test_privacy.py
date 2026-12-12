@@ -21,6 +21,7 @@ from cryptography.exceptions import InvalidTag
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningService, verify_envelope
 from asmh.security.privacy import (DELETION_PREDICATE, Kms, ProtectedStore, probe_tls, tls13_server_context)
+from tests.dev.test_evidence import TRUST  # noqa: E402
 
 PA, PB = new_id("prj"), new_id("prj")
 HUMAN = {"id": "olivia", "kind": "human"}
@@ -40,7 +41,7 @@ def env(tmp_path, identity_keys):
     kms = Kms(tmp_path / "kms.db", clock=clock, backup_window_s=7 * 86400)
     store = ProtectedStore(tmp_path / "data.db", kms, clock=clock, log=log.append,
                            retention_days={(PA, "PROMPT_TRACE"): 1})
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return store, kms, clock, log, signer, tmp_path
 
 

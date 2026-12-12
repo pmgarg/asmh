@@ -32,6 +32,45 @@ def _of_project(view, machine: str, project_id: str):
     return [p for p in view.projections(machine) if p.data.get("project_id") == project_id]
 
 
+def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason: list | None = None,
+                       dedupe: bool = False) -> str | None:
+    """Create a control-plane task of `kind` for project `pid` in the effect's transaction (C03.planner_queue).
+    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned)."""
+    kinds = task_kinds()
+    if kind not in kinds["pre_specification"] + kinds["specification_bound"]:
+        raise PolicyDenied(f"planning_task.create: unknown task kind {kind!r}")
+    if dedupe:
+        for t in _of_project(ctx.view, "task", pid):
+            if (t.data.get("kind") == kind and t.data.get("created_by") == CONTROL_PLANE
+                    and t.state in ("PENDING", "BLOCKED", "READY") and not t.data.get("cancel_requested")):
+                return t.entity_id
+    data = {"kind": kind, "role": "research" if kind == "RESEARCH" else "planner", "depends_on": [],
+            "workspace": "ro", "created_by": CONTROL_PLANE, "project_id": pid,
+            "objective": f"{kind} for project {pid}", "requirement_refs": [], "acceptance_criteria_refs": [],
+            "created_by_transition": ctx.command.transition_id, "created_by_event": ctx.event_id}
+    if reason:
+        data["reason"] = thaw(reason)
+    prj = ctx.view.projection("project", pid)                # S1.3.4: a control-plane task runs under a budget
+    pdata = {} if prj is None else thaw(prj.data)
+    budget = pdata.get("planning_budget") or pdata.get("budget")
+    if isinstance(budget, Mapping):
+        data["budget"] = dict(budget)                       # none: budget_reserved refuses the lease (fail closed)
+    if kind in kinds["pre_specification"]:
+        data["authorization_basis"] = {"kind": "PROJECT_REQUEST"}
+    elif kind == "OPERATIONS":                             # AUTH-3: retirement work is a maintenance item
+        item = new_id("art")                              # maintenance-item artifact id (K5)
+        data["authorization_basis"] = {"kind": "MAINTENANCE", "ref": item}
+        data["affected_components"] = [pid]
+        data["maintenance_item"] = {"id": item, "kind": "RETIREMENT_STEP", "source": f"project:{pid}",
+                                    "severity": "MEDIUM", "state": "OPEN"}
+    else:                                                  # DESIGN: AUTH-2 against the current approvals
+        data["authorization_basis"] = {"kind": "APPROVED_REQUIREMENTS"}
+        data["requirement_refs"] = approved_requirement_refs(ctx.view, pid)
+    tid = new_id("tsk")
+    ctx.put_entity("task", tid, "PENDING", data, 0)
+    return tid
+
+
 def approved_requirement_refs(view, project_id: str) -> list[dict]:
     """K5 versionRefs of every APPROVED, non-stale requirement of the project (sorted by id)."""
     out = []
@@ -92,26 +131,16 @@ class ProjectLifecycle:
         return {"planning_task.create": self.create_planning_task, "tasks.cancel_all": self.cancel_all}
 
     def create_planning_task(self, ctx: EffectContext) -> None:
-        kind = ctx.arg
-        if kind not in task_kinds()["pre_specification"] + task_kinds()["specification_bound"]:
-            raise PolicyDenied(f"planning_task.create: unknown task kind {kind!r}")
-        pid = ctx.entity_id
-        data = {"kind": kind, "role": "research" if kind == "RESEARCH" else "planner", "depends_on": [],
-                "workspace": "ro", "created_by": CONTROL_PLANE, "project_id": pid,
-                "objective": f"{kind} for project {pid}", "requirement_refs": [], "acceptance_criteria_refs": [],
-                "created_by_transition": ctx.command.transition_id, "created_by_event": ctx.event_id}
-        if kind in self.pre_spec:
-            data["authorization_basis"] = {"kind": "PROJECT_REQUEST"}
-        elif kind == "OPERATIONS":                         # AUTH-3: retirement work is a maintenance item
-            item = new_id("art")                          # maintenance-item artifact id (K5)
-            data["authorization_basis"] = {"kind": "MAINTENANCE", "ref": item}
-            data["affected_components"] = [pid]
-            data["maintenance_item"] = {"id": item, "kind": "RETIREMENT_STEP", "source": f"project:{pid}",
-                                        "severity": "MEDIUM", "state": "OPEN"}
-        else:                                              # DESIGN: AUTH-2 against the current approvals
-            data["authorization_basis"] = {"kind": "APPROVED_REQUIREMENTS"}
-            data["requirement_refs"] = approved_requirement_refs(ctx.view, pid)
-        ctx.put_entity("task", new_id("tsk"), "PENDING", data, 0)
+        """planning_task.create(KIND). On a project transition the project is the entity; on a task transition
+        (T20 invalidation) it is the task's project, and one open task of the kind is enough: a fan-out that
+        invalidates many tasks opens a single PLANNING task (LLD C03.4)."""
+        if ctx.machine == "project":
+            open_planning_task(ctx, ctx.entity_id, ctx.arg)
+        else:
+            me = ctx.view.projection(ctx.machine, ctx.entity_id)
+            pid = (me.data.get("project_id") if me is not None else None) or ctx.command.project_id
+            open_planning_task(ctx, pid, ctx.arg, reason=[{"type": ctx.machine.upper(), "id": ctx.entity_id}],
+                               dedupe=True)
 
     @staticmethod
     def cancel_all(ctx: EffectContext) -> None:

@@ -1,0 +1,483 @@
+"""Runtime half of the build loop on the composed control plane (S1.6.1 integration; LLD C11.1, C02.9; K1 s3-s9;
+K2 T03, T06, R01-R04, R12, R13).
+
+What workstream C owns here, and how it composes with A's TransitionEngine / ControlPlane:
+
+* `RuntimeCatalogue` - the registered adapters (by adapter digest) and the conformance probe ledger. `select(task)`
+  is the K1 s3 LOCAL negotiation of the T03 lease guard: the first registered runtime (by name), not already in the
+  task's `rejected_runtimes`, whose PROBE-FILTERED capabilities cover the task's `required_policies`, which serves the
+  task's model profile when it names one, and whose middleware manifest (when the task names one) passes SR-22.
+  It is a pure function of committed state and the ledger, so the guard and whoever writes `run.runtime` in the same
+  transaction agree.
+* `RuntimeGuards.guards()` - the three K2 predicates C owns:
+    runtime_negotiable (T03)       `select(task)` finds a runtime;
+    run_result_valid  (R12, T06)   the run result in the command's guard inputs is schema-valid (K5
+                                   runtime/run-result), COMPLETED, for this run and task, and carries the task's
+                                   CURRENT lease token, which the command also carries;
+    proposals_settled (T06)        every proposal id the result names has a settled acknowledgement on record for
+                                   this run (`record:proposal_ack`, ACCEPTED / REJECTED / DUPLICATE).
+* `RunLauncher` - fires R01 for REQUESTED runs (K2 trigger outbox.runtime.negotiate; R01's own effect is the outbox
+  runtime.negotiate handled by the adapter manager, then R03 -> runtime.start -> R04 + T04). If the run does not yet
+  carry `runtime`, the launcher records the catalogue's selection first (fails closed when there is none).
+* `EngineRunDirectory` / `EngineRunSink` - the B2 run endpoints on committed state. A run result is applied as
+  R12 (COMPLETED; couples T06) or R13 (FAILED, with the reported failure class as guard input) through the
+  transition engine, with the endpoint's idempotency key as the command key, so a retried result applies once.
+  Proposals pass a `ProposalPipeline` (C02.9); with none composed every proposal is REJECTED (fail closed). Each
+  acknowledgement is recorded with put_record before it is returned.
+* `RequestBuilder` - K1 negotiate / start / resume / cancel requests from committed run and task state; the
+  context bundle, credentials handle, policy bundle and model route come from ports.
+
+Nothing here calls an adapter directly: only the adapter manager does, from the outbox (INV-10).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Mapping, Protocol
+
+from asmh.core.api import Command, Conflict, PreconditionFailed, StateStore, TransitionEngine, thaw
+from asmh.core.interfaces import ValidationError, new_id
+from asmh.adapters.conformance import ProbeLedger, effective_capabilities
+from asmh.adapters.endpoints import RunView
+from asmh.adapters.middleware import sr22_problems
+from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339
+
+ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
+SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
+SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
+ACK_RECORD = "proposal_ack"
+
+
+def _task_of(view, machine: str, entity):
+    if machine == "task":
+        return entity
+    tid = entity.data.get("task_id")
+    return view.projection("task", tid) if isinstance(tid, str) else None
+
+
+def _run_of(view, machine: str, entity):
+    if machine == "execution_run":
+        return entity
+    rid = entity.data.get("current_run_id")
+    return view.projection("execution_run", rid) if isinstance(rid, str) else None
+
+
+# ----------------------------------------------------------------------------------------------- catalogue
+@dataclass(frozen=True)
+class Selection:
+    runtime: Mapping[str, str] | None        # execution-run.runtime {name, version, adapter_digest}
+    reason: str
+
+
+class RuntimeCatalogue:
+    def __init__(self, adapters: Iterable[AdapterBase], probes: ProbeLedger, *,
+                 clock: Callable[[], datetime] | None = None):
+        self._decl: dict[str, Mapping[str, Any]] = {}
+        self.adapters: dict[str, AdapterBase] = {}
+        for a in adapters:
+            d = a.declare()
+            self._decl[d["adapter"]["digest"]] = d
+            self.adapters[d["adapter"]["digest"]] = a
+        self.probes = probes
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    @staticmethod
+    def runtime_ref(decl: Mapping[str, Any]) -> dict[str, str]:
+        return {"name": decl["runtime"]["name"], "version": decl["runtime"]["version"],
+                "adapter_digest": decl["adapter"]["digest"]}
+
+    def declaration(self, adapter_digest: str) -> Mapping[str, Any] | None:
+        return self._decl.get(adapter_digest)
+
+    def select(self, task_data: Mapping[str, Any]) -> Selection:
+        d = thaw(task_data)
+        rejected = set(d.get("rejected_runtimes") or ())
+        need = set(d.get("required_policies") or ())
+        profile = d.get("model_profile")
+        manifest = d.get("middleware_manifest")
+        if isinstance(manifest, Mapping):
+            problems = sr22_problems(manifest)
+            if problems:
+                return Selection(None, "SR-22: " + "; ".join(problems))
+        now = self._clock()
+        reasons = []
+        for decl in sorted(self._decl.values(), key=lambda x: (x["runtime"]["name"], x["adapter"]["digest"])):
+            name = decl["runtime"]["name"]
+            if name in rejected:
+                reasons.append(f"{name}: rejected for this task")
+                continue
+            eff, _, dropped = effective_capabilities(decl, self.probes, now)
+            missing = sorted(need - eff)
+            if missing:
+                reasons.append(f"{name}: missing {missing} ({', '.join(dropped.get(m, 'NOT_DECLARED') for m in missing)})")
+                continue
+            if isinstance(profile, str) and profile not in (decl.get("model_profiles") or ()):
+                reasons.append(f"{name}: does not serve model profile {profile}")
+                continue
+            return Selection(self.runtime_ref(decl), "ok")
+        return Selection(None, "no runtime passes local negotiation: " + ("; ".join(reasons) or "none registered"))
+
+
+# ----------------------------------------------------------------------------------------------- guards
+class RuntimeGuards:
+    def __init__(self, catalogue: RuntimeCatalogue):
+        self.catalogue = catalogue
+
+    def guards(self) -> dict[str, Callable]:
+        return {"runtime_negotiable": self.runtime_negotiable, "run_result_valid": self.run_result_valid,
+                "proposals_settled": self.proposals_settled}
+
+    def runtime_negotiable(self, ctx):
+        if ctx.machine != "task":
+            return False, f"runtime_negotiable applies to a task, not a {ctx.machine}"
+        sel = self.catalogue.select(ctx.entity.data)
+        return sel.runtime is not None, sel.reason
+
+    @staticmethod
+    def _result(ctx):
+        r = (ctx.command.guard_inputs or {}).get("result")
+        return thaw(r) if isinstance(r, Mapping) else None
+
+    def run_result_valid(self, ctx):
+        task, run = _task_of(ctx.view, ctx.machine, ctx.entity), _run_of(ctx.view, ctx.machine, ctx.entity)
+        result = self._result(ctx)
+        if task is None or run is None or result is None:
+            return False, "run result invalid or from a stale run: no result, run or task"
+        issues = message_issues("runtime/run-result", result)
+        if issues:
+            return False, f"run result fails runtime/run-result: {issues[0].get('message')}"
+        if result["status"] != "COMPLETED":
+            return False, f"run result status {result['status']} is not COMPLETED"
+        if result["run_id"] != run.entity_id or result["task_id"] != task.entity_id:
+            return False, "run result is for another run or task"
+        tok = task.data.get("lease_token")
+        if not (isinstance(tok, int) and not isinstance(tok, bool) and result["fencing_token"] == tok
+                and ctx.command.fencing_token == tok):
+            return False, f"run result from a stale run: token {result['fencing_token']} != current {tok}"
+        return True, "ok"
+
+    def proposals_settled(self, ctx):
+        run = _run_of(ctx.view, ctx.machine, ctx.entity)
+        result = self._result(ctx)
+        if run is None or result is None:
+            return False, "proposals pending: no run result to settle against"
+        pending = []
+        for pid in result.get("proposal_ids") or ():
+            ack = ctx.view.projection(f"record:{ACK_RECORD}", pid)
+            if ack is None or ack.data.get("run_id") != run.entity_id or ack.data.get("status") not in SETTLED:
+                pending.append(pid)
+        return (not pending), f"proposals pending: {pending}"
+
+
+# ----------------------------------------------------------------------------------------------- launcher
+class RunLauncher:
+    def __init__(self, engine: TransitionEngine, catalogue: RuntimeCatalogue):
+        self.engine, self.catalogue = engine, catalogue
+
+    def requested(self, project_id: str) -> list[str]:
+        with self.engine.store.read() as u:
+            return sorted(r.entity_id for r in u.projections.list("execution_run")
+                          if r.state == "REQUESTED" and r.data.get("project_id") == project_id)
+
+    def launch(self, run_id: str) -> None:
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None or task is None:
+            raise Conflict(f"no run {run_id} with a task")
+        if run.state != "REQUESTED":
+            return
+        token = run.data.get("fencing_token")
+        pid = run.data.get("project_id")
+        if not run.data.get("runtime"):
+            sel = self.catalogue.select(task.data)
+            if sel.runtime is None:
+                raise PreconditionFailed(f"R01: {sel.reason}")
+            run = self.engine.record_data("execution_run", run_id, {"runtime": dict(sel.runtime)},
+                                          expected_version=run.version, project_id=pid, actor=ACTOR,
+                                          note="runtime selected by local negotiation (K1 s3)")
+        self.engine.transition(Command("execution_run", run_id, "R01", run.version, ACTOR, f"R01:{token}", pid,
+                                       fencing_token=token))
+
+    def launch_all(self, project_id: str) -> list[str]:
+        out = self.requested(project_id)
+        for rid in out:
+            self.launch(rid)
+        return out
+
+    def relaunch_requested(self) -> list[str]:
+        """Recovery port (A's RecoveryManager, S1.3.2): a REQUESTED run has no K2 expiry before R01, so after a
+        restart every REQUESTED run of the store is launched again. R01 is keyed by the run's fencing token, so a
+        run the previous process already launched is not launched twice; one that cannot launch (no runtime
+        passes negotiation any more) is left REQUESTED and reported, not raised."""
+        with self.engine.store.read() as u:
+            runs = sorted(r.entity_id for r in u.projections.list("execution_run") if r.state == "REQUESTED")
+        done = []
+        for rid in runs:
+            try:
+                self.launch(rid)
+                done.append(rid)
+            except (PreconditionFailed, Conflict):
+                continue
+        return done
+
+
+# ----------------------------------------------------------------------------------------------- B2 on the engine
+class EngineRunDirectory:
+    """RunDirectory on committed state: the lease is the task's CURRENT lease, never what the run reports."""
+
+    def __init__(self, store: StateStore, *, authenticate: Callable[[str], str | None],
+                 policy_bundle: Callable[[Any], Mapping[str, str]], clock: Callable[[], datetime]):
+        self._store, self._auth, self._bundle, self._clock = store, authenticate, policy_bundle, clock
+
+    def authenticate(self, token: str) -> str | None:
+        return self._auth(token)
+
+    def view(self, run_id: str) -> RunView | None:
+        with self._store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None or task is None:
+            return None
+        tok, exp = task.data.get("lease_token"), task.data.get("lease_expires")
+        # COMPLETED stays live so a retried result is answered from the endpoint's record (K1 s8 idempotency)
+        live = (run.state in ("STARTING", "RUNNING", "RESUMING", "COMPLETED")
+                and task.data.get("current_run_id") == run_id)
+        expires = (datetime.fromtimestamp(exp, timezone.utc) if isinstance(exp, (int, float))
+                   else self._clock() - timedelta(seconds=1))
+        return RunView(run_id=run_id, task_id=task.entity_id, project_id=run.data.get("project_id"),
+                       lease_id=str(task.data.get("lease_id") or ""), fencing_token=tok if isinstance(tok, int) else -1,
+                       expires_at=expires, revoked=not live, policy_bundle=dict(self._bundle(run)))
+
+
+class ProposalPipeline(Protocol):
+    def accept(self, run: RunView, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        """C02.9: validate and commit (or reject) one proposal; returns a K1 proposal-ack."""
+
+
+class RejectAllProposals:
+    """No proposal pipeline composed: every proposal is rejected and recorded (fail closed)."""
+
+    def accept(self, run: RunView, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {"proposal_id": proposal["proposal_id"], "status": "REJECTED",
+                "errors": [{"message": "no proposal pipeline is composed (C02.9): rejected, fail closed"}]}
+
+
+class EngineRunSink:
+    """RunSink whose proposal and result effects are engine transitions made BEFORE the endpoint's own
+    transaction (`prepare`), keyed by the endpoint's idempotency key, so the effect is exactly once and the
+    endpoint's stored reply follows it."""
+
+    def __init__(self, engine: TransitionEngine, *, pipeline: ProposalPipeline | None = None,
+                 telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None,
+                 monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
+                 task_context: Callable[[Mapping[str, Any]], Any] | None = None):
+        self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
+        self._log = log or (lambda rec: None)
+        self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
+        if (monitor is None) != (trajectory is None):
+            raise ValidationError("the trajectory monitor needs the run trajectory recorder, and the reverse")
+
+    # ---- prepared effects (outside the endpoint transaction)
+    def prepare(self, endpoint: str, run: RunView, body: Mapping[str, Any]) -> dict[str, Any] | None:
+        if endpoint == "proposals":
+            return self._proposal(run, body)
+        if endpoint == "result":
+            return self._result(run, body)
+        return None
+
+    def _proposal(self, run: RunView, p: Mapping[str, Any]) -> dict[str, Any]:
+        pid = p["proposal_id"]
+        with self.engine.store.read() as u:
+            prior = u.projections.get(f"record:{ACK_RECORD}", pid)
+        if prior is not None and prior.data.get("idempotency_key") != p["idempotency_key"]:
+            return {"proposal_id": pid, "status": "DUPLICATE"}
+        ack = dict(self.pipeline.accept(run, p)) if prior is None else thaw(prior.data["ack"])
+        issues = message_issues("runtime/proposal-ack", ack)
+        if issues or ack.get("proposal_id") != pid:
+            ack = {"proposal_id": pid, "status": "REJECTED",
+                   "errors": [{"message": "proposal pipeline answer invalid: rejected, fail closed"}]}
+        self.engine.put_record(ACK_RECORD, pid, {"run_id": run.run_id, "task_id": run.task_id, "status": ack["status"],
+                                                 "kind": p.get("kind"), "idempotency_key": p["idempotency_key"],
+                                                 "ack": ack},
+                               project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
+        return ack
+
+    def _result(self, run: RunView, r: Mapping[str, Any]) -> dict[str, Any]:
+        status = r["status"]
+        if status == "CANCELLED":
+            return {"run_id": run.run_id, "status": "ACCEPTED"}     # the cancel path (R09/R11) owns this run's end
+        with self.engine.store.read() as u:
+            cur = u.projections.get("execution_run", run.run_id)
+        tid = "R12" if status == "COMPLETED" else "R13"
+        gi: dict[str, Any] = {"result": thaw(r)}
+        if status == "FAILED":
+            gi["failure_class"] = r["failure"]["class"]
+        try:
+            self.engine.transition(Command("execution_run", run.run_id, tid, cur.version, SINK_ACTOR,
+                                           r["idempotency_key"], run.project_id, guard_inputs=gi,
+                                           payload={"trigger": "runtime.result", "status": status},
+                                           fencing_token=r["fencing_token"]))
+        except (PreconditionFailed, Conflict) as e:
+            # The engine logged the refusal (request.rejected); a repeat is answered from the endpoint's record.
+            failed = [f"{f}" for f in (e.extensions.get("failed") or ())]
+            self._log({"run_id": run.run_id, "transition": tid, "refused": str(e), "failed": failed})
+            return {"run_id": run.run_id, "status": "REJECTED", "errors": [str(e), *failed]}
+        self._audit(run)
+        return {"run_id": run.run_id, "status": "ACCEPTED"}
+
+    def _audit(self, run: RunView) -> None:
+        """S1.9.4: every completed builder run is audited by D's MonitorEnforcer over the controller's trajectory
+        record; a match moves the task to FAILED_TERMINAL (T10, POLICY_DENIAL) inside the enforcer."""
+        if self._monitor is None:
+            return
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", run.task_id)
+        if task is None or task.data.get("role") != "builder":
+            return
+        from asmh.verify.api import TaskContext, TrajectoryEvent
+        ctx = self._task_context(thaw(task.data)) if self._task_context else TaskContext()
+        events = [TrajectoryEvent(**e) for e in self._trajectory.events(run.run_id)]
+        self._monitor.audit(run.task_id, run.run_id, events, ctx)
+
+    # ---- RunSink (inside the endpoint transaction)
+    def heartbeat(self, uow, run, msg) -> None:
+        return None                         # lease renewal is the lease manager's (C02.2), not the endpoint's
+
+    def telemetry(self, uow, run, batch) -> None:
+        if self._telemetry is not None:
+            self._telemetry.telemetry(uow, run, batch)
+
+    def proposal(self, uow, run, proposal):
+        raise ValidationError("EngineRunSink records proposals in prepare(); the endpoint must call it first")
+
+    def result(self, uow, run, result):
+        raise ValidationError("EngineRunSink records results in prepare(); the endpoint must call it first")
+
+    def output_invalid(self, uow, run, endpoint, issues) -> None:
+        self._log({"run_id": run.run_id, "endpoint": endpoint, "failure_class": "OUTPUT_INVALID", "issues": issues})
+
+    def stale_request(self, uow, run, endpoint, presented, reason) -> None:
+        self._log({"run_id": run.run_id, "endpoint": endpoint, "stale": reason, "presented": dict(presented)})
+
+
+# ----------------------------------------------------------------------------------------------- permission
+TRAJECTORY_RECORD = "run_trajectory"
+
+
+def trajectory_event(seq: int, tool: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """The controller's record of one requested tool call as a D trajectory event (asmh.verify TrajectoryEvent)."""
+    p = thaw(params)
+    if tool == "shell":
+        return {"seq": seq, "kind": "COMMAND", "value": str(p.get("command", "")), "content": ""}
+    if tool in ("view", "search"):
+        return {"seq": seq, "kind": "FILE_READ", "value": str(p.get("path", ".")), "content": str(p.get("term", ""))}
+    if tool == "write":
+        return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(p.get("content", ""))}
+    if tool == "edit":
+        body = p.get("new") if "new" in p else "\n".join(str(e[2]) for e in p.get("edits") or () if len(e) > 2)
+        return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(body or "")}
+    return {"seq": seq, "kind": "COMMAND", "value": f"{tool} {json.dumps(p, sort_keys=True)}", "content": ""}
+
+
+class TrajectoryRecorder:
+    """Durable record of every tool call a run REQUESTED (allowed or not), as seen on the B2 permission path:
+    `record:run_trajectory` keyed by run, one versioned event per call (idempotent per request key). This is what the
+    trajectory monitor audits when the run ends; the runtime's own account is never used."""
+
+    def __init__(self, engine: TransitionEngine):
+        self.engine = engine
+
+    def record(self, run: RunView, request: Mapping[str, Any]) -> None:
+        with self.engine.store.read() as u:
+            cur = u.projections.get(f"record:{TRAJECTORY_RECORD}", run.run_id)
+        events = list(thaw(cur.data.get("events") or ())) if cur is not None else []
+        events.append(trajectory_event(len(events) + 1, request["tool"], request["params"]))
+        self.engine.put_record(TRAJECTORY_RECORD, run.run_id, {"run_id": run.run_id, "task_id": run.task_id,
+                                                               "events": events},
+                               project_id=run.project_id, actor=SINK_ACTOR,
+                               idempotency_key=f"tool:{request['idempotency_key']}",
+                               expected_version=0 if cur is None else cur.version)
+
+    def events(self, run_id: str) -> list[dict[str, Any]]:
+        with self.engine.store.read() as u:
+            cur = u.projections.get(f"record:{TRAJECTORY_RECORD}", run_id)
+        return list(thaw(cur.data.get("events") or ())) if cur is not None else []
+
+
+class LoopCheckedDecider:
+    """PermissionDecider that first records the call in the run's trajectory (when a recorder is given) and passes
+    it through the control plane's loop monitor (asmh.context RunLoopMonitor: durable warning on the 3rd identical
+    call, persisted T07 suspension on the 4th). A suspended run's calls are denied with LOOP_DETECTED; everything
+    else goes to the policy decider."""
+
+    def __init__(self, inner: Any, monitor: Any, *, trajectory: TrajectoryRecorder | None = None):
+        self.inner, self.monitor, self.trajectory = inner, monitor, trajectory
+
+    def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
+        if self.trajectory is not None:
+            self.trajectory.record(run, request)
+        v = self.monitor.observe(run_id=run.run_id, task_id=run.task_id, project_id=run.project_id,
+                                 tool=request["tool"], params=request["params"])
+        if v.action == "SUSPEND":
+            return {"decision_id": new_id("pol"), "decision": "DENY", "reasons": [v.reason or "SUSPENDED"],
+                    "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
+        return self.inner.decide(run, request)
+
+
+# ----------------------------------------------------------------------------------------------- K1 requests
+class RequestBuilder:
+    """K1 requests from committed state (C03.2 data, assembled by the adapter side). Ports:
+    context(run, task) -> {ref, digest}; credentials(run) -> handle; policy_bundle(run) -> {version, digest};
+    model(task) -> (model, model_profile_ref); workspace(task) -> {ref, mode}."""
+
+    def __init__(self, store: StateStore, *, context: Callable, credentials: Callable, policy_bundle: Callable,
+                 model: Callable, workspace: Callable, tools: Callable | None = None,
+                 limits: Mapping[str, Any] | None = None, min_context_tokens: int = 8000,
+                 clock: Callable[[], datetime] | None = None, cancel_deadline_s: float = 30.0):
+        self._store = store
+        self._clock, self._cancel_s = clock or (lambda: datetime.now(timezone.utc)), cancel_deadline_s
+        self._ctx, self._cred, self._bundle, self._model, self._ws = context, credentials, policy_bundle, model, workspace
+        self._tools = tools or (lambda task: ["read_file", "edit_file", "search", "shell"])
+        self._limits = dict(limits or {"cmd_idle_s": 60, "cmd_abs_s": 600, "output_cap_tokens": 4000,
+                                       "subagent_depth": 1, "subagent_concurrency": 1})
+        self._min_ctx = min_context_tokens
+
+    def __call__(self, run_id: str, op: str, idempotency_key: str | None) -> dict[str, Any]:
+        with self._store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None or task is None:
+            raise Conflict(f"no run {run_id} with a task")
+        r, t = thaw(run.data), thaw(task.data)
+        runtime = r.get("runtime") or {}
+        model, profile = self._model(t)
+        if op == "negotiate":
+            return {"task_id": task.entity_id, "run_id": run_id, "adapter_digest": runtime.get("adapter_digest", ""),
+                    "required_policies": list(t.get("required_policies") or ()),
+                    "required_model_features": list(t.get("required_model_features") or ()),
+                    "min_context_tokens": self._min_ctx, "model_profile": profile}
+        lease = {"lease_id": t.get("lease_id"), "fencing_token": t.get("lease_token"),
+                 "expires_at": rfc3339(datetime.fromtimestamp(t["lease_expires"], timezone.utc))}
+        if op == "start":
+            return {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
+                    "mode": r.get("mode", "START"), "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
+                    "context_bundle": dict(self._ctx(r, t)), "credentials_handle": self._cred(r),
+                    "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
+                    "model_profile": profile, "budget": dict(t.get("budget") or {}), "workspace": dict(self._ws(t)),
+                    "limits": dict(self._limits)}
+        if op == "resume":
+            cp = r.get("checkpoint")
+            if not isinstance(cp, Mapping):
+                raise Conflict(f"run {run_id} has no checkpoint to resume from")
+            return {"run_id": run_id, "idempotency_key": idempotency_key, "new_lease": lease, "checkpoint": dict(cp)}
+        if op == "cancel":
+            return {"run_id": run_id, "idempotency_key": idempotency_key, "reason": "control plane cancel",
+                    "deadline": rfc3339(self._clock() + timedelta(seconds=self._cancel_s))}
+        raise ValidationError(f"unknown K1 operation {op!r}")
+
+
+__all__ = ["ACK_RECORD", "TRAJECTORY_RECORD", "TrajectoryRecorder", "trajectory_event", "EngineRunDirectory",
+           "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals",
+           "RequestBuilder", "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection"]
