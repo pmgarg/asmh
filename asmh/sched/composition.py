@@ -53,8 +53,10 @@ from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
+from asmh.sched.recovery import RecoveryManager
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
-from asmh.verify.api import (RECOVERY_GUARDS, DiagnosisBook, FailureFacts, ReviewJobService, VerificationController,
+from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
+                             MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
                              threat_model, verification_outcome)
 
 K2 = k2()
@@ -159,7 +161,7 @@ class ControlPlane:
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
                                        self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
                  ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
-                 ("D", self._verification_guards()))
+                 ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
             for name, fn in part.items():
                 if name in guards:
@@ -186,6 +188,8 @@ class ControlPlane:
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
+        self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
+        self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
         self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
@@ -217,7 +221,12 @@ class ControlPlane:
                     return False, "the verification job of this run was stopped: a late result never counts (A02)"
                 if obs is None or obs.get("by") != VERIFICATION_CONTROLLER:
                     return False, "no obligation set recorded by the verification controller"
-                out = verification_outcome(obs["expected"], obs["observed"], ctx.entity.data.get("kind"),
+                pid = d.get("project_id") or ctx.command.project_id        # review A08: only observations that
+                store = self.evidence_store_of(pid) if self.evidence_store_of else None   # resolve in B's store
+                current = self.current_versions_of(pid, d) if self.current_versions_of else CurrentVersions()
+                observed = resolved_observations(obs["observed"], store, current, candidate=obs["candidate"],
+                                                 evidence_status=evidence_status)
+                out = verification_outcome(obs["expected"], observed, ctx.entity.data.get("kind"),
                                            {"source_commit": obs["candidate"]})
                 return out.guards[key], "; ".join(out.reasons)
             return guard
@@ -270,6 +279,15 @@ class ControlPlane:
                                       requested_by={"id": CONTROL_PLANE, "kind": "service"},
                                       idempotency_key=record_digest(thaw(payload)))
 
+    # ------------------------------------------------------------------------------------------- recovery (A)
+    def recovery(self, *, relaunch: Callable[[], list[str]] | None = None, checkpoints=(),
+                 checkpoint_key: bytes | None = None, alert: Callable[[str], None] | None = None) -> RecoveryManager:
+        """LLD C02.7 on start: chain check (read-only on failure), rebuild, lease expiry through the reaper, outbox
+        re-dispatch through this process's dispatcher, EXECUTING intents to UNKNOWN. `relaunch` is C's
+        RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01)."""
+        return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
+                               checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
+
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
@@ -298,6 +316,7 @@ class ControlPlane:
         svc = GateService(self.engine, catalogue or core_catalogue(), project_id, inputs=inputs,
                           evidence=StoreEvidence(evidence_store, evidence_status),
                           current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt)
+        svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         self._gates[project_id] = svc
         return svc
 

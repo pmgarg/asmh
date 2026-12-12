@@ -59,7 +59,7 @@ MAX_ATTEMPTS = 3
 # on the stand-ins in FLOW_STANDINS: test_flow_relies_only_on_the_declared_standins keeps that list honest.
 FLOW_STANDINS = frozenset({
     "adrs_accepted", "arch_checks_registered", "architecture_selected",
-    "defect_cap_not_reached", "design_coverage_complete",
+    "design_coverage_complete",
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
     "new_version_approved"})
@@ -212,6 +212,17 @@ class Platform:
         p = self.proj(machine, eid)
         return self.eng.transition(Command(machine, eid, tid, p.version, actor, new_id("evt"), self.prj,
                                            fencing_token=token, **kw))
+
+    def report_defect(self, task_id):
+        """D's DefectReportDesk (S1.9.3): the controller-side failure becomes the task's sanitized defect report;
+        T13's real defect_cap_not_reached guard reads it."""
+        from asmh.verify.api import Observation, ProtectedMaterial
+        ref = thaw(self.proj("task", task_id).data["requirement_refs"])[0]
+        obs = Observation(ref, f"{ref['id']}.AC1", "LOCAL_DEFECT", http_status=500, exception_type="KeyError",
+                          exception_message="'currency'", interface="POST /expenses")
+        mat = ProtectedMaterial.build(["expected-secret-total-1234"], ["def test_total():\n    assert total() == 1234"],
+                                      ["test_total"], ["tests/test_total.py"])
+        return self.cp.defects.deliver(task_id, obs, mat)
 
     def controller_record(self, task_id, **data):
         p = self.proj("task", task_id)
@@ -463,6 +474,7 @@ def test_failure_recovery_and_independent_verification(store, evidence):
     verify(p, impl, "FAIL")
     with pytest.raises(PreconditionFailed):
         p.fire("task", impl, "T12", VERIFIER)                                   # D: mandatory obligation failed
+    p.report_defect(impl)
     p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})   # -> FAILED_RETRYABLE
     p.controller_record(impl, last_failure={"attempt": 1, "candidate": C1, "observed": ["TEST_FAILED"]})
     with pytest.raises(PreconditionFailed):
@@ -480,12 +492,12 @@ def test_failure_recovery_and_independent_verification(store, evidence):
     verify(p, impl, "PASS", candidate=C2, signed=False)
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", VERIFIER)                                   # B: claimed, but no signed record
-    assert failed_guards(exc) == ["evidence_current_signed"]
+    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "obligations_complete"]
     verify(p, impl, "PASS", candidate=C2)
     evidence.current[p.prj]["commit"] = C1                                      # the versions in force moved on
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", VERIFIER)                                   # B: the signed record is STALE
-    assert failed_guards(exc) == ["evidence_current_signed"] and "STALE" in str(exc.value.extensions["failed"])
+    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "obligations_complete"] and "STALE" in str(exc.value.extensions["failed"])
     evidence.current[p.prj]["commit"] = C2
     p.fire("task", impl, "T12", VERIFIER)
     assert p.state("task", impl) == "SUCCEEDED"
@@ -506,7 +518,7 @@ def test_verification_without_an_evidence_store_fails_closed(store):
                       "channel": CONTROLLER_OBSERVED, "candidate": C1}]})
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", VERIFIER)
-    assert failed_guards(exc) == ["evidence_current_signed"]
+    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "obligations_complete"]
 
 
 def test_policy_failure_escalates_instead_of_retrying(store, evidence):
@@ -516,6 +528,7 @@ def test_policy_failure_escalates_instead_of_retrying(store, evidence):
     tok = run_task(p, impl)
     p.fire("task", impl, "T06", RUNTIME, token=tok)
     verify(p, impl, "FAIL")
+    p.report_defect(impl)
     p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
     p.controller_record(impl, last_failure={"attempt": 1, "candidate": C1, "observed": ["POLICY_DENIED"]})
     p.book.record(FailureFacts(impl, 1, C1, ("POLICY_DENIED",)))
@@ -531,6 +544,7 @@ def _fail_to_escalation(p, impl, candidate):
     tok = run_task(p, impl)
     p.fire("task", impl, "T06", RUNTIME, token=tok)
     verify(p, impl, "FAIL", candidate=candidate)
+    p.report_defect(impl)
     p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
     attempt = int(p.proj("task", impl).data.get("attempt", 0)) + 1
     p.controller_record(impl, last_failure={"attempt": attempt, "candidate": candidate, "observed": ["POLICY_DENIED"]})
@@ -645,8 +659,38 @@ def test_crash_recovery_resumes_from_disk(tmp_path):
     with s2.read() as u:
         stored = u.projections.digest()
     assert rebuild(s2) == stored                                                # projections == replay of the log
+    out = q.cp.recovery().start()                                               # S1.3.2 on the composed plane
+    assert out.chain_ok and not out.read_only and out.within_rto
     q.tick()
     assert q.state("task", impl) == "LEASED"                                    # work continues after the restart
+    s2.close()
+
+
+def test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint(tmp_path):
+    """S1.3.2 integrated: a control-plane crash with a running run. On restart the composed recovery manager keeps
+    the live lease; one lease TTL later it expires it (R14 + T08) through every owner's real guards, and the next
+    lease RESTARTs from the run's checkpoint (never resumes it)."""
+    path = tmp_path / "s.db"
+    s, ws = SqliteStateStore(path), _workspace(tmp_path)
+    p = Platform(s, workspace_of=lambda run: ws)
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "d" * 64)
+    s.close()                                                                   # crash
+    s2 = SqliteStateStore(path)
+    q = Platform(s2, p.clock, workspace_of=lambda run: ws)
+    q.prj = p.prj
+    out = q.cp.recovery().start()
+    assert out.chain_ok and impl in out.awaiting_heartbeat and q.state("task", impl) == "RUNNING"
+    q.clock.advance(seconds=q.cp.lease_ttl + 1)
+    out = q.cp.recovery().start()
+    assert impl in out.expired and q.state("task", impl) == "READY" and q.state("execution_run", run) == "EXPIRED"
+    q.tick()
+    new = q.proj("execution_run", q.proj("task", impl).data["current_run_id"])
+    assert new.entity_id != run and new.data["mode"] == "RESTART" and new.data["restart_of"] == run
+    assert new.data["checkpoint_seq"] == 1
     s2.close()
 
 
@@ -787,6 +831,7 @@ def test_retry_waits_for_the_backoff_then_the_scheduler_retries_and_leases(store
     tok = run_task(p, impl)
     p.fire("task", impl, "T06", RUNTIME, token=tok)
     verify(p, impl, "FAIL")
+    p.report_defect(impl)
     p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
     p.controller_record(impl, last_failure={"attempt": 1, "candidate": C1, "observed": ["TEST_FAILED"]})
     p.book.record(FailureFacts(impl, 1, C1, ("TEST_FAILED",)))                 # D: REPAIR allows a retry
