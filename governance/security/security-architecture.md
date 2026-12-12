@@ -41,6 +41,10 @@ tasks' agent code was graded as a local process on the credential-bearing runner
 calls target `.invalid` domains, so leakage is unlikely, but the owner was asked to rotate the model API key and may
 re-register the runner. This record does not claim the rotation; it is confirmed by the owner separately.
 
+**IR18 owner confirmation, 2026-12-12 15:51 UTC:** the owner stated in the implementation thread that he has rotated
+the model API key. This is recorded as the owner's statement. The builder never sees the key and cannot verify the
+rotation.
+
 **New on 2026-12-11: the repository is public** (the owner switched visibility so that CI minutes are not limited).
 Two consequences: (1) the evaluation corpus, including SEALED-1 hidden tests and reference solutions, is now publicly
 readable, so the sealed set can no longer be treated as uncontaminated for future models or for any agent with web

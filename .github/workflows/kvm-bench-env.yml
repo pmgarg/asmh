@@ -31,6 +31,10 @@ on:
         description: "Review 05: scan and re-grade (isolated grader, no model spend) the retained attempts of this earlier baseline run id"
         required: false
         default: ""
+      usage_summary_runs:
+        description: "FR-EV-04: token and cache metrics of earlier baseline runs from their retained usage logs (space-separated SOURCE=RUN_ID, e.g. R1=48878798478; no spend)"
+        required: false
+        default: ""
       baseline_mode:
         description: "calibrate (one plain sample per task, measures cost) or run (the full baseline)"
         required: false
@@ -113,6 +117,21 @@ jobs:
           uv run --frozen python tools/pipeline_baseline.py regrade --run-dir "$SRC" --report "$SRC/report.json" --out "$OUT" \
             --parallel "$PAR"
           bash tools/print_baseline_report.sh "$OUT/report.json"
+      - name: Usage-log summaries of earlier runs (FR-EV-04 reconciliation; no model spend)
+        if: github.event_name == 'workflow_dispatch' && inputs.usage_summary_runs != ''
+        env:
+          RUNS: ${{ inputs.usage_summary_runs }}
+        run: |
+          rc=0
+          for pair in $RUNS; do
+            case "$pair" in R[0-9]=[0-9]*) ;; *) echo "expected SOURCE=RUN_ID, got $pair"; exit 2;; esac
+            src="${pair%%=*}"; run="${pair#*=}"
+            case "$run" in *[!0-9]*) echo "run id must be numeric"; exit 2;; esac
+            echo "-----BEGIN USAGE SUMMARY $src-----"
+            uv run --frozen python -I tools/usage_summary.py --run-dir "$HOME/asmh-runs/baseline-$run" --run-id "$run" --source "$src" || rc=1
+            echo "-----END USAGE SUMMARY $src-----"
+          done
+          exit $rc
       - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
         env:

@@ -360,3 +360,17 @@ def test_sensitivity_rates_validated_and_part_of_the_digest():
     q = proto()
     q["budget"]["human_review_rate"] = 76
     assert protocol_digest(q) != d                                              # changing the rate changes the digest
+
+
+def test_recorded_owner_approval_is_bound_to_the_current_protocol_and_still_needs_qualification():
+    import json
+    from pathlib import Path
+    rec = json.loads((Path(__file__).resolve().parents[2] / "governance/reviews/vertical-slice-protocol-v2-review.json")
+                     .read_text())
+    p = proto()
+    assert rec["protocol_digest"] == protocol_digest(p)        # any protocol edit breaks this test: re-approve
+    r = ProtocolReview(rec["protocol_digest"], rec["reviewer"], rec["decision"], rec["reviewed_at"],
+                       tuple(rec["closed_items"]))
+    for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
+        with pytest.raises(PolicyDenied, match="runtime qualification"):
+            run_authorised(p, r, sid)                          # approved, but nothing qualified yet

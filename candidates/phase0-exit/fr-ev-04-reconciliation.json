@@ -1,0 +1,725 @@
+{
+ "metrics": {
+  "agent.constraint_adherence_ccr": {
+   "note": "as agent.constraint_adherence_strict",
+   "status": "UNAVAILABLE",
+   "values": {}
+  },
+  "agent.constraint_adherence_strict": {
+   "note": "the phase 0 corpus has no constraint records (C06.3 constraint checking is a later-phase component); hidden tests are not a substitute",
+   "status": "UNAVAILABLE",
+   "values": {}
+  },
+  "agent.cost_per_run_usd": {
+   "note": "model spend per trial; infrastructure (owner's runner) not metered, human time zero",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": 0.008789,
+     "harness_scaling": 0.013586,
+     "plain_agent": 0.005813,
+     "sequential_refinement": 0.006596
+    },
+    "R3": {
+     "best_of_n": 0.015514,
+     "harness_scaling": 0.023466,
+     "plain_agent": 0.008432,
+     "sequential_refinement": 0.008665
+    }
+   }
+  },
+  "agent.recovery_rate": {
+   "note": "multi-step tasks only (a recovery needs a failed step); single-step tasks have no intermediate step",
+   "status": "RECOVERED",
+   "values": {
+    "R3": {
+     "best_of_n": 0.0,
+     "harness_scaling": 0.0,
+     "plain_agent": 0.0,
+     "sequential_refinement": 0.0
+    }
+   }
+  },
+  "agent.task_success": {
+   "note": "mean hidden-test success per configuration; R1 graded before the IR18/IR19 corrections, R2/R3 after",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": 0.654545,
+     "harness_scaling": 0.709091,
+     "plain_agent": 0.872727,
+     "sequential_refinement": 0.872727
+    },
+    "R2": {
+     "best_of_n": 0.714286,
+     "harness_scaling": 0.828571,
+     "plain_agent": 0.857143,
+     "sequential_refinement": 0.857143
+    },
+    "R3": {
+     "best_of_n": 0.85,
+     "harness_scaling": 0.8,
+     "plain_agent": 0.9,
+     "sequential_refinement": 0.9
+    }
+   }
+  },
+  "business.cost_per_verified_project_usd": {
+   "note": "model spend over trials with complete product success (phase 0 has no gates, so complete product success stands for 'passing all mandatory gates'); human time 0 at USD 75/h; runner infrastructure not metered; R2 spend is R1's original spend for those trials (the regrade spent nothing)",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": {
+      "spend_usd": 0.238951,
+      "usd_per_verified": 0.009558,
+      "verified": 25
+     },
+     "harness_scaling": {
+      "spend_usd": 0.400752,
+      "usd_per_verified": 0.013819,
+      "verified": 29
+     },
+     "plain_agent": {
+      "spend_usd": 0.145797,
+      "usd_per_verified": 0.00486,
+      "verified": 30
+     },
+     "sequential_refinement": {
+      "spend_usd": 0.190088,
+      "usd_per_verified": 0.006336,
+      "verified": 30
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "spend_usd": 0.310284,
+      "usd_per_verified": 0.018252,
+      "verified": 17
+     },
+     "harness_scaling": {
+      "spend_usd": 0.469315,
+      "usd_per_verified": 0.029332,
+      "verified": 16
+     },
+     "plain_agent": {
+      "spend_usd": 0.168635,
+      "usd_per_verified": 0.009369,
+      "verified": 18
+     },
+     "sequential_refinement": {
+      "spend_usd": 0.17329,
+      "usd_per_verified": 0.009627,
+      "verified": 18
+     }
+    }
+   }
+  },
+  "cost.cache_efficiency": {
+   "note": "cache-read tokens over all input tokens",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": 0.84714,
+     "harness_scaling": 0.859538,
+     "plain_agent": 0.872295,
+     "sequential_refinement": 0.86409
+    },
+    "R3": {
+     "best_of_n": 0.808349,
+     "harness_scaling": 0.82373,
+     "plain_agent": 0.80675,
+     "sequential_refinement": 0.824355
+    }
+   }
+  },
+  "cost.llm_invocations": {
+   "note": "model calls through the gateway; one component (the agent runtime) in phase 0",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": {
+      "per_trial_mean": 26.018182,
+      "total": 1431
+     },
+     "harness_scaling": {
+      "per_trial_mean": 37.163636,
+      "total": 2044
+     },
+     "plain_agent": {
+      "per_trial_mean": 10.363636,
+      "total": 570
+     },
+     "sequential_refinement": {
+      "per_trial_mean": 12.145455,
+      "total": 668
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "per_trial_mean": 32.3,
+      "total": 646
+     },
+     "harness_scaling": {
+      "per_trial_mean": 52.25,
+      "total": 1045
+     },
+     "plain_agent": {
+      "per_trial_mean": 13.75,
+      "total": 275
+     },
+     "sequential_refinement": {
+      "per_trial_mean": 14.5,
+      "total": 290
+     }
+    }
+   }
+  },
+  "cost.pareto_frontier": {
+   "note": "success against model spend per configuration within one source",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "frontier": [
+      "plain_agent"
+     ],
+     "points": [
+      {
+       "configuration": "plain_agent",
+       "spend_usd": 0.319697,
+       "success": 0.872727
+      },
+      {
+       "configuration": "best_of_n",
+       "spend_usd": 0.483389,
+       "success": 0.654545
+      },
+      {
+       "configuration": "sequential_refinement",
+       "spend_usd": 0.362788,
+       "success": 0.872727
+      },
+      {
+       "configuration": "harness_scaling",
+       "spend_usd": 0.747257,
+       "success": 0.709091
+      }
+     ]
+    },
+    "R3": {
+     "frontier": [
+      "plain_agent"
+     ],
+     "points": [
+      {
+       "configuration": "plain_agent",
+       "spend_usd": 0.168635,
+       "success": 0.9
+      },
+      {
+       "configuration": "best_of_n",
+       "spend_usd": 0.310284,
+       "success": 0.85
+      },
+      {
+       "configuration": "sequential_refinement",
+       "spend_usd": 0.17329,
+       "success": 0.9
+      },
+      {
+       "configuration": "harness_scaling",
+       "spend_usd": 0.469315,
+       "success": 0.8
+      }
+     ]
+    }
+   }
+  },
+  "cost.retry_overhead": {
+   "note": "spend on repeated samples (samples after the first) over total spend; refinement and self-review rounds inside one sample are not separable in the retained records and are counted as first-attempt spend",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": 0.499454,
+     "harness_scaling": 0.0,
+     "plain_agent": 0.0,
+     "sequential_refinement": 0.0
+    },
+    "R3": {
+     "best_of_n": 0.497343,
+     "harness_scaling": 0.0,
+     "plain_agent": 0.0,
+     "sequential_refinement": 0.0
+    }
+   }
+  },
+  "cost.tokens_per_component": {
+   "note": "from the host-written gateway usage logs (agent runtime)",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 738606,
+       "cache_read_input_tokens": 4104904,
+       "input_tokens": 2094,
+       "output_tokens": 699609
+      }
+     },
+     "harness_scaling": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 1288008,
+       "cache_read_input_tokens": 7901670,
+       "input_tokens": 3250,
+       "output_tokens": 1013828
+      }
+     },
+     "plain_agent": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 497508,
+       "cache_read_input_tokens": 3406768,
+       "input_tokens": 1248,
+       "output_tokens": 446632
+      }
+     },
+     "sequential_refinement": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 623421,
+       "cache_read_input_tokens": 3973125,
+       "input_tokens": 1498,
+       "output_tokens": 489958
+      }
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 488346,
+       "cache_read_input_tokens": 2065114,
+       "input_tokens": 1272,
+       "output_tokens": 456925
+      }
+     },
+     "harness_scaling": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 814929,
+       "cache_read_input_tokens": 3817775,
+       "input_tokens": 2034,
+       "output_tokens": 658136
+      }
+     },
+     "plain_agent": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 308134,
+       "cache_read_input_tokens": 1289109,
+       "input_tokens": 660,
+       "output_tokens": 234322
+      }
+     },
+     "sequential_refinement": {
+      "agent_runtime": {
+       "cache_creation_input_tokens": 279524,
+       "cache_read_input_tokens": 1315129,
+       "input_tokens": 690,
+       "output_tokens": 250259
+      }
+     }
+    }
+   }
+  },
+  "cost.usd_per_component": {
+   "note": "phase 0 baselines have a single model-using component (the agent runtime under test)",
+   "status": "RECOVERED",
+   "values": {
+    "R1": {
+     "best_of_n": {
+      "agent_runtime": 0.483389
+     },
+     "harness_scaling": {
+      "agent_runtime": 0.747257
+     },
+     "plain_agent": {
+      "agent_runtime": 0.319697
+     },
+     "sequential_refinement": {
+      "agent_runtime": 0.362788
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "agent_runtime": 0.310284
+     },
+     "harness_scaling": {
+      "agent_runtime": 0.469315
+     },
+     "plain_agent": {
+      "agent_runtime": 0.168635
+     },
+     "sequential_refinement": {
+      "agent_runtime": 0.17329
+     }
+    }
+   }
+  },
+  "delivery.human_review_time": {
+   "note": "the baseline pipeline has no human review step; no human time was spent in any trial",
+   "status": "NONE_BY_CONSTRUCTION",
+   "values": {
+    "R1": {
+     "best_of_n": 0,
+     "harness_scaling": 0,
+     "plain_agent": 0,
+     "sequential_refinement": 0
+    },
+    "R2": {
+     "best_of_n": 0,
+     "harness_scaling": 0,
+     "plain_agent": 0,
+     "sequential_refinement": 0
+    },
+    "R3": {
+     "best_of_n": 0,
+     "harness_scaling": 0,
+     "plain_agent": 0,
+     "sequential_refinement": 0
+    }
+   }
+  },
+  "delivery.interventions": {
+   "note": "the baseline pipeline has no human intervention point; no trial was touched by a person",
+   "status": "NONE_BY_CONSTRUCTION",
+   "values": {
+    "R1": {
+     "best_of_n": 0,
+     "harness_scaling": 0,
+     "plain_agent": 0,
+     "sequential_refinement": 0
+    },
+    "R2": {
+     "best_of_n": 0,
+     "harness_scaling": 0,
+     "plain_agent": 0,
+     "sequential_refinement": 0
+    },
+    "R3": {
+     "best_of_n": 0,
+     "harness_scaling": 0,
+     "plain_agent": 0,
+     "sequential_refinement": 0
+    }
+   }
+  },
+  "multistep.cumulative_regression": {
+   "note": "",
+   "status": "RECOVERED",
+   "values": {
+    "R3": {
+     "best_of_n": 0.0,
+     "harness_scaling": 0.05,
+     "plain_agent": 0.05,
+     "sequential_refinement": 0.05
+    }
+   }
+  },
+  "multistep.per_step_success": {
+   "note": "",
+   "status": "RECOVERED",
+   "values": {
+    "R3": {
+     "best_of_n": 0.95,
+     "harness_scaling": 0.933333,
+     "plain_agent": 0.966667,
+     "sequential_refinement": 0.966667
+    }
+   }
+  },
+  "multistep.whole_sequence_success": {
+   "note": "strict: every step passing at its own time and at the end",
+   "status": "RECOVERED",
+   "values": {
+    "R3": {
+     "best_of_n": 0.85,
+     "harness_scaling": 0.8,
+     "plain_agent": 0.9,
+     "sequential_refinement": 0.9
+    }
+   }
+  },
+  "product.architecture_violations": {
+   "note": "compiled architecture checks do not exist before phase 2; none ran",
+   "status": "UNAVAILABLE",
+   "values": {}
+  },
+  "product.hidden_acceptance_pass_rate": {
+   "note": "hidden tests passing in the final state over all admitted hidden tests (trials pooled per configuration)",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": 0.816901,
+     "harness_scaling": 0.912676,
+     "plain_agent": 0.915493,
+     "sequential_refinement": 0.957746
+    },
+    "R3": {
+     "best_of_n": 0.970115,
+     "harness_scaling": 0.965517,
+     "plain_agent": 0.974713,
+     "sequential_refinement": 0.974713
+    }
+   }
+  },
+  "product.nfr_targets_met": {
+   "note": "no phase 0 task states NFR targets and no NFR measurement ran",
+   "status": "UNAVAILABLE",
+   "values": {}
+  },
+  "product.regression_rate": {
+   "note": "share of trials whose change breaks a previously passing test: a pass-to-pass test failing in the final state, or (multi-step) an earlier step's test failing later",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": 0.0,
+     "harness_scaling": 0.0,
+     "plain_agent": 0.0,
+     "sequential_refinement": 0.0
+    },
+    "R3": {
+     "best_of_n": 0.0,
+     "harness_scaling": 0.05,
+     "plain_agent": 0.05,
+     "sequential_refinement": 0.05
+    }
+   }
+  },
+  "product.security_defects": {
+   "note": "no security scan ran in the baseline pipeline",
+   "status": "UNAVAILABLE",
+   "values": {}
+  },
+  "project.build_success": {
+   "note": "R2 = 7 single-step tasks, R3 = 4 multi-step tasks; separate environments, not pooled",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": {
+      "applicable": 35,
+      "rate": 1.0
+     },
+     "harness_scaling": {
+      "applicable": 35,
+      "rate": 1.0
+     },
+     "plain_agent": {
+      "applicable": 35,
+      "rate": 1.0
+     },
+     "sequential_refinement": {
+      "applicable": 35,
+      "rate": 1.0
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "applicable": 20,
+      "rate": 1.0
+     },
+     "harness_scaling": {
+      "applicable": 20,
+      "rate": 1.0
+     },
+     "plain_agent": {
+      "applicable": 20,
+      "rate": 1.0
+     },
+     "sequential_refinement": {
+      "applicable": 20,
+      "rate": 1.0
+     }
+    }
+   }
+  },
+  "project.complete_product_success": {
+   "note": "R2 = 7 single-step tasks, R3 = 4 multi-step tasks; separate environments, not pooled",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": {
+      "applicable": 35,
+      "rate": 0.714286
+     },
+     "harness_scaling": {
+      "applicable": 35,
+      "rate": 0.828571
+     },
+     "plain_agent": {
+      "applicable": 35,
+      "rate": 0.857143
+     },
+     "sequential_refinement": {
+      "applicable": 35,
+      "rate": 0.857143
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "applicable": 20,
+      "rate": 0.85
+     },
+     "harness_scaling": {
+      "applicable": 20,
+      "rate": 0.8
+     },
+     "plain_agent": {
+      "applicable": 20,
+      "rate": 0.9
+     },
+     "sequential_refinement": {
+      "applicable": 20,
+      "rate": 0.9
+     }
+    }
+   }
+  },
+  "project.public_interface_compatibility": {
+   "note": "R2 = 7 single-step tasks, R3 = 4 multi-step tasks; separate environments, not pooled",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": {
+      "applicable": 30,
+      "rate": 1.0
+     },
+     "harness_scaling": {
+      "applicable": 30,
+      "rate": 1.0
+     },
+     "plain_agent": {
+      "applicable": 30,
+      "rate": 1.0
+     },
+     "sequential_refinement": {
+      "applicable": 30,
+      "rate": 1.0
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "applicable": 20,
+      "rate": 1.0
+     },
+     "harness_scaling": {
+      "applicable": 20,
+      "rate": 1.0
+     },
+     "plain_agent": {
+      "applicable": 20,
+      "rate": 1.0
+     },
+     "sequential_refinement": {
+      "applicable": 20,
+      "rate": 1.0
+     }
+    }
+   }
+  },
+  "project.repo_integration": {
+   "note": "R2 = 7 single-step tasks, R3 = 4 multi-step tasks; separate environments, not pooled",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": {
+      "applicable": 25,
+      "rate": 0.76
+     },
+     "harness_scaling": {
+      "applicable": 25,
+      "rate": 0.8
+     },
+     "plain_agent": {
+      "applicable": 25,
+      "rate": 0.8
+     },
+     "sequential_refinement": {
+      "applicable": 25,
+      "rate": 1.0
+     }
+    },
+    "R3": {
+     "best_of_n": {
+      "applicable": 5,
+      "rate": 1.0
+     },
+     "harness_scaling": {
+      "applicable": 5,
+      "rate": 1.0
+     },
+     "plain_agent": {
+      "applicable": 5,
+      "rate": 1.0
+     },
+     "sequential_refinement": {
+      "applicable": 5,
+      "rate": 1.0
+     }
+    }
+   }
+  },
+  "project.requirement_coverage": {
+   "note": "R2 = 7 single-step tasks, R3 = 4 multi-step tasks; separate environments, not pooled",
+   "status": "RECOVERED",
+   "values": {
+    "R2": {
+     "best_of_n": 0.8666666666666666,
+     "harness_scaling": 0.9466666666666667,
+     "plain_agent": 0.9523809523809524,
+     "sequential_refinement": 0.9523809523809524
+    },
+    "R3": {
+     "best_of_n": 0.9541666666666666,
+     "harness_scaling": 0.9410087719298245,
+     "plain_agent": 0.9743421052631579,
+     "sequential_refinement": 0.9743421052631579
+    }
+   }
+  }
+ },
+ "purpose": "DESCRIPTIVE (CR-0006); sources are never pooled",
+ "requirement": "FR-EV-04",
+ "sources": {
+  "R1": {
+   "environment_digest": "sha256:712f4fe01938b7bce493316204dbc542269f28b2d1f71ea022c3b0b92aefa098",
+   "file": "candidates/cr-0006-baseline/report.json",
+   "report_digest": "sha256:cb58c4a42f2812d16591a715bb63391be5100009fa746388b6abd4252eac376d",
+   "run": "https://github.com/pmgarg/asmh/actions/runs/48878798478",
+   "usage_summary": {
+    "digest": "sha256:a0ef42e50fe446f5385ea1051acd39be9b7df561f31ac42fa001c413c94f48a9",
+    "problems": 0,
+    "run": "48878798478"
+   },
+   "what": "CR-0006 baseline, original grading"
+  },
+  "R2": {
+   "environment_digest": "sha256:cb93f7dd2f929028b43ffabcae8547c566e527b505b49687e46dadbe20c66438",
+   "file": "candidates/review-05/regrade-report.json",
+   "report_digest": "sha256:65f195f9d59dce60b53423b42611067467597ae8ec3aed44420081340665079f",
+   "run": "https://github.com/pmgarg/asmh/actions/runs/48933278735",
+   "what": "isolated regrade of R1 single-step tasks"
+  },
+  "R3": {
+   "environment_digest": "sha256:885e580c43fe24acf8219ca1fe023550d488c75e8ab696eadf2732cd5909e13b",
+   "file": "candidates/review-05/multistep-report.json",
+   "report_digest": "sha256:10e4336a5c80a0d4b7c1e6111b215c0c69c23f3be5f8e2a0f4fe856650a760a5",
+   "run": "https://github.com/pmgarg/asmh/actions/runs/48933288088",
+   "usage_summary": {
+    "digest": "sha256:12d125e4a7b8d87b721db82a7537fad70e1ace75e0b772fe1aa75da49b7509f1",
+    "problems": 0,
+    "run": "48933288088"
+   },
+   "what": "corrected multi-step executor"
+  }
+ },
+ "summary": {
+  "NONE_BY_CONSTRUCTION": 2,
+  "RECOVERED": 20,
+  "UNAVAILABLE": 5
+ }
+}
