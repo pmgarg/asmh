@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
+from asmh.core.api import (BudgetExhausted, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
@@ -59,7 +59,7 @@ MAX_ATTEMPTS = 3
 # on the stand-ins in FLOW_STANDINS: test_flow_relies_only_on_the_declared_standins keeps that list honest.
 FLOW_STANDINS = frozenset({
     "adrs_accepted", "arch_checks_registered", "architecture_selected",
-    "checkpoint_current", "defect_cap_not_reached", "design_coverage_complete",
+    "defect_cap_not_reached", "design_coverage_complete",
     "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
     "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
     "new_version_approved"})
@@ -582,14 +582,38 @@ def test_stopped_verification_refuses_late_results_and_cancels_the_task(store, e
     assert p.state("task", impl) == "CANCELLED" and p.state("execution_run", run) == "COMPLETED"
 
 
-def test_budget_exhaustion_suspends_the_run_and_escalates(store):
-    p = Platform(store)
+def _workspace(root):
+    import subprocess
+    ws = root / "ws"
+    ws.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"],
+                 ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
+    (ws / "app.py").write_text("print(1)\n")
+    return ws
+
+
+def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path):
+    """S1.3.4 + S1.3.1 through the composition: the gateway's reservation is refused, the control plane suspends the
+    task on its current checkpoint (T07 + R05), the owner gets an escalation, and nothing else changes."""
+    ws = _workspace(tmp_path)
+    p = Platform(store, workspace_of=lambda run: ws)
     _, impl = to_implementation(p)
     p.tick()
     tok = run_task(p, impl)
-    p.fire("task", impl, "T07", SVC, payload={"reason": "BUDGET_EXHAUSTED"})
+    run = p.proj("task", impl).data["current_run_id"]
+    rid = p.cp.budget.reserve_or_suspend(run, {"tokens": 100, "cost_usd": 0.01}, purpose="model",
+                                         idempotency_key="call-1")                   # within budget
+    p.cp.budget.ledger.settle(rid, {"tokens": 90, "cost_usd": 0.009})
+    with pytest.raises(PreconditionFailed) as exc:                                   # no checkpoint yet: T07 refused
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-2")
+    assert failed_guards(exc) == ["checkpoint_current"] and p.state("task", impl) == "RUNNING"
+    p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64)
+    with pytest.raises(BudgetExhausted):
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-3")
     t = p.proj("task", impl)
     assert t.state == "SUSPENDED" and lease_of(t.data).lease_id is None         # authority released
+    assert p.state("execution_run", run) == "SUSPENDED"                         # R05 coupled
     with pytest.raises(Conflict):
         p.leases.lease_live(impl, tok)
     esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"]
