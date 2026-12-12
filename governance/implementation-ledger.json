@@ -2255,7 +2255,25 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-01.md"
-   }
+   },
+   "requirements": [
+    "FR-POL-01",
+    "FR-POL-02",
+    "FR-POL-03",
+    "NFR-PF-01"
+   ],
+   "acceptance_tests": [
+    "AT-FR-POL-01",
+    "AT-FR-POL-02",
+    "AT-FR-POL-03",
+    "AT-NFR-PF-01"
+   ],
+   "implementation": [
+    "asmh/policy/engine.py",
+    "asmh/policy/pep.py",
+    "asmh/policy/pdp.py",
+    "asmh/policy/floor.py"
+   ]
   },
   "S1.4.2": {
    "status": "CANDIDATE_READY",
@@ -2269,7 +2287,21 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-01.md"
-   }
+   },
+   "requirements": [
+    "FR-POL-04",
+    "FR-POL-09"
+   ],
+   "acceptance_tests": [
+    "AT-FR-POL-04",
+    "AT-FR-POL-09"
+   ],
+   "implementation": [
+    "asmh/policy/bundle.py",
+    "asmh/policy/bundles/base",
+    "asmh/security/toolchain.py",
+    "asmh/security/dsse.py"
+   ]
   },
   "S1.4.3": {
    "status": "CANDIDATE_READY",
@@ -2281,7 +2313,23 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-03.md"
-   }
+   },
+   "requirements": [
+    "FR-POL-05",
+    "FR-POL-06",
+    "FR-POL-08",
+    "FR-GT-04"
+   ],
+   "acceptance_tests": [
+    "AT-FR-POL-05",
+    "AT-FR-POL-06",
+    "AT-FR-POL-08",
+    "AT-FR-GT-04"
+   ],
+   "implementation": [
+    "asmh/policy/approvals.py",
+    "asmh/policy/pep.py"
+   ]
   },
   "S1.4.4": {
    "status": "NOT_STARTED",
@@ -2298,7 +2346,17 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-04.md"
-   }
+   },
+   "requirements": [
+    "FR-POL-10"
+   ],
+   "acceptance_tests": [
+    "AT-FR-POL-10"
+   ],
+   "implementation": [
+    "asmh/policy/authz.py",
+    "asmh/policy/contracts/openapi.yaml"
+   ]
   },
   "S1.4.6": {
    "status": "CANDIDATE_READY",
@@ -2310,7 +2368,17 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-04.md"
-   }
+   },
+   "requirements": [
+    "FR-POL-11"
+   ],
+   "acceptance_tests": [
+    "AT-FR-POL-11"
+   ],
+   "implementation": [
+    "asmh/policy/autonomy.py",
+    "asmh/policy/bundles/base/policy/autonomy.rego"
+   ]
   },
   "S1.5.1": {
    "status": "NOT_STARTED",
@@ -2541,7 +2609,19 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-02.md"
-   }
+   },
+   "requirements": [
+    "FR-VR-10",
+    "FR-VR-11"
+   ],
+   "acceptance_tests": [
+    "AT-FR-VR-10",
+    "AT-FR-VR-11"
+   ],
+   "implementation": [
+    "asmh/thread/evidence.py",
+    "asmh/security/signer.py"
+   ]
   },
   "S1.10.2": {
    "status": "CANDIDATE_READY",
@@ -2554,7 +2634,16 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-02.md"
-   }
+   },
+   "requirements": [
+    "FR-VR-11"
+   ],
+   "acceptance_tests": [
+    "AT-FR-VR-11"
+   ],
+   "implementation": [
+    "asmh/thread/evidence.py"
+   ]
   },
   "S1.11.1": {
    "status": "NOT_STARTED",
@@ -2587,7 +2676,16 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-02.md"
-   }
+   },
+   "requirements": [
+    "FR-DT-03"
+   ],
+   "acceptance_tests": [
+    "AT-FR-DT-03"
+   ],
+   "implementation": [
+    "asmh/thread/stores.py"
+   ]
   },
   "S1.12.3": {
    "status": "NOT_STARTED",
