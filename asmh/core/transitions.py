@@ -26,9 +26,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.eventlog import EventDraft
 from asmh.core.frozen import FrozenDict, freeze, thaw
-from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError,
+from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
+                                  ValidationError,
                                   is_id, record_digest)
 from asmh.core.statemachines import K2Model, Transition, base_name, k2
 from asmh.core.store import Projection, StateStore, projection
@@ -176,8 +178,10 @@ def _split(call: str) -> tuple[str, str | None]:
 class TransitionEngine:
     def __init__(self, store: StateStore, *, guards: Mapping[str, GuardFn], effects: Mapping[str, EffectFn],
                  model: K2Model | None = None, partner_fields: Mapping[tuple[str, str], str] | None = None,
-                 partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None):
+                 partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None,
+                 enabled_phase: int = RUNTIME_PHASE):
         self.store, self.k2 = store, model or k2()
+        self.enabled_phase = enabled_phase          # later phases only in contract tests (asmh.core.enablement)
         self.guards, self.effects = dict(guards), dict(effects)
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
         self.partner_resolvers = dict(partner_resolvers or {})
@@ -247,6 +251,9 @@ class TransitionEngine:
                       expected_version: int, *, causation_id: str | None, note: str,
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
+        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase)
+        if why:
+            raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
         have = cur.version if cur else 0
         if have != expected_version:
             raise Conflict("stale entity version", entity_type=entity_type, entity_id=entity_id,
@@ -276,7 +283,7 @@ class TransitionEngine:
     def transition(self, cmd: Command) -> TransitionResult:
         try:
             return self._transition(cmd)
-        except (Conflict, PreconditionFailed, NotFound) as exc:
+        except (Conflict, PreconditionFailed, NotFound, PolicyDenied) as exc:
             self._record_rejection(cmd, exc)
             raise
 
@@ -389,6 +396,9 @@ class TransitionEngine:
         data = thaw(cur.data)
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
+        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase)
+        if why:
+            raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
         after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
                  "data": data}
         payload = {"projection": after, "from": cur.state, "to": tr.to, "trigger": tr.trigger,
