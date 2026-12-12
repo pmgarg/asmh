@@ -6,8 +6,9 @@ import copy
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
-from asmh.evals.api import (ArmRecord, ProtocolReview, analyse, check_protocol, endpoint_table, load_protocol,
-                            pipeline_rates, protocol_digest, run_authorised, total_tasks)
+from asmh.evals.api import (ArmRecord, ProtocolReview, SliceQualification, analyse, check_protocol, endpoint_table,
+                            load_protocol, pipeline_rates, protocol_digest, run_authorised, total_tasks)
+from asmh.evals.protocol import qualification_items
 
 
 def proto() -> dict:
@@ -19,10 +20,21 @@ def approved(p: dict, reviewer: str = "Prateek") -> ProtocolReview:
                           tuple(o["id"] for o in p.get("open_items") or []))
 
 
-def test_registered_protocol_satisfies_rules_and_is_awaiting_review():
+def qualified(p: dict, sid: str, **over) -> SliceQualification:
+    s = next(s for s in p["slices"] if s["id"] == sid)
+    items = {i: ("PASS", f"https://github.com/pmgarg/asmh/actions/runs/1#{i}") for i in qualification_items(s)}
+    items.update(over)
+    return SliceQualification(protocol_digest(p), sid, items)
+
+
+def all_qualified(p: dict) -> dict:
+    return {s["id"]: qualified(p, s["id"]) for s in p["slices"]}
+
+
+def test_registered_protocol_satisfies_rules_and_is_awaiting_digest_approval():
     p = load_protocol()
     assert check_protocol(p) == []
-    assert p["status"] == "DRAFT_FOR_REVIEW"
+    assert p["status"] == "SUBMITTED_FOR_DIGEST_APPROVAL" and p["version"] == 2
     assert protocol_digest(p).startswith("sha256:")
 
 
@@ -96,13 +108,68 @@ def test_open_items_and_unselected_slices_block_runs():
     with pytest.raises(PolicyDenied, match="human_review_rate"):
         run_authorised(p, approved(p), "SLICE-1")
     p["budget"]["human_review_rate"] = 75
-    r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ("OI-3",))
+    p["open_items"] = [{"id": "OI-9", "question": "x"}]
+    r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ())
     with pytest.raises(PolicyDenied, match="open items"):
-        run_authorised(p, r, "SLICE-1")
+        run_authorised(p, r, "SLICE-1", qualified(p, "SLICE-1"))
+    p["open_items"] = []
     r = approved(p)
-    run_authorised(p, r, "SLICE-1")                  # FIXED subject: allowed once everything is closed
+    run_authorised(p, r, "SLICE-1", qualified(p, "SLICE-1"))   # FIXED subject: allowed once everything is closed
+    p["slices"][1]["selection"]["status"] = "OPEN"
+    r = approved(p)
     with pytest.raises(PolicyDenied, match="not selected"):
-        run_authorised(p, r, "SLICE-2")
+        run_authorised(p, r, "SLICE-2", qualified(p, "SLICE-2"))
+
+
+def test_no_slice_runs_without_runtime_qualification_evidence():
+    p = proto()
+    r = approved(p)
+    for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
+        with pytest.raises(PolicyDenied, match="runtime qualification"):
+            run_authorised(p, r, sid)                                  # none qualified yet: nothing claimed
+        run_authorised(p, r, sid, qualified(p, sid))
+    item = "api-abi-analyzer"
+    for bad in (("FAIL", "ref"), ("PASS", ""), ("PASS", None), ()):
+        with pytest.raises(PolicyDenied, match="runtime qualification"):
+            run_authorised(p, r, "SLICE-2", qualified(p, "SLICE-2", **{item: bad}))
+    with pytest.raises(PolicyDenied, match="runtime qualification"):            # bound to slice and digest
+        run_authorised(p, r, "SLICE-3", qualified(p, "SLICE-2"))
+    q = qualified(p, "SLICE-1")
+    p2 = proto()
+    p2["analysis"]["mmi"] = 0.05
+    with pytest.raises(PolicyDenied):
+        run_authorised(p2, approved(p2), "SLICE-1", q)
+
+
+def test_owner_slice_selections_and_ablations_recorded():
+    p = load_protocol()
+    s2, s3 = p["slices"][1]["selection"], p["slices"][2]["selection"]
+    assert s2["status"] == "SELECTED" and s2["subject"]["commit"] == "3620e9d151a1a74ee8132af3770f3e28b4b4b66c"
+    assert s2["subject"]["version"] == "v3.9.4" and s2["subject"]["licence"] == "Apache-2.0"
+    assert s3["status"] == "SELECTED" and s3["subject"]["doi"] == "10.1137/09074721X"
+    assert {ab["id"] for s in p["slices"] for ab in s["ablations"]} == {
+        "F-minus-planning", "F-minus-context-strategy", "F-minus-research-depth"}
+    assert {"pinned-offline-build", "dependency-policy", "existing-test-suite", "api-abi-analyzer"} <= set(
+        qualification_items(p["slices"][1]))
+    assert {"paper-contract", "selected-experiment", "test-matrix-sources", "reference-results",
+            "numerical-tolerances", "resource-constraints"} <= set(qualification_items(p["slices"][2]))
+    assert "reference answers" in p["slices"][2]["evaluator_controlled"]
+
+
+@pytest.mark.parametrize("mutate, expect", [
+    (lambda p: p["slices"][0]["ablations"][0].update(preserves_mandatory_controls=False), "mandatory control"),
+    (lambda p: p["slices"][0]["ablations"][0].update(configuration_difference={"planning": "x", "sandbox": "off"}),
+     "configuration difference"),
+    (lambda p: p["slices"][1]["ablations"][0].pop("configuration_difference"), "configuration difference"),
+    (lambda p: p["slices"][2]["ablations"][0].pop("compares"), "what it compares"),
+    (lambda p: p["slices"][1]["selection"].pop("subject"), "exact subject"),
+    (lambda p: p["slices"][2].pop("qualification_required"), "qualification_required"),
+    (lambda p: p["slices"][1]["qualification_required"].pop(-1), "ablation-control-equivalence"),
+])
+def test_ablation_and_selection_rules(mutate, expect):
+    p = proto()
+    mutate(p)
+    assert any(expect in x for x in check_protocol(p)), check_protocol(p)
 
 
 def test_invalid_protocol_cannot_be_authorised_even_with_review():
@@ -164,19 +231,18 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     sc = _scores(p)
     p_for_select = dict(p)
     p_for_select["slices"] = [s for s in p["slices"] if s["id"] == "SLICE-1"]
-    # SLICE-2 / SLICE-3 subjects are not selected, so an approved review still cannot authorise them
+    # no slice is runtime-qualified, so an approved review still cannot authorise them
     r = analyse(p, sc, _records(p), review=approved(p))
-    assert r["qualification"] == "DESCRIPTIVE" and "not selected" in r["qualification_reason"]
-    for s in p["slices"]:
-        s["selection"]["status"] = "SELECTED"
+    assert r["qualification"] == "DESCRIPTIVE" and "runtime qualification" in r["qualification_reason"]
     good = approved(p)
-    r = analyse(p, sc, _records(p), review=good)
+    r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p))
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
-    assert analyse(p, sc, _records(p), review=None)["qualification"] == "DESCRIPTIVE"
+    assert analyse(p, sc, _records(p), review=None, qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
     stale = ProtocolReview("sha256:" + "0" * 64, "Prateek", "APPROVED", "t", good.closed_items)
-    assert analyse(p, sc, _records(p), review=stale)["qualification"] == "DESCRIPTIVE"
-    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, _scores(p, f_score=0.52), _records(p),
-                                                            review=good)["comparisons"])
+    assert analyse(p, sc, _records(p), review=stale,
+                   qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
+    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, _scores(p, f_score=0.52), _records(p), review=good,
+                                                            qualifications=all_qualified(p))["comparisons"])
 
 
 def test_infrastructure_failures_count_as_zero():
@@ -274,8 +340,8 @@ def test_owner_rate_decision_recorded_and_sensitivity_reported():
     p = load_protocol()
     b = p["budget"]
     assert b["human_review_rate"] == 75 and b["currency"] == "USD" and list(b["sensitivity_rates"]) == [50, 100]
-    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2"}
-    assert {o["id"] for o in p["open_items"]} == {"OI-3", "OI-4"}             # not approved by assertion
+    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4"}
+    assert list(p["open_items"]) == []
     q = proto()
     out = analyse(q, _scores(q), _records(q))
     s = out["review_rate_sensitivity"]

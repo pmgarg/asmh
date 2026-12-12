@@ -1666,7 +1666,8 @@
     "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
     "merged": "main d26a53c (PR 5)"
    },
-   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed; review 02 corrections IR09 (SEALED-1 retired) on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)"
+   "note": "owner review required (acceptance = reviewed by Prateek); repo public since 2026-12-11: SEALED-1 exposed; review 02 corrections IR09 (SEALED-1 retired) on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md)",
+   "owner_decision": "APPROVED by Prateek 2026-12-12 14:08 UTC (against main 0713dac) subject to focused documentation updates; applied on governance/register-independent-verifier (handoff governance/handoffs/phase0-owner-decisions-2026-12-12.md). Status stays CANDIDATE_READY until the signed phase 0 exit decision."
   },
   "S0.1.5": {
    "status": "CANDIDATE_READY",
@@ -1923,7 +1924,8 @@
     "ci_sha": "f7aa798de8e93f40bfed2622201ce281ecab12e4",
     "merged": "main d26a53c (PR 5)"
    },
-   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: review rate 75 USD/h, sensitivity on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)"
+   "note": "pre-registration DRAFT_FOR_REVIEW; open items OI-1..OI-4; no run authorised; review 02 corrections IR14 on phase0/review-02-fixes (governance/handoffs/review-02-fixes.md); review 03: review rate 75 USD/h, sensitivity on phase0/review-03-fixes (governance/handoffs/review-03-fixes.md)",
+   "owner_decision": "OI-3 and OI-4 closed by owner decision 2026-12-12 14:08 UTC; protocol v2 submitted for digest approval (handoff governance/handoffs/phase0-owner-decisions-2026-12-12.md). No slice runtime-qualified."
   },
   "S0.5.3": {
    "status": "CANDIDATE_READY",
