@@ -31,3 +31,7 @@ __all__ += ["TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "t
 from asmh.security.admission import Admission, OrgContext, admit, admit_closure, verified_policy  # noqa: F401,E402
 
 __all__ += ["Admission", "OrgContext", "admit", "admit_closure", "verified_policy"]
+from asmh.security.source_track import (INTEGRATION_CONTROLLER, ProtectedBranchGuard,  # noqa: F401,E402
+                                        SourceProvenanceLog, guarded_update)
+
+__all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceLog", "guarded_update"]

@@ -1,6 +1,6 @@
 # Handoff: phase 1 workstream B, batch 6a (digital thread: trace graph, project memory; telemetry redaction)
 
-Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05) and S1.13.5 (FR-RL-01), IMPLEMENTED (candidate commit and CI recorded in the
+Stories S1.12.1 (FR-DT-01, FR-DT-02), S1.12.3 (FR-KN-01), S1.13.3 (NFR-PR-05), S1.13.5 (FR-RL-01) and S1.17.10 (NFR-SE-09), IMPLEMENTED (candidate commit and CI recorded in the
 ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
 
 ## S1.12.1 `asmh/thread/trace.py`
@@ -51,6 +51,18 @@ ledger once green). Branch phase1/ws-b-policy. No self-acceptance.
   registry route), the PEP hook for package-manager installs (S1.4.x dep.add already ASKs for HIGH risk), and the
   merge-time import resolution of merge_rules (workstream D integration controller).
 
+## S1.17.10 `asmh/security/source_track.py`
+
+* Source provenance record per protected-branch revision (repo, branch, old, new, tree, parents, merge request,
+  intent, gate evidence), written only by `asmh-integration-controller` through `put_record("source_provenance")`
+  (hash-chained). `ProtectedBranchGuard.check` refuses: no record, a record not written by the controller (checked
+  on the event's actor, not the record's fields), a non-fast-forward update, a record whose tree or parents differ
+  from git. `guarded_update` wraps the ref update. Tested on a real git repository.
+* Integration: workstream D's `GitHost.update_branch` must call `guarded_update` for protected branches, and the
+  integration controller must call `SourceProvenanceLog.record` before moving the ref (told D).
+* Owner item: a signed source attestation (VSA) needs a trust-policy amendment (record_signers has no source
+  predicate); not needed for L2.
+
 ## Checks
 
-tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34).
+tests/dev/test_trace_graph.py (17), tests/dev/test_project_memory.py (36), tests/dev/test_telemetry.py (10), tests/dev/test_dependency_admission.py (34), tests/dev/test_source_track.py (7).
