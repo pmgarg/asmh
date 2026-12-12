@@ -23,6 +23,10 @@ on:
         description: "Pipeline baseline arguments: --model M --price IN OUT [--long-price IN OUT ABOVE] [--upstream openrouter] --tasks ... [--trials N]"
         required: false
         default: ""
+      baseline_report_run:
+        description: "Print the report of an earlier baseline run on this runner (its run id; no spend)"
+        required: false
+        default: ""
       baseline_mode:
         description: "calibrate (one plain sample per task, measures cost) or run (the full baseline)"
         required: false
@@ -95,5 +99,11 @@ jobs:
           uv run --frozen python tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS
           [ "$MODE" = run ] || exit 0
-          python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ('status','environment_digest','configurations','pipeline_baseline')}, indent=1, default=str)[:20000])" \
-            "$HOME/asmh-runs/baseline-${{ github.run_id }}/report.json"
+          bash tools/print_baseline_report.sh "$OUT/report.json"
+      - name: Print an earlier CR-0006 baseline report (no spend)
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_report_run != ''
+        env:
+          RUN: ${{ inputs.baseline_report_run }}
+        run: |
+          case "$RUN" in *[!0-9]*) echo "baseline_report_run must be a run id"; exit 2;; esac
+          bash tools/print_baseline_report.sh "$HOME/asmh-runs/baseline-$RUN/report.json"
