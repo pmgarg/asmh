@@ -1,0 +1,72 @@
+"""Budget authorisation at lease time and suspension on exhaustion (S1.3.4; LLD C02.5, C03.2; FR-CP-07, FR-CP-08).
+
+* `budget_reserved` (K2 T03, AUTHORISATION): evaluated in the committing transaction (INV-16). A new run may be
+  leased only if the project account and a fresh run account under the task's budget can both still take the first
+  call's maximum (`first_call` guard input from the scheduler, at least FIRST_CALL_FLOOR). A project over quota, or a
+  project or task without a budget, gets no new run. The first call itself is then reserved by the gateway through
+  asmh.core.budget.BudgetLedger before it is made, like every later call.
+* `BudgetControl.exhausted(task_id)`: what the control plane does when a reservation is refused (BudgetExhausted):
+  T07 with reason BUDGET_EXHAUSTED from RUNNING (R05 couples: checkpoint written, sandbox paused or destroyed) or
+  VERIFYING. T07's effects release the lease and create the owner's escalation (B's escalation.create). Nothing else
+  changes: no gate, approval or evidence is touched, and no mandatory control is skipped or downgraded (FR-CP-08).
+  T07 needs `checkpoint_current` (S1.3.1); until a checkpoint exists the suspension is refused (fail closed) and the
+  run's next reservation keeps failing, so nothing is spent past the limit.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from asmh.core.api import BUDGET_DIMENSIONS as DIMENSIONS
+from asmh.core.api import (BudgetExhausted, BudgetLedger, Command, Conflict, GuardContext, ReadView, ValidationError,
+                           budget_amounts as amounts, budget_headroom as headroom)
+
+FIRST_CALL_FLOOR = {"tokens": 1, "cost_usd": 0, "wall_seconds": 1}     # a lease must leave room for some work
+BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+CONTROL_PLANE = {"id": "asmh-control-plane", "kind": "service"}
+
+
+def first_call(guard_inputs: Mapping[str, Any] | None) -> dict[str, float]:
+    """The scheduler's estimate of the first call's maximum, never below FIRST_CALL_FLOOR."""
+    est = amounts((guard_inputs or {}).get("first_call") or {})
+    return {d: max(est[d], FIRST_CALL_FLOOR.get(d, 0)) for d in DIMENSIONS}
+
+
+def budget_reserved(ctx: GuardContext):
+    why = headroom(ctx.view, ctx.entity, first_call(ctx.command.guard_inputs))
+    return (not why), ("; ".join(why) if why else "project and run budgets can take the first call")
+
+
+class BudgetControl:
+    def __init__(self, engine: Any, *, actor: Mapping[str, str] = CONTROL_PLANE):
+        self.engine, self.actor = engine, dict(actor)
+        self.ledger = BudgetLedger(engine)
+
+    @staticmethod
+    def guards() -> dict:
+        return {"budget_reserved": budget_reserved}
+
+    def reserve_or_suspend(self, run_id: str, maximum: Mapping[str, Any], *, purpose: str,
+                           idempotency_key: str) -> str:
+        """The gateway's call: a reservation id, or the task suspended for budget and BudgetExhausted re-raised."""
+        try:
+            return self.ledger.reserve(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
+        except BudgetExhausted as exc:
+            task_id = exc.extensions.get("task_id")
+            if isinstance(task_id, str):
+                self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail])
+            raise
+
+    def exhausted(self, task_id: str, *, reasons: list[str]) -> dict:
+        with self.engine.store.read() as u:
+            t = ReadView(u).projection("task", task_id)
+        if t is None:
+            raise ValidationError(f"no task {task_id}")
+        if t.state not in ("RUNNING", "VERIFYING"):
+            raise Conflict(f"task {task_id} is {t.state}: only a running or verifying task is suspended for budget")
+        res = self.engine.transition(Command("task", task_id, "T07", t.version, self.actor,
+                                             f"budget-exhausted:{task_id}:{t.version}", t.data["project_id"],
+                                             payload={"reason": BUDGET_EXHAUSTED, "details": list(reasons)}))
+        return {"state": res.state, "events": list(res.response.get("events", ()))}
+
+
+__all__ = ["BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved", "first_call"]

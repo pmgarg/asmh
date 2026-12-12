@@ -2917,9 +2917,45 @@
    ]
   },
   "S1.3.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_budget_ledger.py",
+    "governance/handoffs/phase1-ws-a-batch-14.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-07",
+    "FR-CP-08"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_budget_ledger.py::test_reserve_settle_release_keep_run_and_project_accounts_in_step",
+    "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
+    "tests/dev/test_budget_ledger.py::test_the_project_budget_caps_the_sum_of_its_runs",
+    "tests/dev/test_budget_ledger.py::test_actual_spend_over_the_reservation_is_booked_and_stops_the_next_call",
+    "tests/dev/test_budget_ledger.py::test_no_budget_means_no_spend",
+    "tests/dev/test_budget_ledger.py::test_amounts_are_validated",
+    "tests/dev/test_budget_ledger.py::test_a_finished_run_cannot_spend",
+    "tests/dev/test_budget_ledger.py::test_lease_needs_headroom_for_the_first_call",
+    "tests/dev/test_budget_ledger.py::test_no_budget_no_lease",
+    "tests/dev/test_budget_ledger.py::test_first_call_estimate_bigger_than_the_run_budget_is_refused",
+    "tests/dev/test_budget_ledger.py::test_exhaustion_suspends_with_an_escalation_and_touches_no_gate",
+    "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
+    "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget"
+   ],
+   "code_refs": [
+    "asmh/core/budget.py",
+    "asmh/sched/budget.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose BudgetControl.guards() (budget_reserved) in ControlPlane, dropping the stand-in",
+    "B/C: the model gateway (B RoutedGateway, C Pi model channel) and tool broker call BudgetControl.reserve_or_suspend before each call and BudgetLedger.settle/release after it",
+    "A: T07 needs checkpoint_current (S1.3.1); until then a budget suspension is refused (fail closed) and spend stays blocked"
+   ]
   },
   "S1.3.5": {
    "status": "IN_PROGRESS",
