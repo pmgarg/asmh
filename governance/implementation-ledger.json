@@ -2321,9 +2321,27 @@
    "independent_review": null
   },
   "S1.5.3": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_identity_tools.py",
+    "governance/handoffs/phase1-ws-b-batch-05a.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md"
+   },
+   "requirements": [
+    "NFR-SE-02",
+    "NFR-SE-03"
+   ],
+   "acceptance_tests": [
+    "AT-NFR-SE-02",
+    "AT-NFR-SE-03"
+   ],
+   "implementation": [
+    "asmh/security/identity.py"
+   ]
   },
   "S1.5.4": {
    "status": "NOT_STARTED",
@@ -2331,9 +2349,28 @@
    "independent_review": null
   },
   "S1.5.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_identity_tools.py",
+    "governance/handoffs/phase1-ws-b-batch-05a.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md"
+   },
+   "requirements": [
+    "NFR-SE-04"
+   ],
+   "acceptance_tests": [
+    "AT-NFR-SE-04"
+   ],
+   "implementation": [
+    "asmh/security/tools.py",
+    "asmh/security/contracts/builtin-tools.yaml",
+    "asmh/security/contracts/tool-registry.json",
+    "tools/gen_tool_registry.py"
+   ]
   },
   "S1.5.6": {
    "status": "NOT_STARTED",
@@ -2341,9 +2378,25 @@
    "independent_review": null
   },
   "S1.5.7": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_identity_tools.py",
+    "governance/handoffs/phase1-ws-b-batch-05a.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-b-policy",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md"
+   },
+   "requirements": [
+    "NFR-SE-08"
+   ],
+   "acceptance_tests": [
+    "AT-NFR-SE-08"
+   ],
+   "implementation": [
+    "asmh/security/signer.py"
+   ]
   },
   "S1.6.1": {
    "status": "NOT_STARTED",

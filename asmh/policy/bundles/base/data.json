@@ -285,13 +285,13 @@
   },
   "tools": {
    "registered": [
-    "read_file",
-    "write_file",
     "edit_file",
     "list_dir",
+    "read_file",
+    "run_tests",
     "search",
     "shell",
-    "run_tests"
+    "write_file"
    ]
   }
  }

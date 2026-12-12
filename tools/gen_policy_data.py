@@ -49,7 +49,6 @@ EXAMPLES = [
 ]
 
 BASE = {
-    "tools": {"registered": ["read_file", "write_file", "edit_file", "list_dir", "search", "shell", "run_tests"]},
     "network": {"allowlist": ["pypi.org:443", "files.pythonhosted.org:443", "registry.npmjs.org:443"]},
     "deps": {"registries": ["pypi", "npm"]},
     "services": {"integration_controller": "asmh-integration-controller", "memory": "asmh-memory-service",
@@ -62,7 +61,9 @@ BASE = {
 def build() -> dict:
     pk = yaml.safe_load((ROOT / "asmh/core/contracts/proposal-kinds.yaml").read_text("utf-8"))["kinds"]
     kinds = {k: {"roles": sorted(v["roles"]), "task_kinds": sorted(v["task_kinds"])} for k, v in sorted(pk.items())}
-    return {"config": {**BASE, "proposal_kinds": kinds}}
+    from asmh.security.tools import ToolRegistry           # S1.5.5: policy and registry name the same tools
+    tools = {"registered": ToolRegistry.packaged().policy_tool_names()}
+    return {"config": {**BASE, "proposal_kinds": kinds, "tools": tools}}
 
 
 def render() -> str:
