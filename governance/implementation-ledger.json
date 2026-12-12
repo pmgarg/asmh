@@ -5705,14 +5705,16 @@
    "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-13.md",
-    "tests/dev/test_threat_model.py"
+    "tests/dev/test_threat_model.py",
+    "governance/handoffs/phase1-ws-d-batch-18.md"
    ],
    "independent_review": null,
    "requirements": [
     "FR-VR-28"
    ],
    "code_refs": [
-    "asmh/verify/threat_model.py"
+    "asmh/verify/threat_model.py",
+    "asmh/verify/contracts/threat-model.cr-0008.schema.json"
    ],
    "acceptance_tests": [
     "tests/dev/test_threat_model.py::test_web_saas_spec_is_blocked_without_a_current_reviewed_threat_model",
@@ -5723,11 +5725,14 @@
     "tests/dev/test_threat_model.py::test_altered_record_is_not_current",
     "tests/dev/test_threat_model.py::test_derived_obligations_are_mandatory_security_gate_items",
     "tests/dev/test_threat_model.py::test_asvs_chapters_follow_the_model",
-    "tests/dev/test_threat_model.py::test_records_persist"
+    "tests/dev/test_threat_model.py::test_records_persist",
+    "tests/dev/test_threat_model.py::test_packaged_schema_is_the_approved_cr_0008_text",
+    "tests/dev/test_threat_model.py::test_the_k5_envelope_is_enforced",
+    "tests/dev/test_threat_model.py::test_submitter_must_be_the_author_and_cannot_self_review"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-13",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-13.md"
+    "branch": "phase1/ws-d-batch-18",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-18.md"
    },
    "integration_pending": [
     {
@@ -5757,7 +5762,8 @@
      "item": "SECURITY gate built with with_threat_model_items in gate.evaluate",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
     }
-   ]
+   ],
+   "note": "CR-0008 (approved 2026-12-12 19:52 UTC): record:threat_model validated against the typed K5 ThreatModel schema (packaged byte copy of the CR text); the module's own schema removed"
   },
   "S1.17.5": {
    "status": "CANDIDATE_READY",
