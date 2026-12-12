@@ -1,0 +1,239 @@
+"""S1.2.4 (FR-TG-01, FR-TG-06, with FR-TG-07): cyclic, dangling, untraced, unauthorised or oversized task-graph
+proposals are rejected and commit nothing; an accepted proposal commits all its tasks in one transaction, and the
+scheduler then authorises them on their own merits."""
+from __future__ import annotations
+
+import pytest
+from hypothesis import given, settings, strategies as st
+
+from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine,
+                           new_id, thaw)
+from asmh.core.statemachines import k2
+from asmh.sched.admission import PlannerAdmission, Rejected, kahn_acyclic
+from asmh.sched.leases import LeaseManager
+from asmh.sched.project import ProjectLifecycle
+from asmh.sched.scheduler import Scheduler, SchedulerGuards
+
+K2 = k2()
+SVC = {"id": "asmh-control-plane", "kind": "service"}
+PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
+IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"]
+BUDGET = {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}
+
+
+def create_run(ctx):
+    r = new_id("run")
+    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, 0)
+    ctx.patch(current_run_id=r)
+
+
+class World:
+    def __init__(self, store, planner_kind="PLANNING"):
+        self.store = store
+        self.leases = LeaseManager(None)
+        life = ProjectLifecycle()
+        guards = {p: (lambda ctx: True) for p in PREDICATES}
+        guards.update(self.leases.guards())
+        guards.update(SchedulerGuards().predicates())
+        guards.update(life.predicates())
+        effects = {e: (lambda ctx: None) for e in IN_TXN}
+        effects.update(self.leases.effects())
+        effects.update(life.effects())
+        effects["run.create_or_resume"] = create_run
+        self.eng = TransitionEngine(store, guards=guards, effects=effects)
+        self.leases.engine = life.engine = self.eng
+        self.prj = new_id("prj")
+        self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
+                        data={"request_accepted": True, "owner": "usr-o", "risk_class": "LOW"})
+        self.set("project", self.prj, "DESIGN")
+        self.req = self.new("requirement", "APPROVED", version=2, stale=False)
+        self.set("requirement", self.req, criteria=[f"{self.req}.AC1", f"{self.req}.AC2"])
+        self.sched = Scheduler(self.eng, self.prj)
+        basis = {"kind": "APPROVED_REQUIREMENTS"} if planner_kind == "DESIGN" else {"kind": "PROJECT_REQUEST"}
+        self.planner = self.new("task", "PENDING", kind=planner_kind, role="planner", workspace="ro", depends_on=[],
+                                authorization_basis=basis, requirement_refs=[{"id": self.req, "version": 2}])
+        self.sched.tick()
+        assert self.state(self.planner) == "LEASED"
+        self.token = self.proj("task", self.planner).data["lease_token"]
+        self.adm = PlannerAdmission(self.eng, self.leases)
+
+    def proj(self, machine, eid):
+        with self.store.read() as u:
+            return u.projections.get(machine, eid)
+
+    def state(self, tid):
+        return self.proj("task", tid).state
+
+    def set(self, machine, eid, state=None, **data):
+        p = self.proj(machine, eid)
+        with self.store.transaction() as u:
+            self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
+                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   note="fixture")
+
+    def new(self, machine, state, **data):
+        eid = new_id({"requirement": "req", "task": "tsk"}[machine])
+        self.eng.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=data)
+        self.set(machine, eid, state)
+        return eid
+
+    def tasks(self):
+        with self.store.read() as u:
+            return {t.entity_id: t for t in u.projections.list("task") if t.data.get("project_id") == self.prj}
+
+    def item(self, ref, kind="IMPLEMENTATION", deps=(), objective="o1", **over):
+        role = {"IMPLEMENTATION": "builder", "REPAIR": "builder", "DESIGN": "planner", "ELICITATION": "planner",
+                "RESEARCH": "research", "VERIFICATION_JOB": "verifier"}.get(kind, "planner")
+        a = {"client_ref": ref, "objective": objective, "completion_check": f"tests for {ref} pass", "kind": kind,
+             "role": role, "requirement_refs": [{"id": self.req, "version": 2}], "depends_on": list(deps),
+             "required_policies": ["egress_control"], "risk_class": "LOW", "budget": BUDGET}
+        if kind in ("IMPLEMENTATION", "REPAIR"):
+            a["acceptance_criteria_refs"] = [f"{self.req}.AC1"]
+        a.update(over)
+        return a
+
+    def submit(self, add, objectives=("o1",), remove=(), token=None, key=None):
+        body = {"objectives": list(objectives), "add_tasks": add, "remove_task_ids": list(remove)}
+        return self.adm.submit(self.planner, self.token if token is None else token, body,
+                               idempotency_key=key or new_id("evt"))
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def w(request, tmp_path):
+    s = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
+    yield World(s)
+    s.close()
+
+
+def rejected(w, add, **kw):
+    before = set(w.tasks())
+    with pytest.raises(Rejected) as e:
+        w.submit(add, **kw)
+    assert set(w.tasks()) == before                              # nothing committed
+    return " ".join(e.value.reasons)
+
+
+def test_accepted_graph_commits_all_tasks_and_they_are_scheduled(w):
+    ids = w.submit([w.item("a"), w.item("b", deps=["a"]), w.item("d", kind="DESIGN", objective="o2")],
+                   objectives=["o1", "o2"])
+    t = w.tasks()
+    a, b, d = (t[i] for i in ids)
+    assert thaw(b.data["depends_on"]) == [a.entity_id] and a.data["created_by"] == w.planner
+    assert a.data["workspace"] == "rw" and d.data["workspace"] == "ro"
+    assert a.data["authorization_basis"]["kind"] == "APPROVED_REQUIREMENTS"
+    w.set("project", w.prj, "IMPLEMENTATION")
+    w.sched.tick()
+    assert w.state(a.entity_id) == "LEASED" and w.state(b.entity_id) == "BLOCKED"
+
+
+def test_cycles_including_existing_tasks_are_rejected(w):
+    assert "cycle" in rejected(w, [w.item("a", deps=["b"]), w.item("b", deps=["a"])])
+    assert "cycle" in rejected(w, [w.item("a", deps=["a"])])
+    (x,) = w.submit([w.item("x")])
+    w.set("task", x, depends_on=[])                              # existing x; a new task depending on x is fine
+    w.submit([w.item("y", deps=[x])])
+
+
+def test_dangling_dependencies_are_rejected(w):
+    assert "dangling" in rejected(w, [w.item("a", deps=["nope"])])
+    dead = w.new("task", "CANCELLED", kind="DESIGN", role="planner", depends_on=[])
+    assert "dangling" in rejected(w, [w.item("a", deps=[dead])])
+    other_project_task = new_id("tsk")
+    w.eng.create("task", other_project_task, project_id=new_id("prj"), actor=SVC, idempotency_key="c",
+                 data={"kind": "DESIGN", "depends_on": []})
+    assert "dangling" in rejected(w, [w.item("a", deps=[other_project_task])])
+
+
+@pytest.mark.parametrize("over,why", [
+    ({"requirement_refs": []}, "links no approved requirement"),
+    ({"requirement_refs": [{"id": "req_01M9MRT67F3AF3YG7ZXSA47NTW", "version": 2}]}, "not an APPROVED"),
+    ({"acceptance_criteria_refs": []}, "needs acceptance criteria"),
+    ({"acceptance_criteria_refs": ["req_01M9MRT67F3AF3YG7ZXSA47NTW.AC1"]}, "not in a linked requirement"),
+    ({"acceptance_criteria_refs": ["SELF.AC9"]}, "not in a linked requirement"),
+    ({"role": "planner"}, "holds role builder"),
+    ({"objective": "unlisted"}, "not one of this cycle's objectives"),
+    ({"completion_check": "  "}, "no observable completion check"),
+    ({"kind": "VERIFICATION_JOB", "role": "verifier"}, "AUTH-4"),
+    ({"kind": "OPERATIONS"}, "created by the control plane"),
+    ({"kind": "PLANNING"}, "created by the control plane"),
+    ({"repairs_incident": "inc_01M9MRT67F3AF3YG7ZXSA47NTW"}, "R31"),
+])
+def test_untraced_or_unauthorised_tasks_are_rejected(w, over, why):
+    if over.get("acceptance_criteria_refs") == ["SELF.AC9"]:
+        over = {"acceptance_criteria_refs": [f"{w.req}.AC9"]}           # the linked requirement has AC1, AC2 only
+    assert why in rejected(w, [w.item("a", **over)])
+
+
+def test_stale_or_old_requirement_versions_are_untraced(w):
+    assert "not an APPROVED" in rejected(w, [w.item("a", requirement_refs=[{"id": w.req, "version": 1}])])
+    w.set("requirement", w.req, stale=True)
+    assert "not an APPROVED" in rejected(w, [w.item("a")])
+
+
+def test_pre_specification_tasks_need_the_accepted_request(w):
+    w.submit([w.item("e", kind="ELICITATION", requirement_refs=[])])
+    w.set("project", w.prj, request_accepted=False)
+    assert "accepted project request" in rejected(w, [w.item("e", kind="ELICITATION", requirement_refs=[])])
+
+
+def test_oversized_and_malformed_proposals_are_rejected(w):
+    assert "schema" in rejected(w, [w.item("a")], objectives=["o1", "o2", "o3", "o4"])
+    narrow = PlannerAdmission(w.eng, w.leases, max_objectives=2)
+    body = {"objectives": ["o1", "o2", "o3"], "add_tasks": [w.item("a")], "remove_task_ids": []}
+    with pytest.raises(Rejected, match="exceed the bound 2"):
+        narrow.submit(w.planner, w.token, body, idempotency_key="k")
+    assert "schema" in rejected(w, [dict(w.item("a"), write_scope=["src/"])])           # unknown field
+    assert "duplicate client_ref" in rejected(w, [w.item("a"), w.item("a")])
+    with pytest.raises(Exception):
+        PlannerAdmission(w.eng, w.leases, max_objectives=4)                             # tighten-only
+
+
+def test_authority_of_the_submitter(w):
+    with pytest.raises(Conflict):
+        w.submit([w.item("a")], token=w.token + 1)                                      # stale fencing token
+    builder = w.new("task", "LEASED", kind="IMPLEMENTATION", role="builder", depends_on=[], lease_token=1, lease_id="x#1",
+                    lease_expires=10**12)
+    body = {"objectives": ["o1"], "add_tasks": [w.item("a")], "remove_task_ids": []}
+    with pytest.raises(PolicyDenied):
+        w.adm.submit(builder, 1, body, idempotency_key="k")                             # not in proposal-kinds
+
+
+def test_removal_only_of_unstarted_tasks_nothing_depends_on(w):
+    a, b = w.submit([w.item("a"), w.item("b", deps=["a"])])
+    assert "still depends on removed" in rejected(w, [], remove=[a])
+    w.submit([], remove=[b])
+    assert w.tasks()[b].data["cancel_requested"]
+    w.sched.tick()
+    assert w.state(b) == "CANCELLED"
+    w.set("task", a, "RUNNING")
+    assert "not an unstarted task" in rejected(w, [], remove=[a])
+
+
+def test_idempotent_replay_and_key_reuse(w):
+    add = [w.item("a")]
+    first = w.submit(add, key="same")
+    n = len(w.tasks())
+    with pytest.raises(Conflict):                       # the same key for a different graph (new ids) is refused
+        w.submit(add, key="same")
+    assert len(w.tasks()) == n and first
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.integers(1, 7).flatmap(lambda n: st.tuples(
+    st.just(n), st.lists(st.tuples(st.integers(0, n - 1), st.integers(0, n - 1)), max_size=12))))
+def test_kahn_agrees_with_a_dfs_cycle_check(graph):
+    n, edges = graph
+    nodes = {str(i) for i in range(n)}
+    e = [(str(a), str(b)) for a, b in edges]
+    adj = {x: [b for a, b in e if a == x] for x in nodes}
+    state = {}
+
+    def cyclic(x):
+        state[x] = 1
+        for y in adj[x]:
+            if state.get(y) == 1 or (state.get(y) is None and cyclic(y)):
+                return True
+        state[x] = 2
+        return False
+    has_cycle = any(state.get(x) is None and cyclic(x) for x in sorted(nodes))
+    assert bool(kahn_acyclic(nodes, e)) == has_cycle

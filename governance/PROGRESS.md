@@ -68,8 +68,29 @@ governance/handoffs/review-03-fixes.md.
 **2026-12-12 07:54-07:58 UTC, owner decisions.** Parallel microVM trials approved (PR 17, `phase0/parallel-trials`,
 stacked on PR 16). Deadline: all nine phases within 20 days. Phase 1 starts now while phase 0 closes in parallel;
 phase 0 acceptance, the review 05 verdict and the phase 1 gate are unchanged. Phase 1 runs as four workstreams (A core
-state and transitions; B evidence, verification, policy; C runtime, sandbox, adapters; D product validation, release,
-operations) on the delivery plan https://claude.ai/artifact/BoRZJQCtT23amsHrMLMWmJ.
+state, transitions, scheduler; B policy, security, evidence and digital thread; C runtime adapters, requirements,
+context, API, router; D independent verification and gates) plus EXIT, on the delivery plan
+https://claude.ai/artifact/BoRZJQCtT23amsHrMLMWmJ.
+
+## Phase 0 closure (tracked separately)
+
+Authorisation to develop phase 1 is not phase 0 acceptance. Phase 0 stays NOT ACCEPTED until the review 05 findings
+(IR18-IR21) are independently resolved and the owner confirms; open independent-evidence obligations: authenticated
+reviewer records, reviewer separation, owner reviews (S0.1.4, protocol OI-3/OI-4), exact-candidate CI on the merged
+commit, Anthropic key rotation. PRs 16 and 17 carry the review 05 corrections and the multi-step rerun.
+
+## Phase 1 status rules (owner review 2026-12-12 09:34 UTC)
+
+* Story states: IMPLEMENTED (code and tests on the workstream branch), CANDIDATE_READY (full traceability: backlog
+  requirement ids, acceptance tests path::test, code refs, candidate commit SHA and its CI run), ACCEPTED (independent
+  verification by someone other than the builder; never set on a workstream branch). Checked by
+  `tools/check_phase_plan.py` in CI.
+* Before phase 1 exit, reconcile all 105 stories, the 152 phase 1 requirements, the research-mechanism obligations
+  (fidelity cards) and the applicable open risks.
+* 2026-12-31 is a delivery checkpoint, not a claim of production readiness. Phase 7 (multi-node, PostgreSQL,
+  Temporal) is a designed extension. Release, deploy and operations stay disabled at runtime (`asmh/core/enablement.py`)
+  and in CI until phases 4 and 6 deliver their controls; R31 stays OPEN.
+* Model spend: one owner-approved aggregate cap across all workstreams and runners (pending owner decision).
 
 ## Phase 1
 
@@ -86,6 +107,7 @@ and `asmh/ops` disabled until phases 4 and 6).
 | WS-A 4 | S1.2.2, S1.3.3 | CANDIDATE_READY on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-04.md |
 | WS-A 5 | S1.2.3 (+ S1.2.7, S1.2.8 parts) | S1.2.3 CANDIDATE_READY; S1.2.7, S1.2.8 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-05.md |
 | WS-A 6 | S1.2.8 (+ AUTH-3/AUTH-4 and K5 reference forms in S1.2.3/S1.2.7) | S1.2.8 CANDIDATE_READY; S1.2.7 IN_PROGRESS | governance/handoffs/phase1-ws-a-batch-06.md |
+| WS-A 7 | S1.2.4, S1.2.7 | IMPLEMENTED on `phase1/ws-a-core` (PR 18) | governance/handoffs/phase1-ws-a-batch-07.md |
 
 **2026-12-12, workstream D batch 1** (branch `phase1/ws-d-batch-01`, stacked on `phase1/ws-a-core`): S1.11.1 gate
 applicability rules and pure evaluator, S1.11.2 non-waivable enforcement and waiver expiry, S1.11.3 version-bound
