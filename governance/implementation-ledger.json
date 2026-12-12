@@ -278,10 +278,15 @@
    "independent_review": null
   },
   "FR-TG-01": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/admission.py"
+   ],
+   "evidence": [
+    "tests/dev/test_planner_admission.py"
+   ],
+   "independent_review": null,
+   "note": "task_graph.update admission: schema, (role, kind), links, dangling and cyclic graphs refused (S1.2.4)"
   },
   "FR-TG-02": {
    "status": "IN_PROGRESS",
@@ -323,21 +328,28 @@
    "note": "dependency and INV-11 unreconciled-intent guards (S1.2.3)"
   },
   "FR-TG-06": {
-   "status": "NOT_STARTED",
-   "code_refs": [],
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "code_refs": [
+    "asmh/sched/admission.py"
+   ],
+   "evidence": [
+    "tests/dev/test_planner_admission.py"
+   ],
+   "independent_review": null,
+   "note": "at most max_objectives (default 3, tighten-only) objectives, every task names one and has a completion check"
   },
   "FR-TG-07": {
    "status": "IN_PROGRESS",
    "code_refs": [
-    "asmh/sched/scheduler.py"
+    "asmh/sched/scheduler.py",
+    "asmh/sched/admission.py"
    ],
    "evidence": [
-    "tests/dev/test_scheduler.py"
+    "tests/dev/test_scheduler.py",
+    "tests/dev/test_planner_admission.py"
    ],
    "independent_review": null,
-   "note": "AUTH-1..4 lease guards; proposal refusal pending (S1.2.5)"
+   "note": "AUTH-1..4 lease guards and planner admission refusal of unauthorised kinds/roles"
   },
   "FR-TG-08": {
    "status": "NOT_STARTED",
@@ -2160,9 +2172,16 @@
    }
   },
   "S1.2.4": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_planner_admission.py",
+    "governance/handoffs/phase1-ws-a-batch-07.md"
+   ],
+   "independent_review": null,
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md"
+   }
   },
   "S1.2.5": {
    "status": "NOT_STARTED",
@@ -2175,16 +2194,17 @@
    "independent_review": null
   },
   "S1.2.7": {
-   "status": "IN_PROGRESS",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_scheduler.py",
-    "governance/handoffs/phase1-ws-a-batch-05.md"
+    "tests/dev/test_planner_admission.py",
+    "governance/handoffs/phase1-ws-a-batch-05.md",
+    "governance/handoffs/phase1-ws-a-batch-07.md"
    ],
    "independent_review": null,
-   "note": "AUTH-1..4 lease guards done (task_authorized); refusal of unauthorised task-graph proposals belongs with planner admission S1.2.5",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-05.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md"
    }
   },
   "S1.2.8": {
