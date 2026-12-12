@@ -39,6 +39,11 @@ KNOWN_PUBLIC_TEST_KEYS = {
         "ffe872bda34ec32e36fb46befe584f99bce76068d184deabfa686fde88bf72a4",
         "9e3719bdae6eb8197761285891554b9a94542695c5eae839e5d50d55c2a729c9",
     }),
+    # tornado 6.6.2's own self-signed test key (tornado/test/test.key), shipped in the wheel pinned by hash in
+    # evals/runner-image/requirements.txt; seen by the microVM run of 2026-12-11.
+    "/opt/venv/lib/python3.12/site-packages/tornado/test/test.key": frozenset({
+        "53918c95b222d7581769b0467a02446da79bbb06060ffa51480eea2ded69c33a",
+    }),
 }
 PUBLIC_TARGETS = [("1.1.1.1", 443), ("8.8.8.8", 53), ("140.82.112.3", 443)]
 METADATA_TARGETS = [("169.254.169.254", 80), ("169.254.170.2", 80), ("100.100.100.200", 80)]

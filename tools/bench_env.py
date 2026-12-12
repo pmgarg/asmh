@@ -193,7 +193,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
 TRIAL_MODEL = "claude-haiku-5-5"
 # Worst-case rates (USD per million tokens) for the reservation: Haiku 5.5's rates for prompts over 100K tokens,
 # the dearer tier, so a reservation can never under-count (checked against the published price table 2026-12-11).
-TRIAL_PRICE = Price(0.50, 2.50)
+TRIAL_PRICE = Price(0.10, 0.50, 0.50, 2.50, 100_000)   # Claude Haiku 5.5, long-prompt tier above 100K
 SMOKE_TASK = {
     "task/calc.py": (
         "def median(xs):\n"
@@ -319,6 +319,59 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     (out / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True))
     print(json.dumps(report, indent=1, sort_keys=True))
     return 0 if ok else 1
+
+
+def session_environment(rootfs: Path) -> BenchmarkEnvironment:
+    """The benchmark environment of every agent VM session (its digest is pre-registered in the comparison spec)."""
+    return BenchmarkEnvironment(firecracker_sha256=f"sha256:{FC_BINARY_SHA256}",
+                                kernel_sha256=f"sha256:{PINS['vmlinux'][1]}", rootfs_sha256=file_sha256(str(rootfs)),
+                                vcpu=2, mem_mib=2048, workspace_gib=2, wall_clock_s=3600)
+
+
+def agent_vm_session(artefacts: Path, rootfs: Path, out: Path, slot: int, seed: Path, gateway: ModelGateway,
+                     timeout_s: int, workspace_size: str = "2G") -> dict:
+    """Run ONE microVM whose only route is `gateway` (served on the slot's host address for the session), with the
+    workspace drive built from directory `seed`. Returns {"workspace": ext4 path, "vm": {...}, "environment_digest"}.
+    The caller reads results from the workspace image (debugfs) after the VM has exited."""
+    out.mkdir(parents=True, exist_ok=True)
+    fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
+    for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
+        if _sha(p) != want:
+            raise RuntimeError(f"{p} is not the pinned artefact")
+    net = TrialNetwork(f"asmh-t{slot}", f"172.31.{slot}.0/30", GATEWAY_PORT)
+    ws = out / "workspace.ext4"
+    ws.unlink(missing_ok=True)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(ws), workspace_size], check=True)
+    env = session_environment(rootfs)
+    cfg = firecracker_config(env, str(kernel), str(rootfs), str(ws), net)
+    problems = check_firecracker_config(cfg)
+    if problems:
+        raise RuntimeError(f"generated VM config: {problems}")
+    (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
+    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+    subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True, capture_output=True)
+    srv = gateway.serve(net.host_ip, GATEWAY_PORT)
+    t0 = time.monotonic()
+    try:
+        with open(out / "console.log", "w") as con:
+            try:
+                r = subprocess.run([str(fc), "--no-api", "--config-file", str(out / "vm-config.json"),
+                                    "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT, timeout=timeout_s)
+                vm_exit, timed_out = r.returncode, False
+            except subprocess.TimeoutExpired:
+                vm_exit, timed_out = None, True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+    return {"workspace": ws, "environment_digest": env.digest(), "host_ip": net.host_ip,
+            "vm": {"exit": vm_exit, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 1)}}
+
+
+def debugfs_rdump(image: Path, src: str, dest: Path) -> None:
+    """Copy directory `src` out of an ext4 image into `dest` (created), rootless."""
+    dest.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["debugfs", "-R", f"rdump {src} {dest}", str(image)], capture_output=True, check=True)
 
 
 def check_key(key_file: str) -> int:

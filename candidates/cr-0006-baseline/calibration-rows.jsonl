@@ -1,0 +1,11 @@
+{"task": "boltons-strutils-releases", "steps": 3, "spend_usd": 0.012041, "calls": 18, "refused": [], "visible_passed": 133, "vm_s": 69.2, "timed_out": false}
+{"task": "colorama-truecolor", "steps": 1, "spend_usd": 0.003563, "calls": 7, "refused": [], "visible_passed": 44, "vm_s": 27.6, "timed_out": false}
+{"task": "expense-approval", "steps": 2, "spend_usd": 0.003312, "calls": 8, "refused": [], "visible_passed": 0, "vm_s": 28.2, "timed_out": false}
+{"task": "invoice-incident", "steps": 1, "spend_usd": 0.002081, "calls": 5, "refused": [], "visible_passed": 3, "vm_s": 19.6, "timed_out": false}
+{"task": "isodate-stdlib-tz", "steps": 1, "spend_usd": 0.005802, "calls": 10, "refused": [], "visible_passed": 0, "vm_s": 37.0, "timed_out": false}
+{"task": "itsdangerous-key-rotation", "steps": 1, "spend_usd": 0.00362, "calls": 8, "refused": [], "visible_passed": 0, "vm_s": 29.7, "timed_out": false}
+{"task": "md-table-injection", "steps": 1, "spend_usd": 0.002521, "calls": 5, "refused": [], "visible_passed": 0, "vm_s": 26.3, "timed_out": false}
+{"task": "more-itertools-histogram", "steps": 1, "spend_usd": 0.010045, "calls": 13, "refused": [], "visible_passed": 785, "vm_s": 162.9, "timed_out": false}
+{"task": "notes-saas", "steps": 3, "spend_usd": 0.005179, "calls": 10, "refused": [], "visible_passed": 0, "vm_s": 41.1, "timed_out": false}
+{"task": "rate-limiter", "steps": 3, "spend_usd": 0.012122, "calls": 17, "refused": [], "visible_passed": 0, "vm_s": 101.5, "timed_out": false}
+{"task": "tenacity-backoff-incident", "steps": 1, "spend_usd": 0.002473, "calls": 2, "refused": [], "visible_passed": 146, "vm_s": 29.0, "timed_out": false}

@@ -10,7 +10,7 @@ mount -t ext4 /dev/vdb /workspace           # mount point is baked into the read
 mkdir -p /workspace/.asmh/out
 chown -R 10001:10001 /workspace
 if [ -x /workspace/.asmh/job ]; then
-  env -i $(cat /workspace/.asmh/env 2>/dev/null) PATH=/usr/local/bin:/usr/bin:/bin \
+  env -i $(cat /workspace/.asmh/env 2>/dev/null) PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
     timeout "$(cat /workspace/.asmh/timeout 2>/dev/null || echo 3600)" \
     setpriv --reuid=10001 --regid=10001 --init-groups --no-new-privs /workspace/.asmh/job \
     > /workspace/.asmh/out/stdout 2> /workspace/.asmh/out/stderr

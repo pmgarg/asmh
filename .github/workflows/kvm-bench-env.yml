@@ -15,6 +15,22 @@ on:
         description: "Run ONE real agent trial through the gateway with this spend cap in USD (empty = no trial)"
         required: false
         default: ""
+      baseline_budget_usd:
+        description: "CR-0006 pipeline baseline: TOTAL spend cap in USD over all four configurations (empty = none)"
+        required: false
+        default: ""
+      baseline_args:
+        description: "Pipeline baseline arguments: --model M --price IN OUT [--long-price IN OUT ABOVE] [--upstream openrouter] --tasks ... [--trials N]"
+        required: false
+        default: ""
+      baseline_report_run:
+        description: "Print the report of an earlier baseline run on this runner (its run id; no spend)"
+        required: false
+        default: ""
+      baseline_mode:
+        description: "calibrate (one plain sample per task, measures cost) or run (the full baseline)"
+        required: false
+        default: "calibrate"
 permissions:
   contents: read
 concurrency:
@@ -26,7 +42,7 @@ jobs:
   microvm-boot:
     if: github.repository == 'pmgarg/asmh'
     runs-on: [self-hosted, linux, kvm]
-    timeout-minutes: 45
+    timeout-minutes: 1440      # a full CR-0006 baseline boots hundreds of microVMs (hours)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -68,3 +84,26 @@ jobs:
       - name: Trial console log
         if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         run: tail -n 40 "$RUNNER_TEMP/trial/console.log" || true
+      - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
+        env:
+          BUDGET: ${{ inputs.baseline_budget_usd }}
+          ARGS: ${{ inputs.baseline_args }}
+          MODE: ${{ inputs.baseline_mode }}
+        timeout-minutes: 1380
+        run: |
+          case "$MODE" in calibrate|run) ;; *) echo "baseline_mode must be calibrate or run"; exit 2;; esac
+          bash tools/build_runner_image.sh          # offline grader image for brownfield hidden tests
+          OUT="$HOME/asmh-runs/baseline-${{ github.run_id }}"
+          # shellcheck disable=SC2086
+          uv run --frozen python tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS
+          [ "$MODE" = run ] || exit 0
+          bash tools/print_baseline_report.sh "$OUT/report.json"
+      - name: Print an earlier CR-0006 baseline report (no spend)
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_report_run != ''
+        env:
+          RUN: ${{ inputs.baseline_report_run }}
+        run: |
+          case "$RUN" in *[!0-9]*) echo "baseline_report_run must be a run id"; exit 2;; esac
+          bash tools/print_baseline_report.sh "$HOME/asmh-runs/baseline-$RUN/report.json"

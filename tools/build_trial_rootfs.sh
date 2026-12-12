@@ -7,7 +7,14 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 ctx="$here/evals/trial-rootfs"
 mkdir -p "$out"
 cp "$here/asmh/security/probes/isolation_probe.py" "$ctx/isolation_probe.py"
-trap 'rm -f "$ctx/isolation_probe.py"' EXIT
+cp "$here/evals/runner-image/requirements.txt" "$ctx/runner-requirements.txt"
+rm -rf "$ctx/wheels" && mkdir "$ctx/wheels"
+trap 'rm -rf "$ctx/isolation_probe.py" "$ctx/runner-requirements.txt" "$ctx/wheels"' EXIT
+# Download the hash-pinned wheels with pip from the pinned runner base image (the host needs no pip).
+docker run --rm -v "$ctx:/ctx" -e HOST_UID="$(id -u)" \
+  python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 sh -euc '
+  pip download --quiet --only-binary=:all: --require-hashes -r /ctx/runner-requirements.txt -d /ctx/wheels
+  chown -R "$HOST_UID" /ctx/wheels' 
 docker build -q -t asmh-trial-rootfs:dev "$ctx" > "$out/image-id.txt"
 cid=$(docker create asmh-trial-rootfs:dev /asmh-init)
 # Unpack and make the ext4 as root INSIDE a throwaway container (pinned base image, no network) so file ownership

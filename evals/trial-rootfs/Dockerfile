@@ -12,6 +12,12 @@ RUN curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v${NODE_VERSION}/node-v
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && rm /tmp/node.tar.xz \
     && apt-get purge -y curl && apt-get autoremove -y
+# Same pinned Python test/runtime dependencies as the offline evaluation runner (evals/runner-image), hash-checked,
+# so the agent can run the task's tests inside the VM exactly as the grader will on the host.
+COPY runner-requirements.txt /tmp/runner-requirements.txt
+COPY wheels/ /tmp/wheels/
+RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir --no-index --find-links /tmp/wheels \
+        --require-hashes -r /tmp/runner-requirements.txt && rm -rf /tmp/wheels /tmp/runner-requirements.txt
 COPY pi/package.json pi/package-lock.json /opt/pi/
 RUN cd /opt/pi && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi
