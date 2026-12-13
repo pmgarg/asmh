@@ -6210,7 +6210,7 @@
    }
   },
   "S1.17.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -6246,8 +6246,10 @@
     "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-26",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
+    "branch": "phase1/ws-d-batch-22",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md",
+    "commit": "af397b7288bfdf9b647aca534db52d16dc206836",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49096781905"
    },
    "integration_pending": [
     {
@@ -6292,7 +6294,7 @@
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded"
+   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded | candidate = main af397b7 (checkpoint 10, contains batches 21-22 and the CR-0010 intake baseline), CI run 49096781905 green"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",
