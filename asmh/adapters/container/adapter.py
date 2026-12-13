@@ -10,6 +10,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.interfaces import record_digest
 from asmh.adapters.container import compat
+from asmh.adapters.container.sandbox import plan_mount_problems
 from asmh.adapters.sdk import AdapterBase, CancelDeadlineMissed, LaunchRefused, ResumeImpossible, utcnow
 
 ADAPTER_NAME = "asmh-container-cli"
@@ -29,8 +30,10 @@ class ContainerAdapter(AdapterBase):
     def __init__(self, *, image: str, runtime_argv: Sequence[str], workspace_root: Path, model_profiles: Sequence[str],
                  bundle_resolver: Callable[[str], bytes], network: str = "none",
                  capabilities: Sequence[str] | None = None, tools: Sequence[str] = DEFAULT_TOOLS,
-                 max_context_tokens: int = 200_000, clock: Callable[[], datetime] = utcnow):
+                 max_context_tokens: int = 200_000, clock: Callable[[], datetime] = utcnow,
+                 sandbox_plan: Callable[[str], Mapping[str, Any] | None] | None = None):
         super().__init__(bundle_resolver=bundle_resolver, clock=clock)
+        self.sandbox_plan = sandbox_plan          # C19 plan reader (B's sandbox_plan); the composition passes it
         self.image, self.argv, self.network = image, list(runtime_argv), network
         self.root = Path(workspace_root).resolve()
         self._profiles, self._tools, self._max_ctx = list(model_profiles), list(tools), max_context_tokens
@@ -58,10 +61,19 @@ class ContainerAdapter(AdapterBase):
             raise LaunchRefused("workspace ref escapes the workspace root")
         return p
 
+    def bundle_path(self, run_id: str) -> Path:
+        return self._bundles / f"{run_id}.json"
+
     def _launch(self, request: Mapping[str, Any], bundle: bytes) -> None:
         ws = self.workspace(request["workspace"]["ref"])
+        bf = self.bundle_path(request["run_id"])
+        if self.sandbox_plan is not None:           # no container outside the run's recorded C19 plan
+            problems = plan_mount_problems(self.sandbox_plan(request["run_id"]),
+                                           {"workspace": (str(ws), request["workspace"]["mode"]),
+                                            "context_bundle": (str(bf), "ro")}, network=self.network)
+            if problems:
+                raise LaunchRefused("SANDBOX_PLAN_MISMATCH: " + "; ".join(problems[:3]))
         ws.mkdir(parents=True, exist_ok=True)
-        bf = self._bundles / f"{request['run_id']}.json"
         bf.write_bytes(bundle)
         flags = compat.sandbox_flags(network=self.network, workspace=ws, workspace_mode=request["workspace"]["mode"],
                                      bundle=bf)

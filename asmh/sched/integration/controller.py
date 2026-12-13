@@ -88,13 +88,34 @@ class MergeRequest:
                    Reconciliation(**thaw(rc)) if rc else None, version)
 
 
+BASELINE_RECORD = "verified_baseline"
+
+
+@dataclass(frozen=True)
+class BaselineSources:
+    """What a verified baseline needs beyond the merge itself (composed by A): the project's config digest, the capability
+    register digest, and the candidate's build artifacts {ref: digest}."""
+    config_digest: Callable[[str], str]                           # project id -> sha256 digest
+    capability_register_digest: Callable[[str], str]              # project id -> sha256 digest
+    build_artifacts: Callable[[str, str], Mapping[str, str]]      # (task id, candidate commit) -> {ref: digest}
+
+
+def latest_verified_baseline(engine, project_id: str) -> dict | None:
+    """The project's most recent record:verified_baseline (highest sequence), or None (no verified increment yet)."""
+    with engine.store.read() as u:
+        recs = [thaw(p.data) | {"id": p.entity_id} for p in u.projections.list(f"record:{BASELINE_RECORD}")
+                if p.data.get("project_id") == project_id]
+    return max(recs, key=lambda d: d["sequence"], default=None)
+
+
 class IntegrationController:
     def __init__(self, host, checks: MergeChecks, *, engine, project_id: str,
-                 open_incident: Callable[[dict], None]):
+                 open_incident: Callable[[dict], None], baseline: BaselineSources | None = None):
         if checks.missing():
             raise ValidationError(f"merge checks missing: {checks.missing()} (fail closed)")
         self.host, self.checks, self.engine, self.project_id = host, checks, engine, project_id
         self.open_incident = open_incident
+        self.baseline = baseline
         self._cache: dict[str, MergeRequest] = {}
 
     @property
@@ -265,4 +286,37 @@ class IntegrationController:
         mr.reconciliation = rc
         mr.status = "MERGED" if rc.status == "MATCH" else "MISMATCH"
         self._put(mr, "reconciled")
+        if mr.status == "MERGED" and self.baseline is not None and self.engine is not None:
+            self.record_baseline(mr)
         return rc
+
+    def record_baseline(self, mr: MergeRequest) -> dict:
+        """After a reconciled (MATCH) merge onto the protected branch: the project's verified baseline for the next
+        increment's warm start (FR-CX-05, C's S1.17.8), written as the integration controller. One record per merge
+        (id from the MERGE intent, so a repeated reconcile writes nothing new); the latest sequence wins.
+
+        `commit` is the merge commit now at the head of the target branch; its tree is `tree`, the merge tree that
+        integration verification ran on. The signed gate evidence binds `verified_commit` (the candidate), so a reader
+        checks the evidence against `verified_commit` and the checkout's tree against `tree`."""
+        if mr.status != "MERGED" or mr.reconciliation is None or mr.binding is None:
+            raise ValidationError(f"merge request {mr.id} is not a reconciled merge")
+        rc, b = mr.reconciliation, mr.binding
+        rid = "art_" + str(mr.intent).split("_", 1)[-1]
+        with self.engine.store.read() as u:
+            prior = u.projections.get(f"record:{BASELINE_RECORD}", rid)
+        if prior is not None:
+            return thaw(prior.data)
+        latest = latest_verified_baseline(self.engine, self.project_id)
+        src = self.baseline
+        data = {"commit": rc.merge_commit, "tree": rc.merged_tree, "verified_commit": b["commit"],
+                "target_branch": mr.target_branch, "merge_request": mr.id, "intent": mr.intent,
+                "config_digest": src.config_digest(self.project_id),
+                "build_artifacts": dict(src.build_artifacts(mr.task, b["commit"])),
+                "evidence": sorted(b["evidence"]), "integration": b.get("integration"),
+                "capability_register_digest": src.capability_register_digest(self.project_id),
+                "sequence": (latest["sequence"] + 1) if latest else 1}
+        if not data["evidence"]:
+            raise ValidationError("a verified baseline needs the evidence it rests on")
+        p = self.engine.put_record(BASELINE_RECORD, rid, data, project_id=self.project_id, actor=INTEGRATION_CONTROLLER,
+                                   idempotency_key=f"baseline:{mr.id}")
+        return thaw(p.data)

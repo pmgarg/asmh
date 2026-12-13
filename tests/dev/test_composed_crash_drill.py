@@ -34,16 +34,20 @@ if __name__ == "__main__":
 
 import pytest  # noqa: E402
 
-from asmh.core.api import SqliteStateStore  # noqa: E402
+from asmh.core.api import PolicyDenied, SqliteStateStore  # noqa: E402
 from asmh.core.transitions import rebuild  # noqa: E402
 from tests.dev.test_crash_recovery import KillStore, Killer  # noqa: E402
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation  # noqa: E402
 from tests.dev.test_runflow import RunPlatform, post, result, started  # noqa: E402
 
 KILLS = int(os.environ.get("ASMH_COMPOSED_CRASH_KILLS", "20"))
-# K2 outbox effects that no owner's handler serves in the composed plane yet (they stay PENDING, even without a
-# crash). Pinned so that a new unowned effect fails the drill; each is an open composition item in the handoff.
-UNOWNED_OUTBOX = {"sandbox.create", "sandbox.destroy", "credentials.revoke", "verification.enqueue"}
+# K2 outbox effects whose owner is composed by a ControlPlane method (checkpoint 8): credentials.revoke (B's broker,
+# ControlPlane.credentials), verification.enqueue (D's controller, registered by ControlPlane.verification) and
+# sandbox.* (B's SandboxManager over a runtime backend, ControlPlane.sandboxes). A control plane without the method
+# predates that checkpoint and may leave its effects unowned; with it, every outbox effect must have its owner. That
+# the checkpoint-8 plane owns all of them is asserted in test_integration_flow.py (integration owner's file).
+COMPOSED_BY = {"credentials": {"credentials.revoke", "verification.enqueue"},
+               "sandboxes": {"sandbox.create", "sandbox.destroy"}}
 # C's EngineRuns.fencing_token returns the run's own token for an ended run, so runtime.* rows of a run that expired
 # while its effect was in flight are retried instead of dropped (reported to C, 2026-12-13); counted, not hidden.
 RETRIED_FOR_ENDED_RUNS = {"runtime.start", "runtime.negotiate", "runtime.resume", "runtime.cancel"}
@@ -55,7 +59,30 @@ def _platform(db: Path, ws: Path, *, killer: Killer | None = None):
     clock = Clock()
     store = KillStore(db, clock=clock.dt)
     store.killer = killer
-    return RunPlatform(store, clock, ws), store, clock
+    p = RunPlatform(store, clock, ws)
+    if hasattr(p.cp, "credentials"):
+        from asmh.security.api import SecretBroker
+        p.cp.credentials(SecretBroker([], vault=lambda ref: "", log=lambda entry: None))
+    p.cp.verification(None, None)               # only its verification.enqueue owner is exercised here
+    if hasattr(p.cp, "sandboxes"):              # B's manager over a recording backend; state dir = the db's dir
+        p.cp.sandboxes(_DrillBackend(ws.parent / "sandboxes"), state_dirs=(str(db.parent),))
+    return p, store, clock
+
+
+class _DrillBackend:
+    def __init__(self, root: Path):
+        self.root = root
+
+    def host_paths(self, run_id, profile):
+        from asmh.security.api import role_matrix
+        return {st: str(self.root / run_id / st) for st, mode in role_matrix()[profile]["stores"].items()
+                if mode != "none"}
+
+    def create(self, run_id, plan):
+        return {"kind": "drill-backend"}
+
+    def destroy(self, run_id, *, reason):
+        return None
 
 
 def drive(p) -> str:
@@ -83,7 +110,8 @@ def _spawn(tmp: Path, name: str, kill_at: int) -> dict:
     d = tmp / name
     d.mkdir(parents=True)
     ws = _workspace(d)
-    paths = {"db": d / "state.db", "ws": ws, "ack": d / "ack.jsonl", "trace": d / "trace.json"}
+    (d / "state").mkdir()
+    paths = {"db": d / "state" / "state.db", "ws": ws, "ack": d / "ack.jsonl", "trace": d / "trace.json"}
     env = {**os.environ, "PYTHONPATH": str(ROOT), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     log = d / "child.log"
     with open(log, "w") as out:
@@ -106,6 +134,28 @@ def _spawn(tmp: Path, name: str, kill_at: int) -> dict:
 def _projections(store, machine):
     with store.read() as u:
         return list(u.projections.list(machine))
+
+
+def _credential_problems(p, store) -> list[str]:
+    """B's broker (composed from checkpoint 8): every EXPIRED run has a durable record:credential_revocation, and the
+    broker of the NEXT restart refuses each revoked run (RunCredentials re-applies the records)."""
+    from asmh.security.api import RunCredentials, SecretBroker
+    problems = []
+    revoked = {r.entity_id for r in _projections(store, "record:credential_revocation")}
+    expired = sorted(r.entity_id for r in _projections(store, "execution_run")
+                     if r.state == "EXPIRED" and r.entity_id not in revoked)
+    if expired:
+        problems.append(f"expired runs whose broker credentials were never revoked: {expired}")
+    restarted = SecretBroker([], vault=lambda ref: "", log=lambda entry: None)
+    RunCredentials(p.cp.engine, restarted)
+    for rid in sorted(revoked):
+        try:
+            restarted.inject(run_id=rid, project_id="prj_x", role="builder", handle="cred:none", host="h", port=1)
+            problems.append(f"broker injected for revoked run {rid} after restart")
+        except PolicyDenied as e:
+            if "revoked" not in str(e):
+                problems.append(f"broker refused revoked run {rid} for another reason: {e}")
+    return problems
 
 
 def drill(tmp: Path, kill_at: int) -> dict:
@@ -142,8 +192,9 @@ def drill(tmp: Path, kill_at: int) -> dict:
         with store.read() as u:
             rows = u.outbox.due(float("inf"), 500)
         unowned = sorted({o.effect for o in rows if o.effect not in owned})
-        if set(unowned) - UNOWNED_OUTBOX:
-            problems.append(f"new unowned outbox effects: {sorted(set(unowned) - UNOWNED_OUTBOX)}")
+        allowed = set().union(*(fx for m, fx in COMPOSED_BY.items() if not hasattr(p.cp, m)))
+        if set(unowned) - allowed:
+            problems.append(f"new unowned outbox effects: {sorted(set(unowned) - allowed)}")
         ended = ("EXPIRED", "FAILED", "CANCELLED", "SUPERSEDED", "REJECTED", "COMPLETED")
         retried = [o for o in rows if o.effect in owned and o.effect in RETRIED_FOR_ENDED_RUNS
                    and runs.get(o.args.get("entity_id")) is not None
@@ -160,6 +211,15 @@ def drill(tmp: Path, kill_at: int) -> dict:
             resumed = [e.subject_id for e in u.events.since(0) if e.envelope.get("transition_id") in ("R06", "R07")]
         if resumed:
             problems.append(f"runs resumed after a crash: {resumed}")
+        if hasattr(p.cp, "credentials"):
+            problems += _credential_problems(p, store)
+        if hasattr(p.cp, "sandboxes"):            # no sandbox outlives its run once recovery has re-dispatched
+            ended_runs = {r.entity_id for r in _projections(store, "execution_run")
+                          if r.state in ("EXPIRED", "FAILED", "CANCELLED", "SUPERSEDED", "REJECTED", "COMPLETED")}
+            live_boxes = sorted(b.entity_id for b in _projections(store, "record:sandbox")
+                                if b.entity_id in ended_runs and b.data.get("status") == "ACTIVE")
+            if live_boxes:
+                problems.append(f"sandboxes still ACTIVE for ended runs: {live_boxes}")
         # progress: the plane continues from what the log says
         builds = [t for t in tasks.values() if t.data.get("kind") == "IMPLEMENTATION"]
         if builds and builds[0].state not in ("VERIFYING",):
