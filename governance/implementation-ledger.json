@@ -4749,7 +4749,8 @@
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py",
-    "governance/handoffs/phase1-ws-d-batch-20.md"
+    "governance/handoffs/phase1-ws-d-batch-20.md",
+    "governance/handoffs/phase1-ws-d-batch-25.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -4770,14 +4771,23 @@
     "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
     "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
     "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview",
-    "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version"
+    "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version",
+    "tests/dev/test_protected_readiness.py::test_readiness_per_obligation_without_bodies_and_logged",
+    "tests/dev/test_protected_readiness.py::test_readiness_is_controller_only_and_needs_a_purpose"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-20",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-20.md"
+    "branch": "phase1/ws-d-batch-25",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-25.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded"
+   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "S1.16.1 P07 protected_suite_ready: ControlPlane port protected_store_of(project_id) composing D's ProtectedTestStore; guard reads obligation_readiness(CONTROLLER, purpose='P07', obligation_ids=<tier-2 test obligations of the current design compilation>) and requires all True",
+     "exercise": "checkpoint flow P07 before phase 1 exit"
+    }
+   ]
   },
   "S1.9.3": {
    "status": "CANDIDATE_READY",

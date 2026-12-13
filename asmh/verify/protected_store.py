@@ -264,6 +264,22 @@ class ProtectedTestStore:
         e = self._entry(handle)
         return not e.stale and e.record["status"] == "ACCEPTED" and (not e.critical or e.reviewed_by is not None)
 
+    def obligation_readiness(self, principal: Mapping, *, purpose: str,
+                             obligation_ids: Iterable[str] | None = None) -> dict[str, bool]:
+        """P07 protected_suite_ready (SR-15) read for the control plane, no bodies: {obligation_id: True when at least one
+        admitted test of that obligation is usable_for_pass (current, ACCEPTED and, if critical, reviewed)}. With
+        `obligation_ids` (the tier-2 test obligations of the current design compilation) every named obligation is in
+        the answer and one without any admitted test is False. Controller only; logged like every other access."""
+        wanted = None if obligation_ids is None else sorted(set(obligation_ids))
+        self._gate(principal, "obligation_readiness", purpose, ",".join(wanted) if wanted else "*", {"controller"})
+        out: dict[str, bool] = {o: False for o in (wanted or [])}
+        for h, e in self._tests.items():
+            oid = e.record.get("obligation_id")
+            if wanted is not None and oid not in out:
+                continue
+            out[oid] = out.get(oid, False) or self.usable_for_pass(h)
+        return dict(sorted(out.items()))
+
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
 
