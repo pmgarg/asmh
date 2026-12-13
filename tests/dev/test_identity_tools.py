@@ -252,3 +252,46 @@ def test_at_nfr_se_08_signer_identities_and_isolation_check(identity_keys):
         svc.sign("run-workload", b"{}", "application/vnd.in-toto+json")
     assert log[-1].requester == "run-workload" and log[-1].result != "SIGNED"
     assert record_digest({}) and "run-workload" not in trust_zones()["services"]["signer"]["accepts_identities"]
+
+
+# ------------------------------------------------------------------------------------------------ API composition
+
+
+def _engine_with_lease(fence=3, expires=None, current_run=None):
+    from asmh.core.api import InMemoryStateStore, TransitionEngine
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    actor = {"id": "t", "kind": "service"}
+    data = {"lease_token": fence, "lease_id": f"{TSK}#{fence}", "lease_expires": expires or Clock.t + 600,
+            "current_run_id": current_run or RUN}
+    eng.create("task", TSK, project_id=PRJ_A, actor=actor, idempotency_key="k", data=data)
+    eng.create("execution_run", RUN, project_id=PRJ_A, actor=actor, idempotency_key="k", data={"task_id": TSK})
+    return eng
+
+
+def test_engine_run_leases_reads_the_tasks_current_lease_only():
+    from asmh.security.identity import EngineRunLeases
+    assert EngineRunLeases(_engine_with_lease()).lease(RUN) == (3, Clock.t + 600)
+    assert EngineRunLeases(_engine_with_lease()).lease(new_id("run")) is None             # unknown run
+    assert EngineRunLeases(_engine_with_lease()).lease("not-a-run") is None
+    assert EngineRunLeases(_engine_with_lease(current_run=new_id("run"))).lease(RUN) is None   # task moved on
+    assert EngineRunLeases(_engine_with_lease(fence=True)).lease(RUN) is None        # a bool is not a token
+
+
+def test_api_token_verifier_run_human_stale_and_unknown():
+    from asmh.policy.api import HumanToken, RunToken
+    from asmh.security.identity import EngineRunLeases, api_token_verifier
+    clock = Clock()
+    eng = _engine_with_lease()
+    iss = WorkloadIdentityIssuer(KEYS, "k1", EngineRunLeases(eng), clock=clock)
+    human = HumanToken("olivia")
+    verify = api_token_verifier(iss, {"h-token": human}.get)
+    tok = issue(iss).token
+    assert verify(tok) == RunToken(RUN, PRJ_A, 3)
+    assert verify("h-token") is human
+    assert verify("garbage") is None
+    assert verify(issue(iss, audience="egress_proxy").token) is None                # wrong audience: never a run
+    assert api_token_verifier(iss)(tok) == RunToken(RUN, PRJ_A, 3)
+    assert api_token_verifier(iss)("h-token") is None                               # no human verifier composed
+    later = WorkloadIdentityIssuer(KEYS, "k1", EngineRunLeases(_engine_with_lease(fence=4)), clock=clock)
+    with pytest.raises(Conflict):                                                   # re-leased: stale fencing, 409
+        api_token_verifier(later)(tok)

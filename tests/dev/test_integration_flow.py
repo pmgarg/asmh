@@ -933,3 +933,202 @@ def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(st
     assert p.state("task", impl) == "SUSPENDED" and p.state("execution_run", run) == "SUSPENDED"
     with pytest.raises(ValidationError, match="run id"):
         gateway_for({"run_id": "not-a-run"})                                   # a budget needs the run it reserves for
+
+
+# ------------------------------------------------------------------------------------------------ checkpoint 7 wiring
+
+RUN_KEYS = {"k1": b"k" * 32}
+
+
+class Sandboxes:                       # C's SandboxPort shape (destroy(run_id, *, reason)); records what was destroyed
+    def __init__(self, fail=False):
+        self.destroyed, self.fail = [], fail
+
+    def destroy(self, run_id, *, reason):
+        if self.fail:
+            raise RuntimeError("sandbox manager unreachable")
+        self.destroyed.append((run_id, reason))
+
+
+def _request_cancel(p, tid):
+    t = p.proj("task", tid)
+    p.eng.record_data("task", tid, {"cancel_requested": True, "cancel_reason": "owner request"},
+                      expected_version=t.version, project_id=p.prj, actor=SVC, note="owner cancel request")
+
+
+def test_cancel_of_a_silent_run_revokes_authority_at_the_timeout_then_cancels(store):
+    """S1.2.6 on the composed plane: R09 sends runtime.cancel; the adapter never answers; at the K1 deadline plus
+    grace the controller revokes the lease (B's run tokens over EngineRunLeases stop verifying), destroys the
+    sandbox through C's port, then R11 cancel.timeout couples T19."""
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    from asmh.core.api import PolicyDenied
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    assert ids.verify(bearer).run_id == run
+    sandboxes = Sandboxes()
+    cc = p.cp.cancellation(p.prj, sandbox=sandboxes)
+    _request_cancel(p, impl)
+    assert cc.tick()["R09"] == [impl] and p.state("execution_run", run) == "CANCELLING"
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S - 1)
+    assert cc.tick()["waiting"] == [impl] and ids.verify(bearer).run_id == run   # authority kept until the deadline
+    p.clock.advance(seconds=2)
+    assert cc.tick()["forced"] == [impl]
+    assert p.state("execution_run", run) == "CANCELLED" and p.state("task", impl) == "CANCELLED"
+    assert sandboxes.destroyed == [(run, "cancel.timeout")]
+    with pytest.raises(Conflict):
+        ids.verify(bearer)                                                      # the lease is gone: token dead
+    with pytest.raises(PolicyDenied):
+        ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok, audience="control_plane_run_api")
+
+
+def test_cancel_with_an_unreachable_sandbox_manager_keeps_the_run_cancelling(store):
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    bad = Sandboxes(fail=True)
+    cc = p.cp.cancellation(p.prj, sandbox=bad)
+    _request_cancel(p, impl)
+    cc.tick()
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S + 1)
+    assert cc.tick()["blocked"] == [impl]                                       # retried on the next tick
+    assert p.state("execution_run", run) == "CANCELLING" and p.state("task", impl) == "RUNNING"
+    assert p.proj("task", impl).data["lease_id"] is None                        # revoked first, kept revoked
+    bad.fail = False
+    assert cc.tick()["forced"] == [impl] and p.state("task", impl) == "CANCELLED"
+
+
+def test_cancel_of_a_verifying_task_stops_d_verification_first(store, evidence):
+    """D's VerificationController.stop records verification_stop for the current run before T19 (review A02)."""
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    run = p.proj("task", impl).data["current_run_id"]
+    cc = p.cp.cancellation(p.prj, sandbox=Sandboxes(), verification=p.cp.verification(None, None))
+    _request_cancel(p, impl)
+    assert cc.tick()["T19"] == [impl]
+    t = p.proj("task", impl)
+    assert t.state == "CANCELLED" and p.state("execution_run", run) == "COMPLETED"
+    assert t.data["verification_stop"]["run_id"] == run and t.data["verification_stop"]["by"] == VERIFIER["id"]
+    no_stop = p.cp.cancellation(p.prj, sandbox=Sandboxes())                    # no stop port: T19 stays refused
+    assert no_stop.tick()["T19"] == []
+
+
+def test_api_bearer_is_a_run_token_or_a_human_token(store):
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    humans = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
+    app = p.cp.api(run_identity=ids, human_tokens=humans.get)
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"}).status == 200
+    bearer = ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": f"Bearer {bearer}"}).status in (403, 404)
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer nope"}).status == 401
+    with pytest.raises(ValidationError):
+        p.cp.api()                                                              # no verifier: fail closed
+
+
+class AllowAll:                        # permission decider (B's policy engine decides in production)
+    def decide(self, run, request):
+        return {"decision": "ALLOW", "reason": "test"}
+
+
+def _b2(p, ids):
+    from tests.dev.k1_support import POLICY_BUNDLE
+    return p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids)
+
+
+def _b2_call(p, b2, endpoint, run, bearer, body, *, token=None):
+    t = p.proj("task", p.proj("execution_run", run).data["task_id"])
+    full = {"run_id": run, "lease_id": t.data["lease_id"],
+            "fencing_token": t.data["lease_token"] if token is None else token,
+            "idempotency_key": "k-" + new_id("evt"), **body}
+    return b2.handle(endpoint, run, token=bearer, idempotency_key=full["idempotency_key"], body=full)
+
+
+def _proposal(task_id):
+    return {"task_id": task_id, "proposal_id": new_id("prp"), "kind": "task_graph.update",
+            "target": {"entity": "task_graph"}, "body": {"add_tasks": [], "objectives": [], "remove_task_ids": []}}
+
+
+def _au7_h09_run(store):
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    issue = lambda aud: ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,  # noqa: E731
+                                  audience=aud).token
+    return p, impl, run, ids, issue, _b2(p, ids), p.proj("task", impl).data["lease_expires"]
+
+
+def test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api(store, tmp_path):
+    """FR-CP-15 / AT-FR-CP-15 on the composed plane (C's B2 endpoints, B's run tokens, A's leases and checkpoints):
+    AU7-H09p proposal one tick before expiry accepted; AU7-H09n at expiry refused (no reaper has run: the lease is
+    still recorded); AU7-H09n2 after expiry refused and nothing recorded; AU7-H09n3 checkpoint after expiry refused;
+    AU7-H09n4 tool fetch after expiry refused (the egress proxy's run token no longer verifies)."""
+    from asmh.core.api import PolicyDenied
+    p, impl, run, ids, issue, b2, exp = _au7_h09_run(store)
+    bearer, egress = issue("control_plane_run_api"), issue("egress_proxy")
+    p.clock.advance(seconds=exp - p.clock.ts() - 1)
+    r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
+    assert r.status == 202                                                       # AU7-H09p
+    assert ids.verify_claims(egress, "egress_proxy")["run_id"] == run
+    p.clock.advance(seconds=1)                                                   # exactly at expiry
+    assert p.proj("task", impl).data["lease_id"] is not None                     # revocation not yet processed
+    r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
+    assert (r.status, r.body["reason"]) == (409, "LEASE_EXPIRED")                # AU7-H09n
+    with store.read() as u:
+        acks = len(list(u.projections.list("record:proposal_ack")))
+    p.clock.advance(seconds=1)
+    r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
+    assert r.status in (401, 409)                                                # AU7-H09n2
+    with store.read() as u:
+        assert len(list(u.projections.list("record:proposal_ack"))) == acks      # nothing recorded
+    with pytest.raises(Conflict, match="LEASE_EXPIRED"):                         # AU7-H09n3
+        p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "e" * 64, workspace=_workspace(tmp_path))
+    with pytest.raises((PolicyDenied, Conflict)):                                # AU7-H09n4
+        ids.verify_claims(egress, "egress_proxy")
+    hb = _b2_call(p, b2, "heartbeat", run, bearer, {"ts": p.clock.iso()})
+    assert hb.status in (401, 409) and p.proj("task", impl).data["lease_expires"] == exp   # no renewal after expiry
+
+
+def test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority(store):
+    """AU7-H09p2: a heartbeat one second before expiry renews through A's LeaseManager (C's sink, B's run token);
+    a proposal five seconds after the OLD expiry is accepted, with a token re-issued under the renewed lease."""
+    p, impl, run, ids, issue, b2, exp = _au7_h09_run(store)
+    bearer = issue("control_plane_run_api")
+    p.clock.advance(seconds=exp - p.clock.ts() - 1)
+    hb = _b2_call(p, b2, "heartbeat", run, bearer, {"ts": p.clock.iso()})
+    assert hb.status == 200 and hb.body["status"] == "OK"
+    new = p.proj("task", impl).data["lease_expires"]
+    assert new > exp
+    renewed = ids.renew(bearer, "control_plane_run_api").token                  # before the old token's exp
+    p.clock.advance(seconds=6)
+    assert _b2_call(p, b2, "proposals", run, renewed, _proposal(impl)).status == 202
+
+
+def test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api(store):
+    p, impl, run, ids, issue, b2, exp = _au7_h09_run(store)
+    bearer = issue("control_plane_run_api")
+    assert _b2_call(p, b2, "proposals", run, bearer, _proposal(impl), token=99).status == 409
+    other = p.cp.run_identity({"k1": b"x" * 32}, "k1")                          # same kid, other key: forged
+    good_shape = other.issue(run_id=run, task_id=impl, project_id=p.prj,
+                             fencing_token=p.proj("task", impl).data["lease_token"], audience="control_plane_run_api")
+    assert _b2_call(p, b2, "proposals", run, good_shape.token, _proposal(impl)).status == 401
+    assert _b2_call(p, b2, "proposals", run, issue("egress_proxy"), _proposal(impl)).status == 401  # wrong audience

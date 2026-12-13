@@ -97,6 +97,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def same_token(presented: Any, current: Any) -> bool:
+    """Fencing-token equality at every C boundary (K1/B2, FR-CP-15): both must be real ints (not bool, not a float
+    such as 1.0, which JSON Schema 2020-12 accepts as an integer and Python compares equal to 1). Same rule as the
+    reference kernel and B's run tokens."""
+    return type(presented) is int and type(current) is int and presented == current
+
+
 def rfc3339(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
