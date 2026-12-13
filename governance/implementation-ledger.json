@@ -4758,7 +4758,8 @@
     "governance/handoffs/phase1-ws-d-batch-20.md",
     "governance/handoffs/phase1-ws-d-batch-25.md",
     "governance/handoffs/phase1-ws-d-batch-26.md",
-    "tests/dev/test_verify_test_jobs.py"
+    "tests/dev/test_verify_test_jobs.py",
+    "tests/dev/test_protected_review_operator.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4789,14 +4790,17 @@
     "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review",
     "tests/dev/test_verify_test_jobs.py::test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement",
     "tests/dev/test_verify_test_jobs.py::test_a_requirement_change_needs_a_new_review_and_a_denial_is_not_asked_again",
-    "tests/dev/test_verify_test_jobs.py::test_a_review_granted_by_a_non_human_is_refused_by_the_store"
+    "tests/dev/test_verify_test_jobs.py::test_a_review_granted_by_a_non_human_is_refused_by_the_store",
+    "tests/dev/test_protected_review_operator.py::test_operator_review_is_refused_outside_an_evaluation_project_or_without_the_port",
+    "tests/dev/test_protected_review_operator.py::test_operator_review_is_accepted_only_in_an_evaluation_project_and_still_bound",
+    "tests/dev/test_protected_review_operator.py::test_human_review_is_accepted_as_before"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded",
+   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded | batch 27: CR-0012 amendment 2 (owner 2026-12-13 10:53 UTC): EVAL_OPERATOR may decide TEST_REVIEW only where operator_allowed(project) is True (default never); review_facts read-only, no body",
    "integration_pending": [
     {
      "with": "A",

@@ -100,3 +100,15 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
   `ProtectedTestStore.reference(handle)`: a stable `art_<ULID>` derived from project and handle, mapped back by
   `handle_of(ref)`. Tests: `tests/dev/test_verify_proposals.py::test_every_committed_reference_is_a_k5_id_so_the_ack_validates`
   (validates the K5 runtime/proposal-ack), merge.request ack validated too.
+
+## Evaluation operator and TEST_REVIEW (CR-0012 amendment 2, owner decision 2026-12-13 10:53 UTC, relayed by A)
+
+* `ProtectedTestStore(operator_allowed=...)`: port `(project_id) -> bool`, default `lambda pid: False`. `record_review`
+  accepts approver `asmh.verify.api.EVAL_OPERATOR` (`{"id": "asmh-eval-operator", "kind": "service"}`) only when the port
+  returns exactly True for the store's project; every other non-human approver, and the operator anywhere else, is
+  refused as before. The binding checks (body digest, requirement at its current version, binds_digest) are unchanged.
+* `review_facts(principal, handle, *, purpose)`: read-only, logged, no body; controller, and the operator where allowed:
+  obligation, criterion, requirement at the version in force, body digest, critical, status, reviewed, the binds a review
+  must carry, and `authored_by` as the committer recorded it (task, TEST_AUTHORING, profile test_author, its mounts,
+  `saw_candidate` False because that profile mounts no workspace, product snapshot or candidate store).
+* Tests: `tests/dev/test_protected_review_operator.py` (8).
