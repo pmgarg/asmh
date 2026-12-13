@@ -145,7 +145,7 @@ class ProposalPipeline:
         pd = thaw(pj.data)
         inp: dict[str, Any] = {
             "action": {"type": "proposal.commit", "target": f"{p['target']['entity']}",
-                       "params": {"kind": kind}, "params_digest": record_digest({"kind": kind, "body": thaw(p["body"])})},
+                       "params": {"kind": kind}, "params_digest": record_digest({"kind": kind})},
             "subject": {"kind": "agent_role", "principal": f"{role}:{run.run_id}", "role": role, "run_id": run.run_id,
                         "task_id": run.task_id, "task_kind": task_kind, "fencing_token": p["fencing_token"]},
             "project": {"id": run.project_id, "profile": profiles, "risk_class": pd.get("risk_class"),
