@@ -145,22 +145,44 @@ def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_contro
 
 def test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model(pip):
     """FR-CP-07/08 on the composed path: the task's run budget (2,000 tokens) is below the first call's bound, so
-    the gateway refuses it with 429 before forwarding; Pi ends without a model answer and the run does not COMPLETE.
-    Nothing was spent and no reservation is left open. The run is left RUNNING with no result: it stops sending
-    heartbeats, so A's lease expiry reclaims the task (tests/dev/test_integration_flow.py covers expiry)."""
+    the gateway refuses it with 429 before forwarding; Pi ends without a model answer and reports FAILED with the
+    K5 recovery class BUDGET_EXHAUSTED (LLD C03.5: suspend and escalate), never UNKNOWN. Nothing was spent, no
+    reservation is left open and the workspace is unchanged. The run never COMPLETES; how the task moves on a
+    FAILED result is A's recovery routing (T07 / T09 / T10 guards on the reported class)."""
     p = pip
     _, impl = to_implementation(p, budget={"tokens": 2000, "cost_usd": 1.0, "wall_seconds": 3600})
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
     p.tokens["wl-" + run] = run
+    results = []
+    orig = p.b2.handle
+
+    def spy(endpoint, run_id, **kw):               # what the runtime reported, as the endpoint received it
+        r = orig(endpoint, run_id, **kw)
+        if endpoint == "result":
+            results.append((kw["body"], r))
+        return r
+    p.b2.handle = spy
     p.launcher.launch(run)
     p.cp.dispatcher.drain()
     assert p.state("task", impl) == "RUNNING"
     assert wait_for(lambda: not p.adapter.alive(run))
     wait_for(lambda: p.state("execution_run", run) != "RUNNING", timeout=10)
+    (body, reply), = results
+    assert body["status"] == "FAILED" and body["failure"]["class"] == "BUDGET_EXHAUSTED", body   # not UNKNOWN
     assert p.model.requests == []                                              # the model never saw a request
     assert p.state("task", impl) != "VERIFYING" and p.state("execution_run", run) != "COMPLETED"
     with p.store.read() as u:
         acc = budget_account(ReadView(u), "run", run)
     assert acc is None or (acc["spent"]["tokens"] == 0 and acc["reserved"]["tokens"] == 0), acc
     assert (p.wt / "calc.py").read_text() == "def add(a, b):\n    return a - b\n"
+
+
+@pytest.mark.parametrize("output,cls", [
+    ('429 {"error":{"type":"budget_exhausted","message":"x"}}', "BUDGET_EXHAUSTED"),
+    ('403 {"error": {"type": "gateway_refused", "message": "model not pinned"}}', "POLICY"),
+    ('502 {"error":{"type":"gateway_upstream_error"}}', "INFRASTRUCTURE"),
+    ("Error: something else", "UNKNOWN")])
+def test_pi_failure_class_comes_from_the_gateways_error_type(output, cls):
+    from asmh.adapters.pi.runtime import gateway_failure_class
+    assert gateway_failure_class(output) == cls

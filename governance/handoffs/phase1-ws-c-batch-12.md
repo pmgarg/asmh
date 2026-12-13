@@ -55,3 +55,15 @@ derives children of the approved parent:
 * A child within scope: the derivation-scope review is ordered, Q06 is refused until the review is recorded, and
   the recorded review gives APPROVED.
 S1.7.3 is now INTEGRATED.
+
+## Addendum: failure classes of Pi runs (S1.6.2)
+
+* The Pi runtime reports a failed run's K5 recovery class (LLD C03.5) from the error type the model gateway returned:
+  budget_exhausted → BUDGET_EXHAUSTED, gateway_refused → POLICY, gateway_upstream_error → INFRASTRUCTURE.
+  Anything else stays UNKNOWN (asmh/adapters/pi/runtime.py `gateway_failure_class`). The composed budget test
+  asserts BUDGET_EXHAUSTED.
+* tests/dev/test_runflow.py::test_failed_result_goes_through_r13_with_the_reported_failure_class now posts a
+  K5-valid FAILED result. Before, it used a class outside the enum and never reached R13.
+* Found, workstream A's to fix (reported): A's T09/T10 failure-class guards use verification class names, not the
+  K5 recovery classes. Every K5-valid FAILED result is therefore refused at R13, and the task waits for lease
+  expiry. Until A fixes this, the test accepts either outcome; it becomes strict after A's fix.

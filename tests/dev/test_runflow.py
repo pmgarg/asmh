@@ -213,14 +213,21 @@ def test_run_result_valid_reads_the_current_lease_not_the_reported_one(plat):
 
 
 def test_failed_result_goes_through_r13_with_the_reported_failure_class(plat):
+    """A FAILED run result carries a K5 recovery class (LLD C03.5). The sink passes it to R13 as the trigger's
+    failure_class; the coupled task transition (T09 / T10) is A's routing on that class. Whatever it decides, the
+    result is never silently accepted: either the run is FAILED and the task left RUNNING, or the ack is REJECTED
+    with the guard reasons and nothing moved."""
     impl, run, tok = started(plat)
-    rep = post(plat, run, "result", result(impl, status="FAILED", commit=None,
-                                           failure={"class": "TEST_FAILURE", "detail": "2 tests fail"}))
-    if rep.body.get("status") == "ACCEPTED":
+    body = result(impl, status="FAILED", failure={"class": "INFRASTRUCTURE", "detail": "sandbox host lost"})
+    del body["commit"]                                                         # a failed run has no commit
+    rep = post(plat, run, "result", body)
+    assert rep.status == 202, rep.body                                         # K5-valid: reached R13
+    if rep.body["status"] == "ACCEPTED":
         assert plat.state("execution_run", run) == "FAILED"
         assert plat.state("task", impl) in ("FAILED_RETRYABLE", "FAILED_TERMINAL")
-    else:                                   # the coupled task transition's guard decides; never silently accepted
-        assert plat.state("execution_run", run) == "RUNNING"
+    else:
+        assert rep.body["status"] == "REJECTED" and rep.body["errors"]
+        assert plat.state("execution_run", run) == "RUNNING" and plat.state("task", impl) == "RUNNING"
 
 
 def test_no_runtime_covering_the_required_policies_blocks_the_lease(tmp_path):
