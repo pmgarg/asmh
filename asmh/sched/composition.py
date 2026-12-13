@@ -58,8 +58,8 @@ from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, WorkloadIdentityIssuer, api_token_verifier,
-                               broker_effects)
+from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
+                               api_token_verifier, broker_effects, sandbox_effects)
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
@@ -314,6 +314,19 @@ class ControlPlane:
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
+
+    def sandboxes(self, backend: Any, *, state_dirs: tuple[str, ...], mount_plan_check: Callable | None = None
+                  ) -> SandboxManager:
+        """K2 sandbox.create / sandbox.destroy (owner C19.sandbox_manager = B): B's SandboxManager over a runtime's
+        backend (C's ContainerSandboxBackend, Firecracker on the KVM runner), registered on the dispatcher. The
+        control plane's own state directories are passed so no sandbox plan can mount them (S1.1.4). The same
+        manager is the SandboxPort for C's AdapterManager (runtime_path(sandbox=...)). Composed once per plane."""
+        if not state_dirs:
+            raise ValidationError("sandboxes: the control plane's state directories are required (S1.1.4)")
+        manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check)
+        for effect, (owner, handler) in sandbox_effects(manager).items():
+            self.dispatcher.register(effect, owner, handler)
+        return manager
 
     def credentials(self, broker: Any) -> RunCredentials:
         """K2 credentials.revoke (owner C19.broker = B): B's RunCredentials over the secret broker, registered on

@@ -1259,6 +1259,67 @@ def test_new_increment_starts_from_the_project_verified_baseline_through_the_com
     assert not any((tmp_path / f"ws{i}").exists() for i in range(2, 7))
 
 
+class _Backend:                         # a runtime's SandboxBackend (C's container backend / Firecracker shape)
+    def __init__(self, root):
+        self.root, self.created, self.destroyed = root, [], []
+
+    def host_paths(self, run_id, profile):
+        from asmh.security.api import role_matrix
+        return {st: str(self.root / run_id / st) for st, mode in role_matrix()[profile]["stores"].items()
+                if mode != "none"}
+
+    def create(self, run_id, plan):
+        self.created.append(run_id)
+        return {"kind": "test-backend"}
+
+    def destroy(self, run_id, *, reason):
+        self.destroyed.append((run_id, reason))
+
+
+def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_path):
+    """K2 sandbox.create (R03) and sandbox.destroy (R14 etc.; owner C19.sandbox_manager = B): ControlPlane.sandboxes
+    registers B's SandboxManager over a runtime backend. The run's record:sandbox is ACTIVE with the builder's Z4
+    plan (proxy-only network, workspace rw, context ro, no state store), then DESTROYED when its lease expires."""
+    from asmh.security.api import sandbox_plan
+    p = Platform(store)
+    backend = _Backend(tmp_path / "sbx")
+    with pytest.raises(ValidationError):
+        p.cp.sandboxes(backend, state_dirs=())                                  # S1.1.4: state dirs are required
+    p.cp.sandboxes(backend, state_dirs=(str(tmp_path / "state"),))
+    assert p.cp.dispatcher.owners()["sandbox.create"] == "C19.sandbox_manager"
+    with pytest.raises(Conflict):
+        p.cp.sandboxes(backend, state_dirs=(str(tmp_path / "state"),))         # one owner per effect
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
+    p.cp.dispatcher.drain()
+    plan = sandbox_plan(p.eng, run)
+    assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
+    assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}
+    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    p.cp.dispatcher.drain()
+    assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
+
+
+def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(store, tmp_path):
+    from asmh.security.api import sandbox_plan
+    p = Platform(store)
+    backend = _Backend(tmp_path / "state")      # the backend's host paths lie under the control plane's state dir
+    p.cp.sandboxes(backend, state_dirs=(str(tmp_path / "state"),))
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(days=30)
+    p.cp.dispatcher.drain()
+    assert backend.created == [] and sandbox_plan(p.eng, run) is None
+    with p.store.read() as u:
+        (row,) = [o for o in u.outbox.items() if o.effect == "sandbox.create"]
+    assert row.state != "DONE" and row.last_error                               # refused, retried, then parked
+
+
 def _au7_h09_run(store):
     p = Platform(store)
     _, impl = to_implementation(p)
