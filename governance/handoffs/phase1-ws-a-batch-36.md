@@ -15,3 +15,7 @@ decision card to the owner (recommended option implemented; reverted if the owne
 Tests: tests/dev/test_proposals.py `test_cr_0013_*` (accepted end to end, DESCOPED-only status, fail closed without a
 register, objectives must match the derived selection with the cycle kept, frozen schema still applies otherwise,
 overlay byte copy).
+
+Addendum (36b): `asmh.sched.api.split_planning_proposal(message) -> (envelope message, overlay problems)` for every K1
+proposal validator. C's run endpoint validates proposals against the frozen events/proposal envelope; with CR-0013 it
+must validate the envelope without the planning members and add the overlay problems of the full body (asked of C).

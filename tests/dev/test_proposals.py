@@ -344,3 +344,17 @@ def test_cr_0013_overlay_is_the_governance_text():
 
 
 PINNED_CR_0013 = "f7df79b2de42755d040f8d6f5976aaff10df38cae5279a0fea582f264ec671cd"
+
+
+def test_cr_0013_k1_validators_split_the_planning_members_off_the_envelope(wu):
+    """CR-0013 for every K1 proposal validator (C's run endpoint too): the frozen events/proposal envelope sees the body
+    without the planning members; the full body is checked against the overlay; other messages pass through unchanged."""
+    from asmh.sched.api import split_planning_proposal
+    msg = {"kind": "task_graph.update", "body": planning_body(wu)}
+    env, problems = split_planning_proposal(msg)
+    assert problems == [] and not set(env["body"]) & {"capabilities", "planning_cycle"}
+    assert list(k5().validator("proposals/task-graph-update.schema.json").iter_errors(env["body"])) == []
+    bad = {"kind": "task_graph.update", "body": planning_body(wu, status="VERIFIED")}
+    assert any("'DESCOPED' was expected" in p for p in split_planning_proposal(bad)[1])
+    other = {"kind": "requirement.draft", "body": {"capabilities": []}}
+    assert split_planning_proposal(other) == (other, [])
