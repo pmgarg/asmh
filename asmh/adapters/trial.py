@@ -15,10 +15,12 @@ budgeted model gateway. Two steps, because the plane needs the runtime choice wh
                gateway_allows=<route data-class policy>, state_dirs=(<the plane's state dirs>,))
     Conductor(cp, pid, human=..., launcher=trial, ...).run()
 
-Workspaces: each project gets one git repository under `<root>/projects/<project id>` (an empty initial commit);
-planner runs mount it read-only (K5: pre-spec kinds are ro), builder runs read-write, as B's role matrix says. A
-role with no workspace in the matrix (research) is refused at start (fail closed; reported, never widened here).
-A builder trial that needs an increment of a verified baseline passes `workspace=` (C's IncrementWorkspaces).
+Workspaces: each project gets one git repository under `<root>/projects/<project id>` (an empty initial commit, or a
+clone of `repo_of(project)`); planner runs mount it read-only (K5: pre-spec kinds are ro), builder runs read-write,
+as B's role matrix says. CR-0014: a profile with no workspace mount (research; a VERIFICATION_JOB's assurance profile,
+e.g. test_author) works in its own read-only input store (`store:<store>/<run>`), and the adapter enforces it.
+The run's profile comes from committed state: the run's `profile`, else D's assurance table for a VERIFICATION_JOB,
+else the task's role. A builder trial that needs an increment of a verified baseline passes `workspace=`.
 """
 from __future__ import annotations
 
@@ -32,11 +34,12 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.adapters import middleware
 from asmh.adapters.conformance import ProbeLedger, run_suite
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
+from asmh.adapters.container.stores import expected_workspace
+from asmh.adapters.workspaces import k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
 from asmh.adapters.tools import TOOLS
-from asmh.adapters.workspaces import workspace_mode
 from asmh.context.api import BundleStore, TaskContext
 from asmh.core.interfaces import Conflict, new_id, record_digest
 
@@ -46,6 +49,17 @@ TRIAL_PRINCIPAL = {"principal": {"id": "asmh-trial-runtime", "kind": "service"}}
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: str | None) -> None:
+    """D's FR-VR-22 mount-plan check (asmh.verify.api.check_mount_plan, which takes Mount records and RETURNS its
+    problems) in the shape B's plan_vm calls (`(store, mode)` pairs; a problem must raise). Fail closed."""
+    from asmh.core.interfaces import PolicyDenied
+    from asmh.verify.api import Mount, check_mount_plan
+    ms = [m if isinstance(m, Mount) else Mount(store=m[0], mode=m[1]) for m in mounts]
+    problems = check_mount_plan(assurance_type, ms, network, identity)
+    if problems:
+        raise PolicyDenied(f"{assurance_type} sandbox plan refused (FR-VR-22)", issues=list(problems))
 
 
 class PiTrial:
@@ -61,7 +75,9 @@ class PiTrial:
         self.adapter = PiAdapter(workspace_root=self.root, model_profiles=list(model_profiles),
                                  bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
                                  manifest_resolver=self._manifest_of, model_gateway_for=self._gateway,
-                                 image=image, canaries=canaries, run_timeout_s=run_timeout_s, clock=self.clock)
+                                 image=image, canaries=canaries, run_timeout_s=run_timeout_s, clock=self.clock,
+                                 criteria_of=self._criteria_of)
+        self.adapter.profile_of = self._profile_of_request     # CR-0014: the adapter's own start check
         self.probes = ProbeLedger()
         if probe:                       # real sandbox probes of the image this trial runs (C11.4), never a fixture
             run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes"), now=self.clock())
@@ -90,8 +106,15 @@ class PiTrial:
         self.adapter.sandbox_plan = lambda run_id: sandbox_plan(cp.engine, run_id)
         self._workspace = workspace or self._project_workspace
         self._repo_of = repo_of          # project id -> the project's (bare) repository; the workspace is its clone
+        import inspect
+        extra: dict[str, Any] = {}
+        params = inspect.signature(cp.sandboxes).parameters
+        if "workspace_of" in params:          # CR-0014: B's manager checks the K1 workspace independently
+            extra["workspace_of"] = self.workspace_of
+        if "candidate_roots" in params:       # ... and that no test-author mount reaches a project workspace
+            extra["candidate_roots"] = (str(self.root / "projects"),)
         sandbox = cp.sandboxes(ContainerSandboxBackend(self.adapter, workspace_ref_of=self._ref_of_run),
-                               state_dirs=tuple(state_dirs))
+                               state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check, **extra)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=kinds_for)
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
@@ -147,8 +170,55 @@ class PiTrial:
         return self.run_identity.issue(run_id=run_id, task_id=tid, project_id=t["project_id"],
                                        fencing_token=int(t["lease_token"]), audience=AUDIENCE).token
 
+    @staticmethod
+    def profile_of_task(task: Mapping[str, Any], run: Mapping[str, Any] | None = None) -> str | None:
+        """The run's execution profile from committed state (asmh.adapters.api.run_profile)."""
+        return run_profile(task, run)
+
+    def workspace_of(self, run_id: str) -> dict[str, str]:
+        """The K1 workspace {ref, mode} of a run, the one RequestBuilder puts in its start request (B's
+        SandboxManager workspace_of port): asmh.adapters.api.k1_workspace_of over this trial's workspace port."""
+        return k1_workspace_of(self.cp.store, workspace=self._workspace)(run_id)
+
+    def test_body_of(self, ctx: Any, digest: str) -> bytes | None:
+        """D's committer port for protected_test.submit: the bytes the proposing run uploaded under `digest`."""
+        return self.adapter.output_of(ctx.run.run_id, digest)
+
+    def output_of(self, run_id: str, digest: str) -> bytes | None:
+        return self.adapter.output_of(run_id, digest)
+
+    def _criteria_of(self, request: Mapping[str, Any]) -> list[str]:
+        """The criterion ids the run may claim: the task's acceptance_criteria_refs, from committed state."""
+        if self.cp is None:
+            return []
+        with self.cp.store.read() as u:
+            task = u.projections.get("task", request.get("task_id", ""))
+        refs = (task.data.get("acceptance_criteria_refs") if task is not None else None) or ()
+        return [r if isinstance(r, str) else r.get("id") for r in refs if isinstance(r, (str, dict))]
+
+    def _profile_of_request(self, request: Mapping[str, Any]) -> str | None:
+        with self.cp.store.read() as u:
+            run = u.projections.get("execution_run", request["run_id"])
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if task is None or task.entity_id != request.get("task_id"):
+            return None                                   # refused: no committed run for this task
+        return self.profile_of_task(dict(task.data), dict(run.data))
+
     def _project_workspace(self, task: Mapping[str, Any]) -> dict[str, str]:
-        mode = workspace_mode(task.get("role"))           # B's role matrix; research has none -> refused
+        run_id = task.get("current_run_id")
+        run = None
+        if self.cp is not None and run_id:
+            with self.cp.store.read() as u:
+                p = u.projections.get("execution_run", run_id)
+                run = dict(p.data) if p is not None else None
+        try:
+            want = expected_workspace(self.profile_of_task(task, run), str(run_id))
+        except KeyError:
+            from asmh.core.interfaces import PolicyDenied
+            raise PolicyDenied(f"task {task.get('id')}: no execution profile with a working directory (fail closed)")
+        if "ref" in want:                                  # CR-0014: the profile's own input store
+            return want
+        mode = want["mode"]
         pid = task["project_id"]
         ws = self.root / "projects" / pid
         with self._lock:
@@ -172,8 +242,7 @@ class PiTrial:
         return self.root / "projects" / project_id
 
     def _ref_of_run(self, run_id: str) -> str:
-        tid, t = self._task_of_run(run_id)
-        return self._workspace({**t, "id": tid})["ref"]
+        return self.workspace_of(run_id)["ref"]
 
     def _middleware_ref(self, task: Mapping[str, Any]) -> dict[str, str]:
         pid = task["project_id"]

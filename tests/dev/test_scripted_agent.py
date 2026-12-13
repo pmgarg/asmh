@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from asmh.adapters.api import PiTrial, ScriptedAgent, run_result_of
+from asmh.adapters.api import PiTrial, ScriptedAgent, k1_workspace_of, run_result_of
 from asmh.adapters.scripted_agent import turn_events
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, ReadView, thaw
@@ -105,11 +105,15 @@ def trial(tmp_path, pi_image):  # noqa: F811
 def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit(trial):
     t, p, agent, merges = trial
     assert not set(MINE) & set(p.standins)                     # C's three run guards are real here
-    _rid, impl = to_implementation(p, budget=BUDGET)
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: plan(kind, task_id) + [
+        ("claim", f"{rid}.AC1", "a manager approves a pending expense"),
+        ("claim", "req_01M9QNOTTHISTASKXXXXXXXXXX.AC9", "not a criterion of this task")]
     p.tick()
     task = p.proj("task", impl)
     assert task.state == "LEASED"
     run = task.data["current_run_id"]
+    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": f"projects/{p.prj}", "mode": "rw"}
     t.launcher.launch(run)
     p.cp.dispatcher.drain()
     assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
@@ -120,6 +124,7 @@ def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_
         result = run_result_of(ReadView(u), thaw(u.projections.get("task", impl).data), run)
     assert result is not None and len(merges) == 1, (len(agent.requests), list(agent.runs), result["final_message"][:1500])
     assert merges[0]["commit"] == result["commit"] and "app/approve.py" in result["changed_files"]
+    assert result["claims"] == [f"{rid}.AC1: a manager approves a pending expense"]   # the other one is refused
     ws = t.workspace_path(p.prj)                               # a clone of the project repository
     shown = subprocess.run(["git", "-C", str(ws), "show", f"{result['commit']}:app/approve.py"],
                            capture_output=True, text=True)

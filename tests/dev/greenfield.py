@@ -1,6 +1,6 @@
 """Greenfield pre-build flow on the composed control plane with a real Pi runtime (workstream C; A-PRN-1).
 
-A project with an accepted request goes DISCOVERY -> ELICITATION -> DESIGN -> PLANNING; every stage's task is run
+A project with an accepted request goes DISCOVERY -> ELICITATION -> RESEARCH -> DESIGN -> PLANNING; every stage's task is run
 by a real Pi container whose only way to change state is a proposal (`propose` tool) through A's ProposalPipeline
 and the owners' committers (C: discovery, requirements, elicitation, constraints; A: design records, task graph).
 Between stages the driver plays the humans and the not-yet-composed services, and says so in the report:
@@ -11,8 +11,9 @@ Between stages the driver plays the humans and the not-yet-composed services, an
   requirement review job is not composed here);
 * the capability register and this cycle's objectives are defined from the approved requirements (A's SR-24 API),
   before the PLANNING run;
-* a new product needs level 2 research (A's C09.1 depth selector): P03 then P05 with the test plane's research
-  resolution stand-ins; the RESEARCH stage is not run here (the research role has no workspace in B's role matrix);
+* a new product needs level 2 research (A's C09.1 depth selector): P03, then the RESEARCH run (CR-0014: it works
+  in its own read-only context store) proposes the research plan, a reviewer grants a REVIEW bound to the plan's
+  digest (the expert-review route of the capability-availability fallback), then P05;
 * K6 `proposal.commit` is a stand-in that allows (B's PolicyEngine needs the signed policy bundle registry).
 
 Test helper only (tests/dev/test_pi_greenfield.py). The trial driver is EXIT's asmh/evals/conductor.py with C's PiTrial."""
@@ -22,6 +23,7 @@ import time
 from typing import Any
 
 from asmh.adapters.api import proposal_kinds_for, workspace_mode
+from asmh.adapters.container.stores import expected_workspace
 from asmh.arch.api import design_record_digest
 from asmh.context.api import BundleStore, TaskContext
 from asmh.core.api import new_id, thaw
@@ -32,7 +34,7 @@ from tests.dev.test_pi_composed import BUDGET, PiPlatform, wait_for
 from tests.dev.test_runflow import MODEL
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
-STAGES = ("DISCOVERY", "ELICITATION", "DESIGN", "PLANNING")
+STAGES = ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "PLANNING")
 
 
 class AllowStandIn:
@@ -62,8 +64,12 @@ def platform(store, clock, root, script, **pi_kw) -> PiPlatform:
         cs.update(proposal_committers(plat.req))
         return ProposalPipeline(store, committers=cs, decide=decide, clock=lambda: clock.at)
 
+    def workspace(t):                     # CR-0014: research works in its own read-only context store
+        want = expected_workspace(t["role"], str(t.get("current_run_id")))
+        return want if "ref" in want else {"ref": "wt/1", "mode": workspace_mode(t["role"])}
+
     p = PiPlatform(store, clock, root, script, bundles=bundles, context=context, pipeline=pipeline,
-                   workspace_port=lambda plat: lambda t: {"ref": "wt/1", "mode": workspace_mode(t["role"])}, **pi_kw)
+                   workspace_port=lambda plat: workspace, **pi_kw)
     p.decide = decide
     return p
 
@@ -133,9 +139,25 @@ def after_elicitation(p) -> list[str]:
         p.grant(apr, OWNER)
         p.fire("requirement", r.entity_id, "Q02")
         done.append(f"stand-in review + owner SPEC grant for {r.entity_id}")
-    fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")   # a new product needs level 2 research (C09.1);
-    fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")   # research resolution: the test plane's stand-ins
-    done.append("P03 -> RESEARCH, P05 -> DESIGN (research stage not run: research resolution is a stand-in)")
+    fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")   # a new product needs level 2 research (C09.1)
+    done.append("P03 -> RESEARCH")
+    p.tick()
+    return done
+
+
+def after_research(p) -> list[str]:
+    """Expert-review route of level 2 research (capability-availability fallback): a reviewer grants a REVIEW of each
+    research plan the RESEARCH run proposed, bound to its current digest; P05 -> DESIGN; the DESIGN task is leased."""
+    from asmh.sched.design_stage import RESEARCH_PLAN, content_digest
+    done = []
+    for rec in [r for r in p.listing(f"record:{RESEARCH_PLAN}") if r.data.get("project_id") == p.prj]:
+        apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                                  "target": f"artifact/{rec.entity_id}"},
+                                  binds={"artifact_digests": [content_digest(rec.data)]},
+                                  subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
+        p.grant(apr, REVIEWER)
+        done.append(f"reviewer granted REVIEW of research plan {rec.entity_id}")
+    fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")
     p.tick()
     return done
 
@@ -173,7 +195,8 @@ def flow(p, request_text: str, *, stages=STAGES, timeout: float = 600, before=No
     report: dict[str, Any] = {"project": None, "stages": [], "driver": []}
     start_project(p, request_text, budget=budget)
     report["project"] = p.prj
-    follow = {"DISCOVERY": after_discovery, "ELICITATION": after_elicitation, "DESIGN": after_design}
+    follow = {"DISCOVERY": after_discovery, "ELICITATION": after_elicitation, "RESEARCH": after_research,
+              "DESIGN": after_design}
     for kind in stages:
         if before is not None:
             before(p, kind)
@@ -186,7 +209,7 @@ def flow(p, request_text: str, *, stages=STAGES, timeout: float = 600, before=No
             try:
                 report["driver"] += follow[kind](p)
             except Exception as e:  # noqa: BLE001 - reported: the model's artifacts did not let the flow advance
-                report["stopped"] = f"after {kind}: {type(e).__name__}: {e}"[:2000]
+                report["stopped"] = f"after {kind}: {type(e).__name__}: {e} {getattr(e, 'extensions', '')}"[:2000]
                 break
     report["project_state"] = p.state("project", p.prj)
     report["requirements"] = {r.entity_id: r.state for r in requirements(p)}

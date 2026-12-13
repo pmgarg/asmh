@@ -289,6 +289,26 @@ class Shim:
         return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {rel}]", rel)
 
     # ------------------------------------------------------------------------------------------------ result
+    def upload_output(self, name: str, data: bytes, *, max_bytes: int = 1 << 20) -> dict[str, Any]:
+        """A content-addressed run output (CR-0014: a run without a writable workspace, e.g. a test author, hands
+        files to the control side only this way). Not a K1 endpoint: the adapter's own channel on the run's control
+        socket, authenticated with the run token, stores the bytes outside the sandbox under their digest."""
+        if self._stopped is not None:
+            raise RunRevoked(self._stopped)
+        if len(data) > max_bytes:
+            raise ValidationError(f"run output {name} is larger than {max_bytes} bytes")
+        import base64
+        body = {**self._header(f"{self.cfg.run_id}:out:{bytes_digest(data)}"), "name": name,
+                "content_b64": base64.b64encode(data).decode()}
+        status, resp = self._send("outputs", body["idempotency_key"], body, self.cfg.request_timeout_s)
+        if status == 409:
+            self._stop("STALE_OR_REVOKED_LEASE")
+            raise RunRevoked("control plane rejected the lease (409)")
+        if status != 200 or not isinstance(resp, Mapping) or resp.get("digest") != bytes_digest(data):
+            raise DeliveryFailed("outputs", status, resp)
+        return {"path": f"outputs/{name}", "digest": resp["digest"], "bytes": len(data),
+                "media_type": "application/octet-stream"}
+
     def artifact(self, rel_path: str, media_type: str) -> dict[str, Any]:
         data = (self.cfg.workspace / rel_path).read_bytes()
         return {"path": rel_path, "digest": bytes_digest(data), "bytes": len(data), "media_type": media_type}

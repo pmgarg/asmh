@@ -96,6 +96,13 @@ class RunEndpoints:
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
 
+    def authenticate(self, token: str) -> str | None:
+        """The run id the run token authenticates (B's run identity through the run directory), or None."""
+        try:
+            return self._runs.authenticate(token)
+        except Exception:                                   # noqa: BLE001 - any failure is "not authenticated"
+            return None
+
     def run_view(self, run_id: str) -> RunView | None:
         """The control plane's own view of a run (project, task, lease): adapters take identity from here, never
         from what the runtime reports (K1 section 9 span identity)."""

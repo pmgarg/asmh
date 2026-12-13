@@ -1,5 +1,5 @@
 """The greenfield pre-build flow (tests/dev/greenfield.py) with a real Pi container per stage and the scripted model:
-discovery report, requirement draft + elicitation report, design compilation and task graph all arrive as proposals
+discovery report, requirement draft + elicitation report, research plan, design compilation and task graph all arrive as proposals
 from the runtime and are committed through A's ProposalPipeline; the project ends in PLANNING with an implementation
 task admitted from the planner's task_graph.update."""
 from __future__ import annotations
@@ -37,6 +37,13 @@ def feed(p, kind):
     elif kind == "ELICITATION":
         turns = [propose("requirement.draft", draft_body()), propose("elicitation_report.submit",
                                                                     {"report": report(p.prj)})]
+    elif kind == "RESEARCH":
+        plan = json.loads((ROOT / "asmh/schemas/examples/proposals/research-plan-update/valid-min.json").read_text())
+        plan["plan"]["project_id"] = p.prj
+        for i, r in enumerate(plan["plan"]["persistent_rubric"]):
+            r["id"] = f"R{i + 1}"
+        turns = [{"tools": [{"name": "shell", "input": {"command": "pwd; ls -A"}}]},
+                 propose("research_plan.update", plan)]
     elif kind == "DESIGN":
         turns = [propose("design_compilation.submit", design_body(p.prj))]
     else:
@@ -70,18 +77,20 @@ def test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_propos
     for s in rep["stages"]:
         assert s["run_state"] == "COMPLETED" and s["task_state"] == "VERIFYING", s
         assert s["acks"] and all(a["status"] == "ACCEPTED" for a in s["acks"]), (s, p.model.tool_results()[-2:])
-    assert [len(s["acks"]) for s in rep["stages"]] == [1, 2, 1, 1]
+    assert [len(s["acks"]) for s in rep["stages"]] == [1, 2, 1, 1, 1]
     assert rep["k6_asked"] == ["discovery_report.submit", "requirement.draft", "elicitation_report.submit",
-                               "design_compilation.submit", "task_graph.update"]
+                               "research_plan.update", "design_compilation.submit", "task_graph.update"]
+    research = next(s for s in rep["stages"] if s["stage"] == "RESEARCH")
+    assert any("/task" in r and "context-bundle" in r for r in p.model.tool_results()), "research workdir"
     assert list(rep["requirements"].values()) == ["APPROVED"]
     impl = [t for t in rep["tasks"] if t["kind"] == "IMPLEMENTATION"]
     assert len(impl) == 1 and impl[0]["objective"].startswith("deliver CAP-1"), rep["tasks"]
     assert rep["project_state"] == "IMPLEMENTATION", rep["project_state"]       # P08 after the admitted graph
     # each stage's model saw its own deliverable in the bundle the RequestBuilder sent
     firsts = [r for r in p.model.requests if len(r.get("messages", [])) == 1]
-    assert len(firsts) == 4
+    assert len(firsts) == 5 and research["run_state"] == "COMPLETED"
     for req, kind in zip(firsts, G.STAGES):
         text = json.dumps(req)
         assert f"for one {kind} task" in text and REQUEST.split(":")[0] in text
-    assert "Deliver exactly one `task_graph.update`" in json.dumps(firsts[3])
-    assert "deliver CAP-1" in json.dumps(firsts[3])                       # this cycle's objective was in its context
+    assert "Deliver exactly one `task_graph.update`" in json.dumps(firsts[4])
+    assert "deliver CAP-1" in json.dumps(firsts[4])                       # this cycle's objective was in its context
