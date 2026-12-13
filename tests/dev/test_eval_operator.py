@@ -65,7 +65,7 @@ def review_subject(w, record="research_plan", project=PRJ):
 
 
 def req(w, kind="SPEC", role=None, requested_by=None, authors=(), subject=None):
-    if role is None and kind == "REVIEW":
+    if role is None and kind in ("REVIEW", "TEST_REVIEW"):
         role = "reviewer"
     if subject is None and kind == "REVIEW":
         subject = ("artifact", review_subject(w))
@@ -92,7 +92,8 @@ def grant(w, a):
     return decide(w, a)
 
 
-@pytest.mark.parametrize("kind, role", [("SPEC", "owner"), ("DISCOVERY", "owner"), ("REVIEW", "reviewer")])
+@pytest.mark.parametrize("kind, role", [("SPEC", "owner"), ("DISCOVERY", "owner"), ("REVIEW", "reviewer"),
+                                        ("TEST_REVIEW", "reviewer")])
 def test_operator_decides_the_cr_0012_kinds_on_an_evaluation_project(store, kind, role):
     w = world(store)
     a = req(w, kind, role)
@@ -102,7 +103,7 @@ def test_operator_decides_the_cr_0012_kinds_on_an_evaluation_project(store, kind
     assert decide(w, d, "A02").state == "DENIED"                             # the frozen rule may also deny
 
 
-@pytest.mark.parametrize("kind", ["SPEC", "DISCOVERY", "REVIEW"])
+@pytest.mark.parametrize("kind", ["SPEC", "DISCOVERY", "REVIEW", "TEST_REVIEW"])
 def test_service_records_operator_decisions_against_the_cr_0012_overlay(store, kind):
     w = world(store)
     a = req(w, kind)
@@ -122,17 +123,19 @@ def test_overlay_never_admits_a_human_or_another_kind():
             "created_at": "2026-12-13T00:00:00.000Z", "created_by": {"id": "pat", "kind": "human"},
             "expires_at": "2026-12-14T00:00:00.000Z", "decided_at": "2026-12-13T01:00:00.000Z"}
     _check_k5({**base, "approver": OP})                                       # operator record: overlay
+    _check_k5({**base, "approver": OP, "kind": "TEST_REVIEW", "required_role": "reviewer"})   # amendment 2
     _check_k5({**base, "approver": {"id": "olivia", "kind": "human"}})         # human record: frozen schema
     assert list(_operator_validator().iter_errors({**base, "approver": {"id": "olivia", "kind": "human"}}))
     for bad in ({"kind": "ASK", "required_role": "owner"}, {"kind": "SPEC", "required_role": "product_owner"},
-                {"kind": "REVIEW", "required_role": "owner"}, {"kind": "ESCALATION", "required_role": "owner"}):
+                {"kind": "REVIEW", "required_role": "owner"}, {"kind": "ESCALATION", "required_role": "owner"},
+                {"kind": "TEST_REVIEW", "required_role": "owner"}):
         with pytest.raises(ValidationError, match="K5"):
             _check_k5({**base, "approver": OP, **bad})
     with pytest.raises(ValidationError, match="K5"):                          # the operator named as a human
         _check_k5({**base, "approver": {"id": EVAL_OPERATOR_ID, "kind": "human"}})
 
 
-OVERLAY_SHA256 = "cb1f83b360bebf80536da4c1f42d140f79cf07410ec5da7e13bc49f663de83fc"   # governance 20147f7
+OVERLAY_SHA256 = "9413ea681673e7a847b9c48ebc4ce0fcd77ceb09f82eba51ceb12fe6f0433c95"   # governance 2924faa (amendment 2)
 
 
 def test_packaged_overlay_is_the_cr_0012_governance_text():
@@ -156,10 +159,11 @@ def test_operator_reviews_only_research_plans_and_design_records_of_its_project(
         grant(w, req(w, "REVIEW", subject=("requirement", rid)))
 
 
-def test_refused_on_a_non_evaluation_project(store):
+@pytest.mark.parametrize("kind", ["SPEC", "DISCOVERY", "REVIEW", "TEST_REVIEW"])
+def test_refused_on_a_non_evaluation_project(store, kind):
     w = world(store, evaluation=None)
     with pytest.raises(PreconditionFailed):
-        grant(w, req(w))
+        grant(w, req(w, kind))
 
 
 @pytest.mark.parametrize("bad", [{"protocol_digest": "", "trial_id": "t", "arm": "F"}, {"trial_id": "t", "arm": "F"},
@@ -188,7 +192,7 @@ def test_refused_without_a_composed_rule_port(store):
 
 
 @pytest.mark.parametrize("kind, role", [("ASK", "security_approver"), ("ASK", "owner"), ("ESCALATION", "owner"),
-                                        ("TEST_REVIEW", "reviewer"), ("REVIEW", "owner"),
+                                        ("TEST_REVIEW", "owner"), ("REVIEW", "owner"),
                                         ("POLICY_CHANGE", "security_approver"),
                                         ("RISK_ACCEPTANCE", "owner"), ("HARNESS_PROMOTION", "owner"),
                                         ("SPEC", "product_owner")])
