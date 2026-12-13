@@ -126,3 +126,6 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   schema. ApprovalService validates the decided record BEFORE the transition commits (grant/deny are two
   transactions), so a decision K5 refuses never takes effect.
 - Tests: tests/dev/test_eval_operator.py (C6 negatives). S1.4.3 IMPLEMENTED until CI on this commit.
+- Amendment 2 (owner card 2026-12-13 10:53 UTC): the operator may also decide TEST_REVIEW as reviewer on evaluation
+  projects (same project and rule-port checks). Packaged overlay re-copied (sha256 9413ea68..., governance 2924faa).
+  Production-project TEST_REVIEW and TEST_REVIEW/owner by the operator stay refused (tests).

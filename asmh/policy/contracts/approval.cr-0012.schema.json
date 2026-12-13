@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://schemas.asmh.local/v1/entities/approval.cr-0012.schema.json",
  "title": "Approval (CR-0012 overlay: evaluation operator decisions)",
- "description": "Approval or waiver record (one table, two machines: K2 approval and waiver), bound to exact versions. CR-0012 overlay: used ONLY for a decided approval whose approver is the evaluation operator; every other approval is validated against the frozen schema. The operator is never a human principal.",
+ "description": "Approval or waiver record (one table, two machines: K2 approval and waiver), bound to exact versions. CR-0012 overlay: used ONLY for a decided approval whose approver is the evaluation operator; every other approval is validated against the frozen schema. The operator is never a human principal. Amendment 2 adds TEST_REVIEW/reviewer.",
  "type": "object",
  "additionalProperties": false,
  "properties": {
@@ -356,6 +356,16 @@
         "properties": {
          "kind": {
           "const": "REVIEW"
+         },
+         "required_role": {
+          "const": "reviewer"
+         }
+        }
+       },
+       {
+        "properties": {
+         "kind": {
+          "const": "TEST_REVIEW"
          },
          "required_role": {
           "const": "reviewer"

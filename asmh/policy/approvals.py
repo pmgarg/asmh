@@ -58,7 +58,8 @@ EVAL_OPERATOR_ID = "asmh-eval-operator"
 EVAL_OPERATOR_KIND = "evaluation_operator"
 EVAL_OPERATOR_ACTOR = {"id": EVAL_OPERATOR_ID, "kind": "service"}   # K5 principal kinds: never recorded as human
 EVAL_OPERATOR_GRANTS: dict[str, frozenset[str]] = {"DISCOVERY": frozenset({"owner"}),
-                                                   "SPEC": frozenset({"owner"}), "REVIEW": frozenset({"reviewer"})}
+                                                   "SPEC": frozenset({"owner"}), "REVIEW": frozenset({"reviewer"}),
+                                                   "TEST_REVIEW": frozenset({"reviewer"})}   # amendment 2 (10:53 UTC)
 EVALUATION_KEYS = ("protocol_digest", "trial_id", "arm")
 # REVIEW by the operator: only of research plans and design records (CR-0012 item 3), i.e. subject ("artifact", id)
 # where id is a record of one of these types in the same project (WS-A design_stage).
