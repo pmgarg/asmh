@@ -65,6 +65,7 @@ class MergeRequest:
     integration: IntegrationVerification | None = None
     reconciliation: Any = None
     version: int = 0                          # version of the stored record (0: not stored yet)
+    fetched: dict | None = None               # the candidate commit brought into the host {branch, commit, created, source}
 
     def as_data(self) -> dict:
         rc = self.reconciliation
@@ -75,7 +76,8 @@ class MergeRequest:
                 {"record": self.integration.record, "run_outcome": self.integration.run_outcome},
                 "reconciliation": None if rc is None else {"status": rc.status, "tested_tree": rc.tested_tree,
                                                            "merged_tree": rc.merged_tree,
-                                                           "merge_commit": rc.merge_commit}}
+                                                           "merge_commit": rc.merge_commit},
+                "fetched": self.fetched}
 
     @classmethod
     def from_record(cls, rid: str, version: int, d: Mapping) -> "MergeRequest":
@@ -85,7 +87,8 @@ class MergeRequest:
                    d["target_revision_at_request"], d["status"], d.get("intent"),
                    thaw(d["binding"]) if d.get("binding") else None, list(d.get("refusal") or []),
                    IntegrationVerification(thaw(iv["record"]), iv["run_outcome"]) if iv else None,
-                   Reconciliation(**thaw(rc)) if rc else None, version)
+                   Reconciliation(**thaw(rc)) if rc else None, version,
+                   thaw(d["fetched"]) if d.get("fetched") else None)
 
 
 BASELINE_RECORD = "verified_baseline"
@@ -176,6 +179,26 @@ class IntegrationController:
                           proposal["target_branch"], head)
         self._put(mr, "request")
         return mr.id
+
+    # ------------------------------------------------------------------ candidate commit into the host
+    def bring_candidate(self, mr_id: str, source: Any) -> dict:
+        """Fetch exactly the requested commit from the builder's workspace repository ``source`` into the host as the
+        request's source branch (GitHost.fetch_commit) and record it on the merge request. A request whose source branch
+        is its target is refused; a refused fetch (commit missing, branch at another commit) refuses the request."""
+        mr = self._get(mr_id)
+        if mr is None:
+            raise ValidationError(f"unknown merge request {mr_id}")
+        try:
+            if mr.source_branch == mr.target_branch:
+                raise PolicyDenied("the source branch of a merge request is never its target branch")
+            got = dict(self.host.fetch_commit(source, mr.requested_commit, mr.source_branch))
+        except (Conflict, ValidationError, PolicyDenied) as e:
+            mr.status, mr.refusal = "REFUSED", [f"candidate commit not brought into the host: {e.detail}"]
+            self._put(mr, "refused")
+            raise PolicyDenied("merge request refused", issues=mr.refusal) from e
+        mr.fetched = dict(got, source=str(source))
+        self._put(mr, "fetched")
+        return mr.fetched
 
     # ------------------------------------------------------------------ integration verification (J03)
     def record_integration(self, mr_id: str, iv: IntegrationVerification) -> None:

@@ -6283,7 +6283,11 @@
     "tests/dev/test_integration_worker.py::test_merge_checks_report_monitor_findings_and_a_library_only_design",
     "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task",
     "tests/dev/test_product_loop.py::test_the_worker_waits_for_the_manifest_then_validates_the_merge_tree_and_merges",
-    "tests/dev/test_product_loop.py::test_a_merge_tree_that_regresses_is_refused_with_its_session"
+    "tests/dev/test_product_loop.py::test_a_merge_tree_that_regresses_is_refused_with_its_session",
+    "tests/dev/test_integration_fetch.py::test_fetch_commit_brings_exactly_that_commit_as_a_new_branch",
+    "tests/dev/test_integration_fetch.py::test_the_worker_fetches_the_candidate_then_verifies_and_merges",
+    "tests/dev/test_integration_fetch.py::test_a_wrong_sha_a_ref_collision_or_a_missing_commit_refuses_the_request",
+    "tests/dev/test_integration_fetch.py::test_no_workspace_yet_waits"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
@@ -6337,7 +6341,7 @@
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 27: merge path on committed state (merge_checks, IntegrationWorker); IMPLEMENTED until CI of the exact commit"
+   "note": "batch 27: merge path on committed state (merge_checks, IntegrationWorker), candidate commit fetched from the run workspace (bring_candidate); IMPLEMENTED until CI of the exact commit"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",

@@ -84,6 +84,40 @@ class GitHost:
         env = dict(IDENT, GIT_AUTHOR_DATE="1970-01-01T00:00:00Z", GIT_COMMITTER_DATE="1970-01-01T00:00:00Z")
         return self._git(*args, env=env, stdin=message).stdout.strip()
 
+    def fetch_commit(self, source: Path | str, sha: str, branch: str) -> dict:
+        """Bring exactly the commit ``sha`` from the builder's workspace repository ``source`` into this host as the NEW
+        branch ``branch`` (refs/heads/<branch>). Only that object graph is fetched (no tags, no other refs, no
+        FETCH_HEAD); the source repository's own configuration and hooks are neutralised for the upload side. Refused
+        when the source does not have the commit, when what arrived is not exactly ``sha``, or when the branch already
+        exists at another commit (a branch already at ``sha`` is left as it is). Returns {branch, commit, created}."""
+        sha = _sha(sha, "requested commit")
+        if self._git("check-ref-format", "--branch", branch, ok=(0, 1, 128)).returncode != 0 or branch.startswith("-"):
+            raise ValidationError(f"{branch!r} is not a valid branch name")
+        ref = f"refs/heads/{branch}"
+        cur = self.head(branch)
+        if cur is not None:
+            if cur != sha:
+                raise Conflict(f"branch {branch} already exists at {cur[:12]}, not the requested {sha[:12]}")
+            return {"branch": branch, "commit": sha, "created": False}
+        src = Path(source)
+        if not src.is_dir():
+            raise ValidationError("the candidate source is not a repository path")
+        safe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+        e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
+        has = subprocess.run(["git", *safe, "-C", str(src.resolve()), "cat-file", "-e", f"{sha}^{{commit}}"],
+                             capture_output=True, text=True, timeout=60, env=e)
+        if has.returncode != 0:                 # checked on the source itself: an object the host already holds never counts
+            raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
+        upload = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c uploadpack.allowAnySHA1InWant=false upload-pack"
+        r = self._git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload,
+                      "--", str(src.resolve()), sha, ok=(0, 1, 128))
+        if r.returncode != 0 or not self.is_commit(sha):
+            raise ValidationError(f"the candidate source does not provide commit {sha[:12]}: {r.stderr[:200]}")
+        made = self._git("update-ref", ref, sha, "0" * 40, ok=(0, 1, 128))     # create only: never moves a branch
+        if made.returncode != 0 or self.head(branch) != sha:
+            raise Conflict(f"branch {branch} could not be created at {sha[:12]} (created concurrently?)")
+        return {"branch": branch, "commit": sha, "created": True}
+
     def update_branch(self, branch: str, new: str, expected_old: str) -> None:
         """Compare-and-swap: refuses unless the branch still points at `expected_old`."""
         r = self._git("update-ref", f"refs/heads/{branch}", _sha(new, "new head"), _sha(expected_old, "old head"),
