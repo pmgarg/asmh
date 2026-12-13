@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from typing import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
@@ -2066,6 +2067,7 @@ class ScriptedAgents:
     def __init__(self, p, b2, ids, script):
         self.p, self.b2, self.ids, self.script, self.done, self.acks = p, b2, ids, script, set(), []
         self.outputs: dict = {}
+        self.results: dict = {}
 
     def output(self, ctx, digest):
         """D's test_body_of port for the scripted runs: the run's own output with that content digest."""
@@ -2083,7 +2085,11 @@ class ScriptedAgents:
             tok = run_task(self.p, t.entity_id)
             bearer = self.ids.issue(run_id=run, task_id=t.entity_id, project_id=pid, fencing_token=tok,
                                     audience="control_plane_run_api").token
+            over = {}
             for kind, target, body, *files in self.script.get(t.data.get("kind"), lambda p, t: [])(self.p, t):
+                if kind == "result":                                       # the run's own result fields
+                    over.update(body)
+                    continue
                 for blob in (files[0] if files else ()):                   # the run's outputs, by content digest
                     self.outputs[(run, bytes_digest(blob))] = blob
                 r = _b2_call(self.p, self.b2, "proposals", run, bearer,
@@ -2092,7 +2098,8 @@ class ScriptedAgents:
                 self.acks.append((t.data.get("kind"), kind, r.body.get("status"), r.body.get("errors") or r.body.get("detail")))
             res = {"task_id": t.entity_id, "status": "COMPLETED", "commit": "0" * 40, "changed_files": [],
                    "artifacts": [], "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
-                   "usage": {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}}
+                   "usage": {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}, **over}
+            self.results[run] = res
             r = _b2_call(self.p, self.b2, "result", run, bearer, res)
             self.acks.append((t.data.get("kind"), "result", r.body.get("status"), r.body.get("errors")))
             out.append(run)
@@ -2119,15 +2126,34 @@ def _planning(p, t):
 
 def _protected_test(p, t):
     """The TEST_AUTHORING job's agent: one protected test for the ordered obligation, its body a run output."""
-    from tests.dev.test_verify_protected_store import BODY, ptest
+    from tests.dev.test_verify_isolation import BB_TEST as BODY
+    from tests.dev.test_verify_protected_store import ptest
     d = thaw(t.data)
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     c = o["criteria"][0]
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
-    test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
+    test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
+                 mode="BLACK_BOX", body=BODY)
     test["requirement"]["version"] = req["version"]
     test["authoring"]["job_task_id"] = t.entity_id
     return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
+
+
+def _build(p, t):
+    """The builder's run: the product (an add service over HTTP) committed in the task's workspace repository; the
+    result names its commit and claims the one criterion it implements."""
+    from tests.dev import test_verify_isolation as TVI
+    from tests.dev import test_verify_service as TVS
+    root = p.work / t.entity_id
+    root.mkdir(parents=True, exist_ok=True)
+    repo, sha = TVS.make_repo(root, TVS.GOOD, {"server.py": TVI.SERVER % {"probes": [], "skew": 0}})
+    p.repos[t.data["current_run_id"]] = repo
+    crit = thaw(t.data["acceptance_criteria_refs"])[0]
+    return [("result", None, {"commit": sha, "claims": [f"{crit}: a manager can approve a pending expense"]})]
+
+
+TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
+                 "service_command": ("python", "-I", "/ws/server.py"), "service_port": 8080, "timeout_s": 60}
 
 
 TRIAL_SCRIPT = {
@@ -2141,10 +2167,11 @@ TRIAL_SCRIPT = {
     "DESIGN": lambda p, t: [("design_compilation.submit", "artifact", {"compilation": compilation(p)})],
     "PLANNING": _planning,
     "VERIFICATION_JOB": _protected_test,
+    "IMPLEMENTATION": _build,
 }
 
 
-def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
+def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None, run_result_of=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
     from asmh.core.api import TRIAL_RUNNER
@@ -2169,7 +2196,21 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
                             pipeline=p.cp.proposal_pipeline(decide=ProposalDecider(), verify_ports=ports))
     agents.append(ScriptedAgents(p, b2, ids, script))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts)
-    vc = p.cp.verification(None, None)
+    p.work, p.repos = (work or Path(tempfile.mkdtemp())), {}
+    build_job = None
+    if evidence is not None:
+        from asmh.verify.api import EvidencePublisher, build_jobs
+        from asmh.verify.service import DockerExecutor, VerifierService
+        (p.work / "verify").mkdir(parents=True, exist_ok=True)
+        verifier = VerifierService(DockerExecutor(), p.protected_store(p.prj), p.work / "verify")
+        pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
+                                {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
+        vc = p.cp.verification(verifier, pub)
+        build_job = build_jobs(p.eng, repo_of=lambda d: p.repos.get(d.get("current_run_id")), product_of=lambda pid: TRIAL_PRODUCT,
+                               protected_store_of=p.cp.protected_store_of,
+                               **({"run_result_of": run_result_of(agents)} if run_result_of else {}))
+    else:
+        vc = p.cp.verification(None, None)
     jobs = p.cp.protected_test_jobs(BUDGET)
 
     def said(acts):
@@ -2178,7 +2219,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
                 if a.get("action") not in ("JOB_OPEN",)]
     workers = {"protected_tests": lambda pid: said(jobs.order_missing(pid)),
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
-               "verification": lambda pid: said(vc.work(pid))}
+               "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
                             max_rounds=rounds, wait=lambda s: None)
     rec = p.conductor.run()
