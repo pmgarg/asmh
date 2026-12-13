@@ -68,9 +68,9 @@ def main(argv=None) -> int:
     with tempfile.TemporaryDirectory(prefix="asmh-pi-smoke-") as tmp:
         store = InMemoryStateStore(clock=clock.dt)
         p = T.PiPlatform(store, clock, Path(tmp), None, route=route, ledger=ledger, ledger_run=ledger_run)
-        gateways = []
+        gateways, errors = [], []
         build = p.gateway_for
-        p.gateway_for = lambda req: gateways.append(build(req)) or gateways[-1]
+        p.gateway_for = lambda req: gateways.append(_tap(build(req), errors, key_file)) or gateways[-1]
         try:
             _, impl = to_implementation(p, budget=T.BUDGET)
             p.tick()
@@ -90,13 +90,38 @@ def main(argv=None) -> int:
                           model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
                           statuses=[r.status for r in recs],
                           run_account={k: thaw(v) for k, v in (acc or {}).items() if k in ("spent", "reserved")},
-                          monitor_audit=thaw(p.proj("task", impl).data.get("monitor_audit") or []))
+                          monitor_audit=thaw(p.proj("task", impl).data.get("monitor_audit") or []),
+                          provider_errors=errors)
         finally:
             p.close()
             store.close()
     print(json.dumps(report, indent=1, default=str))
     ok = report.get("task_state") == "VERIFYING" and report.get("charged_usd", 1e9) <= a.budget_usd
     return 0 if ok else 1
+
+
+def _tap(routed, errors: list, key_file: Path):
+    """Keep the provider's answer to any failed call (status >= 400): its error type and message, cut to 1,000
+    characters, with the credential redacted if it ever appeared. Request bodies are never printed."""
+    gw = routed.gateway
+    inner = gw.transport
+
+    def transport(path, headers, body):
+        status, ctype, rbody = inner(path, headers, body)
+        if status >= 400:
+            text = rbody[:4000].decode("utf-8", errors="replace")
+            try:
+                err = json.loads(text).get("error") or {}
+                text = json.dumps({"type": err.get("type"), "message": err.get("message")})
+            except (ValueError, AttributeError):
+                pass
+            key = key_file.read_text().strip()
+            if key:
+                text = text.replace(key, "[REDACTED]")
+            errors.append({"status": status, "path": path, "error": text[:1000]})
+        return status, ctype, rbody
+    gw.transport = transport
+    return routed
 
 
 if __name__ == "__main__":

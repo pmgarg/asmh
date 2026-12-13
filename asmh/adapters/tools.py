@@ -273,7 +273,13 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
         p = _resolve(root, args["path"])
         text = p.read_text(encoding="utf-8")
         if "edits" in args:
-            res = apply_edits(args["path"], text, [(int(s), int(e), r) for s, e, r in args["edits"]])
+            edits = args["edits"]
+            if not isinstance(edits, list) or not all(
+                    isinstance(x, list) and len(x) == 3 and type(x[0]) is int and type(x[1]) is int
+                    and isinstance(x[2], str) for x in edits):
+                return {"applied": False, "error": "edits must be a list of [start_line, end_line, replacement] "
+                        "(integer, integer, string). The file has NOT been changed."}
+            res = apply_edits(args["path"], text, [(s, e, r) for s, e, r in edits])
         else:
             res = replace_unique(args["path"], text, args["old"], args["new"])
         if res["applied"]:

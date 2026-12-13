@@ -7,7 +7,8 @@ from hypothesis import given, settings, strategies as st
 
 from asmh.adapters.api import AdapterBase
 from asmh.context.api import (BundleStore, CandidateItem, ContextGuard, LoopDetector, Message, VerifiedBaseline,
-                              build_bundle, compact, handoff_summary, select_strategy, start_increment)
+                              build_bundle, compact, handoff_summary, select_strategy, start_increment,
+                              verify_baseline_evidence)
 from asmh.core.interfaces import PreconditionFailed, ValidationError, bytes_digest
 from tests.dev.k1_support import Clock, ProcessAdapter, start_request
 
@@ -383,3 +384,79 @@ def test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_
     with pytest.raises(ValidationError):
         go(dataclasses.replace(w["base"], commit=m, verified_commit="main", tree=t), "d")
     assert not any((tmp_path / n).exists() for n in "abcd")                 # nothing left checked out
+
+
+# --------------------------------------------------------------------------------------- CR-0010 baseline 0
+def _intake(w, **over):
+    import dataclasses
+    from asmh.context.api import INTAKE_BASIS
+    return dataclasses.replace(w["base"], **{"evidence": (), "sequence": 0,
+                               "basis": {"kind": INTAKE_BASIS, "approval_id": "apr_01JF0000000000000000000001"},
+                               **over})
+
+
+class Approvals:
+    """approval_current(approval_id, commit): the composition's port (B's approval_current + binds check)."""
+
+    def __init__(self, current):
+        self.current, self.calls = dict(current), []
+
+    def __call__(self, approval_id, commit):
+        self.calls.append((approval_id, commit))
+        return self.current.get(approval_id) == commit
+
+
+def test_baseline_0_starts_from_the_owner_accepted_intake_commit_while_its_approval_is_current(warm, tmp_path):
+    """CR-0010 item 3: sequence 0 with basis OWNER_ACCEPTED_INTAKE and no evidence starts the first increment from
+    the intake commit, in place of signed evidence the DISCOVERY approval must be current and bind that commit."""
+    w = warm
+    b = _intake(w)
+    ok = Approvals({"apr_01JF0000000000000000000001": w["c1"]})
+    s = start_increment(b, evidence_store=w["store"], current=w["cur"], repo=w["repo"], workspace=tmp_path / "ws",
+                        approval_current=ok)
+    assert s.workspace_commit == w["c1"] and s.evidence == () and s.conversation == ()
+    assert ok.calls == [("apr_01JF0000000000000000000001", w["c1"])]
+    assert "owner-accepted intake" in s.context_items[0].text and s.baseline_digest == b.digest()
+    assert b.digest() != w["base"].digest()                                   # sequence and basis are bound
+    for port, why in ((None, "no approval_current port"), (Approvals({}), "not current"),
+                      (Approvals({"apr_01JF0000000000000000000001": "f" * 40}), "not current"),
+                      (lambda a, c: "yes", "not current")):                   # only True counts
+        with pytest.raises(PreconditionFailed, match=why):
+            start_increment(b, evidence_store=w["store"], current=w["cur"], repo=w["repo"],
+                            workspace=tmp_path / "no", approval_current=port)
+        assert not (tmp_path / "no").exists()
+
+
+def test_an_intake_basis_is_never_accepted_with_evidence_at_another_sequence_or_as_a_merge(warm, tmp_path):
+    import dataclasses
+    w = warm
+    yes = Approvals({"apr_01JF0000000000000000000001": w["c1"]})
+    bad = [(_intake(w, sequence=1), PreconditionFailed, "only valid for baseline 0"),
+           (_intake(w, sequence=None), PreconditionFailed, "only valid for baseline 0"),
+           (dataclasses.replace(_intake(w), evidence=(w["eid"],)), PreconditionFailed, "carries no evidence"),
+           (_intake(w, basis={"kind": "OWNER_ACCEPTED_INTAKE"}), ValidationError, "approval_id"),
+           (_intake(w, verified_commit="e" * 40, tree="d" * 40), PreconditionFailed, "not a merge"),
+           (_intake(w, basis={"kind": "SELF_ASSERTED", "approval_id": "x"}), PreconditionFailed, "unknown baseline"),
+           (_intake(w, sequence=-1), ValidationError, "non-negative"),
+           (_intake(w, sequence=True), ValidationError, "non-negative")]
+    for b, exc, why in bad:
+        with pytest.raises(exc, match=why):
+            start_increment(b, evidence_store=w["store"], current=w["cur"], repo=w["repo"],
+                            workspace=tmp_path / "no", approval_current=yes)
+        assert not (tmp_path / "no").exists()
+    assert yes.calls == []                                                    # refused before the port is asked
+
+
+def test_without_the_intake_basis_an_evidence_free_baseline_stays_refused_even_with_a_current_approval(warm, tmp_path):
+    import dataclasses
+    w = warm
+    yes = Approvals({"apr_01JF0000000000000000000001": w["c1"]})
+    for b in (dataclasses.replace(w["base"], evidence=(), sequence=0), dataclasses.replace(w["base"], evidence=())):
+        with pytest.raises(PreconditionFailed, match="no evidence"):
+            start_increment(b, evidence_store=w["store"], current=w["cur"], repo=w["repo"],
+                            workspace=tmp_path / "no", approval_current=yes)
+    assert verify_baseline_evidence(_intake(w), evidence_store=w["store"], current=w["cur"]) == [
+        "baseline has no signed evidence"]                                    # never "verified" by evidence
+    s = start_increment(dataclasses.replace(w["base"], sequence=3), evidence_store=w["store"], current=w["cur"],
+                        repo=w["repo"], workspace=tmp_path / "ws", approval_current=yes)
+    assert s.evidence == (w["eid"],) and yes.calls == []                      # evidence rule unchanged after 0
