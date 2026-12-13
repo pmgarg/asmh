@@ -5993,7 +5993,8 @@
   "S1.15.1": {
    "status": "IN_PROGRESS",
    "evidence": [
-    "governance/handoffs/phase1-ws-exit-batch-01.md"
+    "governance/handoffs/phase1-ws-exit-batch-01.md",
+    "governance/handoffs/phase1-ws-exit-batch-02.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6002,25 +6003,33 @@
    ],
    "code_refs": [
     "asmh/evals/conductor.py",
-    "asmh/evals/operator.py",
     "asmh/evals/contracts/eval-operator-rule.yaml",
     "asmh/evals/contracts/vertical-slice-protocol.yaml",
+    "asmh/evals/operator.py",
+    "asmh/evals/protocol.py",
+    "asmh/sched/composition.py",
     "tools/phase1_exit.py"
    ],
    "acceptance_tests": [
-    "tests/dev/test_integration_flow.py::test_trial_conductor_drives_an_evaluation_project_with_the_operator_and_scripted_agents",
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+    "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins",
+    "tests/dev/test_integration_flow.py::test_trial_without_verification_composed_fails_closed_at_the_increment",
     "tests/dev/test_integration_flow.py::test_operator_is_refused_on_a_production_project_and_r3_stays_human",
     "tests/dev/test_integration_flow.py::test_operator_is_refused_with_an_unapproved_or_stale_protocol_digest",
     "tests/dev/test_integration_flow.py::test_operator_leaves_unauthorized_kinds_and_roles_open",
     "tests/dev/test_integration_flow.py::test_operator_is_never_requester_or_author_and_never_a_human",
+    "tests/dev/test_integration_flow.py::test_operator_report_counts_decisions_charges_audit_minutes_and_blocks_on_material_disagreement",
+    "tests/dev/test_integration_flow.py::test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests",
+    "tests/dev/test_integration_flow.py::test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_human_qa",
+    "tests/dev/test_vertical_slice_protocol.py::test_no_slice_runs_until_its_qa_preattested_manifest_is_bound_by_a_protocol_revision",
     "tests/dev/test_phase1_exit.py::test_one_unready_story_keeps_the_item_pending_and_nothing_is_ever_pass"
    ],
    "candidate": {
     "branch": "phase1/ws-exit-integration",
-    "handoff": "governance/handoffs/phase1-ws-exit-batch-01.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-batch-02.md"
    },
    "limitations": [
-    "Trial machinery only: no exit run has happened. The conductor reaches REQUIREMENTS on the composed plane with scripted agents and stalls there (automated requirement review and spec submission not composed yet). Real runs need the owner's policy key ceremony and the protocol v3 digest approval (CR-0012 C2)."
+    "Trial machinery only: no exit run has happened. On the composed plane the conductor takes an evaluation project to a verified increment with nothing fired by hand, both over B2-scripted agents and on C's real Pi runtime with no stand-ins (ScriptedAgent is the only double). Real runs need the owner to approve the protocol v3 digest, the SLICE-1 assets with a QA pre-attested template bound by a later protocol revision, and the owner-signed base policy bundle (CR-0012 C2, amendment 3)."
    ]
   },
   "S1.15.2": {
