@@ -29,7 +29,7 @@ from asmh.core.api import (BudgetExhausted, Conflict, InMemoryStateStore, Precon
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
-from asmh.policy.api import Directory, HumanToken
+from asmh.policy.api import Directory, HumanToken, canonical_binds
 from asmh.arch.api import design_record_digest
 from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
 from asmh.sched.composition import ControlPlane
@@ -61,9 +61,8 @@ MAX_ATTEMPTS = 3
 FLOW_STANDINS = frozenset({
     "adrs_accepted", "arch_checks_registered", "architecture_selected",
     "design_coverage_complete",
-    "interface_reviews_resolved", "no_research_required", "no_unresolved_gap",
-    "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable",
-    "new_version_approved"})
+    "interface_reviews_resolved", "research_resolved",
+    "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable"})
 
 
 # ------------------------------------------------------------------ test-only checkpoint composition (review A08)
@@ -309,6 +308,23 @@ def approved_requirement(p, elic):
     return rid, apr
 
 
+def approved_new_version(p, rid, statement="A manager can approve or reject a pending expense."):
+    """C's new version of an APPROVED requirement (supersedes names the old one), proposed, SPEC-approved by the owner
+    (B) and APPROVED by Q02: only then may the old version take Q04 (A's new_version_approved, S1.16.1)."""
+    elic = p.tasks("ELICITATION")[0]
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    new = p.req.new_version(rid, task, {"title": "Approve expense", "statement": statement, "kind": "FUNCTIONAL",
+                                        "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                                        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                        "assumption_ids": []}, idempotency_key=f"v-{rid}")
+    with pytest.raises(PreconditionFailed):
+        p.fire("requirement", rid, "Q04", OWNER)                                # successor not APPROVED yet
+    assert p.req.submit_spec(new, review=REVIEW, elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
+    p.grant(p.proj("requirement", new).data["pending_spec_approval"], OWNER)
+    p.fire("requirement", new, "Q02")
+    return new
+
+
 def manual_design(p, content, *, rid=None, version=0, review=True):
     """Before phase 2 the design compiler is not deployed: a human writes the design-compilation record (A's
     put_record) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's capability_available reads."""
@@ -323,13 +339,25 @@ def manual_design(p, content, *, rid=None, version=0, review=True):
     return rid
 
 
+def to_design(p):
+    """REQUIREMENTS -> DESIGN by the research branch. The project is new (A's C09.1 depth selector: no verified
+    brownfield baseline), so P04 is refused and P03 opens RESEARCH. Research resolution (P05: research_resolved,
+    adrs_accepted) is not implemented yet: stand-ins."""
+    with pytest.raises(PreconditionFailed) as exc:
+        fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+    assert any("level 2 research required (new_product)" in f for f in exc.value.extensions["failed"])
+    fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")
+    assert p.state("project", p.prj) == "RESEARCH"
+    fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")
+    assert p.state("project", p.prj) == "DESIGN"
+
+
 def to_implementation(p, budget=BUDGET):
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)                 # B's Q01 effect asks for the owner (required_role); product_owner is refused
     p.fire("requirement", rid, "Q02")                                           # trigger step: approval granted
-    fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
-    assert p.state("project", p.prj) == "DESIGN"
+    to_design(p)
     p.tick()
     design = p.task_of("DESIGN")
     assert design.state == "LEASED" and thaw(design.data["requirement_refs"]) == [{"id": rid, "version": 1}]
@@ -499,12 +527,14 @@ def test_failure_recovery_and_independent_verification(store, evidence):
     verify(p, impl, "PASS", candidate=C2, signed=False)
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", VERIFIER)                                   # B: claimed, but no signed record
-    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "obligations_complete"]
+    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "no_unresolved_gap",
+                                  "obligations_complete"]
     verify(p, impl, "PASS", candidate=C2)
     evidence.current[p.prj]["commit"] = C1                                      # the versions in force moved on
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", VERIFIER)                                   # B: the signed record is STALE
-    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "obligations_complete"] and "STALE" in str(exc.value.extensions["failed"])
+    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass",
+                                  "obligations_complete"] and "STALE" in str(exc.value.extensions["failed"])
     evidence.current[p.prj]["commit"] = C2
     p.fire("task", impl, "T12", VERIFIER)
     assert p.state("task", impl) == "SUCCEEDED"
@@ -556,7 +586,8 @@ def test_verification_without_an_evidence_store_fails_closed(store):
                       "channel": CONTROLLER_OBSERVED, "candidate": C1}]})
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", VERIFIER)
-    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "obligations_complete"]
+    assert failed_guards(exc) == ["evidence_current_signed", "mandatory_obligations_pass", "no_unresolved_gap",
+                                  "obligations_complete"]
 
 
 def test_policy_failure_escalates_instead_of_retrying(store, evidence):
@@ -740,7 +771,7 @@ def test_design_changed_after_review_does_not_compile_without_a_new_review(store
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
     p.fire("requirement", rid, "Q02")
-    fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+    to_design(p)
     d = manual_design(p, {"interfaces": ["POST /expenses"]})
     manual_design(p, {"interfaces": ["POST /expenses", "DELETE /expenses"]}, rid=d, version=1, review=False)
     with pytest.raises(PreconditionFailed, match="P07"):
@@ -889,6 +920,7 @@ def test_requirement_supersession_invalidates_the_build_in_one_transaction(store
     p.tick()
     tok = run_task(p, impl)
     run = p.proj("task", impl).data["current_run_id"]
+    approved_new_version(p, rid)
     planning_before = len(p.tasks("PLANNING"))
     res = p.fire("requirement", rid, "Q04", OWNER)                              # A's replanner owns the fan-out
     assert p.state("requirement", rid) == "SUPERSEDED"
@@ -1504,3 +1536,107 @@ def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(stor
     with pytest.raises(PreconditionFailed):
         p.cp.increment_workspace(elic.entity_id, repo=repo, workspace=tmp_path / "ws-1")
     assert not (tmp_path / "ws-1").exists()
+
+
+# ------------------------------------------------------------------------------------------------ S1.16.1 coverage
+# Every guard predicate of the K2 registry (guard-predicates.yaml, the 102 named by the state machines) is either
+# implemented by an owner in the PRODUCTION composition (with C's runtime guards over a catalogue) or listed here
+# with the reason it is not yet. The test compares both ways, so this list can only shrink when an owner delivers,
+# and a predicate can never silently disappear from both.
+NOT_YET_IMPLEMENTED = {
+    # gate machine (K2 G01-G06): gate state is record:gate_status written by D's GateService, because LLD-0.2 has no
+    # gate id prefix, so a K2 gate entity cannot be created without a CR; D's evaluator makes the G03-G06 decisions
+    # and records them with their K2 transition ids; waivers (G06/W01) stay unauthorised until C14 (D, 2026-12-13).
+    **dict.fromkeys(("gate_not_applicable", "gate_input_blocked", "gate_evidence_incomplete", "gate_items_pass",
+                     "gate_items_fail", "waivers_cover_failures"), "GATE_MACHINE_NOT_INSTANTIATED"),
+    # release machine (K2 L01-L17): runtime-disabled until phase 4 (asmh.core enablement, review 2026-12-12 item 5)
+    **dict.fromkeys(("abandon_authorised_or_refused", "build_provenance_present", "deploy_verify", "gates_pass",
+                     "health_ok", "incident_requires_rollback", "intent_confirmed", "product_evidence_current",
+                     "product_validation_pass", "release_admissible", "release_authorization_stale",
+                     "release_digests_unchanged", "release_requirements_current", "staging_authorization_current",
+                     "staging_evidence_current"), "RELEASE_PHASE_4"),
+    # research and design stage (P05, P07): S1.16.1 part 2 (A), on the phase 1 fallbacks (EXPERT_REVIEW_ROUTE,
+    # MANUAL_DESIGN_RECORD)
+    **dict.fromkeys(("research_resolved", "adrs_accepted", "interface_reviews_resolved", "architecture_selected",
+                     "design_coverage_complete", "arch_checks_registered", "protected_suite_ready"), "S1.16.1_PART_2"),
+    # P10 (SR-11): B's guard asmh.thread.api.trace_guards is delivered (ws-b 6abf355); A composes it once the
+    # control plane has a node-version resolver for every trace node type (requirement, criterion, interface and
+    # decision from the design record, code, test), with S1.16.1 part 2. Until then P10 fails closed.
+    "trace_report_complete": "TRACE_NODE_RESOLVER_S1.16.1_PART_2",
+}
+
+
+def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
+    import yaml
+    from asmh.adapters.api import ProbeLedger, RuntimeCatalogue, RuntimeGuards
+    reg = yaml.safe_load((ROOT / "asmh/core/contracts/guard-predicates.yaml").read_text())["predicates"]
+    names = {p["name"] for p in reg}
+    used = {call.split("(")[0].strip() for t in K2.transitions.values() for call in t.pre}
+    assert used <= names, f"K2 names predicates the registry lacks: {sorted(used - names)}"
+    cp = ControlPlane(store, DIRECTORY, Clock(),
+                      runtime_guards=RuntimeGuards(RuntimeCatalogue([], ProbeLedger())).guards())
+    assert cp.standins == ()
+    unowned = set(cp.unowned_predicates) & used
+    assert unowned == set(NOT_YET_IMPLEMENTED), (
+        f"implemented but still listed: {sorted(set(NOT_YET_IMPLEMENTED) - unowned)}; "
+        f"unowned and unlisted: {sorted(unowned - set(NOT_YET_IMPLEMENTED))}")
+    implemented = used - unowned
+    assert len(implemented) == 73 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
+
+
+def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
+    """S1.16.1 owner_action (P17 abandon, Q05 withdraw) through the production guards: an agent, a service, a
+    non-owner human, or an owner without an authenticated session are refused; the authenticated owner passes."""
+    p = Platform(store)
+    to_requirements(p)
+    elic = p.task_of("ELICITATION")
+    rid, _ = approved_requirement(p, elic)
+    for actor, session in (({"id": "builder-1", "kind": "agent_role"}, True), (SVC, True),
+                           ({"id": "rita", "kind": "human"}, True), (OWNER, False)):
+        with pytest.raises(PreconditionFailed) as exc:
+            p.eng.transition(Command("requirement", rid, "Q05", p.proj("requirement", rid).version, actor,
+                                     new_id("evt"), p.prj, guard_inputs={"session": session}))
+        assert failed_guards(exc) == ["owner_action"]
+    p.eng.transition(Command("requirement", rid, "Q05", p.proj("requirement", rid).version, OWNER, "q05", p.prj,
+                             guard_inputs={"session": True}))
+    assert p.state("requirement", rid) == "WITHDRAWN"
+
+
+def test_external_operations_are_composed_once_with_the_control_plane_clock(store):
+    """S1.16.2 on the production plane: the executor and reconciler serve intent.execute / reconciler.enqueue, the
+    maintenance slot re-observes UNKNOWN intents, and the I07 resolution needs B's ESCALATION bound to the intent
+    (intent_binds). Claiming an intent (I01) also needs B's policy engine with an owner-signed bundle, which the
+    production plane does not have until the policy key ceremony: I01 refuses (fail closed)."""
+    from asmh.core.api import intent_binds, submit_intent
+    clock = Clock()
+    cp = ControlPlane(store, DIRECTORY, clock)
+    assert "intent_reconcile" not in cp.maintenance(new_id("prj")).jobs
+    seen = []
+
+    class Ticket:
+        def perform(self, intent, *, idempotency_key):
+            seen.append(idempotency_key)
+            return {"id": "T-1"}
+
+        def observe(self, intent):
+            return "PRESENT", {}
+    rec = cp.external_operations({"TICKET": Ticket()})
+    with pytest.raises(Conflict):
+        cp.external_operations({"TICKET": Ticket()})
+    prj = new_id("prj")
+    assert "intent_reconcile" in cp.maintenance(prj).jobs and rec.reconcile_pending() == {}
+    iid = submit_intent(cp.engine, "TICKET", "tracker:ops", {"title": "x"}, project_id=prj, actor=SVC,
+                        origin="ops:1", idempotency_key="t1")
+    clock.advance(days=30)                                      # the outbox row carries the store's wall time
+    cp.dispatcher.drain()
+    with store.read() as u:
+        it = u.projections.get("side_effect_intent", iid)
+        b = intent_binds(ReadViewOf(u), iid)                    # B's ESCALATION binds: only its bind keys
+        assert canonical_binds(b) == b and len(b["artifact_digests"]) == 1
+    assert it.state == "ABORTED" and seen == []                # I01 refused (no policy engine) -> I08, no call
+    assert cp.owners["mismatch_resolution_recorded"] == "A" and cp.owners["policy_allow_current"] == "B"
+
+
+def ReadViewOf(u):
+    from asmh.core.api import ReadView
+    return ReadView(u)

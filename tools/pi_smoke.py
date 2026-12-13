@@ -91,7 +91,9 @@ def main(argv=None) -> int:
                           statuses=[r.status for r in recs],
                           run_account={k: thaw(v) for k, v in (acc or {}).items() if k in ("spent", "reserved")},
                           monitor_audit=thaw(p.proj("task", impl).data.get("monitor_audit") or []),
-                          provider_errors=errors)
+                          provider_errors=errors,
+                          trajectory=[{"seq": e["seq"], "kind": e["kind"], "value": e["value"][:200]}
+                                      for e in p.trajectory.events(run)])   # tool + path/command, never content
         finally:
             p.close()
             store.close()

@@ -106,7 +106,7 @@ class World:
 
     def __init__(self, store, *, waivers_enabled=False, policy_engine=None, registry=None):
         self.store, self.clock = store, Clock()
-        self.binds = {"requirement": {}, "release": {}, "task": {}}   # subject type -> id -> current binds
+        self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}}   # subject type -> id -> current binds
         providers = {t: (lambda tbl: (lambda view, sid: tbl.get(sid)))(tbl) for t, tbl in self.binds.items()}
         if registry is not None:
             providers["policy_scope"] = policy_scope_binds(registry)
@@ -434,6 +434,30 @@ def test_escalation_create_then_owner_reopens_the_task(w):
         w.engine.transition(Command("task", t, "T17", p.version, H("olivia"), "t17a", PRJ))
     w.svc.grant(esc, H("olivia"), w.svc.record(esc)["binds_digest"])
     assert w.engine.transition(Command("task", t, "T17", p.version, H("olivia"), "t17", PRJ)).state == "READY"
+
+
+@pytest.mark.parametrize("tid", ["I06", "I09"])
+def test_escalation_on_an_indeterminate_side_effect_intent(w, tid):
+    """I06/I09 escalate a side_effect_intent: the ESCALATION binds the intent's current binds (WS-A composes
+    subject_binds["side_effect_intent"] = asmh.core.api.intent_binds) and the owner decides it."""
+    i = new_id("int")
+    w.binds["side_effect_intent"][i] = {"artifact_digests": ["sha256:" + "a" * 64]}
+    w.engine.create("side_effect_intent", i, project_id=PRJ, actor=SVC, idempotency_key="c", data={"kind": "MERGE"})
+    with w.store.transaction() as u:
+        cur = u.projections.get("side_effect_intent", i)
+        w.engine._write_entity(u, Command("side_effect_intent", i, "", 1, SVC, "", PRJ), "side_effect_intent", i,
+                               "UNKNOWN", cur.data, 1, causation_id=None, note="fixture state")
+    w.engine.transition(Command("side_effect_intent", i, tid, 2, SVC, "esc", PRJ))
+    p = w.state("side_effect_intent", i)
+    assert p.state == "MISMATCH"
+    rec = w.svc.record(p.data["pending_escalation_approval"])
+    assert rec["kind"] == "ESCALATION" and rec["required_role"] == "owner"
+    assert w.state("approval", rec["id"]).data["subject"] == {"type": "side_effect_intent", "id": i}
+    assert rec["scope"]["target"] == f"side_effect_intent/{i}"
+    with pytest.raises(PreconditionFailed):           # A01: a reviewer cannot decide an ESCALATION
+        w.svc.grant(rec["id"], H("rita-reviewer"), rec["binds_digest"])
+    w.svc.grant(rec["id"], H("olivia"), rec["binds_digest"])
+    assert w.svc.record(rec["id"])["state"] == "GRANTED"
 
 
 def test_shared_predicate_fails_closed_for_machines_without_an_owner(w):

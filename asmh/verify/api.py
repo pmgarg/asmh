@@ -95,3 +95,7 @@ from asmh.verify.test_interface import TestInterfaceGateway, declared_routes, in
 __all__ += ["TestInterfaceGateway", "declared_routes", "interface_cells"]
 
 __all__ += ["ENQUEUE_EFFECT"]
+
+from asmh.verify.flow import task_verification_guards  # noqa: E402
+
+__all__ += ["task_verification_guards"]

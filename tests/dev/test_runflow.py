@@ -27,7 +27,7 @@ from tests.dev.test_integration_flow import (DIRECTORY, SVC, CheckpointControlPl
                                              USED_STANDINS, standin, standin_effect, _workspace,
                                              to_implementation)
 
-MINE = ("runtime_negotiable", "run_result_valid", "proposals_settled")
+MINE = ("runtime_negotiable", "run_result_valid", "proposals_settled", "all_runtimes_rejected")
 PROFILE = "art_01JF0000000000000000000000"
 CAPS = ["egress_control", "secret_isolation", "fs_confinement", "subprocess_containment", "cancel", "resume",
         "tool_policy_hook", "telemetry"]
@@ -510,3 +510,48 @@ def test_an_effect_for_an_ended_run_is_dropped_not_retried(plat):
     for effect in ("runtime.negotiate", "runtime.start", "runtime.resume"):
         assert plat.manager.handle(effect, run, tok) == STALE_DROP
     assert plat.adapter.launches == launches
+
+
+def _t21(p, rejected):
+    from types import SimpleNamespace
+    task = SimpleNamespace(data={"rejected_runtimes": rejected})
+    return RuntimeGuards(p.catalogue).all_runtimes_rejected(SimpleNamespace(machine="task", entity=task))
+
+
+def test_all_runtimes_rejected_only_when_every_registered_runtime_was_rejected(plat):
+    """T21 / all_runtimes_rejected (guard-predicates.yaml: false when a runtime remains). Runtime names are what
+    A's negotiation-failure effect writes to the task's rejected_runtimes."""
+    p = plat
+    name = p.adapter.declare()["runtime"]["name"]
+    assert _t21(p, [name]) == (True, "every registered runtime was rejected")
+    assert _t21(p, [name, "other"])[0] is True
+    for rej in ([], ["other"], None, name, [name.upper()], [1]):
+        ok, why = _t21(p, rej)
+        assert ok is False and why.startswith("a runtime remains"), (rej, why)
+    from types import SimpleNamespace
+    empty = RuntimeCatalogue([], p.probes)
+    assert RuntimeGuards(empty).all_runtimes_rejected(SimpleNamespace(
+        machine="task", entity=SimpleNamespace(data={"rejected_runtimes": [name]})))[0] is False   # fail closed
+    assert RuntimeGuards(p.catalogue).all_runtimes_rejected(SimpleNamespace(machine="execution_run",
+                                                                            entity=None))[0] is False
+
+
+def test_t21_is_refused_on_the_composed_plane_while_a_runtime_remains(tmp_path):
+    """Composed: the guard is C's registration on A's ControlPlane (no stand-in). The runtime's probes are missing,
+    so local negotiation fails and the task stays READY; T21 is still refused, because the runtime was not rejected
+    for this task by negotiation (it is not in rejected_runtimes)."""
+    clock = Clock()
+    s = InMemoryStateStore(clock=clock.dt)
+    p = RunPlatform(s, clock, _workspace(tmp_path), probes_for=[])
+    try:
+        assert "all_runtimes_rejected" in p.owners and "all_runtimes_rejected" not in p.standins
+        _, impl = to_implementation(p)
+        p.tick()
+        assert p.state("task", impl) == "READY"
+        with pytest.raises(PreconditionFailed) as ei:
+            p.fire("task", impl, "T21", SVC)
+        assert "all_runtimes_rejected" in str(ei.value.__dict__) and "a runtime remains" in str(ei.value.__dict__)
+        assert p.state("task", impl) == "READY"
+    finally:
+        p.close()
+        s.close()

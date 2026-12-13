@@ -37,7 +37,11 @@ def design_task(p):
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
     p.fire("requirement", rid, "Q02")
-    fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+    try:                                    # A's C09.1 depth selector may require research for a new product
+        fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+    except PreconditionFailed:
+        fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")
+        fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")
     p.tick()
     d = p.task_of("DESIGN")
     assert d.state == "LEASED"

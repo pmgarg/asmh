@@ -60,7 +60,8 @@ def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
     data = json.loads(bundle)
     parts = [f"## {ref}\n{text}" for ref, text in data.get("contents", {}).items()]
     return ("You are the builder for one task. The task context follows; the same bundle is at "
-            "/asmh/context-bundle. Use only the provided tools. Stop when the objective is met.\n\n" + "\n\n".join(parts))
+            f"{compat.BUNDLE_MOUNT}. Use only the provided tools. Stop when the objective is met.\n\n"
+            + "\n\n".join(parts))
 
 
 class PiAdapter(ContainerAdapter):

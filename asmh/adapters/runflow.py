@@ -126,7 +126,22 @@ class RuntimeGuards:
 
     def guards(self) -> dict[str, Callable]:
         return {"runtime_negotiable": self.runtime_negotiable, "run_result_valid": self.run_result_valid,
-                "proposals_settled": self.proposals_settled}
+                "proposals_settled": self.proposals_settled, "all_runtimes_rejected": self.all_runtimes_rejected}
+
+    def all_runtimes_rejected(self, ctx):
+        """T21 (READY -> FAILED_TERMINAL): every runtime registered in the catalogue is in the task's
+        `rejected_runtimes` (recorded by A's negotiation-failure effect, NO_COMPLIANT_RUNTIME). An empty catalogue
+        proves nothing about this task: false (fail closed)."""
+        if ctx.machine != "task":
+            return False, f"all_runtimes_rejected applies to a task, not a {ctx.machine}"
+        names = {d["runtime"]["name"] for d in self.catalogue._decl.values()}
+        if not names:
+            return False, "a runtime remains: no runtime is registered, so none was rejected (fail closed)"
+        rejected = thaw(ctx.entity.data).get("rejected_runtimes") or ()
+        if not isinstance(rejected, (list, tuple)) or not all(isinstance(r, str) for r in rejected):
+            return False, "a runtime remains: rejected_runtimes is not a list of runtime names"
+        left = sorted(names - set(rejected))
+        return (not left), ("every registered runtime was rejected" if not left else f"a runtime remains: {left}")
 
     def runtime_negotiable(self, ctx):
         if ctx.machine != "task":
