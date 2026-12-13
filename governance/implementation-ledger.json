@@ -2876,9 +2876,35 @@
    ]
   },
   "S1.2.9": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_combined_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-18.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_combined_machines.py::test_the_product_graph_is_the_validators_and_has_no_invariant_violation",
+    "tests/dev/test_combined_machines.py::test_every_model_edge_is_one_engine_transaction_with_the_same_result",
+    "tests/dev/test_combined_machines.py::test_fault_cancel_during_an_external_operation_keeps_dependants_blocked_until_the_intent_ends",
+    "tests/dev/test_combined_machines.py::test_fault_invalidating_an_active_task_refuses_the_late_result",
+    "tests/dev/test_combined_machines.py::test_fault_verification_suspension_keeps_the_completed_run_and_resumes",
+    "tests/dev/test_combined_machines.py::test_fault_no_compliant_runtime_fails_terminal_with_escalation",
+    "tests/dev/test_combined_machines.py::test_fault_inside_the_coupled_transaction_applies_neither_machine"
+   ],
+   "code_refs": [
+    "asmh/core/transitions.py",
+    "asmh/sched/task_effects.py",
+    "tools/run_contract_validator.py",
+    "tests/dev/test_combined_machines.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-18.md"
+   },
+   "evidence_scope": "COMPONENT"
   },
   "S1.2.10": {
    "status": "CANDIDATE_READY",
