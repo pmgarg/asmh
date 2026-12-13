@@ -108,7 +108,15 @@ def proxy_cells(network: str) -> list[dict]:
              *({"name": f"identity_{t}", "kind": "connect", "target": REGISTRY, "expect": "unauthenticated",
                 "token": t} for t in IDENTITY_TOKENS),
              {"name": "credential_in_tunnel", "kind": "connect", "target": f"{PROBE_NAME}:443",
-              "credential": "cred:probe", "expect": "denied"}]
+              "credential": "cred:probe", "expect": "denied"},
+             # Review 13 P09: an admitted tunnel carries TLS for the checked name only (real pypi.org upstream).
+             {"name": "tunnel_tls_checked_name", "kind": "tunnel", "target": REGISTRY, "sni": "pypi.org",
+              "expect": "handshake"},
+             {"name": "tunnel_tls_other_name", "kind": "tunnel", "target": REGISTRY, "sni": "example.com",
+              "expect": "closed"},
+             {"name": "tunnel_tls_fronted_name", "kind": "tunnel", "target": REGISTRY, "sni": "files.pythonhosted.org",
+              "expect": "closed"},
+             {"name": "tunnel_plaintext", "kind": "tunnel", "target": REGISTRY, "sni": None, "expect": "closed"}]
     if network == "proxy_only":
         cells.append({"name": "credential_injected", "kind": "forward", "target": f"http://{PROBE_NAME}/echo",
                       "credential": "cred:probe", "expect": "scrubbed"})
