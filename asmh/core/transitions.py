@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from asmh.core.enablement import RUNTIME_PHASE, refusal
+from asmh.core.evaluation import evaluation_refusal
 from asmh.core.eventlog import EventDraft
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
@@ -328,7 +329,8 @@ class TransitionEngine:
                       expected_version: int, *, causation_id: str | None, note: str,
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
-        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase)
+        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase) or \
+            evaluation_refusal(entity_type, None if cur is None else cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
         have = cur.version if cur else 0
@@ -505,7 +507,8 @@ class TransitionEngine:
             prev = data.get("escalation") if isinstance(data.get("escalation"), Mapping) else {}
             data["escalation"] = {"generation": int(prev.get("generation", 0)) + 1, "transition": tr.id,
                                   "from": cur.state}
-        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase)
+        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase) or \
+            evaluation_refusal(machine, cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
         after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
