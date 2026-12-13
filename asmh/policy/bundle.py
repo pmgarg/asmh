@@ -232,6 +232,10 @@ class PolicyTrust:
                 raise ValidationError(f"policy signer {e.principal}: keyid does not match the public key")
             if e.kind not in ("human", "service"):
                 raise ValidationError(f"policy signer {e.principal}: kind must be human or service")
+            if e.keyid in out:
+                # one key registered twice (e.g. for two principals) would let one key holder pass as two people
+                raise ValidationError(f"policy signer {e.principal}: key {e.keyid} is already registered for "
+                                      f"{out[e.keyid].principal}; every signer needs their own key pair")
             out[e.keyid] = e
         return cls(out)
 
