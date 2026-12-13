@@ -142,6 +142,13 @@ def template_obligations(template: Mapping) -> list[Mapping]:
             if isinstance(o, Mapping) and o.get("source") != "CANDIDATE_SUITE"]
 
 
+def template_digests(template: Mapping) -> dict:
+    """{template_digest, obligations {id: digest}}: what an owner-approved protocol lists for a slice (independent of
+    any attestation, so the protocol and its digest can exist before the QA signs a body naming that digest)."""
+    return {"template_digest": template_digest(template),
+            "obligations": {o["id"]: obligation_digest(o) for o in template_obligations(template)}}
+
+
 def attestation_body(template: Mapping, *, qa_identity: str, key_id: str, criteria: Mapping[str, Mapping],
                      protocol_digest: str, scope: str, attested_at: str) -> dict:
     """The complete body a QA human signs (see the module docstring)."""
@@ -247,4 +254,4 @@ if __name__ == "__main__":
 
 
 __all__ = ["BODY_FORMAT", "NAMESPACE", "QaSignerRegister", "attestation_body", "register_entry", "sign_attestation",
-           "signature_valid", "verify_attestation"]
+           "signature_valid", "template_digests", "verify_attestation"]

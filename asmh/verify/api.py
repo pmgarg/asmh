@@ -128,6 +128,7 @@ from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E4
 __all__ += ["MONITOR_AUDIT", "design_compilation"]
 # signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
 from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register_entry,  # noqa: E402
-                                    sign_attestation, verify_attestation)
+                                    sign_attestation, template_digests, verify_attestation)
 
-__all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "verify_attestation"]
+__all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
+            "verify_attestation"]

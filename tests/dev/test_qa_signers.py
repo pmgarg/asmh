@@ -7,7 +7,8 @@ import subprocess
 import pytest
 
 from asmh.core.api import ValidationError
-from asmh.verify.qa_signers import REGISTER_FORMAT, QaSignerRegister, _main, register_entry, verify_attestation
+from asmh.verify.qa_signers import (REGISTER_FORMAT, QaSignerRegister, _main, attestation_body, register_entry,
+                                    template_digests, verify_attestation)
 from tests.dev import test_product_validation as TPV
 
 PROTOCOL = "sha256:" + "a" * 64
@@ -52,3 +53,10 @@ def test_cli_prepare_sign_verify(qa, tmp_path):
     (tmp_path / "bad.json").write_text(json.dumps({"format": "x", "entries": []}))
     with pytest.raises(ValidationError):
         QaSignerRegister.load(tmp_path / "bad.json")
+
+
+def test_template_digests_are_what_the_body_names():
+    d = template_digests(TPV.SIM_MANIFEST)
+    body = attestation_body(TPV.SIM_MANIFEST, qa_identity="qa-quinn", key_id="k", criteria={TPV.C1: {
+        "given": "g", "when": "w", "then": "t"}}, protocol_digest=PROTOCOL, scope="SLICE-1", attested_at="t")
+    assert d == {"template_digest": body["template_digest"], "obligations": body["obligations"]}

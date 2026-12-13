@@ -5090,7 +5090,8 @@
    "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-11.md",
-    "tests/dev/test_verify_isolation.py"
+    "tests/dev/test_verify_isolation.py",
+    "governance/handoffs/phase1-ws-d-batch-28.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -5126,7 +5127,8 @@
      "item": "NFR-SE-01 / LLD C13.5: a Firecracker microVM verifier executor (asmh/security/sandbox.py profiles, KVM runner, CI job) replacing the Docker executor, which records isolation CONTAINER_NOT_MICROVM in its identity",
      "exercise": "KVM runner job before phase 1 exit"
     }
-   ]
+   ],
+   "note": "batch 28: isolation class (CONTAINER_NOT_MICROVM) carried into the verification job, merge binding and verified baseline; Firecracker executor still owed"
   },
   "S1.9.8": {
    "status": "CANDIDATE_READY",
@@ -6431,7 +6433,8 @@
     "tests/dev/test_intake_baseline.py",
     "governance/handoffs/phase1-ws-d-batch-22.md",
     "governance/handoffs/phase1-ws-d-batch-26.md",
-    "governance/handoffs/phase1-ws-d-batch-27.md"
+    "governance/handoffs/phase1-ws-d-batch-27.md",
+    "governance/handoffs/phase1-ws-d-batch-28.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6444,40 +6447,45 @@
     "asmh/sched/integration/worker.py"
    ],
    "acceptance_tests": [
-    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
-    "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
-    "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
-    "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
-    "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
-    "tests/dev/test_integration_controller.py::test_any_merge_check_failing_after_authorisation_stops_the_call",
-    "tests/dev/test_integration_controller.py::test_only_builders_request_and_checks_are_required",
-    "tests/dev/test_integration_controller.py::test_reconciled_merge_records_the_projects_verified_baseline_once",
-    "tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval",
     "tests/dev/test_intake_baseline.py::test_baseline_0_is_refused_once_a_verified_increment_baseline_exists",
     "tests/dev/test_intake_baseline.py::test_baseline_0_needs_this_projects_granted_human_discovery_approval_of_the_current_report",
     "tests/dev/test_intake_baseline.py::test_baseline_0_refused_when_the_approval_is_not_current_or_the_greenfield_head_is_not_empty",
     "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit",
-    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller",
-    "tests/dev/test_integration_worker.py::test_rounds_verify_authorise_execute_and_reconcile_then_settle",
-    "tests/dev/test_integration_worker.py::test_an_unverified_task_or_missing_inputs_wait_with_nothing_recorded",
+    "tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval",
+    "tests/dev/test_integration_controller.py::test_any_merge_check_failing_after_authorisation_stops_the_call",
+    "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
+    "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
+    "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
+    "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
+    "tests/dev/test_integration_controller.py::test_only_builders_request_and_checks_are_required",
+    "tests/dev/test_integration_controller.py::test_reconciled_merge_records_the_projects_verified_baseline_once",
+    "tests/dev/test_integration_fetch.py::test_a_wrong_sha_a_ref_collision_or_a_missing_commit_refuses_the_request",
+    "tests/dev/test_integration_fetch.py::test_fetch_commit_brings_exactly_that_commit_as_a_new_branch",
+    "tests/dev/test_integration_fetch.py::test_no_workspace_yet_waits",
+    "tests/dev/test_integration_fetch.py::test_the_worker_fetches_the_candidate_then_verifies_and_merges",
     "tests/dev/test_integration_worker.py::test_a_conflicting_merge_tree_is_recorded_and_refused",
+    "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task",
     "tests/dev/test_integration_worker.py::test_a_target_that_moved_after_the_request_is_refused",
     "tests/dev/test_integration_worker.py::test_an_aborted_intent_is_reported_not_reconciled",
+    "tests/dev/test_integration_worker.py::test_an_unverified_task_or_missing_inputs_wait_with_nothing_recorded",
     "tests/dev/test_integration_worker.py::test_changed_paths_and_dependency_manifests",
-    "tests/dev/test_integration_worker.py::test_merge_checks_read_the_verified_task_from_committed_state",
     "tests/dev/test_integration_worker.py::test_merge_checks_fail_closed_on_what_they_cannot_read",
+    "tests/dev/test_integration_worker.py::test_merge_checks_read_the_verified_task_from_committed_state",
     "tests/dev/test_integration_worker.py::test_merge_checks_report_monitor_findings_and_a_library_only_design",
-    "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task",
-    "tests/dev/test_product_loop.py::test_the_worker_waits_for_the_manifest_then_validates_the_merge_tree_and_merges",
+    "tests/dev/test_integration_worker.py::test_rounds_verify_authorise_execute_and_reconcile_then_settle",
+    "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+    "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_after_the_merge_withholds_the_baseline_and_escalates",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
     "tests/dev/test_product_loop.py::test_a_merge_tree_that_regresses_is_refused_with_its_session",
-    "tests/dev/test_integration_fetch.py::test_fetch_commit_brings_exactly_that_commit_as_a_new_branch",
-    "tests/dev/test_integration_fetch.py::test_the_worker_fetches_the_candidate_then_verifies_and_merges",
-    "tests/dev/test_integration_fetch.py::test_a_wrong_sha_a_ref_collision_or_a_missing_commit_refuses_the_request",
-    "tests/dev/test_integration_fetch.py::test_no_workspace_yet_waits"
+    "tests/dev/test_product_loop.py::test_the_worker_waits_for_the_manifest_then_validates_the_merge_tree_and_merges",
+    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-27",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
+    "branch": "phase1/ws-d-batch-28",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
    },
    "integration_pending": [
     {
@@ -6527,7 +6535,7 @@
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 27: merge path on committed state (merge_checks, IntegrationWorker), candidate commit fetched from the run workspace (bring_candidate); IMPLEMENTED until CI of the exact commit"
+   "note": "batch 28: checkpoint 12 review D6 (reconciliation on exact parents + re-read signed evidence; integrated merge path on the composed plane) and D7 isolation label; IMPLEMENTED until CI of the exact commit"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",
@@ -6972,11 +6980,12 @@
    ]
   },
   "S1.17.12": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
-    "governance/handoffs/phase1-ws-d-batch-19.md"
+    "governance/handoffs/phase1-ws-d-batch-19.md",
+    "governance/handoffs/phase1-ws-d-batch-28.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6993,15 +7002,19 @@
     "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
     "tests/dev/test_integration_controller.py::test_j03_e_conflicting_candidate_is_never_authorised",
     "tests/dev/test_integration_controller.py::test_j03_f_merged_result_differing_from_tested_tree_is_detected",
-    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p"
+    "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
+    "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+    "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_after_the_merge_withholds_the_baseline_and_escalates",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-19",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
+    "branch": "phase1/ws-d-batch-28",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
    },
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "note": "batch 28: reconcile() checks merge-commit parents; back to IMPLEMENTED until CI of the exact commit"
   },
   "S1.17.13": {
    "status": "CANDIDATE_READY",
@@ -7078,7 +7091,8 @@
     "governance/handoffs/phase1-ws-d-batch-07.md",
     "tests/dev/test_product_runtime.py",
     "governance/handoffs/phase1-ws-d-batch-19.md",
-    "governance/handoffs/phase1-ws-d-batch-27.md"
+    "governance/handoffs/phase1-ws-d-batch-27.md",
+    "governance/handoffs/phase1-ws-d-batch-28.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -7087,10 +7101,11 @@
    ],
    "code_refs": [
     "asmh/verify/manifest.py",
-    "asmh/verify/product_runtime.py",
     "asmh/verify/oracles.py",
+    "asmh/verify/product_loop.py",
+    "asmh/verify/product_runtime.py",
     "asmh/verify/product_store.py",
-    "asmh/verify/product_loop.py"
+    "asmh/verify/qa_signers.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_product_runtime.py::test_apv01_cannot_start_caught",
@@ -7105,28 +7120,30 @@
     "tests/dev/test_product_runtime.py::test_k07_unattested_or_candidate_suite_obligation_never_covers",
     "tests/dev/test_product_runtime.py::test_oracle_evaluate_matches_reference",
     "tests/dev/test_product_runtime.py::test_durable_state_rules_match_reference",
-    "tests/dev/test_manifest_preattested.py::test_the_operator_registers_the_attested_template_for_this_project_and_its_current_requirements",
+    "tests/dev/test_manifest_preattested.py::test_the_operator_registers_the_signed_template_for_this_project_and_its_current_requirements",
+    "tests/dev/test_manifest_preattested.py::test_a_modified_body_with_recomputed_digests_is_refused",
+    "tests/dev/test_manifest_preattested.py::test_fabricated_unregistered_and_revoked_signers_are_refused",
     "tests/dev/test_manifest_preattested.py::test_only_a_human_qa_attests_never_the_operator",
-    "tests/dev/test_manifest_preattested.py::test_forged_attestations_are_refused",
-    "tests/dev/test_manifest_preattested.py::test_a_modified_obligation_or_template_is_refused",
-    "tests/dev/test_manifest_preattested.py::test_stale_requirements_other_projects_and_non_evaluation_projects_are_refused",
+    "tests/dev/test_manifest_preattested.py::test_wrong_protocol_scope_or_project_is_refused",
+    "tests/dev/test_manifest_preattested.py::test_template_and_obligations_must_be_the_attested_and_approved_ones",
+    "tests/dev/test_manifest_preattested.py::test_stale_requirements_are_refused_and_a_change_needs_coverage_again",
     "tests/dev/test_manifest_preattested.py::test_coverage_is_exact_in_both_directions_else_a_human_qa",
     "tests/dev/test_manifest_preattested.py::test_a_reference_criterion_no_trial_criterion_matches_is_named",
-    "tests/dev/test_manifest_preattested.py::test_a_stale_attestation_is_refused_after_the_protocol_moves_on",
-    "tests/dev/test_manifest_preattested.py::test_reference_texts_are_part_of_the_attestation",
-    "tests/dev/test_manifest_preattested.py::test_a_requirements_change_makes_it_stale_and_re_registration_needs_coverage"
+    "tests/dev/test_manifest_preattested.py::test_the_body_must_carry_every_reference_criterion",
+    "tests/dev/test_qa_signers.py::test_register_entries_are_checked",
+    "tests/dev/test_qa_signers.py::test_cli_prepare_sign_verify"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-27",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
+    "branch": "phase1/ws-d-batch-28",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 27: CR-0012 amendment 3 (QA pre-attestation per slice, operator registration with exact bidirectional coverage); IMPLEMENTED until CI of the exact commit",
+   "note": "batch 28: checkpoint 12 review D1-D4 (signed human QA pre-attestation; self-digested path removed); IMPLEMENTED until CI of the exact commit",
    "integration_pending": [
     {
-     "with": "A+EXIT",
-     "item": "trial conductor: QA pre-attestation per slice (qa_preattestation by a human qa, kept in the owner's protected store), protocol v3 lists template + obligation digests; per trial pv.register_preattested(pid, template, pre, registrar=EVAL_OPERATOR, approved_digests=<protocol qa_preattested>, protocol_digest=<approved v3>, operator_allowed=<evaluation rule>); refusal -> human QA fallback counted in the trial record",
-     "exercise": "phase 1 exit benchmark trials (after owner approval of protocol v3)"
+     "with": "A+EXIT+owner",
+     "item": "QA pre-attestation is SIGNED (asmh.verify.qa_signers): the owner provisions the human QA's SSH-Ed25519 key in a protected QA signer register (e.g. governance/reviewers/qa-signers.json, format asmh-qa-signer-register/1); A composes ProductValidation(..., qa_signers=lambda: QaSignerRegister.load(path)); the trial project's evaluation data names the slice; EXIT passes {body, signature} from the protected inputs to pv.register_preattested (scope and protocol digest are read from the project, never from the caller)",
+     "exercise": "phase 1 exit benchmark trials (after the QA key ceremony and owner approval of protocol v3)"
     }
    ]
   },
