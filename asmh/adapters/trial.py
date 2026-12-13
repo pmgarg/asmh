@@ -18,7 +18,7 @@ budgeted model gateway. Two steps, because the plane needs the runtime choice wh
 Workspaces: each project gets one git repository under `<root>/projects/<project id>` (an empty initial commit, or a
 clone of `repo_of(project)`); planner runs mount it read-only (K5: pre-spec kinds are ro), builder runs read-write,
 as B's role matrix says. CR-0014: a profile with no workspace mount (research; a VERIFICATION_JOB's assurance profile,
-e.g. test_author) works in its own read-only input store (`store:<store>/<run>`), and the adapter enforces it.
+e.g. test_author) works in its own read-only input store (K1 workspace.ref = the store name), and the adapter enforces it.
 The run's profile comes from committed state: the run's `profile`, else D's assurance table for a VERIFICATION_JOB,
 else the task's role. A builder trial that needs an increment of a verified baseline passes `workspace=`.
 """
