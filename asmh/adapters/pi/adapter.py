@@ -84,6 +84,22 @@ def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
             + "\n\n".join(parts))
 
 
+def model_provenance(gateway: Any, model_id: str | None = None) -> dict[str, Any]:
+    """What actually answers a run's model calls (C6, checkpoint 12), read from the run's composed gateway, not from
+    any declaration: PROVIDER when B's gateway forwards through PinnedHTTPS to the provider host (a real model), else
+    TEST_DOUBLE (a scripted model such as ScriptedAgent or the model double, on another transport). Evidence built
+    from a TEST_DOUBLE run is integration evidence about the harness, never evidence about model behaviour."""
+    from asmh.security.api import PinnedHTTPS
+    inner = getattr(gateway, "gateway", None)
+    t = getattr(inner, "transport", None)
+    route = getattr(gateway, "route", None)
+    out: dict[str, Any] = {"route": getattr(route, "name", None), "model_id": model_id}
+    if isinstance(t, PinnedHTTPS):
+        return {**out, "model_source": "PROVIDER", "upstream": f"{t.host}:{t.port}"}
+    return {**out, "model_source": "TEST_DOUBLE",
+            "transport": getattr(t, "__qualname__", None) or type(t).__qualname__}
+
+
 class PiAdapter(ContainerAdapter):
     def __init__(self, *, workspace_root: Path, model_profiles: Sequence[str], bundle_resolver: Callable[[str], bytes],
                  endpoints: RunEndpoints, token_for: Callable[[str], str],
@@ -108,6 +124,8 @@ class PiAdapter(ContainerAdapter):
         self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
         self._outputs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-outputs-"))
         self.criteria_of = criteria_of
+        self.provenance: dict[str, dict[str, Any]] = {}       # run id -> model_provenance (C6)
+        self.on_model_provenance: Callable[[str, Mapping[str, Any]], None] | None = None
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
@@ -154,6 +172,10 @@ class PiAdapter(ContainerAdapter):
             if not callable(getattr(gw, "handle", None)):
                 raise LaunchRefused("the control plane built no model gateway for this run (fail closed)")
             gate = serve_model_channel(sock / "model.sock", gw.handle)
+            prov = model_provenance(gw, self.model_id_of(request["model"]))
+            self.provenance[rid] = prov
+            if self.on_model_provenance is not None:          # recorded before the run can make a model call
+                self.on_model_provenance(rid, prov)
         except BaseException:
             srv.shutdown()
             srv.server_close()

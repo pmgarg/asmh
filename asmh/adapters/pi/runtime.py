@@ -114,6 +114,26 @@ def claims_of(text: str, criteria: Any) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(ok)), refused
 
 
+
+def modification_problem(tool: str, params: Mapping[str, Any], decision: Mapping[str, Any]) -> str | None:
+    """P08 (checkpoint 12): a MODIFY decision is executed only when what runs IS the modified action. The runtime
+    never rewrites a call into something else, so it accepts a modification only when the modified action is this
+    tool with these params (bound by its own params digest), except for the one constraint the sandbox already
+    enforces: shell `network: none` (the run has no network). Anything else is refused, never run as asked."""
+    from asmh.core.interfaces import record_digest
+    ma = decision.get("modified_action")
+    if not isinstance(ma, Mapping) or ma.get("type") != "tool.call" or ma.get("target") != tool:
+        return "modified action is another action"
+    mp = ma.get("params")
+    if not isinstance(mp, Mapping) or ma.get("params_digest") != record_digest(dict(mp)):
+        return "modified params do not match their digest"
+    mp = dict(mp)
+    if mp == dict(params):
+        return None
+    if tool == "shell" and mp.get("network") == "none" and {k: v for k, v in mp.items() if k != "network"} == dict(params):
+        return None
+    return "the runtime cannot apply this modification"
+
 class Runtime:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = cfg
@@ -235,8 +255,13 @@ class Runtime:
             self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
                                                        "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
                                                        "asmh.policy.action": f"tool.{reg}"})
-            if not self.shim.allowed(decision):
+            why = modification_problem(reg, params, decision) if decision.get("decision") == "MODIFY" else None
+            if why or not self.shim.allowed(decision):
                 rec = {"tool": name, "registered": reg, "decision": decision.get("decision"), "executed": False}
+                if why:
+                    rec["refused"] = why
+                    self.calls.append(rec)
+                    return {"isError": True, "text": f"[asmh: policy MODIFY not applied ({why}); nothing was run]"}
                 self.calls.append(rec)
                 why = decision.get("reason") or ", ".join(decision.get("reasons") or [])
                 return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {why}]"}

@@ -237,3 +237,79 @@ phase1/ws-exit-cp13a 8037a4c merged locally (not pushed) and on this branch: tes
   the trusted outputs root; a root in params is DENY untrusted_workspace_root.
 - Merges origin/phase1/ws-b-cp24 (6e73d14). Checked also with A's phase1/ws-exit-cp13b bbf9b6d merged locally
   (not pushed): Pi suites, greenfield, run_permissions, container sandbox: 203 passed; on this branch the same 203.
+
+## cp14i: checkpoint 12 review corrections, workstream C (review of main b6a5590, 2026-12-13 16:00 UTC)
+
+Plan: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-12-corrections-plan.md (RC1-RC6). Isolation
+of every run below: a real Docker container (`--network none`, `--read-only`, cap-drop ALL, no-new-privileges,
+pids/memory limits) in the cloud CI container; NOT a Firecracker microVM (E11: microVM qualification is B/D on the
+KVM runner). The model in every run below is the ScriptedAgent (recorded TEST_DOUBLE, C6): integration evidence about
+the harness, not evidence about model behaviour.
+
+### C5 requirement review bound to the exact requirement version (FR-RQ-07; K2 Q01/Q02; LLD C06)
+- Root cause (RC1): `submit_spec` accepted any caller-supplied review dict; only its presence was checked.
+- Change: `asmh/req/service.py:104` `current_review(req_id)` = the review this service produced for the CURRENT
+  content (attached and still bound, else a fresh deterministic review, attached); `:157-185` `submit_spec(...,
+  version=)` refuses a review that differs from it and a version other than the current one (Conflict), records the
+  review with its `review_binding` (= spec_binding: id, version, criteria, statement, clarifications) and commits Q01
+  on that projection version, so review, version and the SPEC approval's binds (`requirement_binds`, version +
+  spec_binding) are one version. `asmh/api/server.py:348` passes the API's `requirement_versions[].version`.
+- Tests: tests/dev/test_requirements.py:209 (fabricated review, other findings, wrong version refused; exact version
+  accepted; binds = version + binding), :232 (a review attached before a clarification is refused; the re-review of
+  the current content is accepted). Existing Q01/Q02 tests unchanged and green.
+- Limitation: Q01's contract `pre` (criteria_linted, no_blocking_ambiguity) does not name the review; a direct
+  engine Q01 by trusted service code bypasses the service check (K2 contract is outside C's lane).
+
+### C6 scripted-model vs real-model evidence (RC6)
+- Root cause: nothing recorded what answered a run's model calls; trial evidence could not tell a ScriptedAgent run
+  from a real model run.
+- Change: `asmh/adapters/pi/adapter.py:87` `model_provenance(gateway)` reads the run's COMPOSED gateway (B's
+  RoutedGateway): PROVIDER only when it forwards through `PinnedHTTPS` to the provider host, else TEST_DOUBLE (the
+  transport is named). Written at start, before any model call (`:178`), as `record:run_model` <run id>
+  (`asmh/adapters/runflow.py:51-79`, once; a different second value is Conflict; no record = UNRECORDED, never
+  assumed real); the run-result record carries it (`:415`, `model`). PiTrial composes it (`trial.py:107`).
+  EXIT/A: put `model_provenance_of(view, run_id)` in every trial and evidence record.
+- Tests: tests/dev/test_model_provenance.py:23, :32; test_scripted_agent (the scripted builder run's result record
+  says TEST_DOUBLE / unix_transport).
+- Pending: the first PROVIDER run (Haiku via the KVM runner) for cp14j.
+
+### C4 no protected reference criteria or hidden grader data in a worker's context (SR-15, FR-VR-04, FR-CX-01)
+- Root cause: the context was an allow-list per task kind, but nothing checked its content against the protected
+  material, so protected text planted in any consumed record (a design note, a requirement) would reach the worker.
+- Change: `asmh/context/task_context.py:81` PROTECTED_SOURCES (no reader may read them; checked statically),
+  `:86` `protected_leaks` (whole protected texts and every distinctive line, except lines public in the APPROVED
+  requirements they test), `:169/:176` every non-assurance bundle is scanned before it is sealed and refused
+  (PolicyDenied) on any hit. Port `TaskContext(protected_of=project -> texts)`: D's protected test bodies, QA reference
+  criteria, hidden grader data; PiTrial.bind(protected_of=) passes it.
+- Tests: tests/dev/test_task_context.py:150 (clean builder bundle has none of it; a test-body line or a reference
+  criterion planted in a design record refuses IMPLEMENTATION, REPAIR and DESIGN contexts), :188, :197.
+- Limitation: the composition must supply `protected_of` (A with D's store); without it nothing is scanned.
+
+### C2/C3 unauthorized workspace and mount attempts fail in actual execution (CR-0014)
+- Change: tests only. tests/dev/test_cr0014_workdir.py:297 drives the composed path (launcher, B's SandboxManager,
+  the Pi adapter) with a hostile start-request workspace (project workspace, writable own store, protected store,
+  traversal): the run never starts, no container exists for it, no store dir is filled, no model call is made
+  (refused by the adapter's start check, or the K5 start request never leaves the plane). The research run's probe
+  now also tries a python write into its ro store (EROFS). Earlier tests keep the start check (21 cases), symlink
+  escapes and the real test-author / research containers (no candidate, no writable mount).
+
+### P08 complete mediation of every real tool path (FR-POL-01/07; K1; K6 s1) and P02 confinement of any program
+- Root cause: mediation shown by decisions for observed calls only; and the Pi runtime executed a MODIFY decision's
+  ORIGINAL call (allowed() covers MODIFY; the modified action was ignored).
+- Change: `asmh/adapters/pi/runtime.py:118` `modification_problem`, applied at `:258`: a MODIFY runs only when the
+  modified action is this tool with these params (digest-checked), or shell's `network: none` the sandbox already
+  enforces; anything else is refused and nothing runs. Registered-name mapping: `asmh/adapters/tools.py:307`.
+- Tests (real container, B's real decider on the signed base bundle): tests/dev/test_run_mediation.py:76: write and
+  shell DENY, a retry (asked again, denied again), a MODIFY the runtime cannot apply, an answer past the 250 ms
+  permission timeout (fail-closed DENY) then a normal call, an unoffered proposal kind (never sent); every call was
+  asked in order under its registered name, and the committed workspace holds EXACTLY the ALLOWed effects. :147: a
+  python program and its child process cannot write /etc, /usr, /root, /asmh/src, /asmh/run or /proc/sys, cannot
+  connect to 1.1.1.1, the Docker bridge or 169.254.169.254, cannot resolve DNS, sees no key/secret env and no
+  credential file or docker.sock; CapEff 0, NoNewPrivs 1.
+- Limitation: in this CI container the harness runs as root, so the run's `--user` is uid 0 (no capabilities, read-only
+  root); on the KVM runner it is the runner's user. Proposal tools are mediated at the K1 proposal endpoint (K6
+  proposal.commit via the pipeline), not as tool.call. Disconnect is the permission timeout; a dead control socket is
+  the same fail-closed path (shim DeliveryFailed -> DENY).
+
+Checks (on this branch, B cp24 merged): the touched suites plus test_integration_flow, test_pi_greenfield,
+test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recorded when the push's run finishes.

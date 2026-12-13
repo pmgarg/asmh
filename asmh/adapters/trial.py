@@ -36,6 +36,7 @@ from asmh.adapters import middleware
 from asmh.adapters.conformance import ProbeLedger, run_suite
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import expected_workspace
+from asmh.adapters.runflow import record_model_provenance
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
@@ -98,9 +99,12 @@ class PiTrial:
              credentials: Callable[[Mapping[str, Any]], str] | None = None,
              tools: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
              workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None,
-             repo_of: Callable[[str], Any] | None = None) -> "PiTrial":
+             repo_of: Callable[[str], Any] | None = None,
+             protected_of: Callable[[str], Sequence[Any]] | None = None) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
+        # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
+        self.adapter.on_model_provenance = lambda rid, prov: record_model_provenance(cp.engine, rid, prov)
         if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
             policy = cp.run_permissions(confinement_of=self.confinement_of)
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
@@ -121,11 +125,13 @@ class PiTrial:
             if k not in extra and hasattr(sandbox, k):
                 setattr(sandbox, k, v)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
-                                   gateway_allows=gateway_allows, proposal_kinds_of=kinds_for)
+                                   gateway_allows=gateway_allows, proposal_kinds_of=kinds_for,
+                                   protected_of=protected_of)      # C4: D's protected bodies, reference criteria
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
                                  workspace=self._workspace, clock=self.clock)
+        self.request_builder = builder
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
                                        request_builder=builder)
         self.launcher = RunLauncher(cp.engine, self.catalogue)

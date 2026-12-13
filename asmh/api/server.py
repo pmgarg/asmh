@@ -345,6 +345,7 @@ class ApiApp:
                 raise ValidationError(f"requirement {ref['id']} has no automated review report attached to its "
                                       f"current version")
             out.append(svc.submit_spec(ref["id"], review=review, elicitation_report=req.body["elicitation_report"],
+                                       version=ref.get("version"),
                                        idempotency_key=f"api:{req.idempotency_key}:{ref['id']}",
                                        submitted_by=req.actor))      # Q01 runs as the service; the owner may grant
         return Response(202, {"approval_requests": out})

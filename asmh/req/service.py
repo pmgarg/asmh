@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import Command, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
 from asmh.req.review import apply_quality_review, review_rounds
 
@@ -101,6 +101,24 @@ class RequirementsService:
                                            p.data["project_id"], payload={"review_ref": review_ref}))
         return r.state
 
+    def current_review(self, req_id: str, *, elicitation_report: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The automated review (FR-RQ-07) of the requirement's current content: the attached one when it binds the
+        current content, else a fresh deterministic review, attached (attach_review of the project's DRAFT set; a
+        derived child alone). Q01 accepts only this review."""
+        p, report = self.get("requirement", req_id), elicitation_report
+        cur = self.attached_review(p.entity_id)
+        if cur is not None:
+            return thaw(cur)
+        if not thaw(p.data).get("derived_from"):
+            got = self.attach_review(p.data["project_id"], report=report)
+            if got is not None and self.attached_review(p.entity_id) is not None:
+                return thaw(got)
+        review, _ = review_rounds([thaw(p.data)], thaw(report) if report else None, max_rounds=0)
+        self._put("requirement", p.entity_id, {"review": review, "review_set": [p.entity_id],
+                                               "review_binding": records.spec_binding(p.data)},
+                  "automated specification review attached (FR-RQ-07)")
+        return review
+
     def attached_review(self, req_id: str) -> dict[str, Any] | None:
         """The automated review attached to the requirement's CURRENT content (FR-RQ-07), or None: a review
         attached before the content changed (a clarification, say) is not the current one."""
@@ -138,20 +156,34 @@ class RequirementsService:
 
     def submit_spec(self, req_id: str, *, review: Mapping[str, Any], elicitation_report: Mapping[str, Any] | None,
                     idempotency_key: str, assumptions: Mapping[str, Mapping[str, Any]] | None = None,
-                    submitted_by: Mapping[str, str] | None = None) -> str:
-        """Q01. The review report is attached first (a data event); Q01 then re-checks the guards in its own
+                    submitted_by: Mapping[str, str] | None = None, version: int | None = None) -> str:
+        """Q01. `review` must be the automated review (FR-RQ-07) of the requirement's CURRENT content and version, as
+        this service produces it (attach_review; for a derived child, the review of that requirement alone): any
+        other review, or one of an earlier version, is refused. `version`, when given, must be the current version.
+        The attached review is recorded with the content binding it was made for, and Q01 commits on that exact
+        projection version (optimistic concurrency), so the review, the version and the SPEC approval's binds
+        (requirement_binds: version + spec_binding) are one version. The review report is attached first (a data event); Q01 then re-checks the guards in its own
         transaction and records approval.request(SPEC) with what the approval binds. The Q01 command actor is always
         this service (ACTOR): B's approval.request records the command actor as the SPEC approval's requester, and
         separation of duties refuses a requester as approver, so a single owner who submits must still be able to
         grant. The submitting principal is recorded separately: requirement data `spec_submitted_by` and the Q01
         payload `submitted_by`."""
         p = self.get("requirement", req_id)
+        if version is not None and p.data.get("version") != version:
+            raise Conflict(f"requirement {req_id} is at version {p.data.get('version')}, not {version}")
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
         if errs:
             raise ValidationError("; ".join(errs))
+        own = self.current_review(req_id, elicitation_report=elicitation_report)
+        if thaw(review) != own:
+            raise ValidationError(f"the review submitted for {req_id} is not the automated review of its current "
+                                  f"version {p.data.get('version')} (FR-RQ-07): a review of other content, another "
+                                  "version or one not produced by this service is refused")
         asm = assumptions if assumptions is not None else records.report_assumptions(
             [elicitation_report] if elicitation_report else [])
-        patch = {"review": thaw(review), "blocking_ambiguity": bool(records.blocking_open(elicitation_report))}
+        p = self.get("requirement", req_id)
+        patch = {"review": own, "review_binding": records.spec_binding(p.data),
+                 "blocking_ambiguity": bool(records.blocking_open(elicitation_report))}
         if submitted_by:
             patch["spec_submitted_by"] = dict(submitted_by)
         p = self._put("requirement", req_id, patch, "automated review attached")
