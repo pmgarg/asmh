@@ -1,4 +1,23 @@
 {
- "_doc": "Trust register for policy bundle signatures (S1.4.2; FR-POL-04; K6 section 6). Owner-provisioned: each entry is a public key with its principal, kind (human|service) and roles. A bundle loads only when signed by its human author and by a different human holding role security_approver. The builder never adds keys here and never holds a signing key. Empty until the owner's key ceremony.",
- "signers": []
+ "_doc": "Trust register for policy bundle signatures (S1.4.2; FR-POL-04; K6 section 6). Owner-provisioned: each entry is a public key with its principal, kind (human|service) and roles. A bundle loads only when signed by its human author and by a different human holding role security_approver. The builder never adds keys of its own here and never holds a signing key. Entries come only from the owner's key ceremony (tools/policy_sign.md register-entry records, public keys only): prateek (policy_author) and neha (security_approver) were sent by the owner on 2026-12-13, each from their own key pair.",
+ "signers": [
+  {
+   "keyid": "sha256:dd6b8477eca85bdb388096bae6f9fa79a4489458661c278b7f3ea8c8da26da29",
+   "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBReNbbelGXuWuVilWTwBcTQphCLw\ncMn7BHC2crCkD84xvguLqi/WB1vDWKBkkpgdhkP48OiOiZ2wu5wd6UB5eA==\n-----END PUBLIC KEY-----\n",
+   "principal": "prateek",
+   "kind": "human",
+   "roles": [
+    "policy_author"
+   ]
+  },
+  {
+   "keyid": "sha256:303e3078db1a80031b58fc89daa1df8d2098188fd6e57125f324f03a813b065e",
+   "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDYzNm927twZgTfDLYlSua7il0Zgk\n32KFbEx/PfNZmlzMePYmFXy04F7YGMVwztQ1ntrNiHKTXQuplxd6BR/1sA==\n-----END PUBLIC KEY-----\n",
+   "principal": "neha",
+   "kind": "human",
+   "roles": [
+    "security_approver"
+   ]
+  }
+ ]
 }
