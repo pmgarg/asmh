@@ -115,13 +115,14 @@ Workstream A composes both in ControlPlane (checkpoint 8).
 - `ApprovalGuards(operator_rule_current=)` port (WS-A/EXIT, asmh.evals.api): `(project_data) -> (ok, reason)`; None
   refuses. approver_authorised and separation_of_duties accept `asmh-eval-operator` (directory kind
   `evaluation_operator`, authenticated actor `{id: asmh-eval-operator, kind: service}`, never is_human) only when:
-  approval machine (never waivers); kind/role in EVAL_OPERATOR_GRANTS = DISCOVERY/owner, SPEC/owner, REVIEW/reviewer
-  (CR item 3 text; DISCOVERY has no product_owner role in APPROVER_ROLES); the project data holds
-  `evaluation {protocol_digest, trial_id, arm}` and `created_by == TRIAL_RUNNER {asmh-trial-runner, service}` (C1,
-  the engine must stamp created_by from the creating actor and refuse later changes of either field); the port says
-  the protocol is approved and includes the current rule digest; the operator is not requester or author.
-- K5 BLOCKER: the frozen approval schema requires `approver.kind == human` for decided approvals. ApprovalService now
-  checks the decided record against K5 BEFORE the transition commits (grant/deny were two transactions), so an
-  operator decision is refused (PreconditionFailed) and nothing takes effect until an owner-approved K5 overlay allows
-  the operator as approver on evaluation projects.
+  approval machine (never waivers); kind/role in EVAL_OPERATOR_GRANTS = DISCOVERY/owner, SPEC/owner, REVIEW/reviewer;
+  REVIEW only of subject ("artifact", id) that is a record:research_plan or record:design_compilation of the same
+  project; the project data holds `evaluation {protocol_digest, trial_id, arm}` (C1: the engine's
+  evaluation_refusal, WS-A, guarantees only the trial runner sets it at creation and it never changes); the port
+  accepts the protocol; the operator is not requester or author.
+- K5: operator-decided records are validated against the CR-0012 overlay, packaged byte copy
+  `asmh/policy/contracts/approval.cr-0012.schema.json` of governance/change-requests/CR-0012.approval-operator.schema.json
+  (sha256 cb1f83b3..., test compares bytes wherever governance is present); every other record against the frozen
+  schema. ApprovalService validates the decided record BEFORE the transition commits (grant/deny are two
+  transactions), so a decision K5 refuses never takes effect.
 - Tests: tests/dev/test_eval_operator.py (C6 negatives). S1.4.3 IMPLEMENTED until CI on this commit.

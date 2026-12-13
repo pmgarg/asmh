@@ -3354,9 +3354,11 @@
     "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use",
     "tests/dev/test_approvals.py::test_escalation_on_an_indeterminate_side_effect_intent",
     "tests/dev/test_eval_operator.py::test_operator_decides_the_cr_0012_kinds_on_an_evaluation_project",
-    "tests/dev/test_eval_operator.py::test_service_refuses_operator_decisions_until_k5_allows_a_non_human_approver",
+    "tests/dev/test_eval_operator.py::test_service_records_operator_decisions_against_the_cr_0012_overlay",
+    "tests/dev/test_eval_operator.py::test_overlay_never_admits_a_human_or_another_kind",
+    "tests/dev/test_eval_operator.py::test_packaged_overlay_is_the_cr_0012_governance_text",
+    "tests/dev/test_eval_operator.py::test_operator_reviews_only_research_plans_and_design_records_of_its_project",
     "tests/dev/test_eval_operator.py::test_refused_on_a_non_evaluation_project",
-    "tests/dev/test_eval_operator.py::test_refused_when_the_evaluation_data_was_not_created_by_the_trial_runner",
     "tests/dev/test_eval_operator.py::test_refused_without_complete_evaluation_data",
     "tests/dev/test_eval_operator.py::test_refused_with_a_stale_rule_digest_or_no_rule_port",
     "tests/dev/test_eval_operator.py::test_refused_without_a_composed_rule_port",
@@ -3368,7 +3370,8 @@
    "code_refs": [
     "asmh/policy/approvals.py",
     "asmh/policy/pep.py",
-    "asmh/policy/waiver_authority.py"
+    "asmh/policy/waiver_authority.py",
+    "asmh/policy/contracts/approval.cr-0012.schema.json"
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [

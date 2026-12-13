@@ -60,7 +60,10 @@ EVAL_OPERATOR_ACTOR = {"id": EVAL_OPERATOR_ID, "kind": "service"}   # K5 princip
 EVAL_OPERATOR_GRANTS: dict[str, frozenset[str]] = {"DISCOVERY": frozenset({"owner"}),
                                                    "SPEC": frozenset({"owner"}), "REVIEW": frozenset({"reviewer"})}
 EVALUATION_KEYS = ("protocol_digest", "trial_id", "arm")
-TRIAL_RUNNER = {"id": "asmh-trial-runner", "kind": "service"}   # CR-0012 C1: the only creator of evaluation projects
+# REVIEW by the operator: only of research plans and design records (CR-0012 item 3), i.e. subject ("artifact", id)
+# where id is a record of one of these types in the same project (WS-A design_stage).
+EVAL_OPERATOR_REVIEW_RECORDS = ("research_plan", "design_compilation")
+OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event")
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
@@ -167,9 +170,28 @@ def k5_view(entity_id: str, p: Projection) -> dict[str, Any]:
     return rec
 
 
+@lru_cache(maxsize=1)
+def _operator_validator():
+    """CR-0012 K5 overlay: used ONLY for a decided approval whose approver is the evaluation operator."""
+    import json
+
+    import jsonschema
+
+    from asmh.schemas import k5
+    schema = json.loads(resources.files("asmh.policy").joinpath("contracts", OPERATOR_SCHEMA_FILE).read_text("utf-8"))
+    reg = k5()
+    return jsonschema.Draft202012Validator(schema, registry=reg.registry,
+                                           format_checker=reg.validator("entities/approval.schema.json").format_checker)
+
+
 def _check_k5(rec: Mapping[str, Any]) -> None:
     from asmh.schemas import k5
-    errors = sorted(e.message for e in k5().validator("entities/approval.schema.json").iter_errors(dict(rec)))
+    ap = rec.get("approver")
+    if isinstance(ap, Mapping) and ap.get("id") == EVAL_OPERATOR_ID:
+        validator = _operator_validator()
+    else:
+        validator = k5().validator("entities/approval.schema.json")
+    errors = sorted(e.message for e in validator.iter_errors(dict(rec)))
     if errors:
         raise ValidationError(f"approval record violates K5: {errors[:3]}")
 
@@ -275,8 +297,14 @@ class ApprovalGuards:
         ev = pdata.get("evaluation")
         if not isinstance(ev, Mapping) or not all(isinstance(ev.get(k), str) and ev.get(k) for k in EVALUATION_KEYS):
             return False, "not an evaluation project (no evaluation {protocol_digest, trial_id, arm} at creation)"
-        if dict(pdata.get("created_by") or {}) != TRIAL_RUNNER:
-            return False, "evaluation data not created by the trial runner identity (CR-0012 C1): a normal project"
+        # C1: the engine (asmh.core evaluation_refusal) lets `evaluation` exist only when the trial runner created the
+        # project with it and never lets it change, so its presence is proof of a trial-runner-created project.
+        if kind == "REVIEW":
+            subj = _subject(data)
+            if subj is None or subj[0] != "artifact" or not any(
+                    (r := ctx.view.projection(f"record:{t}", subj[1])) is not None
+                    and thaw(r.data).get("project_id") == pid for t in EVAL_OPERATOR_REVIEW_RECORDS):
+                return False, "the evaluation operator reviews only research plans and design records of this project"
         if self.operator_rule_current is None:
             return False, "no operator-rule check composed (fail closed)"
         try:

@@ -107,7 +107,7 @@ class World:
     def __init__(self, store, *, waivers_enabled=False, policy_engine=None, registry=None, directory=None,
                  operator_rule_current=None):
         self.store, self.clock = store, Clock()
-        self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}}   # subject type -> id -> current binds
+        self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}, "artifact": {}}   # subject type -> id -> current binds
         providers = {t: (lambda tbl: (lambda view, sid: tbl.get(sid)))(tbl) for t, tbl in self.binds.items()}
         if registry is not None:
             providers["policy_scope"] = policy_scope_binds(registry)
