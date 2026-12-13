@@ -1320,6 +1320,37 @@ def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(s
     assert row.state != "DONE" and row.last_error                               # refused, retried, then parked
 
 
+def test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline(store, evidence, tmp_path):
+    """C's workspace port (S1.17.8): ControlPlane.increment_workspace takes the project's latest
+    record:verified_baseline (D writes it at reconcile MATCH as the integration controller), re-verifies its evidence
+    and checks the merge commit out with the recorded tree. No baseline, or a record written by another identity,
+    is refused with nothing checked out."""
+    import subprocess
+    from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+    repo = tmp_path / "repo"
+    commit = _baseline_repo(repo)
+    tree = subprocess.run(["git", "rev-parse", f"{commit}^{{tree}}"], cwd=repo, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    with pytest.raises(PreconditionFailed, match="no verified baseline"):
+        p.cp.increment_workspace(impl, repo=repo, workspace=tmp_path / "ws0")
+    evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+    eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
+    data = {"project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64, "sequence": 1}
+    p.eng.put_record("verified_baseline", new_id("art"), data, project_id=p.prj, actor=SVC, idempotency_key="b0")
+    with pytest.raises(PreconditionFailed, match="integration controller"):
+        p.cp.increment_workspace(impl, repo=repo, workspace=tmp_path / "ws1")    # forged writer
+    p.eng.put_record("verified_baseline", new_id("art"), {**data, "sequence": 2}, project_id=p.prj,
+                     actor=INTEGRATION_CONTROLLER, idempotency_key="b1")
+    s = p.cp.increment_workspace(impl, repo=repo, workspace=tmp_path / "ws2")
+    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
+    assert not any((tmp_path / n).exists() for n in ("ws0", "ws1"))
+
+
 def _au7_h09_run(store):
     p = Platform(store)
     _, impl = to_implementation(p)

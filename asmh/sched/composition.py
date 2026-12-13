@@ -47,6 +47,7 @@ from asmh.adapters.api import (AdapterManager, EngineRunDirectory, EngineRunSink
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
@@ -374,6 +375,33 @@ class ControlPlane:
         current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
                    else CurrentVersions())
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace)
+
+    def increment_workspace(self, task_id: str, *, repo: Any, workspace: Any) -> IncrementStart:
+        """C's RequestBuilder workspace port (S1.17.8): the task's project's latest verified baseline (D's
+        record:verified_baseline, written once per reconciled merge BY the integration controller) warm-started
+        through start_increment: the evidence re-verified against B's store and the versions in force, the merge
+        commit checked out fresh with the integration-verified tree. No baseline, a record written by anyone else
+        or rewritten after it was recorded, or evidence that no longer verifies: refused, never a fresh checkout."""
+        with self.store.read() as u:
+            task = u.projections.get("task", task_id)
+        if task is None:
+            raise PreconditionFailed(f"no task {task_id}")
+        pid = task.data.get("project_id")
+        rec = latest_verified_baseline(self.engine, pid)
+        if rec is None:
+            raise PreconditionFailed(f"project {pid} has no verified baseline yet: no increment workspace")
+        with self.store.read() as u:
+            p = u.projections.get(f"record:{BASELINE_RECORD}", rec["id"])
+            (ev,) = u.events.since(p.last_seq - 1, limit=1)
+        writer = dict(ev.envelope.get("actor") or {})
+        if p.version != 1 or ev.seq != p.last_seq or writer.get("id") != INTEGRATION_CONTROLLER["id"]:
+            raise PreconditionFailed(f"verified baseline {rec['id']} was not written once by the integration "
+                                     f"controller (writer {writer.get('id')!r}, version {p.version})")
+        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec["config_digest"],
+                                    build_artifacts=dict(rec["build_artifacts"]), evidence=tuple(rec["evidence"]),
+                                    capability_register_digest=rec["capability_register_digest"],
+                                    verified_commit=rec.get("verified_commit"), tree=rec.get("tree"))
+        return self.start_increment(pid, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
 
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
