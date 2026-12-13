@@ -136,3 +136,7 @@ __all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_atte
 from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
 
 __all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
+# verifier qualification bound to verifier version and suite (S1.9.9, review D5; batch 30)
+from asmh.verify.qualification import qualification_problems, run_suite, suite_digest, verifier_version  # noqa: E402
+
+__all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_version"]

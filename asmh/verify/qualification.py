@@ -1,0 +1,206 @@
+"""Verifier qualification on a suite the builder never sees (S1.9.9; FR-VR-19, LLD C13.13, SR-18; review D5).
+
+`asmh.verify.validation` measures a verifier on seeded-defect and known-good candidates. This module makes that
+measurement usable as a qualification:
+
+* the verifier version is COMPUTED, never named by the caller: ``verifier_version(executor)`` digests every source file
+  of ``asmh/verify`` together with the executor's identity (image id, flags, isolation class). A report qualifies only
+  the exact code and executor it was measured on; any change needs a new report (FR-VR-19 "on every change");
+* a suite is a directory with a manifest (format ``asmh-verifier-suite/1``) holding the candidates' trees and the
+  protected tests; its digest covers the manifest and every file, so a qualification names exactly the suite it ran;
+* ``python -m asmh.verify.qualification run --suite DIR --out FILE`` runs the REAL verifier (VerifierService on the
+  isolated executor) on every candidate and writes {report (K5 verifier-validation-report), suite {id, kind, digest},
+  verifier_version, isolation, detail}. Held-out suites (Z6, never visible to builders) are run with this command by
+  the owner or the independent verifier on their machine; the builder only ever sees the public development suite;
+* ``qualification_problems(result, executor, approved_suites)`` is the promotion check: VALID, measured on THIS verifier
+  version, on a HELD_OUT suite whose digest the owner approved. A public development suite never qualifies a release
+  (it is descriptive), whatever its numbers.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from asmh.core.api import ValidationError, bytes_digest, canonical_json, record_digest
+from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
+from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
+from asmh.verify.validation import SEEDING_METHODS, SuiteCandidate, VerifierValidation
+
+SUITE_FORMAT = "asmh-verifier-suite/1"
+RESULT_FORMAT = "asmh-verifier-qualification/1"
+SUITE_KINDS = ("PUBLIC_DEV", "HELD_OUT")
+VERIFY_ROOT = Path(__file__).resolve().parent
+BUILDER = {"id": "builder", "kind": "agent_role"}
+QUALIFICATION_PROJECT = "prj_01J00000000000000000000Q01"     # the report's project field: harness-level, not a product
+QUALIFICATION_TASK = "tsk_01J00000000000000000000Q02"
+
+
+def verifier_version(executor: Any) -> str:
+    """Digest of the verifier's code (every asmh/verify source, by relative path) and of the executor's identity."""
+    h = hashlib.sha256()
+    for p in sorted(VERIFY_ROOT.rglob("*")):
+        if p.is_file() and p.suffix in (".py", ".json", ".sh") and "__pycache__" not in p.parts:
+            h.update(str(p.relative_to(VERIFY_ROOT)).encode() + b"\0" + p.read_bytes() + b"\0")
+    ident = dict(executor.identity())
+    return f"asmh-verifier@sha256:{hashlib.sha256(h.digest() + canonical_json(ident)).hexdigest()}"
+
+
+# ------------------------------------------------------------------ the suite
+def _files(root: Path) -> list[Path]:
+    return sorted(p for p in root.rglob("*") if p.is_file())
+
+
+def suite_digest(root: Path) -> str:
+    h = hashlib.sha256()
+    for p in _files(root):
+        h.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
+    return "sha256:" + h.hexdigest()
+
+
+def load_manifest(root: Path) -> dict:
+    m = json.loads((root / "suite.json").read_text(encoding="utf-8"))
+    if m.get("format") != SUITE_FORMAT:
+        raise ValidationError(f"not a verifier suite ({SUITE_FORMAT})")
+    if m.get("kind") not in SUITE_KINDS or not isinstance(m.get("id"), str) or not m["id"]:
+        raise ValidationError(f"suite needs an id and a kind in {SUITE_KINDS}")
+    p = m.get("plan") or {}
+    if not p.get("criteria") or not p.get("build_command"):
+        raise ValidationError("suite plan needs criteria and a build command")
+    for c in m.get("candidates") or []:
+        if c.get("kind") == "SEEDED" and c.get("method") not in SEEDING_METHODS:
+            raise ValidationError(f"candidate {c.get('id')}: unknown seeding method {c.get('method')}")
+        if not (root / str(c.get("tree", ""))).is_dir():
+            raise ValidationError(f"candidate {c.get('id')}: tree {c.get('tree')} missing")
+    for t in m.get("protected_tests") or []:
+        if t.get("criterion") not in p["criteria"] or not (root / str(t.get("file", ""))).is_file():
+            raise ValidationError(f"protected test {t.get('file')}: criterion not in the plan or file missing")
+    return m
+
+
+def _protected_record(t: Mapping, body: bytes, req: str) -> dict:
+    return {"artifact_type": "ProtectedTest", "schema_version": "1.0.0-draft.3", "project_id": QUALIFICATION_PROJECT,
+            "version": 1, "created_at": "2026-12-13T00:00:00Z",
+            "produced_by": {"principal": {"id": "test_author", "kind": "agent_role"}},
+            "obligation_id": t["obligation_id"], "criterion": t["criterion"], "requirement": {"id": req, "version": 1},
+            "interface": t.get("interface", "module"), "mode": t.get("mode", "IN_PROCESS"),
+            "contract": {"preconditions": [], "inputs": {}, "trigger": {"kind": "CALL", "ref": t.get("interface",
+                                                                                                    "module")},
+                         "expected": {}, "assertions": [{"subject": "r", "operator": "EQUALS", "expected": 1}],
+                         "polarity": t.get("polarity", "POSITIVE"), "cleanup": []},
+            "body": {"language": "python", "content_digest": bytes_digest(body), "entry": "test"},
+            "authoring": {"job_task_id": QUALIFICATION_TASK, "inputs_digest": "sha256:" + "1" * 64,
+                          "saw_candidate": False}, "status": "PROPOSED"}
+
+
+def _store(root: Path, m: Mapping) -> ProtectedTestStore:
+    s = ProtectedTestStore(QUALIFICATION_PROJECT, lambda: "2026-12-13T00:00:00Z")
+    crits = list(m["plan"]["criteria"])
+    for t in m.get("protected_tests") or []:
+        body = (root / t["file"]).read_bytes()
+        req = t["criterion"].split(".")[0]
+        s.admit(CONTROLLER, _protected_record(t, body, req), body, critical=False, approved_criteria=crits,
+                obligation={"id": t["obligation_id"], "criteria": [t["criterion"]],
+                            "contract": {"polarity": t.get("polarity", "POSITIVE")}})
+    return s
+
+
+def _git(cwd: Path, *a: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=qualification", "-c", "user.email=q@asmh", *a], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def candidates(root: Path, m: Mapping, executor: Any, work: Path) -> list[SuiteCandidate]:
+    p = m["plan"]
+    plan = VerificationPlan(task_id=QUALIFICATION_TASK, task_kind="IMPLEMENTATION",
+                            risk_class=p.get("risk_class", "MEDIUM"), criteria=tuple(p["criteria"]),
+                            build_command=tuple(p["build_command"]), timeout_s=int(p.get("timeout_s", 120)),
+                            security_relevant=bool(p.get("security_relevant", False)),
+                            max_mutants=int(p.get("max_mutants", 8)))
+
+    def runner(c: Mapping):
+        def go():
+            d = work / c["id"]
+            repo = d / "repo"
+            shutil.copytree(root / c["tree"], repo)
+            _git(repo, "init", "-q")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-qm", "candidate")
+            (d / "work").mkdir()
+            svc = VerifierService(executor, _store(root, m), d / "work")
+            return svc.verify(repo=repo, commit=_git(repo, "rev-parse", "HEAD"), plan=plan, builder=BUILDER,
+                              candidate_run="run_qualification", verifying_run="run_qualification_v")
+        return go
+    return [SuiteCandidate(c["id"], c["kind"], c.get("method"), c.get("level"), runner(c)) for c in m["candidates"]]
+
+
+def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:00:00Z") -> dict:
+    """Run the real verifier on the suite at ``root``; the result names the suite digest and the verifier version."""
+    root = Path(root)
+    executor = executor or DockerExecutor()
+    m = load_manifest(root)
+    digest_before = suite_digest(root)
+    version = verifier_version(executor)
+    with tempfile.TemporaryDirectory(prefix="asmh-qualify-") as tmp:
+        rep, detail = VerifierValidation(QUALIFICATION_PROJECT, clock).validate(
+            version, candidates(root, m, executor, Path(tmp)))
+    if suite_digest(root) != digest_before:
+        raise ValidationError("the suite changed while it was being run")
+    return {"format": RESULT_FORMAT, "report": rep, "verifier_version": version,
+            "isolation": dict(executor.identity()).get("isolation", "UNDECLARED"),
+            "suite": {"id": m["id"], "kind": m["kind"], "digest": digest_before},
+            "detail": {str(k): v for k, v in detail.items()}}
+
+
+def qualification_problems(result: Mapping, executor: Any, approved_suites: Iterable[str]) -> list[str]:
+    """Why ``result`` does not qualify the CURRENT verifier for release use (empty: it does)."""
+    out = []
+    r = dict(result.get("report") or {})
+    if result.get("format") != RESULT_FORMAT or r.get("status") != "VALID":
+        out.append(f"the qualification is not VALID ({r.get('status')})")
+    if r.get("verifier_version") != result.get("verifier_version") or \
+            result.get("verifier_version") != verifier_version(executor):
+        out.append("the qualification was measured on another verifier version (code or executor changed since)")
+    s = dict(result.get("suite") or {})
+    if s.get("kind") != "HELD_OUT":
+        out.append(f"suite {s.get('id')} is {s.get('kind')}: only a held-out suite (Z6) qualifies a release")
+    if s.get("digest") not in set(approved_suites or ()):
+        out.append(f"suite digest {s.get('digest')} is not an owner-approved held-out suite")
+    return out
+
+
+def result_digest(result: Mapping) -> str:
+    return record_digest(dict(result))
+
+
+def _main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m asmh.verify.qualification")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--suite", required=True)
+    r.add_argument("--out", required=True)
+    sub.add_parser("version")
+    a = ap.parse_args(argv)
+    if a.cmd == "version":
+        print(verifier_version(DockerExecutor()))
+        return 0
+    res = run_suite(Path(a.suite))
+    Path(a.out).write_text(json.dumps(res, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    rows = {x["level"]: x for x in res["report"]["per_level"]}
+    print(f"{res['suite']['kind']} {res['suite']['id']} {res['suite']['digest']}: {res['report']['status']} "
+          + " ".join(f"L{lv} det={x['detected']} miss={x['missed']} fa={x['false_alarms']}" for lv, x in sorted(rows.items())))
+    return 0 if res["report"]["status"] == "VALID" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
+
+
+__all__ = ["RESULT_FORMAT", "SUITE_FORMAT", "load_manifest", "qualification_problems", "result_digest", "run_suite",
+           "suite_digest", "verifier_version"]
