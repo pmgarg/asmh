@@ -36,8 +36,9 @@ from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
+from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
 from asmh.core.api import (Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
-                           Unavailable, ValidationError,
+                           PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
@@ -46,6 +47,7 @@ from asmh.adapters.api import (AdapterManager, EngineRunDirectory, EngineRunSink
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
@@ -57,7 +59,8 @@ from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.security.api import EngineRunLeases, RoutedGateway, WorkloadIdentityIssuer, api_token_verifier
+from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
+                               api_token_verifier, broker_effects, sandbox_effects)
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
@@ -313,6 +316,29 @@ class ControlPlane:
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
 
+    def sandboxes(self, backend: Any, *, state_dirs: tuple[str, ...], mount_plan_check: Callable | None = None
+                  ) -> SandboxManager:
+        """K2 sandbox.create / sandbox.destroy (owner C19.sandbox_manager = B): B's SandboxManager over a runtime's
+        backend (C's ContainerSandboxBackend, Firecracker on the KVM runner), registered on the dispatcher. The
+        control plane's own state directories are passed so no sandbox plan can mount them (S1.1.4). The same
+        manager is the SandboxPort for C's AdapterManager (runtime_path(sandbox=...)). Composed once per plane."""
+        if not state_dirs:
+            raise ValidationError("sandboxes: the control plane's state directories are required (S1.1.4)")
+        manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check)
+        for effect, (owner, handler) in sandbox_effects(manager).items():
+            self.dispatcher.register(effect, owner, handler)
+        return manager
+
+    def credentials(self, broker: Any) -> RunCredentials:
+        """K2 credentials.revoke (owner C19.broker = B): B's RunCredentials over the secret broker, registered on
+        the dispatcher. The broker refuses every later injection for an ended run; revocation is refused (Conflict,
+        retried by the dispatcher) while the run still holds a live lease. Composed once per control plane."""
+        revoker = RunCredentials(self.engine, broker, clock=self.clock.ts)
+        for effect, (owner, handler) in broker_effects(revoker).items():
+            self.dispatcher.register(effect, owner, handler)
+        self._credentials = revoker
+        return revoker
+
     def cancellation(self, project_id: str, *, sandbox: Any,
                      verification: VerificationController | None = None,
                      cancel_timeout_s: float = CANCEL_TIMEOUT_S) -> CancellationController:
@@ -322,16 +348,68 @@ class ControlPlane:
         `revoke_credentials` holds exactly when no lease is left for the run (B's EngineRunLeases view). A VERIFYING
         task is stopped through D's VerificationController.stop first."""
         leases = EngineRunLeases(self.engine)
+        revoker = getattr(self, "_credentials", None)
+
+        def revoke_credentials(run_id: str) -> bool:
+            if leases.lease(run_id) is not None:
+                return False
+            if revoker is not None:                 # broker composed: tell it now, not only when R11 commits
+                revoker.revoke(run_id, reason="cancel.timeout")
+            return True
         return CancellationController(
             self.engine, project_id, clock=self.clock.ts, cancel_timeout_s=cancel_timeout_s,
-            revoke_credentials=lambda run_id: leases.lease(run_id) is None,
+            revoke_credentials=revoke_credentials,
             destroy_sandbox=lambda run_id: sandbox.destroy(run_id, reason="cancel.timeout"),
             stop_verification=None if verification is None else (lambda task_id, _run: verification.stop(task_id)))
 
+    def start_increment(self, project_id: str, baseline: VerifiedBaseline, *, repo: Any, workspace: Any,
+                        task_data: Mapping | None = None) -> IncrementStart:
+        """S1.17.8 / FR-CX-05 on the composed plane: a new increment starts from the project's verified baseline,
+        whose evidence is read from THIS project's evidence store (B, project-scoped) and judged against the versions
+        in force now (current_versions_of), never from a conversation. No evidence store composed = refused."""
+        if baseline.project_id != project_id:
+            raise PreconditionFailed(f"baseline of {baseline.project_id} offered for {project_id}")
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
+        current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
+                   else CurrentVersions())
+        return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace)
+
+    def increment_workspace(self, task_id: str, *, repo: Any, workspace: Any) -> IncrementStart:
+        """C's RequestBuilder workspace port (S1.17.8): the task's project's latest verified baseline (D's
+        record:verified_baseline, written once per reconciled merge BY the integration controller) warm-started
+        through start_increment: the evidence re-verified against B's store and the versions in force, the merge
+        commit checked out fresh with the integration-verified tree. No baseline, a record written by anyone else
+        or rewritten after it was recorded, or evidence that no longer verifies: refused, never a fresh checkout."""
+        with self.store.read() as u:
+            task = u.projections.get("task", task_id)
+        if task is None:
+            raise PreconditionFailed(f"no task {task_id}")
+        pid = task.data.get("project_id")
+        rec = latest_verified_baseline(self.engine, pid)
+        if rec is None:
+            raise PreconditionFailed(f"project {pid} has no verified baseline yet: no increment workspace")
+        with self.store.read() as u:
+            p = u.projections.get(f"record:{BASELINE_RECORD}", rec["id"])
+            (ev,) = u.events.since(p.last_seq - 1, limit=1)
+        writer = dict(ev.envelope.get("actor") or {})
+        if p.version != 1 or ev.seq != p.last_seq or writer.get("id") != INTEGRATION_CONTROLLER["id"]:
+            raise PreconditionFailed(f"verified baseline {rec['id']} was not written once by the integration "
+                                     f"controller (writer {writer.get('id')!r}, version {p.version})")
+        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec["config_digest"],
+                                    build_artifacts=dict(rec["build_artifacts"]), evidence=tuple(rec["evidence"]),
+                                    capability_register_digest=rec["capability_register_digest"],
+                                    verified_commit=rec.get("verified_commit"), tree=rec.get("tree"))
+        return self.start_increment(pid, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
+
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
-        verification controller; B's evidence_current_signed (composed above) decides T12."""
-        return VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        verification controller; B's evidence_current_signed (composed above) decides T12. The controller owns the
+        K2 verification.enqueue outbox effect (C13.controller), registered here: one controller per control plane."""
+        vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        vc.register(self.dispatcher)
+        return vc
 
     def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any
                      ) -> AdapterManager:

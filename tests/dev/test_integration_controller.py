@@ -465,3 +465,38 @@ def test_merge_requests_and_integration_records_survive_a_restart(tmp_path):
     with w.store.read() as u:
         ivs = u.projections.list("record:integration_verification")
     assert len(ivs) == 1 and ivs[0].data["record"]["outcome"] == "PASS"
+
+
+# ------------------------------------------------------------------ verified baseline for C's warm start (S1.17.8)
+CFG, CAPREG, BUILD = "sha256:" + "c" * 64, "sha256:" + "d" * 64, "sha256:" + "e" * 64
+
+
+@needs_grader
+def test_reconciled_merge_records_the_projects_verified_baseline_once(w):
+    from asmh.sched.integration.controller import BaselineSources, latest_verified_baseline
+    seen = []
+    w.ctl.baseline = BaselineSources(config_digest=lambda pid: CFG, capability_register_digest=lambda pid: CAPREG,
+                                     build_artifacts=lambda t, c: seen.append((t, c)) or {"wheel": BUILD})
+    assert latest_verified_baseline(w.engine, PRJ) is None
+    t = task()
+    ca = w.repo.commit("a", A)
+    mr = w.request(t, ca, "a")
+    w.facts.ok(t, ca)
+    w.integrate(mr)
+    iid = w.ctl.authorise(mr)
+    w.d.drain()
+    assert latest_verified_baseline(w.engine, PRJ) is None              # not before the merge is reconciled
+    assert w.ctl.reconcile(mr).status == "MATCH"
+    b = latest_verified_baseline(w.engine, PRJ)
+    head = w.repo.host.head("main")
+    assert b["commit"] == head and b["tree"] == w.repo.host.tree_of(head) == w.ctl.requests[mr].binding["tree"]
+    assert b["verified_commit"] == ca and b["evidence"] == sorted(w.ctl.requests[mr].binding["evidence"]) and b["evidence"]
+    assert (b["config_digest"], b["capability_register_digest"], b["build_artifacts"]) == (CFG, CAPREG, {"wheel": BUILD})
+    assert b["sequence"] == 1 and b["intent"] == iid and b["merge_request"] == mr and seen == [(t, ca)]
+    with w.store.read() as u:
+        evs = [e for e in u.events.since(0) if e.envelope["subject"]["type"] == "record:verified_baseline"]
+    assert len(evs) == 1 and dict(evs[0].envelope["actor"])["id"] == "asmh-integration-controller"
+    w.ctl.reconcile(mr)                                                   # a repeated reconcile writes nothing new
+    with w.store.read() as u:
+        assert len([p for p in u.projections.list("record:verified_baseline")]) == 1
+    assert latest_verified_baseline(w.engine, "prj_01J00000000000000000000009") is None

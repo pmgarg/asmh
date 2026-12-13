@@ -1024,6 +1024,102 @@ def test_cancel_of_a_verifying_task_stops_d_verification_first(store, evidence):
     assert no_stop.tick()["T19"] == []
 
 
+class _Broker:                          # B's SecretBroker with no grants: only its run revocation is exercised here
+    def __new__(cls):
+        from asmh.security.broker import SecretBroker
+        log = []
+        b = SecretBroker([], vault=lambda ref: "", log=log.append)
+        b.log = log
+        return b
+
+
+def _outbox(p, effect):
+    with p.store.read() as u:
+        return [o for o in u.outbox.items() if o.effect == effect]
+
+
+def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(store):
+    """K2 R14 emits credentials.revoke (owner C19.broker = B): on the composed dispatcher B's RunCredentials tells
+    the broker to refuse the run from now on and records record:credential_revocation once, as the broker."""
+    from asmh.core.api import PolicyDenied
+    p = Platform(store)
+    broker = _Broker()
+    p.cp.credentials(broker)
+    assert p.cp.dispatcher.owners()["credentials.revoke"] == "C19.broker"
+    with pytest.raises(Conflict):
+        p.cp.credentials(_Broker())                                             # one owner per effect
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(seconds=p.cp.lease_ttl + 1)
+    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    (row,) = _outbox(p, "credentials.revoke")
+    p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
+    p.cp.dispatcher.drain()
+    (row,) = _outbox(p, "credentials.revoke")
+    assert row.state == "DONE"
+    rec = p.proj("record:credential_revocation", run)
+    assert rec.data["run_id"] == run and rec.data["reason"] == "execution_run.R14"
+    with pytest.raises(PolicyDenied, match="revoked"):
+        broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
+    p.cp._credentials.revoke(run, reason="again")                               # redelivery: idempotent
+    with p.store.read() as u:
+        assert len(u.projections.list("record:credential_revocation")) == 1
+
+
+def test_credentials_of_a_run_with_a_live_lease_are_not_revoked(store):
+    p = Platform(store)
+    p.cp.credentials(_Broker())
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    with pytest.raises(Conflict, match="live lease"):
+        p.cp._credentials.revoke(run, reason="early")
+    assert p.proj("record:credential_revocation", run) is None
+
+
+def test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled(store):
+    """S1.2.6 with B's broker composed: at the cancel deadline the lease goes first, then the broker revokes the run
+    (record:credential_revocation reason cancel.timeout), then the sandbox, then R11."""
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    p = Platform(store)
+    broker = _Broker()
+    p.cp.credentials(broker)
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    cc = p.cp.cancellation(p.prj, sandbox=Sandboxes())
+    _request_cancel(p, impl)
+    cc.tick()
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S + 1)
+    assert cc.tick()["forced"] == [impl] and p.state("execution_run", run) == "CANCELLED"
+    assert p.proj("record:credential_revocation", run).data["reason"] == "cancel.timeout"
+    assert [e for e in broker.log if e["event"] == "broker.revoke_run"] == [{"event": "broker.revoke_run",
+                                                                              "run_id": run}]
+
+
+def test_verification_enqueue_is_owned_once_the_verification_controller_is_composed(store, evidence):
+    """K2 verification.enqueue (owner C13.controller = D) is registered by ControlPlane.verification(); T06 queues
+    one request for the task's current run."""
+    p = Platform(store, evidence=evidence)
+    assert "verification.enqueue" not in p.cp.dispatcher.owners()
+    vc = p.cp.verification(None, None)
+    assert p.cp.dispatcher.owners()["verification.enqueue"] == "C13.controller"
+    with pytest.raises(Conflict):
+        p.cp.verification(None, None)                                           # one controller per control plane
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
+    p.cp.dispatcher.drain()
+    (req,) = vc.pending(p.prj)
+    assert req["run_id"] == p.proj("task", impl).data["current_run_id"]
+
+
 def test_api_bearer_is_a_run_token_or_a_human_token(store):
     p = Platform(store)
     _, impl = to_implementation(p)
@@ -1063,6 +1159,196 @@ def _b2_call(p, b2, endpoint, run, bearer, body, *, token=None):
 def _proposal(task_id):
     return {"task_id": task_id, "proposal_id": new_id("prp"), "kind": "task_graph.update",
             "target": {"entity": "task_graph"}, "body": {"add_tasks": [], "objectives": [], "remove_task_ids": []}}
+
+
+def test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api(store):
+    """S1.14.2 on the composed plane: C's Collector is the run endpoints' telemetry sink (ControlPlane.run_endpoints
+    (telemetry=)). A K1 events batch posted with the run's token lands in the task's trace under the run span, with
+    model cost from the profile pricing. A span naming another task, a stale fencing token or a forged bearer adds
+    nothing to the trace."""
+    from asmh.api.telemetry import Collector
+    from tests.dev.k1_support import POLICY_BUNDLE
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    col = Collector(pricing=lambda model: (3.0, 15.0, 0.3, 3.75) if model == "m-1" else None, clock=p.clock.ts)
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            telemetry=col)
+    at = "2026-12-12T09:00:01.000Z"
+    me = {"asmh.project_id": p.prj, "asmh.task_id": impl, "asmh.run_id": run}
+
+    def spans(**ident):
+        return [{"name": "asmh.run", "span_id": "r1", "start": at, "end": at,
+                 "attributes": {**me, **ident, "asmh.runtime": "pi", "asmh.status": "RUNNING"}},
+                {"name": "gen_ai.client", "span_id": "g1", "parent_id": "r1", "start": at, "end": at,
+                 "attributes": {**me, **ident, "gen_ai.request.model": "m-1", "gen_ai.usage.input_tokens": 1000,
+                                "gen_ai.usage.output_tokens": 100, "asmh.usage.cache_read_tokens": 0,
+                                "asmh.usage.cache_write_tokens": 0, "asmh.usage.reasoning_tokens": 0}}]
+    r = _b2_call(p, b2, "events", run, bearer, {"spans": spans()})
+    assert r.status == 204, r.body
+    tree = {s.name: s for s in col.trace(impl)}
+    assert {"asmh.run", "gen_ai.client"} <= set(tree)
+    assert tree["asmh.run"].attributes["asmh.run_id"] == run and "asmh.identity_overridden" not in tree["asmh.run"].attributes
+    assert tree["gen_ai.client"].parent_id == tree["asmh.run"].span_id
+    assert tree["gen_ai.client"].attributes["asmh.cost_usd"] == round((1000 * 3.0 + 100 * 15.0) / 1e6, 8)
+    n = len(col.spans)
+    r = _b2_call(p, b2, "events", run, bearer, {"spans": spans(**{"asmh.task_id": "tsk_01J00000000000000000000009"})})
+    assert r.status == 400 and len(col.spans) == n                               # identity of another task
+    r = _b2_call(p, b2, "events", run, bearer, {"spans": spans()}, token=tok + 1)
+    assert r.status == 409 and len(col.spans) == n                               # not the current fencing token
+    r = _b2_call(p, b2, "events", run, bearer[:-4] + "AAAA", {"spans": spans()})
+    assert r.status == 401 and len(col.spans) == n                               # forged bearer
+
+
+def _baseline_repo(root):
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, text=True,  # noqa: E731
+                                    env=env).stdout.strip()
+    root.mkdir()
+    git("init", "-q", "-b", "main")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+    (root / "app.py").write_text("def health():\n    return 200\n")
+    git("add", "app.py")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "verified increment")
+    return git("rev-parse", "HEAD")
+
+
+def test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane(store, evidence,
+                                                                                             tmp_path):
+    """S1.17.8 / FR-CX-05 on the composed plane: ControlPlane.start_increment reads the baseline's evidence from
+    THIS project's store (B) against the versions in force, checks the commit out fresh and starts with an empty
+    conversation; evidence of another project, stale or revoked evidence, or no composed store is refused."""
+    import dataclasses
+    from asmh.context.api import VerifiedBaseline
+    from asmh.thread.api import sign_revocation
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+    commit = _baseline_repo(tmp_path / "repo")
+    evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+    eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
+    base = VerifiedBaseline(project_id=p.prj, commit=commit, config_digest="sha256:" + "1" * 64,
+                            build_artifacts={}, evidence=(eid,), capability_register_digest="sha256:" + "4" * 64)
+    s = p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws1")
+    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
+    assert (tmp_path / "ws1" / "app.py").read_text().endswith("return 200\n")
+    other = "prj_01J00000000000000000000009"
+    with pytest.raises(PreconditionFailed):                                      # another project's evidence
+        p.cp.start_increment(other, dataclasses.replace(base, project_id=other), repo=tmp_path / "repo",
+                             workspace=tmp_path / "ws2")
+    with pytest.raises(PreconditionFailed):                                      # baseline offered for another
+        p.cp.start_increment(other, base, repo=tmp_path / "repo", workspace=tmp_path / "ws3")
+    evidence.current[p.prj] = {"requirements": {rid: 2}, "commit": commit}       # requirement moved on: STALE
+    with pytest.raises(PreconditionFailed):
+        p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws4")
+    evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+    evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"], eid,
+                                                            "SUITE_DEFECT", dict(VERIFIER)))
+    with pytest.raises(PreconditionFailed, match="does not verify"):           # revoked after the fact
+        p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws5")
+    with pytest.raises(PreconditionFailed, match="no evidence store"):
+        Platform(InMemoryStateStore()).cp.start_increment(p.prj, base, repo=tmp_path / "repo",
+                                                          workspace=tmp_path / "ws6")
+    assert not any((tmp_path / f"ws{i}").exists() for i in range(2, 7))
+
+
+class _Backend:                         # a runtime's SandboxBackend (C's container backend / Firecracker shape)
+    def __init__(self, root):
+        self.root, self.created, self.destroyed = root, [], []
+
+    def host_paths(self, run_id, profile):
+        from asmh.security.api import role_matrix
+        return {st: str(self.root / run_id / st) for st, mode in role_matrix()[profile]["stores"].items()
+                if mode != "none"}
+
+    def create(self, run_id, plan):
+        self.created.append(run_id)
+        return {"kind": "test-backend"}
+
+    def destroy(self, run_id, *, reason):
+        self.destroyed.append((run_id, reason))
+
+
+def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_path):
+    """K2 sandbox.create (R03) and sandbox.destroy (R14 etc.; owner C19.sandbox_manager = B): ControlPlane.sandboxes
+    registers B's SandboxManager over a runtime backend. The run's record:sandbox is ACTIVE with the builder's Z4
+    plan (proxy-only network, workspace rw, context ro, no state store), then DESTROYED when its lease expires."""
+    from asmh.security.api import sandbox_plan
+    p = Platform(store)
+    backend = _Backend(tmp_path / "sbx")
+    with pytest.raises(ValidationError):
+        p.cp.sandboxes(backend, state_dirs=())                                  # S1.1.4: state dirs are required
+    p.cp.sandboxes(backend, state_dirs=(str(tmp_path / "state"),))
+    assert p.cp.dispatcher.owners()["sandbox.create"] == "C19.sandbox_manager"
+    with pytest.raises(Conflict):
+        p.cp.sandboxes(backend, state_dirs=(str(tmp_path / "state"),))         # one owner per effect
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
+    p.cp.dispatcher.drain()
+    plan = sandbox_plan(p.eng, run)
+    assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
+    assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}
+    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    p.cp.dispatcher.drain()
+    assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
+
+
+def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(store, tmp_path):
+    from asmh.security.api import sandbox_plan
+    p = Platform(store)
+    backend = _Backend(tmp_path / "state")      # the backend's host paths lie under the control plane's state dir
+    p.cp.sandboxes(backend, state_dirs=(str(tmp_path / "state"),))
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(days=30)
+    p.cp.dispatcher.drain()
+    assert backend.created == [] and sandbox_plan(p.eng, run) is None
+    with p.store.read() as u:
+        (row,) = [o for o in u.outbox.items() if o.effect == "sandbox.create"]
+    assert row.state != "DONE" and row.last_error                               # refused, retried, then parked
+
+
+def test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline(store, evidence, tmp_path):
+    """C's workspace port (S1.17.8): ControlPlane.increment_workspace takes the project's latest
+    record:verified_baseline (D writes it at reconcile MATCH as the integration controller), re-verifies its evidence
+    and checks the merge commit out with the recorded tree. No baseline, or a record written by another identity,
+    is refused with nothing checked out."""
+    import subprocess
+    from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+    repo = tmp_path / "repo"
+    commit = _baseline_repo(repo)
+    tree = subprocess.run(["git", "rev-parse", f"{commit}^{{tree}}"], cwd=repo, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    with pytest.raises(PreconditionFailed, match="no verified baseline"):
+        p.cp.increment_workspace(impl, repo=repo, workspace=tmp_path / "ws0")
+    evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+    eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
+    data = {"project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64, "sequence": 1}
+    p.eng.put_record("verified_baseline", new_id("art"), data, project_id=p.prj, actor=SVC, idempotency_key="b0")
+    with pytest.raises(PreconditionFailed, match="integration controller"):
+        p.cp.increment_workspace(impl, repo=repo, workspace=tmp_path / "ws1")    # forged writer
+    p.eng.put_record("verified_baseline", new_id("art"), {**data, "sequence": 2}, project_id=p.prj,
+                     actor=INTEGRATION_CONTROLLER, idempotency_key="b1")
+    s = p.cp.increment_workspace(impl, repo=repo, workspace=tmp_path / "ws2")
+    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
+    assert not any((tmp_path / n).exists() for n in ("ws0", "ws1"))
 
 
 def _au7_h09_run(store):

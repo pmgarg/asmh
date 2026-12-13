@@ -1,0 +1,45 @@
+# Workstream C (S1.6.2): one real-model smoke run of the composed Pi path on the owner's self-hosted runner.
+# Manual dispatch ONLY (never push or pull_request, so fork code never reaches the owner's machine). The model key
+# stays on the runner (~/.config/asmh/anthropic-api-key, read by tools/pi_smoke.py, never printed or passed as an
+# argument). Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json; the aggregate
+# cap is checked first and tools/pi_smoke.py refuses a budget above the reservation (cap 1 USD per smoke run).
+name: pi-smoke
+on:
+  workflow_dispatch:
+    inputs:
+      ledger_run:
+        description: "OPEN reservation in governance/budget/model-spend.json (its run field)"
+        required: true
+      budget_usd:
+        description: "budget for this run (USD, <= the reservation)"
+        required: true
+        default: "0.05"
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  pi-smoke:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: Smoke tool present on this commit
+        run: test -f tools/pi_smoke.py && test -f tools/build_pi_image.sh
+      - name: Aggregate model budget (owner cap across all workstreams and runners; review 2026-12-12 item 7)
+        env:
+          BUDGET: ${{ inputs.budget_usd }}
+        run: python3 -I tools/model_budget.py check --usd "$BUDGET"
+      - name: Pi runtime image (pinned Node and Pi lockfile, hash-checked)
+        run: bash tools/build_pi_image.sh
+      - name: One real-model Pi run through B's gateway (spends at most the budget)
+        env:
+          BUDGET: ${{ inputs.budget_usd }}
+          LEDGER_RUN: ${{ inputs.ledger_run }}
+        run: uv run --frozen python tools/pi_smoke.py --budget-usd "$BUDGET" --ledger-run "$LEDGER_RUN"

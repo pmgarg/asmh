@@ -76,7 +76,7 @@ from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  
 
 __all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]
 
-from asmh.verify.flow import REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
+from asmh.verify.flow import ENQUEUE_EFFECT, REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
 from asmh.verify.service import VerificationStopped  # noqa: E402
 
 __all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "VerificationStopped"]
@@ -93,3 +93,5 @@ __all__ += ["DEFECT_GUARDS", "DefectReportDesk", "MonitorEnforcer"]
 from asmh.verify.test_interface import TestInterfaceGateway, declared_routes, interface_cells  # noqa: E402
 
 __all__ += ["TestInterfaceGateway", "declared_routes", "interface_cells"]
+
+__all__ += ["ENQUEUE_EFFECT"]

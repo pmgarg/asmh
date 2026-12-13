@@ -77,6 +77,10 @@ class ReviewJobService:
         return tid
 
 
+ENQUEUE_EFFECT, ENQUEUE_OWNER = "verification.enqueue", "C13.controller"
+REQUEST_RECORD = "verification_request"
+
+
 @dataclass(frozen=True)
 class _Job:
     run_id: str | None
@@ -138,7 +142,7 @@ class VerificationController:
             ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
             obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
                    "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
-                   "verified_at": self.clock()}
+                   "verified_at": self.clock(), "run_id": run_id}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
@@ -175,5 +179,59 @@ class VerificationController:
                                 note="verification controller: verification job stopped")
         return rec
 
+    def enqueue(self, item: Any) -> Mapping[str, Any] | None:
+        """K2 outbox effect ``verification.enqueue`` (owner C13.controller; T06, T22, P10, L02/L06): record the durable
+        verification request for the subject that just entered verification, as the controller. One request per triggering
+        event (record id and idempotency key from the event id), so redelivery changes nothing. A subject that has already
+        left the state the transition entered is not queued (nothing to verify any more). The request is the work item a
+        verification worker takes with :meth:`pending` and runs through :meth:`verify_task`; it decides nothing itself."""
+        a = thaw(item.args) or {}
+        machine, eid, tid = a.get("machine"), a.get("entity_id"), a.get("transition_id")
+        if not (isinstance(machine, str) and isinstance(eid, str) and isinstance(tid, str)):
+            raise ValidationError("verification.enqueue needs machine, entity_id and transition_id (fail closed)")
+        with self.engine.store.read() as u:
+            p = u.projections.get(machine, eid)
+            rid = "art_" + str(item.event_id).split("_", 1)[-1]          # one request per triggering event
+            prior = u.projections.get(f"record:{REQUEST_RECORD}", rid)
+        if p is None:
+            raise NotFound(f"{machine} {eid}")
+        if prior is not None:
+            return thaw(prior.data)
+        entered = self.engine.k2.transition(tid).to
+        if p.state != entered:
+            return None
+        pid = p.data.get("project_id") or (eid if machine == "project" else None)
+        if not pid:
+            raise ValidationError(f"{machine} {eid} has no project")
+        data = {"subject": {"machine": machine, "id": eid}, "transition_id": tid, "event_id": item.event_id,
+                "scope": a.get("arg"), "run_id": p.data.get("current_run_id") if machine == "task" else None,
+                "enqueued_at": self.clock(), "by": CONTROLLER["id"]}
+        self.engine.put_record(REQUEST_RECORD, rid, data, project_id=pid, actor=dict(CONTROLLER),
+                               idempotency_key=item.event_id)
+        return data
 
-__all__ = ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController"]
+    def pending(self, project_id: str) -> list[dict]:
+        """Open task verification requests of a project, oldest first: the task is still VERIFYING on the requested run,
+        that run has no recorded obligation set and its verification was not stopped."""
+        out = []
+        with self.engine.store.read() as u:
+            reqs = [r for r in u.projections.list(f"record:{REQUEST_RECORD}") if r.data.get("project_id") == project_id]
+            for r in reqs:
+                d = thaw(r.data)
+                if d["subject"]["machine"] != "task":
+                    continue
+                t = u.projections.get("task", d["subject"]["id"])
+                if t is None or self._late(t, d.get("run_id")):
+                    continue
+                done = thaw(t.data.get("obligation_set"))
+                if isinstance(done, dict) and done.get("run_id") == d.get("run_id"):
+                    continue
+                out.append({"request_id": r.entity_id, **d})
+        return sorted(out, key=lambda x: (x["enqueued_at"], x["request_id"]))
+
+    def register(self, dispatcher: Any) -> None:
+        """Own the K2 ``verification.enqueue`` outbox effect (C13.controller) on A's dispatcher."""
+        dispatcher.register(ENQUEUE_EFFECT, ENQUEUE_OWNER, self.enqueue)
+
+
+__all__ = ["ENQUEUE_EFFECT", "REVIEW_FAMILIES", "ReviewJobService", "VerificationController"]
