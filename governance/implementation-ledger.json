@@ -3755,7 +3755,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
@@ -3769,7 +3769,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-batch-16",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-16.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-16.md",
+    "commit": "925b80ac4b6c07c44064e5aaf962749f1d8061ed",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49088406271"
    },
    "requirements": [
     "FR-RT-01",
