@@ -3065,7 +3065,11 @@
      "item": "D (C13.controller): outbox handler for verification.enqueue, registered by ControlPlane.verification()",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)"
+    "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)",
+    {
+     "item": "B: broker revocations survive a control-plane restart (RunCredentials.restore re-applies record:credential_revocation, ws-b-policy 57a0b3a); the drill checks a fresh broker refuses every revoked run",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    }
    ]
   },
   "S1.3.3": {

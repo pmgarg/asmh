@@ -34,9 +34,9 @@ if __name__ == "__main__":
 
 import pytest  # noqa: E402
 
-from asmh.core.api import SqliteStateStore  # noqa: E402
+from asmh.core.api import PolicyDenied, SqliteStateStore  # noqa: E402
 from asmh.core.transitions import rebuild  # noqa: E402
-from asmh.security.api import SecretBroker  # noqa: E402
+from asmh.security.api import RunCredentials, SecretBroker  # noqa: E402
 from tests.dev.test_crash_recovery import KillStore, Killer  # noqa: E402
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation  # noqa: E402
 from tests.dev.test_runflow import RunPlatform, post, result, started  # noqa: E402
@@ -171,6 +171,15 @@ def drill(tmp: Path, kill_at: int) -> dict:
                          if r.state == "EXPIRED" and r.entity_id not in revoked)
         if expired:
             problems.append(f"expired runs whose broker credentials were never revoked: {expired}")
+        restarted = SecretBroker([], vault=lambda ref: "", log=lambda entry: None)    # the next restart's broker
+        RunCredentials(p.cp.engine, restarted)
+        for rid in sorted(revoked):
+            try:
+                restarted.inject(run_id=rid, project_id="prj_x", role="builder", handle="cred:none", host="h", port=1)
+                problems.append(f"broker injected for revoked run {rid} after restart")
+            except PolicyDenied as e:
+                if "revoked" not in str(e):
+                    problems.append(f"broker refused revoked run {rid} for another reason: {e}")
         # progress: the plane continues from what the log says
         builds = [t for t in tasks.values() if t.data.get("kind") == "IMPLEMENTATION"]
         if builds and builds[0].state not in ("VERIFYING",):
