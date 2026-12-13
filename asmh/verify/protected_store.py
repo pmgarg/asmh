@@ -92,6 +92,7 @@ class ProtectedTestStore:
     _tests: dict[str, _Entry] = field(default_factory=dict)
     _log: list[AccessRecord] = field(default_factory=list)
     _req_versions: dict[str, int] = field(default_factory=dict)   # requirement id -> version in force (requirement_changed)
+    _refs: dict[str, str] = field(default_factory=dict)          # K5 reference (art_<ULID>) -> handle (proposal acks)
 
     # ------------------------------------------------------------------ access control and logging
     def _who(self, principal: Mapping) -> str:
@@ -297,6 +298,21 @@ class ProtectedTestStore:
             elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
                 out[oid] = "AWAITING_TEST_REVIEW"
         return out
+
+    def reference(self, handle: str) -> str:
+        """The K5 id (``art_<ULID>``) under which the proposal pipeline acknowledges this admitted test: derived from the
+        project and the handle (no body, nothing guessable about it), stable, and mapped back by :meth:`handle_of`."""
+        self._entry(handle)
+        d = int(record_digest({"protected_test": handle, "project": self.project_id})[7:], 16)
+        alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        ref = "art_0" + "".join(alphabet[(d >> (5 * i)) & 31] for i in range(25))
+        self._refs[ref] = handle
+        return ref
+
+    def handle_of(self, ref: str) -> str:
+        if ref not in self._refs:
+            raise NotFound(f"no admitted protected test {ref}")
+        return self._refs[ref]
 
     def review_binds_now(self, principal: Mapping, handle: str, *, purpose: str) -> dict | None:
         """What a TEST_REVIEW of this critical test binds as it is now (body digest + requirement at the version in force),

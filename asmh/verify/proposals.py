@@ -78,7 +78,7 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                                  approved_criteria=list(approved_criteria_of(pid)), critical=critical)
             if critical:
                 request_test_review(pid, handle, test, t)
-            return {"entity": "protected_test", "id": handle, "version": 1}
+            return {"entity": "protected_test", "id": store.reference(handle), "version": 1}   # K5 id (proposal-ack)
         out["protected_test.submit"] = protected_test_submit
 
     if integration_of is not None:

@@ -92,3 +92,11 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
 * STR-08: `asmh/verify/test_jobs.py::bind_reviews` reads GRANTED approvals and hands them to `record_review`, which
   compares the binding itself; A must register it in `asmh/core/claims.py` GRANTED_USES (the structural test fails
   until then).
+
+## Proposal ack reference (fix, found by A on the trial)
+
+* `protected_test.submit` answered committed `{"entity": "protected_test", "id": <store handle t_...>}`, which is not a K5
+  id, so C's sink turned the ACCEPTED ack into REJECTED while the test was admitted. It now answers
+  `ProtectedTestStore.reference(handle)`: a stable `art_<ULID>` derived from project and handle, mapped back by
+  `handle_of(ref)`. Tests: `tests/dev/test_verify_proposals.py::test_every_committed_reference_is_a_k5_id_so_the_ack_validates`
+  (validates the K5 runtime/proposal-ack), merge.request ack validated too.
