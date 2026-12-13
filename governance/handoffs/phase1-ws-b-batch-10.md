@@ -204,3 +204,16 @@ the author and the security approver was silently collapsed instead of refused. 
 `ValidationError` ("already registered for <principal>; every signer needs their own key pair"). Test:
 `test_policy_bundles.py::test_one_key_registered_for_two_principals_is_refused`. This came up during the owner's
 first register records (the same key was submitted for two people; WS-A refused them by hand).
+
+## 10k. Real signer register check that survives the owner's keys (S1.4.2)
+
+The owner's two keys (prateek policy_author, neha security_approver) are arriving through WS-A's governance
+change. `test_real_signer_register_is_owner_provisioned_and_empty` is replaced by
+`test_real_signer_register_is_owner_provisioned_and_well_formed`, which pins no key. The register must parse through
+`PolicyTrust.from_file`: keyids are checked against the PEMs and duplicates are refused. If it holds any entry, then
+every entry is human, no entry has role owner (waivers stay off until C14), and there is at least one policy_author
+and one security_approver held by different principals. An empty register is still allowed, because ws-b does not
+carry the keys yet. `test_register_well_formedness_check_catches_bad_registers` exercises the check on synthetic
+registers: a service signer, an owner role, a missing approver, and one principal holding both roles. I checked it
+locally against a register with two distinct human keys (passes, together with test_approvals' waiver tests). The
+base bundle stays unsigned.
