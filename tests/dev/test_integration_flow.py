@@ -1040,3 +1040,95 @@ def test_api_bearer_is_a_run_token_or_a_human_token(store):
     assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer nope"}).status == 401
     with pytest.raises(ValidationError):
         p.cp.api()                                                              # no verifier: fail closed
+
+
+class AllowAll:                        # permission decider (B's policy engine decides in production)
+    def decide(self, run, request):
+        return {"decision": "ALLOW", "reason": "test"}
+
+
+def _b2(p, ids):
+    from tests.dev.k1_support import POLICY_BUNDLE
+    return p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids)
+
+
+def _b2_call(p, b2, endpoint, run, bearer, body, *, token=None):
+    t = p.proj("task", p.proj("execution_run", run).data["task_id"])
+    full = {"run_id": run, "lease_id": t.data["lease_id"],
+            "fencing_token": t.data["lease_token"] if token is None else token,
+            "idempotency_key": "k-" + new_id("evt"), **body}
+    return b2.handle(endpoint, run, token=bearer, idempotency_key=full["idempotency_key"], body=full)
+
+
+def _proposal(task_id):
+    return {"task_id": task_id, "proposal_id": new_id("prp"), "kind": "task_graph.update",
+            "target": {"entity": "task_graph"}, "body": {"add_tasks": [], "objectives": [], "remove_task_ids": []}}
+
+
+def _au7_h09_run(store):
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    issue = lambda aud: ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,  # noqa: E731
+                                  audience=aud).token
+    return p, impl, run, ids, issue, _b2(p, ids), p.proj("task", impl).data["lease_expires"]
+
+
+def test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api(store, tmp_path):
+    """FR-CP-15 / AT-FR-CP-15 on the composed plane (C's B2 endpoints, B's run tokens, A's leases and checkpoints):
+    AU7-H09p proposal one tick before expiry accepted; AU7-H09n at expiry refused (no reaper has run: the lease is
+    still recorded); AU7-H09n2 after expiry refused and nothing recorded; AU7-H09n3 checkpoint after expiry refused;
+    AU7-H09n4 tool fetch after expiry refused (the egress proxy's run token no longer verifies)."""
+    from asmh.core.api import PolicyDenied
+    p, impl, run, ids, issue, b2, exp = _au7_h09_run(store)
+    bearer, egress = issue("control_plane_run_api"), issue("egress_proxy")
+    p.clock.advance(seconds=exp - p.clock.ts() - 1)
+    r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
+    assert r.status == 202                                                       # AU7-H09p
+    assert ids.verify_claims(egress, "egress_proxy")["run_id"] == run
+    p.clock.advance(seconds=1)                                                   # exactly at expiry
+    assert p.proj("task", impl).data["lease_id"] is not None                     # revocation not yet processed
+    r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
+    assert (r.status, r.body["reason"]) == (409, "LEASE_EXPIRED")                # AU7-H09n
+    with store.read() as u:
+        acks = len(list(u.projections.list("record:proposal_ack")))
+    p.clock.advance(seconds=1)
+    r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
+    assert r.status in (401, 409)                                                # AU7-H09n2
+    with store.read() as u:
+        assert len(list(u.projections.list("record:proposal_ack"))) == acks      # nothing recorded
+    with pytest.raises(Conflict, match="LEASE_EXPIRED"):                         # AU7-H09n3
+        p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "e" * 64, workspace=_workspace(tmp_path))
+    with pytest.raises((PolicyDenied, Conflict)):                                # AU7-H09n4
+        ids.verify_claims(egress, "egress_proxy")
+    hb = _b2_call(p, b2, "heartbeat", run, bearer, {"ts": p.clock.iso()})
+    assert hb.status in (401, 409) and p.proj("task", impl).data["lease_expires"] == exp   # no renewal after expiry
+
+
+def test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority(store):
+    """AU7-H09p2: a heartbeat one second before expiry renews through A's LeaseManager (C's sink, B's run token);
+    a proposal five seconds after the OLD expiry is accepted, with a token re-issued under the renewed lease."""
+    p, impl, run, ids, issue, b2, exp = _au7_h09_run(store)
+    bearer = issue("control_plane_run_api")
+    p.clock.advance(seconds=exp - p.clock.ts() - 1)
+    hb = _b2_call(p, b2, "heartbeat", run, bearer, {"ts": p.clock.iso()})
+    assert hb.status == 200 and hb.body["status"] == "OK"
+    new = p.proj("task", impl).data["lease_expires"]
+    assert new > exp
+    renewed = ids.renew(bearer, "control_plane_run_api").token                  # before the old token's exp
+    p.clock.advance(seconds=6)
+    assert _b2_call(p, b2, "proposals", run, renewed, _proposal(impl)).status == 202
+
+
+def test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api(store):
+    p, impl, run, ids, issue, b2, exp = _au7_h09_run(store)
+    bearer = issue("control_plane_run_api")
+    assert _b2_call(p, b2, "proposals", run, bearer, _proposal(impl), token=99).status == 409
+    other = p.cp.run_identity({"k1": b"x" * 32}, "k1")                          # same kid, other key: forged
+    good_shape = other.issue(run_id=run, task_id=impl, project_id=p.prj,
+                             fencing_token=p.proj("task", impl).data["lease_token"], audience="control_plane_run_api")
+    assert _b2_call(p, b2, "proposals", run, good_shape.token, _proposal(impl)).status == 401
+    assert _b2_call(p, b2, "proposals", run, issue("egress_proxy"), _proposal(impl)).status == 401  # wrong audience

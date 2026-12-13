@@ -36,11 +36,13 @@ from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.core.api import (Checkpoints, OutboxDispatcher, ReadView, StateStore, TransitionEngine, Unavailable, ValidationError,
+from asmh.core.api import (Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+                           Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
-from asmh.adapters.api import AdapterManager, EngineRuns, register_runtime_effects
+from asmh.adapters.api import (AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
+                               RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
@@ -383,6 +385,30 @@ class ControlPlane:
                                                               protected=protected, clock=self.clock.iso))
 
     # ------------------------------------------------------------------------------------------- K4 API
+    def run_endpoints(self, *, policy: Any, policy_bundle: Callable[[str], Any], run_identity: WorkloadIdentityIssuer,
+                      telemetry: Any = None, pipeline: Any = None, loop_monitor: Any = None) -> RunEndpoints:
+        """C's B2 run endpoints on committed state (S1.17.2, FR-CP-15). The bearer is B's run token for the run API
+        audience: a forged, expired or other-audience token authenticates nothing (401); an authentic token whose
+        lease is no longer current names its run, so C's endpoint answers the precise 409 (LEASE_EXPIRED,
+        STALE_FENCING_TOKEN, or REVOKED on a heartbeat). Heartbeats renew through A's LeaseManager (renewal only from
+        the current holder before expiry); D's MonitorEnforcer audits completed builder runs."""
+        trajectory = TrajectoryRecorder(self.engine)
+        sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
+                             trajectory=trajectory, renew=self.leases.renew)
+        decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory)
+
+        def authenticate(bearer: str) -> str | None:
+            try:
+                return run_identity.verify(bearer).run_id
+            except Conflict as e:                       # signature, audience and token expiry verified first
+                run_id = e.extensions.get("run_id")
+                return run_id if isinstance(run_id, str) else None
+            except PolicyDenied:
+                return None
+        runs = EngineRunDirectory(self.store, authenticate=authenticate, policy_bundle=policy_bundle,
+                                  clock=self.clock.dt)
+        return RunEndpoints(store=self.store, sink=sink, policy=decider, clock=self.clock.dt, runs=runs)
+
     def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""
         return WorkloadIdentityIssuer(keys, active_kid, EngineRunLeases(self.engine), clock=self.clock.ts)

@@ -2831,6 +2831,7 @@
    ],
    "code_refs": [
     "asmh/sched/cancellation.py",
+    "asmh/sched/composition.py",
     "asmh/sched/leases.py",
     "asmh/sched/task_effects.py",
     "tests/dev/test_cancellation.py"
@@ -2839,9 +2840,17 @@
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-17.md"
    },
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "integration_pending": [
-    "A: compose CancellationController in ControlPlane (revoke_credentials = no lease left for the run, destroy_sandbox = C sandbox manager, stop_verification = D VerificationController.stop) and exercise it with C's AdapterManager and a non-responsive adapter"
+    {
+     "item": "A: compose CancellationController in ControlPlane (revoke_credentials = no lease left for the run, destroy_sandbox = C sandbox manager, stop_verification = D VerificationController.stop) and exercise it with C's AdapterManager and a non-responsive adapter",
+     "exercised": "tests/dev/test_integration_flow.py::test_cancel_of_a_silent_run_revokes_authority_at_the_timeout_then_cancels"
+    }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_cancel_of_a_silent_run_revokes_authority_at_the_timeout_then_cancels",
+    "tests/dev/test_integration_flow.py::test_cancel_with_an_unreachable_sandbox_manager_keeps_the_run_cancelling",
+    "tests/dev/test_integration_flow.py::test_cancel_of_a_verifying_task_stops_d_verification_first"
    ]
   },
   "S1.2.7": {
@@ -5899,7 +5908,8 @@
    "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_checkpoints.py",
-    "governance/handoffs/phase1-ws-a-batch-20.md"
+    "governance/handoffs/phase1-ws-a-batch-20.md",
+    "tests/dev/test_integration_flow.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5908,20 +5918,38 @@
    "acceptance_tests": [
     "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
     "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token",
-    "tests/dev/test_checkpoints.py::test_the_lease_is_rechecked_in_the_writing_transaction"
+    "tests/dev/test_checkpoints.py::test_the_lease_is_rechecked_in_the_writing_transaction",
+    "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+    "tests/dev/test_integration_flow.py::test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority",
+    "tests/dev/test_integration_flow.py::test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api"
    ],
    "code_refs": [
+    "asmh/adapters/endpoints.py",
+    "asmh/adapters/runflow.py",
     "asmh/core/checkpoints.py",
+    "asmh/sched/composition.py",
     "asmh/sched/leases.py",
+    "asmh/security/identity.py",
     "tests/dev/test_checkpoints.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
    },
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "integration_pending": [
-    "A: compose C's EngineRunSink(renew=cp.leases.renew) and B's run identity into ControlPlane.run_endpoints and run AU7-H09p/n/n2/n3/n4/p2 against the composed run API"
+    {
+     "item": "A: compose C's EngineRunSink(renew=cp.leases.renew) and B's run identity into ControlPlane.run_endpoints and run AU7-H09p/n/n2/n3/n4/p2 against the composed run API",
+     "exercised": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api"
+    }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+    "tests/dev/test_integration_flow.py::test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority",
+    "tests/dev/test_integration_flow.py::test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api",
+    "tests/dev/test_runflow.py::test_heartbeat_before_expiry_renews_the_lease_and_keeps_authority_past_the_old_expiry",
+    "tests/dev/test_runflow.py::test_heartbeat_at_expiry_is_refused_and_renews_nothing",
+    "tests/dev/test_runflow.py::test_heartbeat_with_an_old_token_is_refused_and_renews_nothing"
    ]
   },
   "S1.17.3": {
