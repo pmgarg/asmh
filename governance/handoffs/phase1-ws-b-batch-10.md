@@ -161,3 +161,15 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   inside a candidate root (frozen candidates, increment workspaces, protected suites; SR-15). The record:sandbox
   carries the checked workspace. Trust-zone mounts and modes are unchanged (plan_vm).
 - Tests: tests/dev/test_run_effects.py (CR-0014 section). S1.5.1 IMPLEMENTED until CI.
+
+## Batch 10h (K1 permission path on the real policy engine)
+
+- `asmh.policy.api.run_permission_decider(engine, *, context_of, approvals=None, rejection_limit=3)` is C's
+  PermissionDecider. K1 permission request -> K6 `tool.call` input (target = tool, params, params_digest; subject =
+  the run as agent_role with role / task_kind from `context_of(run)`, run_id, task_id, fencing_token); decided and
+  logged by `PolicyEngine.decide`. `context_of(run)` -> {role, task_kind, project {id, profile, risk_class,
+  lifecycle_state}, data_classes, context {time}, budget? {remaining_usd}}. Another run / lease / fencing token /
+  project or a params digest mismatch is refused before deciding. ASK follows the PEP: request once per scope (ASK
+  returned), GRANTED -> ALLOW (reason ask_approval_granted), DENIED/EXPIRED -> DENY; DENY at the rejection limit
+  carries `rejection_limit_reached`. No verified bundle: DENY.
+- Tests: tests/dev/test_run_permissions.py (real OPA, signed test bundles incl. an ASK bundle). S1.4.1 IMPLEMENTED.

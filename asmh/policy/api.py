@@ -48,3 +48,7 @@ from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EV
 
 __all__ += ["EVAL_OPERATOR_ACTOR", "EVAL_OPERATOR_GRANTS", "EVAL_OPERATOR_ID", "EVAL_OPERATOR_KIND",
             "EVAL_OPERATOR_REVIEW_RECORDS"]
+from asmh.policy.run_permissions import (RunPermissionDecider, permission_input,  # noqa: F401,E402
+                                         run_permission_decider)
+
+__all__ += ["RunPermissionDecider", "permission_input", "run_permission_decider"]
