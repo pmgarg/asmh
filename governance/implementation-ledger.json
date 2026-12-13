@@ -2791,9 +2791,34 @@
    "note": "Engine gained EffectContext.transition (nested K2 transition in the same transaction) and put_record(then=) for the four non-machine dependency types."
   },
   "S1.2.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_cancellation.py",
+    "governance/handoffs/phase1-ws-a-batch-17.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-05"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_cancellation.py::test_non_responsive_adapter_is_cancelled_by_revocation_at_the_timeout",
+    "tests/dev/test_cancellation.py::test_responsive_adapter_confirms_and_the_task_is_cancelled_with_dependants_blocked",
+    "tests/dev/test_cancellation.py::test_the_lease_is_revoked_before_anything_else_and_a_failing_port_never_records_r11"
+   ],
+   "code_refs": [
+    "asmh/sched/cancellation.py",
+    "asmh/sched/leases.py",
+    "asmh/sched/task_effects.py",
+    "tests/dev/test_cancellation.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-17.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose CancellationController in ControlPlane (revoke_credentials = no lease left for the run, destroy_sandbox = C sandbox manager, stop_verification = D VerificationController.stop) and exercise it with C's AdapterManager and a non-responsive adapter"
+   ]
   },
   "S1.2.7": {
    "status": "CANDIDATE_READY",
