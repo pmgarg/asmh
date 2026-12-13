@@ -369,3 +369,8 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
   flight looked like an ended run and nothing said why. Fix: wait (draining the outbox) until the run leaves STARTING
   (up to 5 min), and report the adapter's K1 start acks and every outbox error. Locally (fake key, proxy) the same
   script starts the real container, records provenance PROVIDER and reaches the provider (401 for the fake key).
+- Rerun at cp14m aa64b9c: run 49144685780 (KVM runner, reservation:s1.6.2-pi-smoke-4, budget USD 0.05) PASSED:
+  model provenance PROVIDER (api.anthropic.com:443, claude-haiku-5-5), adapter ack STARTED, no outbox or provider
+  errors, 7 model calls all HTTP 200, 25,508 tokens, settled USD 0.001568, run COMPLETED, calc.py fixed, task
+  VERIFYING, monitor PASS, wall 15.3 s. Limitation: a one-file smoke task through the composed loop; it shows the
+  real-model path is mediated, budgeted and recorded, not autonomous engineering capability (that is S1.15.2).
