@@ -2515,17 +2515,17 @@
    ]
   },
   "S1.1.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_transitions.py",
-    "governance/handoffs/phase1-ws-a-batch-02.md"
+    "governance/handoffs/phase1-ws-a-batch-02.md",
+    "tests/dev/test_proposals.py",
+    "governance/handoffs/phase1-ws-a-batch-32.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-02.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-32.md"
    },
    "requirements": [
     "FR-CP-01",
@@ -2534,7 +2534,8 @@
     "FR-SM-03"
    ],
    "code_refs": [
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically",
@@ -2543,7 +2544,18 @@
     "tests/dev/test_transitions.py::test_failed_guard_blocks_and_unregistered_guard_fails_closed",
     "tests/dev/test_transitions.py::test_random_walk_keeps_inv_01_06_and_rebuild_equals_live",
     "tests/dev/test_transitions.py::test_a_run_is_fenced_by_the_current_lease_of_its_task",
-    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events"
+    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events",
+    "tests/dev/test_proposals.py::test_an_accepted_task_graph_commits_through_the_planner_admission_and_names_what_it_committed",
+    "tests/dev/test_proposals.py::test_a_schema_invalid_envelope_or_body_is_rejected_before_anything_else",
+    "tests/dev/test_proposals.py::test_a_proposal_that_is_not_the_runs_own_is_rejected",
+    "tests/dev/test_proposals.py::test_a_revoked_run_a_dead_run_or_a_superseded_lease_token_commits_nothing",
+    "tests/dev/test_proposals.py::test_a_kind_not_listed_for_the_role_and_task_kind_is_rejected",
+    "tests/dev/test_proposals.py::test_a_kind_without_a_composed_committer_is_rejected_never_accepted_as_a_no_op",
+    "tests/dev/test_proposals.py::test_only_a_policy_allow_commits",
+    "tests/dev/test_proposals.py::test_the_owners_semantic_refusal_is_the_rejection_and_commits_nothing"
+   ],
+   "limitations": [
+    "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."
    ]
   },
   "S1.1.3": {
