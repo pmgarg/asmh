@@ -10,6 +10,8 @@ from asmh.evals.admission import (AdmissionAuthority, AdmissionVerifier, ReviewA
 from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialExecutor, TrialResult, preflight,
                                render_markdown, run_comparison, verify_report_digest, UNDIGESTED_KEYS)
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, TrialRegister
+from asmh.evals.results import (Preregistration, ResolvedBatch, execution_body, preregistration_body, register_head_body,
+                                resolve_batch, trial_state, verify_preregistration)
 from asmh.evals.promotion import SR23_BASELINES, sr23_promotion
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
@@ -22,4 +24,6 @@ __all__ = ["ArmRecord", "SliceQualification", "qualification_problems", "endpoin
            "bootstrap_mean_interval", "compare_paired", "holm", "paired_lower_bound_t", "sign_flip_p", "verdict",
            "AdmissionAuthority", "AdmissionVerifier", "ReviewAttestation", "ReviewerCredential", "SignedAdmission",
            "TaskAdmission", "SR23_BASELINES", "sr23_promotion", "verify_report_digest", "UNDIGESTED_KEYS",
-           "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister"]
+           "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
+           "execution_body", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
+           "verify_preregistration"]
