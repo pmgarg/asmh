@@ -99,7 +99,8 @@ class CheckpointControlPlane(ControlPlane):
 
     def _protected_store(self, project_id):
         if project_id not in self.protected_stores:
-            self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso)
+            self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso,
+                                                                   operator_allowed=self.operator_allowed)
         return self.protected_stores[project_id]
 
     def _standin_parts(self):
@@ -2141,18 +2142,6 @@ TRIAL_SCRIPT = {
 }
 
 
-def _test_review_port(p):
-    """request_test_review for the scripted trial until D composes its port: a TEST_REVIEW approval for the critical
-    test, bound to its body digest and its requirement version, decided by a human reviewer (FR-VR-06)."""
-    def request(pid, handle, test, task):
-        return p.approvals.request(project_id=pid, kind="TEST_REVIEW", scope={"action": "approve.TEST_REVIEW",
-                                   "target": f"protected_test/{handle}"},
-                                   binds={"artifact_digests": [test["body"]["content_digest"]],
-                                          "requirement_versions": [dict(test["requirement"])]},
-                                   subject=("protected_test", handle), requested_by=SVC, required_role="reviewer")
-    return request
-
-
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
@@ -2173,7 +2162,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     ids = p.cp.run_identity(RUN_KEYS, "k1")
     agents: list = []
-    ports = {"test_body_of": lambda ctx, d: agents[0].output(ctx, d), "request_test_review": _test_review_port(p)}
+    ports = {"test_body_of": lambda ctx, d: agents[0].output(ctx, d)}      # the scripted runs' outputs
     b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                             pipeline=p.cp.proposal_pipeline(decide=ProposalDecider(), verify_ports=ports))
     agents.append(ScriptedAgents(p, b2, ids, script))
@@ -2185,7 +2174,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
         return [" ".join(str(x) for x in (a.get("action"), a.get("task") or a.get("obligation"),
                                           a.get("failed") or a.get("reason") or "") if x) for a in acts
                 if a.get("action") not in ("JOB_OPEN",)]
-    workers = {"protected_tests": lambda pid: said(jobs.order_missing(pid)), "verification": lambda pid: said(vc.work(pid))}
+    workers = {"protected_tests": lambda pid: said(jobs.order_missing(pid)),
+               "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
+               "verification": lambda pid: said(vc.work(pid))}
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
                             max_rounds=rounds, wait=lambda s: None)
     rec = p.conductor.run()
@@ -2212,6 +2203,37 @@ def test_trial_conductor_drives_an_evaluation_project_with_the_operator_and_scri
     p03 = next(b for b in rec.blockers if b.get("transition") == "P03")
     assert p03["failed"] == ["requirement_approved: no APPROVED requirement"]
     assert p.state("requirement", p.listing("requirement")[0].entity_id) == "DRAFT"
+
+
+def test_trial_conductor_reaches_implementation_with_operator_test_reviews(store, evidence):
+    """S1.15.1 / CR-0012 amendments 1-2 on the composed plane, past the design stage. The spec is submitted for the
+    requirement (the automated review attachment and the operator's spec submission are C's next item: here the
+    submission is made once, as the owner would). From there the conductor alone: the operator grants SPEC and the
+    REVIEWs, D's verification worker settles every pre-specification task (T12 by the controller over B's signed
+    evidence), D orders the protected-test authoring job, the scripted verifier submits its test, the operator decides
+    the TEST_REVIEW of the critical requirement's test by its rule, D binds the review, P07 fires, the planner runs, and
+    the project is in IMPLEMENTATION. Nothing is fired by hand after the spec submission."""
+    p, rec, op, agents = trial(store, evidence=evidence, rounds=60)
+    assert rec.outcome == "STALLED" and rec.final_state == "REQUIREMENTS"
+    (r,) = p.listing("requirement")
+    p.req.submit_spec(r.entity_id, review=REVIEW, elicitation_report=None, idempotency_key="spec-1")
+    rec = p.conductor.run()
+    assert not rec.errors, rec.errors
+    assert rec.final_state == "IMPLEMENTATION" and rec.outcome == "STALLED"
+    kinds = {k: v for k, v in ((t.data.get("kind"), t.state) for t in p.tasks())}
+    assert all(kinds[k] == "SUCCEEDED" for k in ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB",
+                                                 "PLANNING")), kinds
+    decided = [(d.kind, d.outcome) for d in op.log]
+    assert ("SPEC", "GRANT") in decided and ("TEST_REVIEW", "GRANT") in decided and decided.count(("REVIEW", "GRANT")) == 2
+    (tr,) = [d for d in op.log if d.kind == "TEST_REVIEW"]
+    assert not any(tr.checks.values()) and set(tr.checks) == {
+        "test_admitted", "test_binds_exact_body_and_current_requirement", "obligation_tier2_of_reviewed_current_design",
+        "criterion_within_obligation", "authored_without_candidate"}
+    (a,) = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
+    assert a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
+    assert [x for x in rec.actions if x["actor"] == "triggers" and x["action"].endswith(" P07")]
+    p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
+    assert any(f.startswith("increment_tasks_succeeded") for f in p10["failed"])
 
 
 def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
@@ -2287,16 +2309,16 @@ def test_operator_is_refused_with_an_unapproved_or_stale_protocol_digest(store):
     _refused_by_operator_guards(p, rid)
     proto, review = _eval_protocol()
     stale = RuleCheck(proto, review, rule={**__import__("asmh.evals.operator", fromlist=["x"]).load_rule(),
-                                           "version": 2})
+                                           "version": 99})
     assert stale({"evaluation": dict(p.proj("project", p.prj).data["evaluation"])})[1].startswith(
         "the approved protocol carries another operator rule digest")
 
 
-@pytest.mark.parametrize("kind,role", [("ESCALATION", "owner"), ("TEST_REVIEW", "reviewer"), ("ASK", "owner"),
+@pytest.mark.parametrize("kind,role", [("ESCALATION", "owner"), ("TEST_REVIEW", "owner"), ("ASK", "owner"),
                                        ("RISK_ACCEPTANCE", "owner"), ("REVIEW", "owner")])
 def test_operator_leaves_unauthorized_kinds_and_roles_open(store, kind, role):
-    """C6 unauthorized kinds/roles: anything outside DISCOVERY/owner, SPEC/owner, REVIEW/reviewer stays open (it
-    expires, expiry counts as deny) and a forced decision is refused by B."""
+    """C6 unauthorized kinds/roles: anything outside DISCOVERY/owner, SPEC/owner, REVIEW/reviewer and (amendment 2)
+    TEST_REVIEW/reviewer stays open (it expires, expiry counts as deny) and a forced decision is refused by B."""
     from asmh.evals.operator import OPERATOR
     p, op = _operator_world(store)
     try:
@@ -2307,6 +2329,18 @@ def test_operator_leaves_unauthorized_kinds_and_roles_open(store, kind, role):
         return                                       # the kind/role pair cannot even be requested
     assert op.decide(_open(p, rid)) is None and "not an operator decision" in op.log[-1].reason
     _refused_by_operator_guards(p, rid)
+
+
+def test_operator_denies_a_test_review_that_is_not_about_an_admitted_protected_test(store):
+    """CR-0012 amendment 2: TEST_REVIEW/reviewer is an operator decision, but only for a protected test D's store
+    admitted; any other subject is denied with the failed check recorded (never granted)."""
+    p, op = _operator_world(store)
+    rid = p.approvals.request(project_id=p.prj, kind="TEST_REVIEW", scope={"action": "approve.TEST_REVIEW",
+                              "target": f"project/{p.prj}"}, binds={}, subject=("project", p.prj),
+                              requested_by=SVC, required_role="reviewer")
+    d = op.decide(_open(p, rid))
+    assert d is not None and d.grant is False and op.log[-1].outcome == "DENY"
+    assert op.log[-1].checks["test_admitted"].startswith("no admitted protected test")
 
 
 def test_operator_is_never_requester_or_author_and_never_a_human(store):
