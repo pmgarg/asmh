@@ -16,7 +16,9 @@ Scenarios: request to leased build task; expired approvals; lease fencing; failu
 verification; budget exhaustion (suspend + escalation); crash recovery on the SQLite store."""
 from __future__ import annotations
 
+import functools
 import json
+import subprocess
 import sys
 import tempfile
 from typing import Callable, Mapping
@@ -2079,14 +2081,39 @@ RUNTIME_GUARDS = ("proposals_settled", "run_result_valid", "runtime_negotiable")
 SLICE_REF = "req_01JS1REF0000000000000000S1.AC1"   # the slice's reference criterion (protected in a real trial)
 
 
+@functools.lru_cache(maxsize=1)
+def _qa_key():
+    """A synthetic SSH-Ed25519 key of the human QA (temp dir; the builder never holds a real QA key)."""
+    d = Path(tempfile.mkdtemp(prefix="asmh-qa-key-"))
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(d / "qa")], check=True)
+    return d / "qa", (d / "qa.pub").read_text()
+
+
+def qa_register():
+    """The QA signer register the owner keeps (D's asmh.verify.qa_signers), holding the synthetic QA key."""
+    from asmh.verify.qa_signers import QaSignerRegister, register_entry
+    return QaSignerRegister([register_entry(_qa_key()[1], QA_HUMAN["id"], registered_by="owner",
+                                            now="2026-12-13T10:00:00Z")])
+
+
 def slice_preattestation():
-    """SLICE-1's runtime manifest template as a human QA attested it before any trial (CR-0012 amendment 3): the
-    template's checks name the reference criterion; its text equals the trial's criterion exactly."""
-    from asmh.verify.manifest import qa_preattestation
+    """SLICE-1's runtime manifest template and the digests the owner-approved protocol lists for it (CR-0012
+    amendment 3): the template's checks name the reference criterion."""
+    from asmh.verify.qa_signers import template_digests
     template = trial_manifest([SLICE_REF])
-    return template, qa_preattestation(template, QA_HUMAN, criteria={SLICE_REF: crit()},
-                                       human_roles=OPERATOR_DIRECTORY.human_roles,
-                                       clock=lambda: "2026-12-13T11:30:00Z")
+    return template, template_digests(template)
+
+
+def signed_preattestation(template, protocol, *, criteria=None, scope="SLICE-1", key=None):
+    """The human QA's SIGNED pre-attestation ({body, signature}) of `template` for the protocol digest `protocol`
+    (checkpoint 12 review D1-D4): its reference criterion text equals the trial's criterion exactly."""
+    from asmh.verify.qa_signers import attestation_body, register_entry, sign_attestation
+    priv, pub = key or _qa_key()
+    body = attestation_body(template, qa_identity=QA_HUMAN["id"],
+                            key_id=register_entry(pub, "x", registered_by="t")["key_id"],
+                            criteria=criteria or {SLICE_REF: crit()}, protocol_digest=protocol, scope=scope,
+                            attested_at="2026-12-13T11:30:00Z")
+    return sign_attestation(body, priv)
 
 
 class ScriptedAgents:
@@ -2437,8 +2464,10 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     the model double's memory and, until D's persistent protected store exists, the protected stores are carried.
     The C02.7 recovery runs before the conductor's first round."""
     from asmh.evals.operator import RuleCheck
-    template, pre = slice_preattestation()
-    proto, review = _eval_protocol(pre)
+    from asmh.evals.api import protocol_digest
+    template, digests = slice_preattestation()
+    proto, review = _eval_protocol(digests)
+    pre = signed_preattestation(template, protocol_digest(proto))
     rule = RuleCheck(proto, review)
     versions: list = []                      # D's committed-state provider, bound once the engine exists
     sysev: list = []                         # D's P12 reader, bound once the plane exists
@@ -2492,7 +2521,6 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
-    work = p.work
     decide = p.cp.policy_engine.decide if policy_registry else ProposalDecider()   # K6 proposal.commit
     if runtime:
         ports = {"test_body_of": runtime.test_body_of}
@@ -2551,7 +2579,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             host = GitHost(p.product_repo)
             (p.work / "product").mkdir(parents=True, exist_ok=True)
             pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
-                                   human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product")
+                                   human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
+                                   qa_signers=qa_register)
             p.pv = pv
             checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
                                   current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
@@ -3084,8 +3113,9 @@ def _manifest_world(store, *, bound=True, evaluation=True, slice_id="SLICE-1", c
     from asmh.evals.api import protocol_digest
     from asmh.evals.operator import EvaluationOperator, RuleCheck
     from asmh.verify.api import ProductValidation
-    template, pre = slice_preattestation()
-    proto, review = _eval_protocol(pre if bound else None)
+    template, digests = slice_preattestation()
+    proto, review = _eval_protocol(digests if bound else None)
+    pre = signed_preattestation(template, protocol_digest(proto))
     rc = RuleCheck(proto, review)
     p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
     ev = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
@@ -3094,8 +3124,11 @@ def _manifest_world(store, *, bound=True, evaluation=True, slice_id="SLICE-1", c
     rid, apr = approved_requirement(p, elic, criterion)
     p.grant(apr, OWNER)
     p.fire("requirement", rid, "Q02")
-    pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {}, human_roles=OPERATOR_DIRECTORY.human_roles)
+    pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {}, human_roles=OPERATOR_DIRECTORY.human_roles,
+                           qa_signers=qa_register)
     qa = {"same": (template, pre), "none": None}.get(given, given) if isinstance(given, str) else given
+    if callable(qa):                                    # built from this world's template and protocol digest
+        qa = qa(template, protocol_digest(proto))
     op = EvaluationOperator(store, rc, qa_manifests={"SLICE-1": qa} if qa else {},
                             operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
     return p, op, pv, rid
@@ -3111,10 +3144,10 @@ def test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests(
     assert man.data["registrar"] == {"id": "asmh-eval-operator", "kind": "service"}
     assert man.data["attestation"]["qa"] == QA_HUMAN                      # the human QA stays the attester (K07)
     from asmh.evals.api import protocol_digest
-    _, pre = slice_preattestation()
+    _, digests = slice_preattestation()
     assert thaw(man.data["mappings"]) == [{"requirement": {"id": rid, "version": 1}, "criterion": f"{rid}.AC1",
                                            "reference_criterion": SLICE_REF,
-                                           "obligations": sorted(pre["obligations"].values()),
+                                           "obligations": sorted(digests["obligations"].values()),
                                            "protocol_digest": protocol_digest(op.rule_check.protocol)}]
     assert not p.listing("record:obligation_attestation")                 # nothing attested by the operator
     assert "given" not in str(man.data["mappings"])                       # only digests of the protected reference
@@ -3149,22 +3182,34 @@ def test_operator_registers_nothing_without_a_bound_slice_template(store, world,
     assert d.outcome == "LEFT_OPEN" and d.checks[failed] and pv.manifest_ready(p.prj)[0] is False
 
 
-def test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_human_qa(store):
-    """Amendment 3 item 6: modified obligations, a forged attestation (no human QA), an operator 'attestation'."""
-    from asmh.verify.manifest import qa_preattestation
-    template, pre = slice_preattestation()
-    changed = thaw(template)
-    changed["checks"][0]["oracle"]["expected"] = 6
-    forged = {**thaw(pre), "qa": {"kind": "human", "id": "olivia"}}               # not a QA; digest no longer matches
-    for given in ((changed, pre), (template, forged)):
+def test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_human_qa(store, tmp_path):
+    """Amendment 3 item 6 with review D1-D4: a modified obligation, a body altered after signing, a signature by a key
+    that is not in the QA register (no human QA), an attestation of another protocol digest or another slice: each is
+    refused by D and left for a human QA; the operator never attests (it holds no QA key and only registers)."""
+    rogue = tmp_path / "rogue"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rogue", "-f", str(rogue)], check=True)
+    rogue_key = (rogue, (tmp_path / "rogue.pub").read_text())
+
+    def modified(template, protocol):
+        changed = thaw(template)
+        changed["checks"][0]["oracle"]["expected"] = 6
+        return changed, signed_preattestation(template, protocol)
+
+    def altered(template, protocol):
+        att = thaw(signed_preattestation(template, protocol))
+        att["body"]["qa"]["identity"] = "olivia"                                  # not what the QA signed
+        return template, att
+
+    cases = {"modified": modified, "altered": altered,
+             "rogue key": lambda t, pd: (t, signed_preattestation(t, pd, key=rogue_key)),
+             "other protocol": lambda t, pd: (t, signed_preattestation(t, "sha256:" + "b" * 64)),
+             "other slice": lambda t, pd: (t, signed_preattestation(t, pd, scope="SLICE-2"))}
+    for name, given in cases.items():
         p, op, pv, _ = _manifest_world(InMemoryStateStore(), given=given)
         op.register_manifests(p.prj, pv)
         (d,) = op.log
-        assert d.outcome == "LEFT_OPEN" and d.checks["registered_by_d"], d.checks
-        assert not p.listing("record:runtime_manifest")
-    with pytest.raises(PolicyDenied):                                             # the operator can never attest
-        qa_preattestation(template, {"id": "asmh-eval-operator", "kind": "service"}, criteria={SLICE_REF: crit()},
-                          human_roles=OPERATOR_DIRECTORY.human_roles, clock=lambda: "2026-12-13T12:00:00Z")
+        assert d.outcome == "LEFT_OPEN" and d.checks["registered_by_d"], (name, d.checks)
+        assert not p.listing("record:runtime_manifest"), name
 
 
 def test_operator_never_registers_on_a_production_project(store):
