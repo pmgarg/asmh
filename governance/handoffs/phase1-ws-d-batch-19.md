@@ -25,7 +25,7 @@ commit's CI is recorded.
 
 ## Composed gates (S1.11.2 / S1.11.3)
 
-`tests/dev/test_verify_lifecycle.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job`
+`tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job`
 (memory + SQLite): A's `ControlPlane.gates()` over B's project-scoped signed store; no required artifacts = PENDING;
 PASS recorded by C14.evaluator; one gate service per project; a revocation in B's store reaches the gate through the
 composed `on_revocation` (STALE, G07, `evidence.revoked`), the next use recomputes FAIL; `maintenance()` registers and

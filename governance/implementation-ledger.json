@@ -4946,13 +4946,13 @@
      "with": "A",
      "item": "composition root: GateService.register(OutboxDispatcher) for gate.evaluate (owner C14.evaluator) and GateService.register_jobs(MaintenanceJobs); inputs provider (release state, applicability context, CurrentVersions) from the scheduler/release path",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
-     "wired": "A ControlPlane.gates()/maintenance() (main 25d8301): register_jobs, connect_revocations; composed path run by tests/dev/test_verify_lifecycle.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job (inputs provider and required_artifacts still supplied by the test, not yet by the scheduler)"
+     "wired": "A ControlPlane.gates()/maintenance() (main 25d8301): register_jobs, connect_revocations; composed path run by tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job (inputs provider and required_artifacts still supplied by the test, not yet by the scheduler)"
     }
    ],
    "note": "review 2026-12-12 A04/A11: per-gate gate.state_changed log, one snapshot, required-artifact gate use; candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green",
    "integrated_tests": [
     "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
-    "tests/dev/test_verify_lifecycle.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -5025,13 +5025,13 @@
      "with": "A",
      "item": "ControlPlane.gates(): GateService.connect_revocations(evidence_store) (B's on_revocation) and GateInputs.required_artifacts from the subject (none = gates PENDING, fail closed)",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
-     "wired": "A ControlPlane.gates()/maintenance() (main 25d8301): register_jobs, connect_revocations; composed path run by tests/dev/test_verify_lifecycle.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job (inputs provider and required_artifacts still supplied by the test, not yet by the scheduler)"
+     "wired": "A ControlPlane.gates()/maintenance() (main 25d8301): register_jobs, connect_revocations; composed path run by tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job (inputs provider and required_artifacts still supplied by the test, not yet by the scheduler)"
     }
    ],
    "note": "review 2026-12-12 A04: dependency and evidence-revocation invalidation turn gates STALE (stale_mark, evidence_revoked), current() recomputes; candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green",
    "evidence_scope": "COMPONENT",
    "integrated_tests": [
-    "tests/dev/test_verify_lifecycle.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
    ]
   },
   "S1.12.1": {
