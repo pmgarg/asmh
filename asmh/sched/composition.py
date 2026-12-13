@@ -349,8 +349,11 @@ class ControlPlane:
 
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
-        verification controller; B's evidence_current_signed (composed above) decides T12."""
-        return VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        verification controller; B's evidence_current_signed (composed above) decides T12. The controller owns the
+        K2 verification.enqueue outbox effect (C13.controller), registered here: one controller per control plane."""
+        vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        vc.register(self.dispatcher)
+        return vc
 
     def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any
                      ) -> AdapterManager:

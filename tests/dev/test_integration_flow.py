@@ -1024,6 +1024,102 @@ def test_cancel_of_a_verifying_task_stops_d_verification_first(store, evidence):
     assert no_stop.tick()["T19"] == []
 
 
+class _Broker:                          # B's SecretBroker with no grants: only its run revocation is exercised here
+    def __new__(cls):
+        from asmh.security.broker import SecretBroker
+        log = []
+        b = SecretBroker([], vault=lambda ref: "", log=log.append)
+        b.log = log
+        return b
+
+
+def _outbox(p, effect):
+    with p.store.read() as u:
+        return [o for o in u.outbox.items() if o.effect == effect]
+
+
+def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(store):
+    """K2 R14 emits credentials.revoke (owner C19.broker = B): on the composed dispatcher B's RunCredentials tells
+    the broker to refuse the run from now on and records record:credential_revocation once, as the broker."""
+    from asmh.core.api import PolicyDenied
+    p = Platform(store)
+    broker = _Broker()
+    p.cp.credentials(broker)
+    assert p.cp.dispatcher.owners()["credentials.revoke"] == "C19.broker"
+    with pytest.raises(Conflict):
+        p.cp.credentials(_Broker())                                             # one owner per effect
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(seconds=p.cp.lease_ttl + 1)
+    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    (row,) = _outbox(p, "credentials.revoke")
+    p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
+    p.cp.dispatcher.drain()
+    (row,) = _outbox(p, "credentials.revoke")
+    assert row.state == "DONE"
+    rec = p.proj("record:credential_revocation", run)
+    assert rec.data["run_id"] == run and rec.data["reason"] == "execution_run.R14"
+    with pytest.raises(PolicyDenied, match="revoked"):
+        broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
+    p.cp._credentials.revoke(run, reason="again")                               # redelivery: idempotent
+    with p.store.read() as u:
+        assert len(u.projections.list("record:credential_revocation")) == 1
+
+
+def test_credentials_of_a_run_with_a_live_lease_are_not_revoked(store):
+    p = Platform(store)
+    p.cp.credentials(_Broker())
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    with pytest.raises(Conflict, match="live lease"):
+        p.cp._credentials.revoke(run, reason="early")
+    assert p.proj("record:credential_revocation", run) is None
+
+
+def test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled(store):
+    """S1.2.6 with B's broker composed: at the cancel deadline the lease goes first, then the broker revokes the run
+    (record:credential_revocation reason cancel.timeout), then the sandbox, then R11."""
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    p = Platform(store)
+    broker = _Broker()
+    p.cp.credentials(broker)
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    cc = p.cp.cancellation(p.prj, sandbox=Sandboxes())
+    _request_cancel(p, impl)
+    cc.tick()
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S + 1)
+    assert cc.tick()["forced"] == [impl] and p.state("execution_run", run) == "CANCELLED"
+    assert p.proj("record:credential_revocation", run).data["reason"] == "cancel.timeout"
+    assert [e for e in broker.log if e["event"] == "broker.revoke_run"] == [{"event": "broker.revoke_run",
+                                                                              "run_id": run}]
+
+
+def test_verification_enqueue_is_owned_once_the_verification_controller_is_composed(store, evidence):
+    """K2 verification.enqueue (owner C13.controller = D) is registered by ControlPlane.verification(); T06 queues
+    one request for the task's current run."""
+    p = Platform(store, evidence=evidence)
+    assert "verification.enqueue" not in p.cp.dispatcher.owners()
+    vc = p.cp.verification(None, None)
+    assert p.cp.dispatcher.owners()["verification.enqueue"] == "C13.controller"
+    with pytest.raises(Conflict):
+        p.cp.verification(None, None)                                           # one controller per control plane
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
+    p.cp.dispatcher.drain()
+    (req,) = vc.pending(p.prj)
+    assert req["run_id"] == p.proj("task", impl).data["current_run_id"]
+
+
 def test_api_bearer_is_a_run_token_or_a_human_token(store):
     p = Platform(store)
     _, impl = to_implementation(p)
