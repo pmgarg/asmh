@@ -59,6 +59,21 @@ def _run_and_task(engine, run_id: str):
     return run, task, rec
 
 
+SANDBOX_RECORD_FIELDS = ("run_id", "status", "profile", "network", "identity", "routes", "limits", "stores", "backend")
+
+
+def sandbox_plan(engine: Any, run_id: str) -> dict[str, Any] | None:
+    """The run's sandbox record as the manager wrote it (stable reader for the runtime side): {run_id, status
+    ACTIVE|DESTROYED, profile, network, identity, routes, limits, stores {store: ro|rw}, backend {...as the backend
+    returned it}, version}; None when sandbox.create has not run yet. Callers refuse anything but ACTIVE."""
+    with engine.store.read() as u:
+        p = u.projections.get("record:sandbox", run_id)
+    if p is None:
+        return None
+    d = thaw(p.data)
+    return {**{k: d.get(k) for k in SANDBOX_RECORD_FIELDS}, "version": p.version}
+
+
 class SandboxManager:
     def __init__(self, engine: Any, backend: SandboxBackend, *, state_dirs: tuple[str, ...] = (),
                  mount_plan_check: Callable[..., Any] | None = None):
@@ -72,6 +87,9 @@ class SandboxManager:
         if row is None or row.get("zone") != "Z4":
             raise PolicyDenied(f"run {run.entity_id}: no Z4 execution profile for role {prof!r} (fail closed)")
         return prof
+
+    def plan_of(self, run_id: str) -> dict[str, Any] | None:
+        return sandbox_plan(self.engine, run_id)
 
     def create(self, run_id: str) -> None:
         run, task, rec = _run_and_task(self.engine, run_id)
@@ -150,5 +168,5 @@ def broker_effects(revoker: RunCredentials) -> dict[str, tuple[str, Callable]]:
                                                                               reason=_reason(item)))}
 
 
-__all__ = ["BROKER_OWNER", "RunCredentials", "SANDBOX_OWNER", "SandboxBackend", "SandboxManager", "broker_effects",
-           "sandbox_effects"]
+__all__ = ["BROKER_OWNER", "RunCredentials", "SANDBOX_OWNER", "SANDBOX_RECORD_FIELDS", "SandboxBackend",
+           "SandboxManager", "broker_effects", "sandbox_effects", "sandbox_plan"]

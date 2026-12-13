@@ -60,6 +60,6 @@ __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "
             "ModelRoute", "RoutedGateway", "RunRequirements", "aggregate_cover", "choose_route", "load_ledger",
             "redact_request"]
 from asmh.security.run_effects import (RunCredentials, SandboxBackend, SandboxManager,  # noqa: F401,E402
-                                       broker_effects, sandbox_effects)
+                                       broker_effects, sandbox_effects, sandbox_plan)
 
-__all__ += ["RunCredentials", "SandboxBackend", "SandboxManager", "broker_effects", "sandbox_effects"]
+__all__ += ["RunCredentials", "SandboxBackend", "SandboxManager", "broker_effects", "sandbox_effects", "sandbox_plan"]
