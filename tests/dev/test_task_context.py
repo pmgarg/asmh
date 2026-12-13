@@ -134,3 +134,70 @@ def test_a_task_without_a_project_gets_no_bundle(p):
     with pytest.raises(NotFound):
         p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {"kind": "DISCOVERY", "role": "planner",
                                                          "project_id": new_id("prj")})
+
+
+# ------------------------------------------------------------------------- C4: no protected material in a context
+HIDDEN = ("def test_manager_approval_is_audited(client):\n"
+          "    r = client.post('/expenses/e-17/approve', headers={'X-User': 'mgr-hidden-7'})\n"
+          "    assert r.json()['audit'][-1]['actor'] == 'mgr-hidden-7'\n")
+
+
+def _builder_task(p, design, rid):
+    return {**thaw(design.data), "id": design.entity_id, "kind": "IMPLEMENTATION", "role": "builder",
+            "requirement_refs": [{"id": rid, "version": 1}]}
+
+
+def test_a_builder_context_carries_no_protected_test_reference_criterion_or_grader_material(p):
+    """C4 (checkpoint 12; SR-15): with the plane's protected material for the project (D's protected test bodies,
+    QA reference criteria, hidden grader data), a builder's bundle is scanned before it is sealed. A clean bundle is
+    built and holds none of it (lines a protected test shares with the APPROVED requirement it tests are public);
+    material planted in any consumed record makes the context fail closed, for every worker kind but the assurance
+    job that authored it."""
+    from asmh.core.api import PolicyDenied
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    p.tick()
+    design = p.task_of("DESIGN")
+    crit = thaw(p.proj("requirement", rid).data)["acceptance_criteria"][0]
+    public_line = f"# {crit['then']}" if len(crit["then"]) >= 24 else f"# the expense status is {crit['then']}"
+    reference = "Reference criterion RC-9: an approval by a manager of another department is refused with 403."
+    p.ctx.protected_of = lambda pid: [HIDDEN + public_line + "\n", reference] if pid == p.prj else []
+    manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
+    t = _builder_task(p, design, rid)
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = json.dumps(blob)
+    assert "mgr-hidden-7" not in text and "RC-9" not in text and "test_manager_approval_is_audited" not in text
+    for line, where in ((HIDDEN.splitlines()[1], "test body"), (reference, "reference criterion")):
+        planted = {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid], "notes": f"{where}: {line}"}
+        manual_design(p, planted, rid=new_id("art"))
+        for kind, role in (("IMPLEMENTATION", "builder"), ("REPAIR", "builder"), ("DESIGN", "planner")):
+            with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
+                p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**t, "kind": kind, "role": role})
+        for rec in p.listing("record:design_compilation"):             # remove the plant for the next case
+            if "notes" in thaw(rec.data).get("content", {}):
+                p.eng.put_record("design_compilation", rec.entity_id,
+                                 {"project_id": p.prj, "content": {"interfaces": [], "requirements": [rid]}},
+                                 project_id=p.prj, actor=SVC, idempotency_key=new_id("evt"),
+                                 expected_version=rec.version)
+
+
+def test_protected_leaks_matches_whole_texts_and_distinctive_lines_but_not_public_ones():
+    from asmh.context.api import protected_leaks
+    public = ["When the manager approves a pending expense the expense status is APPROVED"]
+    prot = [HIDDEN + "# When the manager approves a pending expense the expense status is APPROVED\n"]
+    assert protected_leaks({"a": "nothing here", "b": public[0]}, prot, public) == []
+    assert protected_leaks({"c": "x " + HIDDEN.splitlines()[2].replace("    ", "\t")}, prot, public) == ["c"]
+    assert protected_leaks({"d": "short line: r.json()"}, ["r.json()"], []) == []          # too generic to match
+
+
+def test_no_context_reader_reads_a_protected_source():
+    import inspect
+    import asmh.context.task_context as TC
+    src = inspect.getsource(TC.TaskContext)
+    read = set(re.findall(r'_records\(u, "([a-z_]+)"', src)) | set(re.findall(r'record:([a-z_]+)', src)) \
+        | set(re.findall(r'f"record:\{([A-Z_]+)\}"', src))
+    assert read and not {r for r in read if any(r.startswith(s) for s in TC.PROTECTED_SOURCES)}, read

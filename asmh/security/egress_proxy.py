@@ -161,15 +161,32 @@ class EgressProxy:
                     r = proxy.route(claims, host.strip("[]"), int(port))
                 except AsmhError as e:
                     return self._refuse(403, str(e), entry)
-                try:
-                    up = proxy.connect(r.address, r.port)
-                except OSError as e:
-                    return self._refuse(502, f"upstream connect failed: {e.__class__.__name__}", entry)
-                proxy._log({**entry, "role": r.role, "host": r.host, "port": r.port, "address": r.address,
-                            "decision": "ALLOW", "status": 200})
+                entry.update(role=r.role, host=r.host, port=r.port, address=r.address)
                 self.send_response(200, "Connection established")
                 self.end_headers()
+                self.wfile.flush()
                 self.close_connection = True
+                # Destination binding inside the tunnel (review P09): the TLS ClientHello must name the host that
+                # was checked (SNI), so a tunnel opened for one name cannot be used to speak to another name served
+                # from the same address (domain fronting). Anything that is not a TLS ClientHello is refused.
+                try:
+                    hello = _read_client_hello(self.connection)
+                    sni = _client_hello_sni(hello)
+                except (OSError, ValueError) as e:
+                    proxy._log({**entry, "decision": "DENY", "status": 200, "reason": f"no TLS ClientHello: {e}"})
+                    return
+                if sni is None or _canon_or_none(sni) != r.host:
+                    proxy._log({**entry, "decision": "DENY", "status": 200, "sni": sni,
+                                "reason": "TLS server name does not match the CONNECT destination"})
+                    return
+                try:
+                    up = proxy.connect(r.address, r.port)
+                    up.sendall(hello)
+                except OSError as e:
+                    proxy._log({**entry, "decision": "DENY", "status": 200,
+                                "reason": f"upstream connect failed: {e.__class__.__name__}"})
+                    return
+                proxy._log({**entry, "decision": "ALLOW", "status": 200, "sni": sni})
                 _relay(self.connection, up)
 
             def _forward(self):
@@ -264,6 +281,83 @@ def _exchange(proxy: EgressProxy, r: Route, use_tls: bool, method: str, path: st
         return resp.status, resp.reason, list(resp.getheaders()), data
     finally:
         sock.close()
+
+
+MAX_HELLO = 16 * 1024 + 5
+
+
+def _read_client_hello(conn: socket.socket, timeout_s: float = 10.0) -> bytes:
+    """The first TLS record from the guest (a handshake record holding the ClientHello), read whole."""
+    conn.settimeout(timeout_s)
+    buf = b""
+    while len(buf) < 5:
+        chunk = conn.recv(5 - len(buf))
+        if not chunk:
+            raise ValueError("connection closed before a TLS record")
+        buf += chunk
+    if buf[0] != 0x16 or buf[1] != 0x03:
+        raise ValueError("not a TLS handshake record")
+    need = 5 + int.from_bytes(buf[3:5], "big")
+    if need > MAX_HELLO:
+        raise ValueError("TLS record too large")
+    while len(buf) < need:
+        chunk = conn.recv(need - len(buf))
+        if not chunk:
+            raise ValueError("connection closed inside the TLS record")
+        buf += chunk
+    conn.settimeout(None)
+    return buf
+
+
+def _client_hello_sni(record: bytes) -> str | None:
+    try:
+        return _parse_sni(record)
+    except (IndexError, UnicodeDecodeError) as e:
+        raise ValueError(f"malformed ClientHello: {e.__class__.__name__}") from None
+
+
+def _parse_sni(record: bytes) -> str | None:
+    """server_name (host_name) from a TLS ClientHello record; None when the hello carries none. Raises ValueError on
+    a malformed hello. A hello with encrypted_client_hello (0xfe0d) is refused: its outer name is not the real one."""
+    body = record[5:]
+    if len(body) < 4 or body[0] != 0x01:
+        raise ValueError("first handshake message is not a ClientHello")
+    n = int.from_bytes(body[1:4], "big")
+    h = body[4:4 + n]
+    if len(h) != n:
+        raise ValueError("ClientHello spans more than one record")
+    i = 2 + 32                                                  # legacy_version, random
+    i += 1 + h[i]                                               # session id
+    i += 2 + int.from_bytes(h[i:i + 2], "big")                  # cipher suites
+    i += 1 + h[i]                                               # compression methods
+    if i + 2 > len(h):
+        return None
+    end = i + 2 + int.from_bytes(h[i:i + 2], "big")
+    i += 2
+    sni = None
+    while i + 4 <= end:
+        etype, elen = int.from_bytes(h[i:i + 2], "big"), int.from_bytes(h[i + 2:i + 4], "big")
+        data = h[i + 4:i + 4 + elen]
+        if etype == 0xFE0D:
+            raise ValueError("encrypted ClientHello hides the server name")
+        if etype == 0:
+            j = 2
+            while j + 3 <= len(data):
+                ntype, nlen = data[j], int.from_bytes(data[j + 1:j + 3], "big")
+                if ntype == 0:
+                    if sni is not None:
+                        raise ValueError("more than one server name")
+                    sni = data[j + 3:j + 3 + nlen].decode("ascii")
+                j += 3 + nlen
+        i += 4 + elen
+    return sni
+
+
+def _canon_or_none(h: str) -> str | None:
+    try:
+        return canonical_host(h)
+    except (ValueError, AsmhError):
+        return None
 
 
 def _relay(a: socket.socket, b: socket.socket, idle_s: float = 300.0) -> None:

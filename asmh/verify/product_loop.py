@@ -30,11 +30,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import PolicyDenied, ReadView, thaw
+from asmh.core.api import PolicyDenied, ReadView, evaluation_of, thaw
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.product_validation import ProductValidationService, Session, digest
+from asmh.verify.qa_signers import QaSignerRegister
 from asmh.verify.service import freeze
 from asmh.verify.test_jobs import _compilation
 from asmh.verify.threat_model import requirements_digest
@@ -88,8 +89,11 @@ class ProductValidation:
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (), image: str | None = None,
                  browser_image: str = BROWSER_IMAGE, judge: Callable | None = None,
                  store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
-                 runner: Callable | None = None):
+                 runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None):
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
+        # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
+        # registered, so every pre-attestation is refused and the project waits for a human QA (fail closed)
+        self.qa_signers = qa_signers
         self.image, self.browser_image, self.judge, self.store_of = image, browser_image, judge, store_of
         self.workdir, self.runner = workdir, runner      # runner: ProductValidationService's sandbox seam (default: Docker)
 
@@ -129,16 +133,26 @@ class ProductValidation:
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,
                              operator_allowed: Callable[[str], bool], requirements_digest: str | None = None):
-        """CR-0012 amendment 3: the evaluation operator registers a QA pre-attested slice template for THIS project and
-        its CURRENT requirements (read here from committed state; a ``requirements_digest`` the caller names must equal
-        it, else the registration is refused as stale). See RuntimeManifestRegistry.register_preattested."""
+        """CR-0012 amendment 3: the evaluation operator registers a template that a human QA SIGNED for a slice
+        (``preattested`` = {body, signature}, asmh.verify.qa_signers) for THIS project and its CURRENT requirements.
+        Everything that binds is read here from committed state, never taken from the caller: the requirements (a
+        ``requirements_digest`` the caller names must equal the current one, else stale), the criterion texts, and the
+        project's evaluation data fixed at creation by the trial runner (its slice is the scope the attestation must
+        name, its protocol digest the one the attestation and the caller must name). The signature is checked against
+        the QA signer register (``qa_signers``). See RuntimeManifestRegistry.register_preattested."""
         req = self.requirements(project_id)
         if requirements_digest is not None and requirements_digest != req.digest:
             raise PolicyDenied("CR-0012 A3 item 4: the requirements digest is not the project's current one (stale)")
+        proj = self._view(lambda v: v.projection("project", project_id))
+        ev = dict(evaluation_of(None if proj is None else thaw(proj.data)) or {})
+        if not ev.get("slice") or ev.get("protocol_digest") != protocol_digest:
+            raise PolicyDenied("CR-0012 A3: the project is not an evaluation project of this protocol and slice (its "
+                               "evaluation data, fixed at creation, names another protocol digest or no slice)")
         texts = self._view(lambda v: criteria_texts(v, project_id))
         return self.registry(project_id).register_preattested(template, preattested, req, registrar=registrar,
                                                               approved_digests=approved_digests,
-                                                              protocol_digest=protocol_digest,
+                                                              protocol_digest=ev["protocol_digest"],
+                                                              scope=ev["slice"], signers=self.qa_signers(),
                                                               operator_allowed=operator_allowed, criteria_texts=texts)
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:

@@ -117,6 +117,9 @@ class Env:
         subprocess.run(["chmod", "-R", "a+rwX", str(self.ws)], check=True)
 
     def start(self, objective="Fix calc.py so the tests pass.", **over):
+        return self.adapter.start(self.start_request(objective, **over))
+
+    def start_request(self, objective="Fix calc.py so the tests pass.", **over):
         blob = json.dumps({"manifest": {}, "contents": {"objective": objective}}).encode()
         self.bundles["bundle/1"] = blob
         v = self.view
@@ -125,7 +128,7 @@ class Env:
                             context_bundle={"ref": "bundle/1", "digest": bytes_digest(blob)},
                             middleware_manifest=MREF, **over)
         req["idempotency_key"] = start_idempotency_key(v.run_id, v.fencing_token)
-        return self.adapter.start(req)
+        return req
 
     def wait(self, timeout=240):
         t0 = time.monotonic()

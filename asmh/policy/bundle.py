@@ -313,9 +313,46 @@ def check_bundle_signature(root: Path, trust: PolicyTrust) -> tuple[str, str, st
     return _check_signature(files, sig.read_bytes() if sig.is_file() else None, meta, bundle_digest(files), trust)
 
 
+HIGH_WATER_RECORD = "policy_bundle_high_water"
+HIGH_WATER_ID = "pbh_00000000000000000000000000"
+POLICY_REGISTRY_ACTOR = {"id": "asmh-policy-registry", "kind": "service"}
+
+
+class EngineBundleHighWater:
+    """Durable anti-rollback state of the policy registry (review P05; K6 section 6): the highest serial ever
+    activated, its digest and version, and every package ever marked mandatory, kept as a hash-chained record in the
+    control plane's state store (`record:policy_bundle_high_water`), so a restarted registry refuses an older signed
+    bundle, a different bundle at the same serial, or one that drops a mandatory package. `project_id` is the project
+    under which the control plane keeps its own records (composition-supplied)."""
+
+    def __init__(self, engine: Any, *, project_id: str):
+        self.engine, self.project_id = engine, project_id
+
+    def read(self) -> dict[str, Any] | None:
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{HIGH_WATER_RECORD}", HIGH_WATER_ID)
+        if p is None:
+            return None
+        d = dict(p.data)
+        return {"serial": d["serial"], "digest": d["digest"], "version": d["version"],
+                "mandatory": sorted(d.get("mandatory") or ()), "record_version": p.version}
+
+    def advance(self, prev: Mapping[str, Any] | None, loaded: "LoadedBundle", mandatory: frozenset[str]) -> None:
+        data = {"serial": loaded.serial, "digest": loaded.digest, "version": loaded.version,
+                "mandatory": sorted(mandatory)}
+        self.engine.put_record(HIGH_WATER_RECORD, HIGH_WATER_ID, data, project_id=self.project_id,
+                               actor=dict(POLICY_REGISTRY_ACTOR),
+                               idempotency_key=f"activate:{loaded.serial}:{loaded.digest}",
+                               expected_version=(prev or {}).get("record_version", 0))
+
+
 class PolicyBundleRegistry:
-    def __init__(self, trust: PolicyTrust, *, query_timeout_s: float = 0.250, workdir: Path | None = None):
+    def __init__(self, trust: PolicyTrust, *, query_timeout_s: float = 0.250, workdir: Path | None = None,
+                 high_water: EngineBundleHighWater | None = None):
+        """`high_water`: the durable anti-rollback state (review P05). Production composes it; without it the
+        serial and mandatory checks hold only for this process (contract tests)."""
         self.trust = trust
+        self.high_water = high_water
         self.query_timeout_s = query_timeout_s
         self._root = Path(tempfile.mkdtemp(prefix="asmh-policy-", dir=workdir))
         os.chmod(self._root, 0o700)
@@ -326,6 +363,9 @@ class PolicyBundleRegistry:
 
     def active(self) -> tuple[LoadedBundle, OpaServer] | None:
         return self._active
+
+    def _mandatory_floor(self, hw: Mapping[str, Any] | None) -> frozenset[str]:
+        return self._mandatory | frozenset((hw or {}).get("mandatory") or ())
 
     def load(self, path: Path) -> LoadedBundle:
         with self._lock:
@@ -343,6 +383,16 @@ class PolicyBundleRegistry:
             if server is None:                                   # same digest as active: idempotent
                 shutil.rmtree(work, ignore_errors=True)
                 return loaded
+            if self.high_water is not None:                      # durable first: no activation it cannot record
+                try:
+                    prev = self.high_water.read()
+                    if prev is None or (prev["serial"], prev["digest"]) != (loaded.serial, loaded.digest):
+                        self.high_water.advance(prev, loaded, self._mandatory_floor(prev) | loaded.mandatory)
+                except Exception as e:  # noqa: BLE001 - unrecorded activation is refused (fail closed)
+                    server.stop()
+                    shutil.rmtree(work, ignore_errors=True)
+                    self.history.append({"result": "REFUSED", "path": str(path), "reason": f"high water: {e!r}"})
+                    raise BundleRefused(f"the activation could not be recorded durably: {e}") from e
             old = self._active
             self._active = (loaded, server)
             self._mandatory = self._mandatory | loaded.mandatory
@@ -366,11 +416,21 @@ class PolicyBundleRegistry:
                 return cur, None
             if meta["serial"] <= cur.serial:
                 raise BundleRefused(f"serial {meta['serial']} does not exceed the active serial {cur.serial}")
+        hw = None
+        if self.high_water is not None:
+            try:
+                hw = self.high_water.read()
+            except Exception as e:  # noqa: BLE001 - unknown durable state: refuse (fail closed)
+                raise BundleRefused(f"the durable bundle high water cannot be read: {e}") from e
+        if hw is not None:
+            if meta["serial"] < hw["serial"] or (meta["serial"] == hw["serial"] and digest != hw["digest"]):
+                raise BundleRefused(f"rollback refused: serial {meta['serial']} ({digest}) is below or differs at the "
+                                    f"recorded high water serial {hw['serial']} ({hw['digest']})")
         from asmh.policy.autonomy import bundle_problems
         loosening = bundle_problems(_json(files, "data.json") or {})
         if loosening:
             raise BundleRefused(f"autonomy matrix refused (tighten-only, FR-POL-11): {loosening}")
-        dropped = sorted(self._mandatory - set(meta["mandatory"]))
+        dropped = sorted(self._mandatory_floor(hw) - set(meta["mandatory"]))
         if dropped:
             raise BundleRefused(f"bundle removes or unmarks mandatory packages {dropped} (K6 section 6)")
         r = opa_run(["check", "policy", "data.json"], copy)
@@ -393,6 +453,11 @@ class PolicyBundleRegistry:
         server = OpaServer(serve, timeout_s=self.query_timeout_s)
         try:
             n_examples = self._run_examples(files, server)
+            from asmh.policy.mandatory import mandatory_problems     # review P06: controls the bundle cannot edit
+            weakened = mandatory_problems(lambda inp: server.query(inp, timeout_s=5.0))
+            if weakened:
+                raise BundleRefused(f"bundle weakens mandatory controls (conformance suite outside the bundle): "
+                                    f"{weakened[:10]}")
         except BaseException:
             server.stop()
             raise

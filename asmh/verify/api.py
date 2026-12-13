@@ -126,3 +126,17 @@ from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
 from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402
 
 __all__ += ["MONITOR_AUDIT", "design_compilation"]
+# signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
+from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register_entry,  # noqa: E402
+                                    sign_attestation, template_digests, verify_attestation)
+
+__all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
+            "verify_attestation"]
+# persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
+from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
+
+__all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
+# verifier qualification bound to verifier version and suite (S1.9.9, review D5; batch 30)
+from asmh.verify.qualification import qualification_problems, run_suite, suite_digest, verifier_version  # noqa: E402
+
+__all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_version"]

@@ -128,6 +128,10 @@ def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_
         result = run_result_of(ReadView(u), thaw(u.projections.get("task", impl).data), run)
     assert result is not None and len(merges) == 1, (len(agent.requests), list(agent.runs), result["final_message"][:1500])
     assert merges[0]["commit"] == result["commit"] and "app/approve.py" in result["changed_files"]
+    with p.store.read() as u:                                  # C6: a scripted run is labelled as such, durably
+        rec = thaw(u.projections.get("record:run_result", run).data)
+    assert rec["model"]["model_source"] == "TEST_DOUBLE" and rec["model"]["transport"].startswith("unix_transport")
+    assert t.adapter.provenance[run] == rec["model"]
     assert result["claims"] == [f"{rid}.AC1: a manager approves a pending expense"]   # the other one is refused
     ws = t.workspace_path(p.prj)                               # a clone of the project repository
     shown = subprocess.run(["git", "-C", str(ws), "show", f"{result['commit']}:app/approve.py"],

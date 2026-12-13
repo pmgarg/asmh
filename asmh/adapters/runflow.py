@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Command, Conflict, PreconditionFailed, StateStore, TransitionEngine, thaw
+from asmh.core.api import Command, Conflict, NotFound, PreconditionFailed, ReadView, StateStore, TransitionEngine, thaw
 from asmh.core.interfaces import ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities
 from asmh.adapters.endpoints import RunView
@@ -48,6 +48,34 @@ SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
 SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
 ACK_RECORD = "proposal_ack"
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
+MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
+ADAPTER_ACTOR = {"id": "asmh-runtime-adapter", "kind": "service"}
+
+
+def record_model_provenance(engine: Any, run_id: str, provenance: Mapping[str, Any]) -> None:
+    """`record:run_model` <run id>: the runtime adapter's reading of the run's composed model gateway at start
+    (asmh.adapters.pi.adapter.model_provenance: PROVIDER or TEST_DOUBLE). Written once, before the run's first model
+    call; the run result record, trial reports and evidence carry it, so scripted-model integration evidence is never
+    read as real-model engineering evidence."""
+    with engine.store.read() as u:
+        run = u.projections.get("execution_run", run_id)
+        prior = u.projections.get(f"record:{MODEL_RECORD}", run_id)
+    if run is None:
+        raise NotFound(f"run {run_id}: no committed run to record the model provenance of")
+    if prior is not None:
+        if thaw(prior.data).get("provenance") != thaw(provenance):
+            raise Conflict(f"run {run_id}: model provenance already recorded differently")
+        return
+    pid = run.data.get("project_id")
+    engine.put_record(MODEL_RECORD, run_id, {"run_id": run_id, "task_id": run.data.get("task_id"),
+                                             "project_id": pid, "provenance": thaw(provenance)},
+                      project_id=pid, actor=ADAPTER_ACTOR, idempotency_key=f"run-model:{run_id}")
+
+
+def model_provenance_of(view: Any, run_id: str) -> dict[str, Any]:
+    """The run's recorded model provenance, or {"model_source": "UNRECORDED"} (never assumed to be a real model)."""
+    rec = view.projection(f"record:{MODEL_RECORD}", run_id)
+    return dict(thaw(rec.data)["provenance"]) if rec is not None else {"model_source": "UNRECORDED"}
 RESULT_FROM = {"R12": ("RUNNING",), "R13": ("STARTING", "RUNNING", "RESUMING")}
 RESULT_STATE = {"COMPLETED": "COMPLETED", "FAILED": "FAILED"}   # K1 result status -> the run state that accepts it
 
@@ -381,8 +409,10 @@ class EngineRunSink:
             prior = u.projections.get(f"record:{RESULT_RECORD}", run.run_id)
         if cur is None or cur.state not in RESULT_FROM[tid] or (prior is not None and prior.data.get("outcome") == "ACCEPTED"):
             return None
+        with self.engine.store.read() as u:
+            model = model_provenance_of(ReadView(u), run.run_id)
         data = {"run_id": run.run_id, "task_id": run.task_id, "project_id": run.project_id, "result": thaw(r),
-                "outcome": "RECEIVED", "transition": tid}
+                "outcome": "RECEIVED", "transition": tid, "model": model}
         self.engine.put_record(RESULT_RECORD, run.run_id, data, project_id=run.project_id, actor=SINK_ACTOR,
                                idempotency_key=f"{r['idempotency_key']}:received",     # the R12/R13 event owns the key
                                expected_version=0 if prior is None else prior.version)

@@ -24,7 +24,7 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
-from asmh.core.interfaces import NotFound, ValidationError, new_id
+from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 
 PROPOSE = ("Change project state only through proposals: call `proposal_schema` for a kind, send `propose` with a "
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
@@ -76,6 +76,40 @@ DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_deci
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
+# C4 (checkpoint 12; SR-15, FR-VR-04): sources a worker's context never reads. A bundle is built only from CONSUMES;
+# these are listed so a later CONSUMES entry cannot add one silently (test_task_context checks the readers).
+PROTECTED_SOURCES = frozenset({"protected_test", "obligation_attestation", "qa_attestation", "qa_manifest",
+                               "rubric_score", "integration_verification", "judge_", "sealed_set", "hidden_tests"})
+LEAK_MIN_CHARS = 24                       # a protected line shorter than this is too generic to be a leak signal
+
+
+def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], public: Sequence[str] = ()
+                    ) -> list[str]:
+    """Item refs whose text carries protected material (C4): a protected text whole, or any of its lines of at least
+    LEAK_MIN_CHARS characters (whitespace-normalised) that is not public (a line a protected test shares with an
+    APPROVED requirement it tests, such as the criterion's own words, is public). `protected` holds the protected test
+    bodies, the QA reference criteria and hidden grader material the plane knows for the project."""
+    def norm(x: str) -> str:
+        return " ".join(x.split())
+    pub = norm("\n".join(public))
+    frags: set[str] = set()
+    wholes: list[str] = []
+    for item in protected:
+        t = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
+        if len(norm(t)) >= LEAK_MIN_CHARS:
+            wholes.append(norm(t))
+        for line in t.splitlines():
+            n = norm(line)
+            if len(n) >= LEAK_MIN_CHARS and n not in pub:
+                frags.add(n)
+    out = []
+    for ref, text in texts.items():
+        n = norm(text)
+        if any(w and w in n for w in wholes if w not in pub) or any(f in n for f in frags):
+            out.append(ref)
+    return out
+
+
 def _cap(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -104,8 +138,10 @@ class TaskContext:
 
     def __init__(self, store: Any, *, bundles: BundleStore, model_of: Callable[[Mapping[str, Any]], tuple],
                  gateway_allows: Callable[[str], bool], proposal_kinds_of: Callable[[str, str], Sequence[str]],
-                 canaries: Sequence[str] = (), max_item_chars: int = 12000):
+                 canaries: Sequence[str] = (), max_item_chars: int = 12000,
+                 protected_of: Callable[[str], Sequence[str | bytes]] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
+        self.protected_of = protected_of
         self.gateway_allows, self.kinds_of = gateway_allows, proposal_kinds_of
         self.canaries, self.max_chars = list(canaries), int(max_item_chars)
 
@@ -129,11 +165,28 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
+        if kind != "VERIFICATION_JOB":     # C4: a worker other than the assurance job never sees protected material
+            self._refuse_leaks(pid, items)
         model, profile = self.model_of(task)
         h = hashlib.sha256(str(run.get("id") or run.get("run_id") or "").encode() + b"\0" + pid.encode()).digest()
         return build_bundle(role=role, task_kind=kind, model=model, model_profile=profile, items=items,
                             gateway_allows=self.gateway_allows, canaries=self.canaries,
                             bundle_id=new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10]))
+
+    def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
+        """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
+        QA reference criteria, hidden grader data). Without the port nothing is scanned here; the composition that
+        holds protected material for a project must supply it."""
+        if self.protected_of is None:
+            return
+        protected = list(self.protected_of(pid) or ())
+        if not protected:
+            return
+        public = [i.text for i in items if i.kind == "REQUIREMENT"]
+        leaks = protected_leaks({i.ref: i.text for i in items}, protected, public)
+        if leaks:
+            raise PolicyDenied(f"context for project {pid} would carry protected test, reference-criterion or grader "
+                               f"material in {leaks} (C4, SR-15): refused")
 
     def _item(self, kind: str, ref: str, title: str, state: str, data: Any) -> CandidateItem:
         body = data if isinstance(data, str) else _json(data)
@@ -246,4 +299,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["CONSUMES", "DELIVERABLES", "TaskContext", "objective_text"]
+__all__ = ["CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]

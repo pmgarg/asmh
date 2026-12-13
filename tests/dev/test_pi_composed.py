@@ -28,7 +28,7 @@ from asmh.api.telemetry import Collector, completeness
 from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.workspaces import IncrementWorkspaces
-from asmh.adapters.api import container_confinement_of, k1_workspace_of
+from asmh.adapters.api import container_confinement_of, k1_workspace_of, record_model_provenance
 from asmh.adapters.trial import mount_plan_check
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
@@ -78,6 +78,7 @@ class PiPlatform(RunPlatform):
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
+        pi.on_model_provenance = lambda rid, prov: record_model_provenance(self.eng, rid, prov)     # C6
         transports = {route.name: unix_transport(root / "model" / "model.sock")} if self.model is not None else {}
         self.gateway_for = self.cp.model_gateway_for(
             ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
