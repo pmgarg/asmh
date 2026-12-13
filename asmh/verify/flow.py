@@ -78,6 +78,63 @@ class ReviewJobService:
 
 
 ENQUEUE_EFFECT, ENQUEUE_OWNER = "verification.enqueue", "C13.controller"
+
+
+def task_verification_guards(*, evidence_store_of: Callable[[str], Any], current_versions_of: Callable[[str, Mapping], Any],
+                             evidence_status: Callable[..., str]) -> dict[str, Callable]:
+    """K2 guard predicates over D's verification records, for A's ControlPlane._verification_guards (S1.16.1):
+
+    * ``no_unresolved_gap`` (T12): false while the controller's obligation set carries run gaps, or any CURRENT
+      evidence record it cites for the frozen candidate carries non-empty ``result.gaps`` (C13.2 unsupported claims).
+      No obligation set, no store, or an unreadable record: false (fail closed).
+    * ``candidate_current`` (T22): the SUSPENDED task came from VERIFYING, its verification job was started by the
+      controller for the task's current run, and that frozen candidate is still the source commit in force (not
+      superseded) per ``current_versions_of``; otherwise false.
+    The three callables are A's composition (B's project evidence store, the versions in force, B's evidence_status)."""
+
+    def no_unresolved_gap(ctx):
+        d = thaw(ctx.entity.data)
+        obs = d.get("obligation_set")
+        if not isinstance(obs, Mapping) or obs.get("by") != CONTROLLER["id"]:
+            return False, "no obligation set recorded by the verification controller"
+        if obs.get("gaps"):
+            return False, f"unresolved gaps in the verification run: {list(obs['gaps'])[:5]}"
+        pid = d.get("project_id") or ctx.command.project_id
+        store = evidence_store_of(pid) if evidence_store_of else None
+        if store is None:
+            return False, "no evidence store: gaps cannot be checked (fail closed)"
+        current, revoked = current_versions_of(pid, d), store.revoked_ids()
+        open_ = []
+        for o in obs.get("observed") or []:
+            eid = o.get("evidence_id")
+            if not eid:
+                continue
+            try:
+                rec = store.get(eid)
+            except Exception as e:                    # NotFound, rejected signature ...: fail closed
+                return False, f"evidence {eid} unreadable: {type(e).__name__}"
+            if (rec["subject"].get("source_commit") == obs.get("candidate")
+                    and evidence_status(rec, current, revoked) == "CURRENT" and (rec["result"].get("gaps") or [])):
+                open_.append(eid)
+        return (not open_), (f"unresolved gaps in current evidence {open_}" if open_ else "no unresolved gap")
+
+    def candidate_current(ctx):
+        d = thaw(ctx.entity.data)
+        if ctx.entity.state != "SUSPENDED" or d.get("suspended_from") != "VERIFYING":
+            return False, "not a task suspended from VERIFYING"
+        job = d.get("verification_job")
+        if not isinstance(job, Mapping) or job.get("by") != CONTROLLER["id"]:
+            return False, "no verification job started by the controller"
+        if job.get("run_id") != d.get("current_run_id"):
+            return False, "the verification job is for another run"
+        pid = d.get("project_id") or ctx.command.project_id
+        cur = current_versions_of(pid, d) if current_versions_of else None
+        commit = getattr(cur, "source_commit", None)
+        if commit != job.get("candidate"):
+            return False, f"candidate {job.get('candidate')} superseded (in force: {commit})"
+        return True, "frozen candidate still current"
+
+    return {"no_unresolved_gap": no_unresolved_gap, "candidate_current": candidate_current}
 REQUEST_RECORD = "verification_request"
 
 
@@ -128,6 +185,13 @@ class VerificationController:
         if why:
             raise Conflict(f"verification refused: {why}")
         job = _Job(run_id, threading.Event(), threading.Event())
+        prior = thaw(p.data.get("verification_job"))
+        if not (isinstance(prior, dict) and prior.get("run_id") == run_id and prior.get("candidate") == candidate):
+            # the frozen candidate of this run's verification job (T22 candidate_current reads it after a suspension)
+            self.engine.record_data("task", task_id, {"verification_job": {
+                "by": CONTROLLER["id"], "run_id": run_id, "candidate": candidate, "started_at": self.clock()}},
+                expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                note="verification controller: verification job started")
         with self._lock:
             cur = self._jobs.get(task_id)
             if cur is not None and not cur.done.is_set():
@@ -234,4 +298,4 @@ class VerificationController:
         dispatcher.register(ENQUEUE_EFFECT, ENQUEUE_OWNER, self.enqueue)
 
 
-__all__ = ["ENQUEUE_EFFECT", "REVIEW_FAMILIES", "ReviewJobService", "VerificationController"]
+__all__ = ["ENQUEUE_EFFECT", "REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "task_verification_guards"]
