@@ -8,14 +8,16 @@ from asmh.adapters.shim import DeliveryFailed, RunRevoked, Shim, ShimConfig, Too
 from asmh.adapters.manager import EFFECTS, STALE_DROP, AdapterManager, ManagedRuns, SandboxPort
 from asmh.adapters.conformance import (PROBE_MAX_AGE, PROBED_CAPABILITIES, ProbeLedger, ProbeRecord, ProbeTarget,
                                        effective_capabilities, negotiate, run_suite)
+from asmh.adapters.proposal_tool import body_schema as proposal_body_schema, kinds_for as proposal_kinds_for
+from asmh.adapters.trial import PiTrial
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_transitions
-from asmh.adapters.runflow import (ACK_RECORD, TRAJECTORY_RECORD, TrajectoryRecorder, trajectory_event,
+from asmh.adapters.runflow import (ACK_RECORD, RESULT_RECORD, run_result_of, TRAJECTORY_RECORD, TrajectoryRecorder, trajectory_event,
                                    EngineRunDirectory, EngineRunSink, LoopCheckedDecider,
                                    ProposalPipeline, RejectAllProposals, RequestBuilder, RunLauncher,
                                    RuntimeCatalogue, RuntimeGuards, Selection)
 from asmh.adapters.workspaces import IncrementWorkspaces, workspace_mode
 
-__all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
+__all__ = ["RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
            "LaunchRefused", "ResumeImpossible", "message_issues", "resume_idempotency_key", "start_idempotency_key",
            "validate_message", "PermissionDecider", "Reply", "RunDirectory", "RunEndpoints", "RunSink", "RunView",
            "DeliveryFailed", "RunRevoked", "Shim", "ShimConfig", "ToolOutcome", "EFFECTS", "STALE_DROP",

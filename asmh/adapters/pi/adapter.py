@@ -33,6 +33,7 @@ from asmh.adapters.pi.model_channel import serve_model_channel
 from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, serve_json
 from asmh.adapters.sdk import LaunchRefused
 from asmh.adapters.tools import TOOLS
+from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
 from asmh.core.interfaces import record_digest
 
 IMAGE = "asmh-pi-runtime:dev"
@@ -59,8 +60,14 @@ def code_digest() -> str:
 def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
     data = json.loads(bundle)
     parts = [f"## {ref}\n{text}" for ref, text in data.get("contents", {}).items()]
-    return ("You are the builder for one task. The task context follows; the same bundle is at "
-            f"{compat.BUNDLE_MOUNT}. Use only the provided tools. Stop when the objective is met.\n\n"
+    role, kind = request.get("role", "builder"), request.get("task_kind", "IMPLEMENTATION")
+    kinds = proposal_config(role, kind)["proposal_kinds"] if role and kind else []
+    ask = ("" if not kinds else
+           " You change project state only through proposals: call `proposal_schema` for a kind, then `propose` with a "
+           "body valid against it; read the answer, and fix and resend a REJECTED proposal. Proposal kinds offered: "
+           + ", ".join(kinds) + ".")
+    return (f"You are the {role} for one {kind} task. The task context follows; the same bundle is at "
+            f"{compat.BUNDLE_MOUNT}. Use only the provided tools.{ask} Stop when the objective is met.\n\n"
             + "\n\n".join(parts))
 
 
@@ -135,11 +142,13 @@ class PiAdapter(ContainerAdapter):
             raise
         model_sock = "/asmh/sock/model.sock"
         lim = request["limits"]
+        props = proposal_config(request["role"], request["task_kind"])     # A-PRN-1: kinds of (role, task kind)
         cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
                "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
                "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
                "prompt": self.prompt_of(request, bundle),
-               "tools": [t for t in TOOLS if t in request["tool_allowlist"]],
+               "tools": [t for t in TOOLS if t in request["tool_allowlist"]] + (list(PROPOSAL_TOOLS) if props["proposal_kinds"] else []),
+               **props, "workspace_mode": request["workspace"].get("mode", "rw"),
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION}

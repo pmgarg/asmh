@@ -1,0 +1,230 @@
+"""Task context port for the run request (S1.8.1; FR-CX-01; LLD C12.1; A-PRN-1).
+
+`TaskContext` is RequestBuilder's `context(run, task) -> {ref, digest}` port. For one run it gathers, from committed
+state only, what the worker needs to do its task and nothing else:
+
+* the OBJECTIVE (pinned): the task's own objective and completion check, and for its (role, task kind) what to
+  deliver and as which proposal kinds (DISCOVERY: one discovery_report.submit; ELICITATION: requirement.draft per
+  requirement, constraint.add, then one elicitation_report.submit; DESIGN: one design_compilation.submit with
+  interface contracts and ADRs; PLANNING: one task_graph.update; ...);
+* the project's accepted request (record:project_request, the one the project's request_ref names);
+* the prior stages' artifacts that the task kind consumes (discovery report, elicitation reports, constraints,
+  requirements, research plan, design compilation, interface contracts, ADRs), each labelled with its state, so a
+  worker never mistakes a draft for an approved artifact;
+* for implementation and repair tasks the requirements the task names (requirement_refs), else the approved ones.
+
+The bundle is built by `build_bundle` (role and data-class filtering, secret and canary exclusion, pinned objective
+must survive) and stored in the content-addressed `BundleStore`, whose `resolve` is the adapter's bundle resolver.
+Every item is capped (`max_item_chars`) and says so when cut (token-efficiency rule SI-01: minimal bundles). Nothing
+here decides: an artifact's approval is whatever the control plane recorded."""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
+from asmh.core.interfaces import NotFound, ValidationError, new_id
+
+PROPOSE = ("Change project state only through proposals: call `proposal_schema` for a kind, send `propose` with a "
+           "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
+
+# What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+DELIVERABLES: dict[str, str] = {
+    "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
+                 "`discovery_report.submit` proposal: the report states the problem, users, scope, open questions and "
+                 "risks, and binds the request it read (request_ref). Do not write code.",
+    "ELICITATION": "Turn the request and the discovery report into requirements. Send one `requirement.draft` per "
+                   "requirement, each with testable acceptance criteria, `constraint.add` for every constraint the "
+                   "request imposes, `consultation.request` only for a question that blocks you, and finally exactly "
+                   "one `elicitation_report.submit` that lists what you drafted. Do not write code.",
+    "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
+              "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
+              "architecture decision, and `requirement.derive` only for a requirement the design must add. Do not "
+              "write product code.",
+    "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
+                "`objectives` are this cycle's selected objectives from the capability register (at most three), "
+                "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
+                "the approved requirement references of its capability and its dependencies (acyclic). When the "
+                "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
+                "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
+                "capability, signals) as `proposal_schema` shows. Do not write code.",
+    "RESEARCH": "Answer the research question of this task. Keep `research_plan.update` current, add evidence with "
+                "`research_evidence.add`, and finish with one `research_report.submit`.",
+    "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
+                      "criteria of the named requirements hold; run the visible tests. The harness commits your "
+                      "changes when you stop.",
+    "REPAIR": "Repair the defect named in the objective in the workspace, keep every passing test passing, and run "
+              "the visible tests. The harness commits your changes when you stop.",
+    "VERIFICATION_JOB": "Carry out the verification job in the objective and submit its result as the proposal "
+                        "kind your assurance type allows.",
+}
+
+# Which prior artifacts each task kind consumes.
+CONSUMES: dict[str, tuple[str, ...]] = {
+    "DISCOVERY": (),
+    "ELICITATION": ("discovery", "requirements_all"),
+    "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
+    "RESEARCH": ("discovery", "requirements", "research_plan"),
+    "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
+    "REPAIR": ("constraints", "task_requirements", "design"),
+    "VERIFICATION_JOB": ("task_requirements",),
+}
+DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_decision")
+CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
+
+
+def _cap(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n[asmh: cut at {limit} of {len(text)} characters]"
+
+
+def _json(data: Any) -> str:
+    return json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> str:
+    kind, role = task.get("kind"), task.get("role")
+    lines = [f"Task kind: {kind} (role: {role}).",
+             f"Objective: {task.get('objective') or '(none recorded)'}",
+             f"Completion check: {task.get('completion_check') or '(none recorded)'}", "",
+             "What to deliver: " + DELIVERABLES.get(str(kind), "Meet the objective.")]
+    if proposal_kinds:
+        lines += ["", PROPOSE + "Kinds you may propose: " + ", ".join(proposal_kinds) + "."]
+    return "\n".join(lines)
+
+
+class TaskContext:
+    """`context(run, task)` for RequestBuilder. `model_of(task) -> (model, model_profile)` is the same callable the
+    RequestBuilder routes with; `gateway_allows(data_class)` is the routed gateway's data-class policy (B, C19.3);
+    `proposal_kinds_of(role, task_kind)` lists the kinds the runtime offers (asmh.adapters proposal tools)."""
+
+    def __init__(self, store: Any, *, bundles: BundleStore, model_of: Callable[[Mapping[str, Any]], tuple],
+                 gateway_allows: Callable[[str], bool], proposal_kinds_of: Callable[[str, str], Sequence[str]],
+                 canaries: Sequence[str] = (), max_item_chars: int = 12000):
+        self.store, self.bundles, self.model_of = store, bundles, model_of
+        self.gateway_allows, self.kinds_of = gateway_allows, proposal_kinds_of
+        self.canaries, self.max_chars = list(canaries), int(max_item_chars)
+
+    def __call__(self, run: Mapping[str, Any], task: Mapping[str, Any]) -> dict[str, str]:
+        bundle = self.build(run, task)
+        return {"ref": self.bundles.put(bundle), "digest": bundle.digest}
+
+    # ------------------------------------------------------------------------------------------------- build
+    def build(self, run: Mapping[str, Any], task: Mapping[str, Any]):
+        pid, kind, role = task.get("project_id"), str(task.get("kind")), str(task.get("role"))
+        if not pid:
+            raise ValidationError("task has no project_id: no context can be gathered")
+        items = [CandidateItem("OBJECTIVE", "objective", objective_text(task, list(self.kinds_of(role, kind))),
+                               "SPEC", pinned=True)]
+        with self.store.read() as u:
+            project = u.projections.get("project", pid)
+            if project is None:
+                raise NotFound(f"no project {pid}")
+            pdata = dict(project.data)
+            items += self._request(u, pdata)
+            for part in CONSUMES.get(kind, ()):
+                items += getattr(self, f"_{part}")(u, pid, pdata, task)
+        model, profile = self.model_of(task)
+        h = hashlib.sha256(str(run.get("id") or run.get("run_id") or "").encode() + b"\0" + pid.encode()).digest()
+        return build_bundle(role=role, task_kind=kind, model=model, model_profile=profile, items=items,
+                            gateway_allows=self.gateway_allows, canaries=self.canaries,
+                            bundle_id=new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10]))
+
+    def _item(self, kind: str, ref: str, title: str, state: str, data: Any) -> CandidateItem:
+        body = data if isinstance(data, str) else _json(data)
+        return CandidateItem(kind, ref, _cap(f"{title} [state: {state}]\n{body}", self.max_chars), "SPEC")
+
+    def _records(self, u, record_type: str, pid: str) -> list:
+        return sorted((p for p in u.projections.list(f"record:{record_type}") if p.data.get("project_id") == pid),
+                      key=lambda p: p.entity_id)
+
+    def _request(self, u, pdata) -> list[CandidateItem]:
+        ref = pdata.get("request_ref") or {}
+        p = u.projections.get("record:project_request", ref.get("id", "")) if ref.get("id") else None
+        if p is None:
+            return []
+        d = {k: v for k, v in dict(p.data).items() if k not in ("project_id", "submitted_by", "accepted_by")}
+        return [self._item("REQUIREMENT", f"request/{p.entity_id}", "Accepted project request",
+                           str(d.get("status", p.state)), d)]
+
+    def _discovery(self, u, pid, pdata, task) -> list[CandidateItem]:
+        rep = pdata.get("discovery_report")
+        return [self._item("HANDOFF_SUMMARY", "discovery-report", "Discovery report",
+                           "recorded" if pdata.get("discovery_report_digest") else "unbound", rep)] if rep else []
+
+    def _elicitation(self, u, pid, pdata, task) -> list[CandidateItem]:
+        return [self._item("HANDOFF_SUMMARY", f"elicitation/{p.entity_id}", "Elicitation report", p.state,
+                           {k: v for k, v in dict(p.data).items() if k != "project_id"})
+                for p in self._records(u, "elicitation_report", pid)]
+
+    def _constraints(self, u, pid, pdata, task) -> list[CandidateItem]:
+        return [self._item("CONSTRAINTS", f"constraint/{p.entity_id}", "Constraint", p.state,
+                           {k: v for k, v in dict(p.data).items() if k != "project_id"})
+                for p in self._records(u, "constraint", pid)]
+
+    def _requirement_items(self, reqs) -> list[CandidateItem]:
+        return [self._item("REQUIREMENT", f"requirement/{p.entity_id}@{p.data.get('version')}",
+                           f"Requirement {p.entity_id} version {p.data.get('version')} (cite as "
+                           f"{{\"id\": \"{p.entity_id}\", \"version\": {p.data.get('version')}}})", p.state,
+                           {k: v for k, v in dict(p.data).items() if k != "project_id"}) for p in reqs]
+
+    def _project_requirements(self, u, pid) -> list:
+        return sorted((p for p in u.projections.list("requirement") if p.data.get("project_id") == pid),
+                      key=lambda p: p.entity_id)
+
+    def _requirements(self, u, pid, pdata, task) -> list[CandidateItem]:
+        return self._requirement_items(p for p in self._project_requirements(u, pid) if p.state == "APPROVED")
+
+    def _requirements_all(self, u, pid, pdata, task) -> list[CandidateItem]:
+        return self._requirement_items(p for p in self._project_requirements(u, pid)
+                                       if p.state not in ("SUPERSEDED", "WITHDRAWN"))
+
+    def _task_requirements(self, u, pid, pdata, task) -> list[CandidateItem]:
+        refs = [r.get("id") for r in task.get("requirement_refs") or () if isinstance(r, Mapping)]
+        if not refs:
+            return self._requirements(u, pid, pdata, task)
+        found = [u.projections.get("requirement", r) for r in refs]
+        missing = [r for r, p in zip(refs, found) if p is None or p.data.get("project_id") != pid]
+        if missing:
+            raise NotFound(f"task names requirements that do not exist in its project: {missing}")
+        return self._requirement_items(found)
+
+    def _research_plan(self, u, pid, pdata, task) -> list[CandidateItem]:
+        return [self._item("RESEARCH_NOTE", f"research-plan/{p.entity_id}", "Research plan", p.state,
+                           {k: v for k, v in dict(p.data).items() if k != "project_id"})
+                for p in self._records(u, "research_plan", pid)]
+
+    def _design(self, u, pid, pdata, task) -> list[CandidateItem]:
+        out = []
+        for rt, kind in zip(DESIGN_RECORDS, ("HANDOFF_SUMMARY", "INTERFACE_CONTRACT", "HANDOFF_SUMMARY")):
+            out += [self._item(kind, f"{rt}/{p.entity_id}@{p.version}", rt.replace("_", " ").capitalize(), p.state,
+                               {k: v for k, v in dict(p.data).items() if k != "project_id"})
+                    for p in self._records(u, rt, pid)]
+        return out
+
+
+    def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
+        task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
+        view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
+                "planning_task_budget": task.get("budget"),
+                "required_policies_allowed": ["egress_control", "secret_isolation", "tool_policy_hook",
+                                              "fs_confinement", "subprocess_containment", "telemetry"]}
+        return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
+                           view)]
+
+    def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """The capability register (SR-24): capabilities and this cycle's selected objectives."""
+        p = u.projections.get(f"record:{CAPABILITY_REGISTER}", pid)
+        if p is None:
+            return []
+        d = dict(p.data)
+        view = {"capabilities": d.get("capabilities"), "this_cycle": d.get("_plan")}
+        return [self._item("HANDOFF_SUMMARY", "capability-register", "Capability register and this cycle's plan",
+                           p.state, view)]
+
+
+__all__ = ["CONSUMES", "DELIVERABLES", "TaskContext", "objective_text"]

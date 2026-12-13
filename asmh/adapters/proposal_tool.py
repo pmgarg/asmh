@@ -1,0 +1,175 @@
+"""Proposal tools for agent runtimes (S1.6.2, S1.6.6; FR-RT-12, FR-RT-14; A-PRN-1; LLD C02.9, C11.2).
+
+A proposal is the only way an agent asks for a state change. The runtime offers the model two harness tools:
+
+* `proposal_schema(kind)`: the K5 body schema of one kind, self-contained (every `$ref` copied into `$defs`), so the
+  model sees exactly what the control plane will validate;
+* `propose(kind, body, target?, rationale?)`: the runtime fills the envelope (proposal id, run, lease, fencing token,
+  task, idempotency key), posts it to the run's B2 proposals endpoint and returns the K1 proposal-ack.
+
+Only the kinds proposal-kinds.yaml lists for the run's (role, task kind) are offered (`kinds_for`). This module
+decides nothing: the control plane's proposal pipeline validates the envelope and body, the run and its lease, the
+(role, task kind) pair, the K6 `proposal.commit` decision and the owner's semantic checks (C02.9), so a kind offered
+here can still be refused there. The envelope's identifiers are a function of (run, kind, target, body,
+rationale): the same
+proposal sent twice in one run is one proposal (the endpoint answers DUPLICATE), never two commits."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import posixpath
+import re
+from functools import lru_cache
+from importlib import resources
+from typing import Any, Mapping
+
+import yaml
+
+from asmh.core.interfaces import ValidationError, new_id
+from asmh.schemas import k5
+
+DIALECT = "https://json-schema.org/draft/2020-12/schema"
+TOOL_NAMES = ("propose", "proposal_schema")
+
+
+@lru_cache(maxsize=1)
+def _contract() -> dict[str, Any]:
+    src = resources.files("asmh.core").joinpath("contracts", "proposal-kinds.yaml")
+    return yaml.safe_load(src.read_text(encoding="utf-8"))["kinds"]
+
+
+def kinds_for(role: str, task_kind: str) -> list[str]:
+    """The proposal kinds a run of (role, task kind) may submit, in contract order."""
+    return [k for k, v in _contract().items() if role in v.get("roles", ()) and task_kind in v.get("task_kinds", ())]
+
+
+def schema_key(kind: str) -> str:
+    if kind not in _contract():
+        raise ValidationError(f"unknown proposal kind {kind!r}")
+    return "proposals/" + kind.replace(".", "-").replace("_", "-") + ".schema.json"
+
+
+def _def_name(key: str, pointer: str) -> str:
+    stem = key.removesuffix(".schema.json")
+    return re.sub(r"[^A-Za-z0-9]+", "_", f"{stem}{pointer}").strip("_")
+
+
+# Approved-in-flight body overlays the control plane validates instead of the frozen K5 body (workstream A's
+# split_planning_proposal): kind -> (package, resource). The overlay's relative references resolve as if it sat next
+# to the frozen body schema.
+OVERLAYS = {"task_graph.update": ("asmh.sched", "contracts/task-graph-update.cr-0013.schema.json")}
+
+
+def _overlay(kind: str) -> dict[str, Any] | None:
+    spec = OVERLAYS.get(kind)
+    if spec is None:
+        return None
+    try:
+        src = resources.files(spec[0]).joinpath(*spec[1].split("/"))
+        return json.loads(src.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ModuleNotFoundError):
+        return None
+
+
+@lru_cache(maxsize=None)
+def overlay_validator(kind: str):
+    """Validator of the overlay in force for `kind` (resolving its references in K5), or None."""
+    from jsonschema import Draft202012Validator
+    ov = _overlay(kind)
+    return None if ov is None else Draft202012Validator(ov, registry=k5().registry)
+
+
+@lru_cache(maxsize=None)
+def _body_schema(kind: str, frozen: bool = False) -> str:
+    """Self-contained copy of the kind's body schema (its overlay when one is in force, unless `frozen`): every
+    reference (other files, local `$defs`) becomes an entry of the root `$defs` and a `#/$defs/<name>` reference, so
+    recursive definitions stay exact."""
+    schemas = k5()
+    root_key = schema_key(kind)
+    root = None if frozen else _overlay(kind)
+    defs: dict[str, Any] = {}
+
+    def target(base_key: str, ref: str) -> tuple[str, str]:
+        file, _, frag = ref.partition("#")
+        key = posixpath.normpath(posixpath.join(posixpath.dirname(base_key), file)) if file else base_key
+        return schemas.key_for(key), frag
+
+    def node_at(key: str, pointer: str) -> Any:
+        node: Any = schemas.schema(key)
+        for part in [p for p in pointer.split("/") if p]:
+            node = node[part.replace("~1", "/").replace("~0", "~")]
+        return node
+
+    def rewrite(node: Any, base_key: str) -> Any:
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                if k == "$ref" and isinstance(v, str):
+                    key, ptr = target(base_key, v)
+                    name = _def_name(key, ptr)
+                    if name not in defs:
+                        defs[name] = None                       # reserve first: recursive references terminate
+                        defs[name] = rewrite(_strip(node_at(key, ptr)), key)
+                    out[k] = f"#/$defs/{name}"
+                elif k in ("$defs", "$id", "$schema"):
+                    continue                                    # local $defs are reached through references only
+                else:
+                    out[k] = rewrite(v, base_key)
+            return out
+        if isinstance(node, list):
+            return [rewrite(v, base_key) for v in node]
+        return node
+
+    body = rewrite(_strip(root if root is not None else schemas.schema(root_key)), root_key)
+    out = {"$schema": DIALECT, **body}
+    if defs:
+        out["$defs"] = dict(sorted(defs.items()))
+    return json.dumps(out, sort_keys=True)
+
+
+def _strip(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: v for k, v in node.items() if k not in ("$id", "$schema")}
+    return copy.deepcopy(node)
+
+
+def body_schema(kind: str, *, frozen: bool = False) -> dict[str, Any]:
+    return json.loads(_body_schema(kind, frozen))
+
+
+def proposal_config(role: str, task_kind: str) -> dict[str, Any]:
+    """The runtime-config entries for the proposal tools of one run (empty kinds: the tools are not offered)."""
+    kinds = kinds_for(role, task_kind)
+    return {"proposal_kinds": kinds, "proposal_schemas": {k: body_schema(k) for k in kinds}}
+
+
+def envelope_ids(run_id: str, kind: str, target: Mapping[str, Any], body: Mapping[str, Any],
+                 rationale: str | None = None) -> tuple[str, str]:
+    """(proposal_id, idempotency_key) as a function of the run and everything the message carries: the endpoint
+    answers a reused key with a different request with 409, which the shim must read as a lost lease."""
+    canon = json.dumps({"kind": kind, "target": target, "body": body, "rationale": rationale}, sort_keys=True,
+                       separators=(",", ":"),
+                       ensure_ascii=False)
+    h = hashlib.sha256(f"{run_id}\0{canon}".encode()).digest()
+    return new_id("prp", ms=int.from_bytes(h[10:16], "big"), rand=h[:10]), f"{run_id}:prp:{h.hex()[:32]}"
+
+
+def default_target(kind: str) -> dict[str, Any]:
+    return {"entity": kind.split(".", 1)[0]}
+
+
+def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]:
+    """Local shape checks before anything is sent (the control plane repeats every check)."""
+    errs = []
+    if kind not in kinds:
+        errs.append(f"kind {kind!r} is not offered to this run; offered: {', '.join(kinds) or 'none'}")
+    if not isinstance(body, dict):
+        errs.append("body must be a JSON object")
+    if target is not None and (not isinstance(target, dict) or not isinstance(target.get("entity"), str)):
+        errs.append("target must be an object with a string `entity`")
+    return errs
+
+
+__all__ = ["OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
+           "proposal_config", "schema_key"]

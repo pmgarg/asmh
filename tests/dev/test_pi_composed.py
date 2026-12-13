@@ -45,7 +45,7 @@ class PiPlatform(RunPlatform):
     (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
 
     def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN,
-                 evidence=None, repo=None):
+                 evidence=None, repo=None, bundles=None, context=None, pipeline=None, workspace_port=None):
         self.root = root
         self.workspaces = None                     # repo given: the increment workspace port (S1.17.8) is composed
         (root / "model").mkdir()
@@ -61,16 +61,17 @@ class PiPlatform(RunPlatform):
         subprocess.run(g + ["commit", "-q", "-m", "seed"], check=True)
         subprocess.run(["chmod", "-R", "a+rwX", str(root / "piws")], check=True)
         pi = PiAdapter(workspace_root=root / "piws", model_profiles=[PROFILE],
-                       bundle_resolver=lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
+                       bundle_resolver=bundles.resolve if bundles is not None else lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
                        manifest_resolver=lambda ref: MANIFEST if ref == MREF else None,
                        model_gateway_for=lambda req: self.gateway_for(req), clock=lambda: clock.at,
                        run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id))
         decl = pi.declare()
         super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
                          tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,
-                         context=lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)},
-                         sandbox=self._sandbox_manager, evidence=evidence,
-                         workspace_port=None if repo is None else lambda plat: plat._increment_port(repo))
+                         context=(context(self) if context is not None
+                                  else lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)}),
+                         sandbox=self._sandbox_manager, evidence=evidence, pipeline=pipeline,
+                         workspace_port=workspace_port if repo is None else lambda plat: plat._increment_port(repo))
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints

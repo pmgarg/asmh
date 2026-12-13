@@ -96,6 +96,7 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
                         elicitation_report=latest[1]["report"] if latest else None,
                         elicitation_ref={"artifact_id": latest[0], "digest": latest[1]["digest"]} if latest else None,
                         req_id=stable_id("req", seed))
+        svc.attach_review(t["project_id"], report=latest[1]["report"] if latest else None)   # FR-RQ-07, no submit
         return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
 
     def derive(ctx):
@@ -156,6 +157,7 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
             "artifact_type": "elicitation-report", "data_class": "SPEC", "report": rep, "digest": record_digest(rep),
             "task_id": t["id"], "run_id": getattr(ctx.run, "run_id", None), "submitted_seq": seq},
             project_id=t["project_id"], actor=ACTOR, idempotency_key=key)
+        svc.attach_review(t["project_id"], report=rep)        # FR-RQ-07: the set with its report, no submit
         return {"entity": f"record:{ELICITATION_RECORD}", "id": aid, "version": p.version}
 
     def constraint(ctx):
