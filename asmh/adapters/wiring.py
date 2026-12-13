@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import Command, Conflict, OutboxDispatcher, OutboxItem, StateStore, TransitionEngine
 from asmh.adapters.manager import EFFECTS, AdapterManager
+from asmh.adapters.sdk import same_token
 
 OWNER = "C11.adapter_manager"
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
@@ -90,7 +91,7 @@ class EngineRuns:
                 if u.events.find(run_id, key) is not None:     # a concurrent delivery won the race
                     return
             p2, _ = self._run(run_id)
-            if p2 is not None and (p2.data.get("fencing_token") != fencing_token
+            if p2 is not None and (not same_token(p2.data.get("fencing_token"), fencing_token)
                                    or p2.state not in self._engine.k2.transition(tid).from_states):
                 return                                         # stale or moved on: logged by the engine
             raise

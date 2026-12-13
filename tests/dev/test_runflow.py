@@ -445,3 +445,35 @@ def test_renewal_refused_by_the_lease_manager_answers_409_with_its_reason(plat):
     plat.sink._renew = refuse
     r = heartbeat(plat, run)
     assert r.status == 409 and r.body["reason"] == "LEASE_EXPIRED"
+
+
+# ------------------------------------------------------------------- fencing token type at the B2 boundary (STR-03)
+
+def _span(p, impl, run):
+    return {"name": "asmh.tool", "span_id": "s1", "start": p.clock.iso(), "end": p.clock.iso(),
+            "attributes": {"asmh.project_id": p.prj, "asmh.task_id": impl, "asmh.run_id": run}}
+
+
+@pytest.mark.parametrize("endpoint", ["heartbeat", "events", "permission", "proposals", "result"])
+@pytest.mark.parametrize("bad", [1.0, True])
+def test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint(plat, endpoint, bad):
+    """JSON Schema 2020-12 accepts 1.0 as an integer and Python's 1.0 == 1 and True == 1 hold; the B2 gate must not:
+    a token that is not a real int is STALE_FENCING_TOKEN (409) on all five endpoints, with no effect."""
+    impl, run, tok = started(plat)
+    assert tok == 1
+    t = plat.proj("task", impl)
+    base = {"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": bad,
+            "idempotency_key": "key-" + new_id("evt")}
+    extra = {"heartbeat": {"ts": plat.clock.iso()}, "events": {"spans": [_span(plat, impl, run)]},
+             "permission": {"tool": "shell", "params": {"cmd": "ls"}, "params_digest": record_digest({"cmd": "ls"})},
+             "proposals": proposal(impl), "result": result(impl)}[endpoint]
+    body = {**base, **extra, "fencing_token": bad}
+    before = (plat.proj("task", impl).version, plat.proj("execution_run", run).version, t.data["lease_expires"])
+    r = plat.b2.handle(endpoint, run, token="wl-" + run, idempotency_key=body["idempotency_key"], body=body)
+    if r.status == 400:                                    # bool is not an integer in JSON Schema: refused earlier
+        assert bad is True
+    else:
+        assert r.status == 409 and r.body["reason"] == "STALE_FENCING_TOKEN", r.body
+    t2 = plat.proj("task", impl)
+    assert (t2.version, plat.proj("execution_run", run).version, t2.data["lease_expires"]) == before
+    assert plat.listing("record:proposal_ack") == [] and plat.state("task", impl) == "RUNNING"
