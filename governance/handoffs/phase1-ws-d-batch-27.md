@@ -238,6 +238,8 @@ Spec: governance/change-requests/CR-0012.md amendment 3 (governance/phase1-contr
 
 ## Candidate commit into the repository host (S1.17.1)
 
+(LLD-0.1 import rule: the worker imports asmh.verify only through asmh.verify.api, which now also exports MONITOR_AUDIT and design_compilation; lint-imports 1 kept, 0 broken.)
+
 - `GitHost.fetch_commit(source, sha, branch)`: checks on the source itself that it has the commit (an object the host
   already holds never counts), fetches only that commit (no tags, no other refs, no FETCH_HEAD; source hooks and
   fsmonitor neutralised for the upload side), creates refs/heads/<branch> create-only at exactly `sha`; a branch already

@@ -45,11 +45,10 @@ from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, new_id, thaw
 from asmh.sched.integration.controller import IntegrationController, MergeChecks
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
-from asmh.verify.enforcement import MONITOR
-from asmh.verify.integration import verify_merge_tree
-from asmh.verify.obligations import resolved_observations, verification_outcome
-from asmh.verify.product_loop import RUNTIME_INTERFACE_KINDS, ProductValidation
-from asmh.verify.test_jobs import _compilation
+from asmh.verify.api import MONITOR_AUDIT as MONITOR
+from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
+                             verify_merge_tree)
+from asmh.verify.api import design_compilation as _compilation
 
 DEPENDENCY_MANIFESTS = ("requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "poetry.lock", "uv.lock",
                         "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "go.sum",
