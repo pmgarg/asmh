@@ -1,0 +1,115 @@
+"""Owner committers for agent proposals that land in D's stores (LLD C02.9 pipeline, composed by A's ProposalPipeline).
+
+A's pipeline has already checked the K5 envelope and body, the run, lease and fencing token, the proposal kind for the
+role/task kind/assurance type, and K6 ``proposal.commit``. Each committer here is ``callable(ctx) -> {"entity", "id",
+"version"}``, where ctx carries ``.proposal``, ``.run`` (C's RunView), ``.task`` (proposing task data + "id", "state"),
+``.body`` and ``.idempotency_key``. Any AsmhError raised becomes the REJECTED acknowledgement.
+
+* ``protected_test.submit`` (SR-15, Z3 staging): the test goes into the project's ProtectedTestStore through the
+  controller's ``admit`` (SR-15 against the obligation of the CURRENT design compilation and the approved criteria; the
+  body bytes are fetched by their content digest from the run's output and must match). A test of a critical
+  requirement stays PROPOSED and a TEST_REVIEW approval is requested (reference kernel commit_protected_test_submit).
+  The proposing task must be a VERIFICATION_JOB of assurance type TEST_AUTHORING and must not be the builder.
+* ``merge.request``: a merge-request record AWAITING_VERIFICATION through the project's IntegrationController, the
+  requester being the proposing agent role (never a controller).
+* ``rubric_score.submit``: the score of a judge session is recomputed by the project's RubricScorer against the job
+  the proposing VERIFICATION_JOB belongs to (only when the composition supplies ``scorer_of`` and ``judge_job_of``).
+
+Every port fails closed: a missing store, obligation, body or job rejects the proposal.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import NotFound, PolicyDenied, ValidationError, bytes_digest, thaw
+from asmh.verify.protected_store import CONTROLLER as STORE_CONTROLLER
+
+TEST_AUTHORING = "TEST_AUTHORING"
+
+
+def _task(ctx) -> dict:
+    t = thaw(getattr(ctx, "task", None)) or {}
+    if not isinstance(t, dict) or not t.get("id") or not t.get("project_id"):
+        raise ValidationError("proposal without its proposing task")
+    return t
+
+
+def _body(ctx) -> dict:
+    b = thaw(getattr(ctx, "body", None))
+    if not isinstance(b, dict):
+        raise ValidationError("proposal body missing")
+    return b
+
+
+def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = None,
+                        obligation_of: Callable[[str, str], Mapping | None] | None = None,
+                        approved_criteria_of: Callable[[str], Iterable[str]] | None = None,
+                        critical_of: Callable[[str, Mapping], bool] | None = None,
+                        test_body_of: Callable[[Any, str], bytes] | None = None,
+                        request_test_review: Callable[[str, str, Mapping, Mapping], str] | None = None,
+                        integration_of: Callable[[str], Any] | None = None,
+                        scorer_of: Callable[[str], Any] | None = None,
+                        judge_job_of: Callable[[Mapping], tuple] | None = None) -> dict[str, Callable]:
+    """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
+    so A's pipeline rejects it as having no committer)."""
+    out: dict[str, Callable] = {}
+
+    if all((protected_store_of, obligation_of, approved_criteria_of, critical_of, test_body_of, request_test_review)):
+        def protected_test_submit(ctx) -> dict:
+            t, b = _task(ctx), _body(ctx)
+            if t.get("kind") != "VERIFICATION_JOB" or t.get("assurance_type") != TEST_AUTHORING:
+                raise PolicyDenied("protected tests are submitted only by TEST_AUTHORING verification jobs (SR-15)")
+            pid, test = t["project_id"], dict(b["test"])
+            if test.get("project_id") != pid:
+                raise ValidationError("protected test of another project")
+            store = protected_store_of(pid)
+            if store is None:
+                raise NotFound(f"no protected test store for project {pid} (fail closed)")
+            ob = obligation_of(pid, str(test.get("obligation_id")))
+            if ob is None:
+                raise PolicyDenied(f"SR-15: unknown obligation {test.get('obligation_id')} in the current design "
+                                   "compilation")
+            digest = test["body"]["content_digest"]
+            content = test_body_of(ctx, digest)
+            if not isinstance(content, (bytes, bytearray)) or bytes_digest(bytes(content)) != digest:
+                raise PolicyDenied("the run's output has no test body with the submitted content digest")
+            critical = bool(critical_of(pid, test["requirement"]))
+            handle = store.admit(STORE_CONTROLLER, test, bytes(content), obligation=ob,
+                                 approved_criteria=list(approved_criteria_of(pid)), critical=critical)
+            if critical:
+                request_test_review(pid, handle, test, t)
+            return {"entity": "protected_test", "id": handle, "version": 1}
+        out["protected_test.submit"] = protected_test_submit
+
+    if integration_of is not None:
+        def merge_request(ctx) -> dict:
+            t, b = _task(ctx), _body(ctx)
+            ctl = integration_of(t["project_id"])
+            if ctl is None:
+                raise NotFound(f"no integration controller for project {t['project_id']} (fail closed)")
+            role = t.get("role")
+            if not role:
+                raise ValidationError("proposing task has no role")
+            mr = ctl.request(t["id"], b, requester={"id": role, "kind": "agent_role"})
+            rec = ctl.requests[mr]
+            return {"entity": "record:merge_request", "id": mr, "version": rec.version}
+        out["merge.request"] = merge_request
+
+    if scorer_of is not None and judge_job_of is not None:
+        def rubric_score_submit(ctx) -> dict:
+            t, b = _task(ctx), _body(ctx)
+            if t.get("kind") != "VERIFICATION_JOB":
+                raise PolicyDenied("rubric scores come only from verification jobs")
+            scorer = scorer_of(t["project_id"])
+            found = judge_job_of(t)
+            if scorer is None or not found:
+                raise NotFound("no rubric scorer or judge job for this verification job (fail closed)")
+            job, rubric, family, judge = found
+            rec = scorer.submit(job, rubric, b["score"], rubric_family=family, judge=judge)
+            return {"entity": "record:rubric_score", "id": rec.id, "version": 1}
+        out["rubric_score.submit"] = rubric_score_submit
+
+    return out
+
+
+__all__ = ["proposal_committers"]
