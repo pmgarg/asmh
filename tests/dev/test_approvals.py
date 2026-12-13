@@ -105,7 +105,7 @@ class World:
     other owners' predicates are permissive stand-ins (they are tested by their owners)."""
 
     def __init__(self, store, *, waivers_enabled=False, policy_engine=None, registry=None, directory=None,
-                 operator_rule_current=None):
+                 operator_rule_current=None, operator_rule_digest=None):
         self.store, self.clock = store, Clock()
         self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}, "artifact": {}}   # subject type -> id -> current binds
         providers = {t: (lambda tbl: (lambda view, sid: tbl.get(sid)))(tbl) for t, tbl in self.binds.items()}
@@ -120,6 +120,7 @@ class World:
                                         clock=self.clock)
         self.revoked: set = set()
         self.g = ApprovalGuards(directory or DIRECTORY, providers, operator_rule_current=operator_rule_current,
+                                operator_rule_digest=operator_rule_digest,
                                 clock=self.clock, waiver_authority=authority,
                                 revoked_evidence=lambda: self.revoked, policy_engine=policy_engine,
                                 decision_context=lambda ctx: {k: v for k, v in action_input("tool.call", "x", {}).items()
@@ -705,3 +706,20 @@ def test_revoked_bound_evidence_stops_an_approval_at_use(w):
     unwired = ApprovalGuards(DIRECTORY, {})
     assert unwired.revoked_bound_evidence(data) == ["evd_01J00000000000000000000001"]     # fail closed
     assert unwired.revoked_bound_evidence({"binds": {}}) == []
+
+
+# ------------------------------------------------------------------------- review P01 sweep: missing authority fields
+@pytest.mark.parametrize("drop", [{"created_by": None}, {"created_by": {}}, {"created_by": {"id": ""}},
+                                  {"authors": None}, {"authors": "pat"}, {"authors": [1]}])
+def test_separation_of_duties_refuses_a_record_without_requester_or_authors(store, drop):
+    from types import SimpleNamespace as NS
+    from asmh.policy.approvals import SOD_UNKNOWN
+    w = World(store)
+    data = {"kind": "SPEC", "required_role": "owner", "created_by": {"id": "pat", "kind": "human"}, "authors": []}
+    data.update({k: v for k, v in drop.items()})
+    data = {k: v for k, v in data.items() if v is not None}
+    ctx = NS(entity=NS(data=data, entity_id="apr_x"), machine="approval", transition=NS(id="A01"),
+             command=NS(guard_inputs={"approver": "olivia"}, actor={"id": "olivia", "kind": "human"}))
+    assert w.g.separation_of_duties(ctx) == (False, SOD_UNKNOWN)
+    ok = {**data, "created_by": {"id": "pat", "kind": "human"}, "authors": []}
+    assert w.g.separation_of_duties(NS(**{**vars(ctx), "entity": NS(data=ok, entity_id="apr_x")}))[0] is True

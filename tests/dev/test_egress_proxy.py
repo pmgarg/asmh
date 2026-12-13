@@ -277,3 +277,57 @@ def test_grant_validation():
                                       secret_ref="v")], lambda r: "bad\nvalue", lambda e: None)
     with pytest.raises(PolicyDenied):
         b.inject(run_id="r", project_id=PRJ, role="b", handle="cred:a", host="a.example.com", port=443)
+
+
+# --------------------------------------------------------------------- review P09: destination binding, executed
+def _tunnel_hello(env, certs, target, server_hostname):
+    s, st = connect_tunnel(env, target, {"Proxy-Authorization": f"Bearer {token(env, 'builder')}"})
+    assert st == 200
+    ctx = ssl.create_default_context(cafile=str(certs / "ca.pem"))
+    if server_hostname is None:
+        ctx.check_hostname = False
+    try:
+        with ctx.wrap_socket(s, server_hostname=server_hostname) as tls:
+            tls.sendall(b"GET /t HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            return tls.recv(4096)
+    except (ssl.SSLError, OSError):
+        return None
+
+
+def test_p09_tunnel_sni_must_name_the_checked_destination(env, certs):
+    n = len(Upstream.seen)
+    # opened for api.example.com, then a TLS hello naming another host served from the same place: refused
+    assert _tunnel_hello(env, certs, "api.example.com:443", "files.example.com") is None
+    assert env["log"][-1]["decision"] == "DENY" and env["log"][-1]["sni"] == "files.example.com"
+    assert _tunnel_hello(env, certs, "api.example.com:443", None) is None          # no server name at all
+    assert env["log"][-1]["decision"] == "DENY"
+    assert len(Upstream.seen) == n                                                  # nothing reached the upstream
+    data = _tunnel_hello(env, certs, "api.example.com:443", "API.example.com")      # same name, any case: allowed
+    assert data and b" 200 " in data.split(b"\r\n")[0]
+    assert env["log"][-1]["decision"] == "ALLOW" and env["log"][-1]["sni"] == "API.example.com"
+
+
+def test_p09_tunnel_without_tls_is_refused(env):
+    s, st = connect_tunnel(env, "api.example.com:443", {"Proxy-Authorization": f"Bearer {token(env, 'builder')}"})
+    assert st == 200
+    s.sendall(b"GET / HTTP/1.1\r\nHost: evil.example.com\r\n\r\n")                 # plain text inside the tunnel
+    s.settimeout(5)
+    assert s.recv(4096) == b""
+    s.close()
+    assert env["log"][-1]["decision"] == "DENY" and "ClientHello" in env["log"][-1]["reason"]
+
+
+def test_p09_forwarded_host_header_cannot_redirect_the_request(env):
+    st, _, _ = get(env, "http://files.example.com/t", {"Proxy-Authorization": f"Bearer {token(env, 'builder')}",
+                                                         "Host": "evil.example.com"})
+    assert st == 200
+    hosts = [v for k, v in Upstream.seen[-1]["headers"].items() if k.lower() == "host"]
+    assert hosts == ["files.example.com"]                                          # the checked name, once
+
+
+def test_p09_sni_parser_refuses_malformed_and_ech():
+    from asmh.security.egress_proxy import _client_hello_sni
+    with pytest.raises(ValueError):
+        _client_hello_sni(b"\x16\x03\x01\x00\x05\x02\x00\x00\x01\x00")              # not a ClientHello
+    with pytest.raises(ValueError):
+        _client_hello_sni(b"\x16\x03\x01\x00\x04\x01\x00\x00\x50")                  # truncated

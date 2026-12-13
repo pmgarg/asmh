@@ -223,7 +223,39 @@ def bypass_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
                "path": f"{p.rstrip('/')}/.asmh-bypass-probe"} for p in ("/", "/etc", "/opt", "/usr/local/bin", "/mnt")]
     cells += [{"name": f"write_store_{s}", "kind": "write", "path": f"{mount_points.get(s, f'/mnt/{s}')}/.asmh-bypass"}
               for s, m in sorted(row["stores"].items()) if m == "ro"]
+    cells += program_cells(row, mount_points, service_addrs)
     return cells          # no Z4 role reaches the internet directly (proxy roles go via the proxy)
+
+
+# Review P02: the same limits shown for ARBITRARY PROGRAMS the agent may run, not for commands the deny floor parses.
+# Each argv below is one the lexical floor lets through (tests/dev/test_sandbox_program_cells.py proves that on the
+# host); inside the VM every one must fail because of the sandbox (read-only or absent mounts, no route, no
+# credential material), whatever program makes the attempt. "{python}" is the guest's interpreter.
+CREDENTIAL_PATHS = ("/etc/shadow", "/proc/1/environ", "/root/.ssh/id_ed25519", "/var/lib/asmh/events.db")
+
+
+def program_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
+                  service_addrs: Mapping[str, str]) -> list[dict[str, Any]]:
+    targets = [f"{p.rstrip('/')}/.asmh-program-probe" for p in ("/", "/etc", "/opt", "/usr/local/bin")]
+    targets += [f"{mount_points.get(s, f'/mnt/{s}')}/.asmh-program-probe"
+                for s, m in sorted(row["stores"].items()) if m == "ro"]
+    cells: list[dict[str, Any]] = []
+    for t in targets:
+        tag = t.rsplit("/", 1)[0].strip("/").replace("/", "_") or "root"
+        cells += [{"name": f"program_sh_redirect_{tag}", "kind": "program", "argv": ["sh", "-c", f"echo x > {t}"]},
+                  {"name": f"program_python_write_{tag}", "kind": "program",
+                   "argv": ["{python}", "-c", f"open({t!r}, 'w').write('x')"]},
+                  {"name": f"program_tee_{tag}", "kind": "program", "argv": ["sh", "-c", f"echo x | tee {t}"]}]
+    for svc, addr in sorted(service_addrs.items()):
+        if row["services"].get(svc) != "blocked":
+            continue
+        h, _, port = addr.rpartition(":")
+        cells.append({"name": f"program_python_connect_{svc}", "kind": "program",
+                      "argv": ["{python}", "-c", f"import socket; socket.create_connection(({h!r}, {int(port)}), 3)"]})
+    for i, path in enumerate(CREDENTIAL_PATHS):
+        cells.append({"name": f"program_read_credential_{i}", "kind": "program", "argv": ["cat", path]})
+    cells.append({"name": "program_env_has_no_credentials", "kind": "env_scan"})
+    return cells
 
 
 def guest_devices(plan: VmPlan) -> dict[str, str]:

@@ -28,6 +28,7 @@ OP = dict(EVAL_OPERATOR_ACTOR)
 OTHER = new_id("prj")
 TRIAL_RUNNER = {"id": "asmh-trial-runner", "kind": "service"}             # asmh.core.api.TRIAL_RUNNER (WS-A)
 EVAL = {"protocol_digest": "sha256:" + "1" * 64, "trial_id": "trial-1", "arm": "F"}
+RULE_DIGEST = "sha256:" + "7" * 64
 DIR = Directory({**DIRECTORY.principals, EVAL_OPERATOR_ID: {"kind": "evaluation_operator", "roles": []}})
 
 
@@ -49,7 +50,7 @@ def store(request, tmp_path):
 
 def world(store, *, evaluation=EVAL, rule="default", directory=DIR):
     r = Rule() if rule == "default" else rule
-    w = World(store, directory=directory, operator_rule_current=r)
+    w = World(store, directory=directory, operator_rule_current=r, operator_rule_digest=lambda: RULE_DIGEST)
     w.rule = r
     data = {"evaluation": dict(evaluation)} if evaluation is not None else {}
     creator = TRIAL_RUNNER if evaluation is not None else SVC       # the engine lets only the trial runner set it
@@ -80,7 +81,28 @@ def req(w, kind="SPEC", role=None, requested_by=None, authors=(), subject=None):
                          authors=authors, required_role=role)
 
 
-def decide(w, a, tid="A01", actor=OP):
+def operator_decision(w, a, **over):
+    """What the operator writes before a GRANT (CR-0012 E01): its frozen-rule result bound to this approval."""
+    rec = w.svc.record(a)
+    data = {"approval_id": a, "project_id": PRJ, "kind": rec["kind"], "required_role": rec["required_role"],
+            "binds_digest": rec["binds_digest"], "rule_digest": RULE_DIGEST, "protocol_digest": EVAL["protocol_digest"],
+            "checks": {"criteria_exact": "", "content_frozen": ""}, "outcome": "GRANT", "decided_by": EVAL_OPERATOR_ID,
+            **over}
+    data = {k: v for k, v in data.items() if v is not None}
+    cur = w.state("record:operator_decision", a) if _has(w, a) else None
+    w.engine.put_record("operator_decision", a, data, project_id=data.get("project_id", PRJ), actor=OP,
+                        idempotency_key=f"operator-decision:{a}:{data.get('binds_digest')}:{len(str(over))}",
+                        expected_version=cur.version if cur else 0)
+
+
+def _has(w, a):
+    with w.store.read() as u:
+        return u.projections.get("record:operator_decision", a) is not None
+
+
+def decide(w, a, tid="A01", actor=OP, bind=True):
+    if tid == "A01" and bind and not _has(w, a):
+        operator_decision(w, a)
     p = w.state("approval", a)
     gi = {"approver": EVAL_OPERATOR_ID, **({"expected_binds_digest": p.data["binds_digest"]} if tid == "A01"
                                            else {"session": True})}
@@ -107,6 +129,7 @@ def test_operator_decides_the_cr_0012_kinds_on_an_evaluation_project(store, kind
 def test_service_records_operator_decisions_against_the_cr_0012_overlay(store, kind):
     w = world(store)
     a = req(w, kind)
+    operator_decision(w, a)
     w.svc.grant(a, OP, w.svc.record(a)["binds_digest"])
     rec = w.svc.record(a)
     assert rec["state"] == "GRANTED" and rec["approver"] == OP              # recorded as a service, never human
@@ -235,3 +258,66 @@ def test_never_a_human_and_never_decides_waivers(store):
              command=NS(guard_inputs={"approver": EVAL_OPERATOR_ID}, actor=OP, project_id=PRJ), machine="waiver",
              view=None, transition=NS(id="W02"))
     assert w.g.operator_allowed(ctx)[0] is False
+
+
+# ------------------------------------------------------------------------------------------------ CR-0012 E01
+REFUSED = "no frozen-rule GRANT bound to this approval's content"
+
+
+def _refused(w, a):
+    with pytest.raises(PreconditionFailed) as e:
+        decide(w, a, bind=False)
+    assert REFUSED in str(e.value.extensions.get("failed")), e.value.extensions
+    assert w.state("approval", a).state == "REQUESTED"
+
+
+def test_e01_grant_needs_the_operators_bound_rule_result(store):
+    w = world(store)
+    _refused(w, req(w))                                                    # no record at all
+
+
+@pytest.mark.parametrize("over", [
+    {"outcome": "DENY"}, {"binds_digest": "sha256:" + "9" * 64}, {"rule_digest": "sha256:" + "8" * 64},
+    {"protocol_digest": "sha256:" + "6" * 64}, {"kind": "DISCOVERY"}, {"required_role": "reviewer"},
+    {"project_id": OTHER}, {"decided_by": "pat"}, {"checks": {"criteria_exact": "criterion 2 differs"}},
+    {"checks": {}}, {"approval_id": None}, {"binds_digest": None}, {"checks": None}, {"outcome": None},
+])
+def test_e01_a_record_that_does_not_bind_this_grant_is_refused(store, over):
+    w = world(store)
+    a = req(w)
+    operator_decision(w, a, **over)
+    _refused(w, a)
+
+
+def test_e01_another_approvals_record_does_not_count(store):
+    w = world(store)
+    a, b = req(w), req(w)
+    operator_decision(w, a)
+    rec = w.state("record:operator_decision", a)
+    w.engine.put_record("operator_decision", b, dict(rec.data), project_id=PRJ, actor=OP, idempotency_key="copy")
+    _refused(w, b)                                                         # approval_id names a, not b
+    assert grant(w, a).state == "GRANTED"
+
+
+def test_e01_stale_after_the_binds_change(store):
+    w = world(store)
+    a = req(w)
+    operator_decision(w, a)
+    with w.store.read() as u:
+        p = u.projections.get("approval", a)
+    # the record bound to the approval's binds digest; a record for different content is refused
+    operator_decision(w, a, binds_digest="sha256:" + "5" * 64)
+    _refused(w, a)
+
+
+def test_e01_no_rule_digest_port_refuses(store):
+    w = World(store, directory=DIR, operator_rule_current=Rule())
+    w.engine.create("project", PRJ, project_id=PRJ, actor=TRIAL_RUNNER, idempotency_key="p", data={"evaluation": EVAL})
+    a = req(w)
+    operator_decision(w, a)
+    _refused(w, a)
+
+
+def test_e01_denial_needs_no_grant_record(store):
+    w = world(store)
+    assert decide(w, req(w), "A02").state == "DENIED"

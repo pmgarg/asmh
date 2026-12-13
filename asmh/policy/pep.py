@@ -66,6 +66,7 @@ class PolicyEnforcementPoint:
             m = d["modified_action"]
             if record_digest(m["params"]) != m["params_digest"]:
                 raise PolicyDenied("modified action does not match its params digest", decision=d)
+            self._recheck_modified(inp, m, d)
             return execute(m)
         if d["decision"] == "ASK":
             return self._ask(inp, d, execute)
@@ -77,6 +78,19 @@ class PolicyEnforcementPoint:
                                         run_id=run_id, suspend_run=True)
         raise PolicyDenied("the action is denied by policy", decision=d)
 
+
+    def _recheck_modified(self, inp: Mapping[str, Any], m: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+        """Review P03, immediately before execution: the modified action keeps the original type and target and is
+        decided again (floor, input schema, bundle); only ALLOW, or MODIFY to exactly these params, lets it run."""
+        a = inp["action"]
+        if m.get("type") != a["type"] or m.get("target") != a["target"]:
+            raise PolicyDenied("a modified action may not change the action type or target", decision=d)
+        again = self.engine.recheck({**inp, "action": {"type": a["type"], "target": a["target"],
+                                                       "params": m["params"], "params_digest": m["params_digest"]}})
+        if again["decision"] == "ALLOW" or (again["decision"] == "MODIFY"
+                                            and again["modified_action"]["params"] == m["params"]):
+            return
+        raise PolicyDenied("the modified action is not authorised when decided again", decision=dict(again))
     def _ask(self, inp: Mapping[str, Any], d: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T]) -> T:
         if self.approvals is None:
             raise ApprovalRequired("the action needs an approval", decision=d)
