@@ -29,7 +29,7 @@ from asmh.core.api import (BudgetExhausted, Conflict, InMemoryStateStore, Precon
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
-from asmh.policy.api import Directory, HumanToken
+from asmh.policy.api import Directory, HumanToken, canonical_binds
 from asmh.arch.api import design_record_digest
 from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
 from asmh.sched.composition import ControlPlane
@@ -1556,10 +1556,13 @@ NOT_YET_IMPLEMENTED = {
                      "release_digests_unchanged", "release_requirements_current", "staging_authorization_current",
                      "staging_evidence_current"), "RELEASE_PHASE_4"),
     # research and design stage (P05, P07): S1.16.1 part 2 (A), on the phase 1 fallbacks (EXPERT_REVIEW_ROUTE,
-    # MANUAL_DESIGN_RECORD); P10 trace report (SR-11, trace validation report)
+    # MANUAL_DESIGN_RECORD)
     **dict.fromkeys(("research_resolved", "adrs_accepted", "interface_reviews_resolved", "architecture_selected",
-                     "design_coverage_complete", "arch_checks_registered", "protected_suite_ready",
-                     "trace_report_complete"), "S1.16.1_PART_2"),
+                     "design_coverage_complete", "arch_checks_registered", "protected_suite_ready"), "S1.16.1_PART_2"),
+    # P10 (SR-11): B's guard asmh.thread.api.trace_guards is delivered (ws-b 6abf355); A composes it once the
+    # control plane has a node-version resolver for every trace node type (requirement, criterion, interface and
+    # decision from the design record, code, test), with S1.16.1 part 2. Until then P10 fails closed.
+    "trace_report_complete": "TRACE_NODE_RESOLVER_S1.16.1_PART_2",
 }
 
 
@@ -1628,7 +1631,8 @@ def test_external_operations_are_composed_once_with_the_control_plane_clock(stor
     cp.dispatcher.drain()
     with store.read() as u:
         it = u.projections.get("side_effect_intent", iid)
-        assert intent_binds(ReadViewOf(u), iid)["fingerprint"] == it.data["fingerprint"]
+        b = intent_binds(ReadViewOf(u), iid)                    # B's ESCALATION binds: only its bind keys
+        assert canonical_binds(b) == b and len(b["artifact_digests"]) == 1
     assert it.state == "ABORTED" and seen == []                # I01 refused (no policy engine) -> I08, no call
     assert cp.owners["mismatch_resolution_recorded"] == "A" and cp.owners["policy_allow_current"] == "B"
 
