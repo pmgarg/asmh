@@ -234,3 +234,21 @@ mainly C's runtime mediation; B's part is listed under RC2.
 
 The base bundle version is now 1.0.0-phase1.3 (serial 1, never activated). Its digest changes, and it must be
 re-reviewed before anyone signs it.
+
+### cp26: credential-path floor (defence in depth, asked by A after review 12). FR-POL-07, NFR-SE-09
+- **Why.** Confinement only bounds writes. A read of the runner's model key, `~/.ssh`, `~/.aws` and the like is
+  stopped by the sandbox, which never mounts them (KVM program cells `program_read_credential_*`, P02). The floor now
+  refuses them too, so a sandbox mistake is not the only line.
+- **Fix.** `asmh/policy/floor.py`: `CREDENTIAL_PATHS` (runner `anthropic-api-key` / `openrouter-api-key`,
+  `~/.config/asmh`, `.ssh`, `.aws`, `.gnupg`, `.azure`, `.config/gcloud`, `.docker/config.json`, `.kube/config`,
+  `.netrc`, `.git-credentials`, `.pypirc`, `/etc/shadow|gshadow|sudoers`, `/run/secrets`, `/var/run/secrets`,
+  `/proc/<pid|self>/environ`, private-key names `id_rsa|id_dsa|id_ecdsa|id_ed25519`). It is checked on every path
+  parameter and on every command string (argv, `command`, `sh -c` payloads, so interpreter `-c` code too). DENY
+  `credential_path_access`. File content is not checked (it is data).
+- **Tests.** `tests/dev/test_policy_floor_credentials.py` (39): `cat ~/.config/asmh/anthropic-api-key`, `$HOME` and
+  `${HOME}` forms, substitutions, `sh -c`, `python3 -c "open(...)"`, `pathlib`/`expanduser` code, path parameters on
+  read and list tools; negatives: workspace files, a `secrets` package inside the workspace, `/proc/self/status`,
+  public keys in the workspace, write content naming the key path. The P02 cell test still holds: the only program
+  cells the floor refuses are the credential reads; the KVM probe runs them in the guest without the floor.
+- **Limitations.** A lexical check: an obfuscated spelling (`.s""sh`, a path built at run time) passes the floor and is
+  left to the sandbox, which is the enforcing control.
