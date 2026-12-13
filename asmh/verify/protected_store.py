@@ -91,6 +91,7 @@ class ProtectedTestStore:
     reviewer_roles: frozenset[str] = DEFAULT_REVIEWER_ROLES
     _tests: dict[str, _Entry] = field(default_factory=dict)
     _log: list[AccessRecord] = field(default_factory=list)
+    _req_versions: dict[str, int] = field(default_factory=dict)   # requirement id -> version in force (requirement_changed)
 
     # ------------------------------------------------------------------ access control and logging
     def _who(self, principal: Mapping) -> str:
@@ -164,8 +165,11 @@ class ProtectedTestStore:
         return handle
 
     def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW"):
-        """Bind a GRANTED TEST_REVIEW approval to a critical test (FR-VR-06). The caller has already checked that the
-        approval is current (C04, asmh.gates approval_current)."""
+        """Bind a GRANTED TEST_REVIEW approval to a critical test (FR-VR-06). The store checks the approval's binding
+        itself (as every other GRANTED reader does, S1.17.11 STR-08): the approval must bind the test's exact body
+        digest and its requirement at the version in force now, with an intact binds_digest (asmh.gates
+        binding_problems); a review of another body, of a superseded requirement version, or with no binding at all
+        is refused. A STALE test (new requirement version) therefore needs a review bound to the new version."""
         self._gate(principal, "record_review", purpose, handle, {"controller"})
         e = self._entry(handle)
         if not e.critical:
@@ -176,13 +180,43 @@ class ProtectedTestStore:
             raise PolicyDenied("TEST_REVIEW must be decided by a human")
         if approval.get("subject") not in (None, handle):
             raise PolicyDenied("TEST_REVIEW approval is bound to another test")
+        problems = self.review_binding_problems(handle, approval)
+        if problems:
+            raise PolicyDenied("TEST_REVIEW approval is not bound to this test as it is now: " + "; ".join(problems))
         e.reviewed_by = approval["id"]
         e.stale = False
         e.record["status"] = "ACCEPTED"
 
+    def current_requirement_version(self, requirement_id: str, default: int) -> int:
+        return self._req_versions.get(requirement_id, default)
+
+    def review_binding_problems(self, handle: str, approval: Mapping) -> list[str]:
+        """Empty when `approval` binds exactly this test now (body digest + requirement at its current version)."""
+        from asmh.gates.api import CurrentVersions, binding_problems
+        e = self._entry(handle)
+        req = e.record["requirement"]
+        cur_v = self.current_requirement_version(req["id"], req["version"])
+        body = bytes_digest(e.body)
+        b = approval.get("binds")
+        if not isinstance(b, Mapping):
+            return ["approval has no binds"]
+        p = []
+        if body not in (b.get("artifact_digests") or []):
+            p.append(f"test body {body} is not bound")
+        if {"id": req["id"], "version": cur_v} not in [dict(r) for r in (b.get("requirement_versions") or [])
+                                                        if isinstance(r, Mapping)]:
+            p.append(f"requirement {req['id']}@{cur_v} is not bound")
+        try:
+            p += binding_problems(approval, CurrentVersions(requirements={req["id"]: cur_v},
+                                                           artifact_digests=frozenset({body})))
+        except (KeyError, TypeError, ValueError) as x:       # malformed binds: refused, never admitted
+            p.append(f"malformed binds ({type(x).__name__})")
+        return p
+
     def requirement_changed(self, principal: Mapping, requirement_id: str, new_version: int) -> list[str]:
         """A new requirement version makes its tests STALE until re-reviewed (C13.3)."""
         self._gate(principal, "mark_stale", "requirement.new_version", requirement_id, {"controller"})
+        self._req_versions[requirement_id] = new_version
         out = []
         for h, e in self._tests.items():
             r = e.record["requirement"]
