@@ -1625,10 +1625,6 @@ NOT_YET_IMPLEMENTED = {
                      "product_validation_pass", "release_admissible", "release_authorization_stale",
                      "release_digests_unchanged", "release_requirements_current", "staging_authorization_current",
                      "staging_evidence_current"), "RELEASE_PHASE_4"),
-    # P10 (SR-11): B's guard asmh.thread.api.trace_guards is delivered (ws-b 6abf355); A composes it once the
-    # control plane has a node-version resolver for every trace node type (requirement, criterion, interface and
-    # decision from the design record, commit, test). Until then P10 fails closed.
-    "trace_report_complete": "TRACE_NODE_RESOLVER_S1.16.1",
 }
 
 
@@ -1647,7 +1643,7 @@ def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
         f"implemented but still listed: {sorted(set(NOT_YET_IMPLEMENTED) - unowned)}; "
         f"unowned and unlisted: {sorted(unowned - set(NOT_YET_IMPLEMENTED))}")
     implemented = used - unowned
-    assert len(implemented) == 80 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
+    assert len(implemented) == 81 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
 
 
 def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
@@ -1739,3 +1735,69 @@ def test_design_stage_guards_hold_p07_on_the_composed_plane(store):
     assert p.state("project", p.prj) == "IMPLEMENTATION"
     log = [r for r in p.protected_store(p.prj).access_log() if r.purpose == "P07"]
     assert log and all(r.allowed and r.principal == "service:asmh-verification-controller" for r in log)
+
+
+def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
+    """S1.16.1 + B S1.12.1 (SR-11, G13): B's trace_report_complete on the production composition with A's node-version
+    resolver. With no links the report is INCOMPLETE; with the interface realising the criterion (human semantic
+    check), the merged commit implementing it and a protected test verifying it (behavioural PASS) it is COMPLETE;
+    a new reviewed version of the interface makes every link to the old version stale."""
+    from asmh.core.transitions import GuardContext
+    from asmh.thread.trace import VALIDATOR_ID, TraceGraph
+    commit = "c" * 40
+    p = Platform(store, trace_extra=lambda pid, t, i: "1" if (t, i) == ("TEST", "t_approve") else None)
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr, OWNER)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    d = manual_design(p)
+    fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
+    p.eng.put_record("verified_baseline", new_id("art"), {"commit": commit, "verified_commit": commit},
+                     project_id=p.prj, actor={"id": "asmh-integration-controller", "kind": "service"},
+                     idempotency_key="b1")
+
+    def guard():
+        with p.store.read() as u:
+            view = ReadView(u)
+            ent = view.projection("project", p.prj)
+            ctx = GuardContext(view, Command("project", p.prj, "P10", ent.version, SVC, "k", p.prj), "project", ent,
+                               K2.transition("P10"), None)
+            return p.eng.guards["trace_report_complete"](ctx)
+
+    def current(t, i):
+        with p.store.read() as u:
+            return p.cp._trace_versions(ReadView(u), p.prj)(t, i)
+    assert p.owners["trace_report_complete"] == "B" and guard()[0] is False
+    graph = TraceGraph(p.eng, current)
+    (c1,) = p.criteria()
+    iface = ("INTERFACE", "IF-APPROVE", current("INTERFACE", "IF-APPROVE"))
+    agent = {"id": "planner-1", "kind": "agent_role"}
+
+    def link(f, edge, t):
+        lk = {"artifact_type": "TraceLink", "schema_version": "1.0.0-draft.3", "project_id": p.prj, "version": 1,
+              "created_at": "2026-12-13T00:00:00.000Z", "produced_by": {"principal": agent}, "link_id": new_id("art"),
+              "from": {"type": f[0], "id": f[1], "version": f[2]}, "to": {"type": t[0], "id": t[1], "version": t[2]},
+              "edge": edge, "origin": "AGENT_PROPOSED",
+              "artifact_version": {"source_commit": commit, "artifact_digest": "sha256:" + "ab" * 32},
+              "evidence": [{"method": "EXPLICIT_ANNOTATION", "ref": "design record"}],
+              "validation": {"status": "PROPOSED"}}
+        graph.propose(lk, actor=agent, idempotency_key=lk["link_id"])
+        return lk["link_id"]
+    crit = ("CRITERION", c1, current("CRITERION", c1))
+    l1 = link(iface, "realises", crit)
+    l2 = link(("COMMIT", commit, commit), "implements", iface)
+    l3 = link(("TEST", "t_approve", "1"), "verifies", crit)
+    at = "2026-12-13T01:00:00.000Z"
+    graph.validate(l1, by=REVIEWER, at=at, assurance={"semantic": "PASS"})
+    graph.validate(l2, by={"id": VALIDATOR_ID, "kind": "service"}, at=at, assurance={})
+    assert guard()[0] is False                                               # no behavioural evidence yet
+    graph.validate(l3, by={"id": VALIDATOR_ID, "kind": "service"}, at=at, assurance={"behavioural": "PASS"})
+    ok, why = guard()
+    assert ok, why
+    rec = p.proj("record:design_compilation", d)
+    content = thaw(rec.data)["content"]
+    content["interfaces"][0]["semantics"]["postconditions"] = ["the expense is APPROVED and audited"]
+    manual_design(p, content, rid=d, version=rec.version)                    # reviewed new version of IF-APPROVE
+    ok, why = guard()
+    assert not ok and f"'unrealised_criteria': ['{c1}']" in why             # the realises link is stale now
