@@ -298,6 +298,29 @@ class ProtectedTestStore:
                 out[oid] = "AWAITING_TEST_REVIEW"
         return out
 
+    def review_binds_now(self, principal: Mapping, handle: str, *, purpose: str) -> dict | None:
+        """What a TEST_REVIEW of this critical test binds as it is now (body digest + requirement at the version in force),
+        for B's binds_digest_current; None for an unknown or non-critical test (B then fails closed). Controller only."""
+        self._gate(principal, "review_binds", purpose, handle, {"controller"})
+        e = self._tests.get(handle)
+        if e is None or not e.critical:
+            return None
+        r = e.record["requirement"]
+        return {"artifact_digests": [bytes_digest(e.body)],
+                "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
+
+    def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
+        """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,
+        obligation, body digest and the requirement at the version in force. Controller only; logged."""
+        self._gate(principal, "awaiting_review", purpose, "*", {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+                r = e.record["requirement"]
+                out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
+                            "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}})
+        return out
+
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
 

@@ -4786,7 +4786,10 @@
     "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
     "tests/dev/test_verify_proposals.py::test_a_critical_test_stays_proposed_and_requests_a_test_review",
     "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals",
-    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review"
+    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review",
+    "tests/dev/test_verify_test_jobs.py::test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement",
+    "tests/dev/test_verify_test_jobs.py::test_a_requirement_change_needs_a_new_review_and_a_denial_is_not_asked_again",
+    "tests/dev/test_verify_test_jobs.py::test_a_review_granted_by_a_non_human_is_refused_by_the_store"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
@@ -4804,6 +4807,11 @@
      "with": "A",
      "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
      "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
+    },
+    {
+     "with": "A",
+     "item": "compose review_request_port(cp.approvals, protected_store_of) as proposal_committers(request_test_review=...), subject_binds['protected_test'] = protected_test_binds(protected_store_of), ProtectedTestJobs(..., approvals=cp.approvals).bind_reviews(pid) per conductor round; register asmh/verify/test_jobs.py::bind_reviews in GRANTED_USES (STR-08)",
+     "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)"
     }
    ]
   },

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import InMemoryStateStore, PolicyDenied, thaw
-from asmh.verify.api import ProtectedTestJobs
+from asmh.verify.api import ProtectedTestJobs, protected_test_binds, review_request_port
 from asmh.verify.jobs import CONTROLLER
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_verify_protected_store import (AGENTS, ALICE, CRIT_B, REQ2, admit, obligation, ptest, review,
@@ -137,3 +137,60 @@ def test_only_the_controller_orders_and_agents_cannot_propose_such_jobs():
                                objective="x", completion_check="x", requirement_refs=[], risk_class="LOW", budget=BUDGET,
                                created_at="2026-12-13T00:00:00Z")
     assert refuse_job_proposal({"id": "builder", "kind": "agent_role"}, [{"id": "t", "kind": "VERIFICATION_JOB"}])
+
+
+# ------------------------------------------------------------------ TEST_REVIEW: request port and binding step
+def _critical(pl):
+    s = protected_store()
+    h = admit(s, critical=True)
+    pl.stores[pl.p.prj] = s
+    pl.p.cp.subject_binds["protected_test"] = protected_test_binds(lambda pid: pl.stores.get(pid))   # A composes this
+    return s, h
+
+
+def _jobs(pl):
+    return ProtectedTestJobs(pl.p.eng, pl.p.clock.iso, BUDGET, lambda pid: pl.stores.get(pid), approvals=pl.p.approvals)
+
+
+def test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement(pl):
+    from asmh.core.api import bytes_digest
+    from tests.dev.test_verify_protected_store import BODY, REQ
+    s, h = _critical(pl)
+    test = {"requirement": {"id": REQ, "version": 1}, "body": {"content_digest": bytes_digest(BODY)}}
+    rid = review_request_port(pl.p.approvals, lambda pid: pl.stores.get(pid))(pl.p.prj, h, test, {})
+    rec = pl.p.approvals.record(rid)
+    assert rec["kind"] == "TEST_REVIEW" and rec["state"] == "REQUESTED" and rec["required_role"] == "reviewer"
+    assert rec["binds"]["artifact_digests"] == [bytes_digest(BODY)]
+    assert rec["binds"]["requirement_versions"] == [{"id": REQ, "version": 1}]
+    assert thaw(pl.p.proj("approval", rid).data["subject"]) == {"type": "protected_test", "id": h}
+    assert _jobs(pl).bind_reviews(pl.p.prj) == [{"handle": h, "approval": rid, "action": "REQUESTED"}]
+    pl.p.grant(rid, IF.REVIEWER)                                            # a human reviewer decides
+    assert _jobs(pl).bind_reviews(pl.p.prj) == [{"handle": h, "approval": rid, "action": "BOUND"}]
+    assert s.usable_for_pass(h) and _jobs(pl).bind_reviews(pl.p.prj) == []        # idempotent: nothing left
+    assert s.obligation_status(CONTROLLER, purpose="P07", obligation_ids=["TO-SUBMIT"]) == {"TO-SUBMIT": "READY"}
+
+
+def test_a_requirement_change_needs_a_new_review_and_a_denial_is_not_asked_again(pl):
+    from tests.dev.test_verify_protected_store import REQ
+    s, h = _critical(pl)
+    j = _jobs(pl)
+    (a,) = j.bind_reviews(pl.p.prj)                                        # first request lost: the worker asks
+    assert a["action"] == "REQUESTED_NEW"
+    pl.p.grant(a["approval"], IF.REVIEWER)
+    assert j.bind_reviews(pl.p.prj)[0]["action"] == "BOUND"
+    s.requirement_changed(CONTROLLER, REQ, 2)                               # the test is STALE until re-reviewed
+    (b,) = j.bind_reviews(pl.p.prj)
+    assert b["action"] == "REQUESTED_NEW" and b["approval"] != a["approval"]
+    assert pl.p.approvals.record(b["approval"])["binds"]["requirement_versions"] == [{"id": REQ, "version": 2}]
+    pl.p.approvals.deny(b["approval"], IF.REVIEWER)
+    assert [x["action"] for x in j.bind_reviews(pl.p.prj)] == ["DENIED"]
+    assert [x["action"] for x in j.bind_reviews(pl.p.prj)] == ["DENIED"] and not s.usable_for_pass(h)
+
+
+def test_a_review_granted_by_a_non_human_is_refused_by_the_store(pl):
+    s, h = _critical(pl)
+    j = _jobs(pl)
+    (a,) = j.bind_reviews(pl.p.prj)
+    with pytest.raises(Exception):
+        pl.p.grant(a["approval"], {"id": "builder-1", "kind": "agent_role"})   # B refuses an agent approver
+    assert j.bind_reviews(pl.p.prj)[0]["action"] == "REQUESTED" and not s.usable_for_pass(h)
