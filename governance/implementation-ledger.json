@@ -6337,7 +6337,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.17.11": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_structural_conformance.py",
     "governance/handoffs/phase1-ws-a-batch-22.md"
@@ -6376,8 +6376,14 @@
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "C: float fencing token accepted by RunEndpoints (strict xfail in STR-03 until fixed)",
-    "D: protected_store.record_review must compare the TEST_REVIEW binding (GRANTED_USES OPEN)"
+    {
+     "item": "C: float fencing token accepted by RunEndpoints (fixed by C's same_token, ws-c-flow c1546d2, on main 17a3cbb)",
+     "exercised": "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token"
+    },
+    {
+     "item": "D: protected_store.record_review must compare the TEST_REVIEW binding (D 48b00ab, on main 17a3cbb; GRANTED_USES AUTHORITY)",
+     "exercised": "tests/dev/test_structural_conformance.py::test_str08_authority_uses_compare_the_binding"
+    }
    ]
   },
   "S1.17.12": {

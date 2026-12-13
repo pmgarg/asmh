@@ -221,18 +221,9 @@ TOKENS = {"bool": lambda t: True, "float": lambda t: float(t), "string": lambda 
           "stale": lambda t: t - 1, "future": lambda t: t + 1}
 
 
-def _c_compares_tokens_exactly() -> bool:
-    import asmh.adapters.sdk as sdk
-    return hasattr(sdk, "same_token")       # C's fix (ws-c-flow c1546d2): type-exact token comparison at every gate
 
 
-# Strict xfail only on a tree WITHOUT C's fix (a branch that has not merged it yet); with it the cases must pass.
-C_FLOAT_TOKEN = pytest.mark.xfail(not _c_compares_tokens_exactly(), strict=True, reason=(
-    "WS-C defect reported 2026-12-13 05:45 UTC: RunEndpoints compared fencing_token with ==, so 1.0 passed for "
-    "token 1 (JSON Schema counts 1.0 as an integer); fixed by C's same_token (c1546d2)"))
-
-
-@pytest.mark.parametrize("label", [pytest.param(k, marks=C_FLOAT_TOKEN) if k == "float" else k for k in TOKENS])
+@pytest.mark.parametrize("label", list(TOKENS))   # incl. "float": C's same_token (c1546d2) refuses 1.0 for token 1
 @pytest.mark.parametrize("endpoint", RUN_ENDPOINTS)
 def test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token(store, endpoint, label):
     r = Running(store)
@@ -419,8 +410,7 @@ def test_str07_the_field_names_include_the_reference_kernel_oracle():
 def test_str07_open_entries_are_the_stated_gaps():
     """OPEN is an honest gap, not a pass: the list is pinned so a new OPEN entry is a visible change."""
     assert sorted(f for f, (k, _) in CLAIM_CONTROLS.items() if k == "OPEN") == []
-    assert sorted(f for f, (k, _) in GRANTED_USES.items() if k == "OPEN") == [
-        "asmh/verify/protected_store.py::record_review"]
+    assert sorted(f for f, (k, _) in GRANTED_USES.items() if k == "OPEN") == []
 
 
 def test_str07_not_admitted_proposal_kinds_are_rejected_by_the_run_sink(store):
