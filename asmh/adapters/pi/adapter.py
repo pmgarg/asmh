@@ -66,7 +66,8 @@ def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
            " You change project state only through proposals: call `proposal_schema` for a kind, then `propose` with a "
            "body valid against it; read the answer, and fix and resend a REJECTED proposal. Proposal kinds offered: "
            + ", ".join(kinds) + ".")
-    return (f"You are the {role} for one {kind} task. The task context follows; the same bundle is at "
+    tid = request.get("task_id")
+    return (f"You are the {role} for one {kind} task{f' ({tid})' if tid else ''}. The task context follows; the same bundle is at "
             f"{compat.BUNDLE_MOUNT}. Use only the provided tools.{ask} Stop when the objective is met.\n\n"
             + "\n\n".join(parts))
 

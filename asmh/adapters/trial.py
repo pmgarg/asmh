@@ -80,7 +80,8 @@ class PiTrial:
              state_dirs: Sequence[str], pipeline: Any = None, telemetry: Any = None, loop_monitor: Any = None,
              credentials: Callable[[Mapping[str, Any]], str] | None = None,
              tools: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
-             workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None) -> "PiTrial":
+             workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None,
+             repo_of: Callable[[str], Any] | None = None) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
@@ -88,6 +89,7 @@ class PiTrial:
         self.adapter.endpoints = self.b2
         self.adapter.sandbox_plan = lambda run_id: sandbox_plan(cp.engine, run_id)
         self._workspace = workspace or self._project_workspace
+        self._repo_of = repo_of          # project id -> the project's (bare) repository; the workspace is its clone
         sandbox = cp.sandboxes(ContainerSandboxBackend(self.adapter, workspace_ref_of=self._ref_of_run),
                                state_dirs=tuple(state_dirs))
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
@@ -151,12 +153,23 @@ class PiTrial:
         ws = self.root / "projects" / pid
         with self._lock:
             if not (ws / ".git").is_dir():
-                ws.mkdir(parents=True, exist_ok=True)
-                g = ["git", "-C", str(ws), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
-                subprocess.run(["git", "init", "-q", str(ws)], check=True)
-                subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "project workspace"], check=True)
+                repo = self._repo_of(pid) if self._repo_of is not None else None
+                if repo is not None:              # a clone of the project's repository (its default branch)
+                    ws.parent.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(["git", "clone", "-q", str(repo), str(ws)], check=True, capture_output=True)
+                else:
+                    ws.mkdir(parents=True, exist_ok=True)
+                    g = ["git", "-C", str(ws), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
+                    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+                    subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "project workspace"], check=True)
                 subprocess.run(["chmod", "-R", "a+rwX", str(ws)], check=True)
         return {"ref": f"projects/{pid}", "mode": mode}
+
+    def workspace_path(self, project_id: str) -> Path:
+        """Host path of the project's run workspace (with `repo_of`, a clone of the project repository). The sandbox
+        has no network and no mount of the project repository, so a run never pushes: the integration side fetches a
+        candidate commit from here (`git fetch <this path> <commit>`)."""
+        return self.root / "projects" / project_id
 
     def _ref_of_run(self, run_id: str) -> str:
         tid, t = self._task_of_run(run_id)
