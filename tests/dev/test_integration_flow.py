@@ -2451,7 +2451,8 @@ def _replace_value(v, old, new):
 
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
-          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False):
+          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
+          host_factory=None, world=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2463,7 +2464,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `resume` (A4 restart drill): {"project": id, "clock": the world's clock, "agents": the model double's state}:
     compose a FRESH plane on the same store files and work directory and drive the existing project on from committed
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
-    The C02.7 recovery runs before the conductor's first round."""
+    The C02.7 recovery runs before the conductor's first round.
+    `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
+    (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
     template, digests = slice_preattestation()
@@ -2503,6 +2506,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     agents: list = []
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
     p.product_repo = (work / "product.git") if resume else _product_repo(p.work)
+    p.host_factory, p.world = host_factory, world
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume)
 
@@ -2579,7 +2583,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             from asmh.sched.integration.worker import IntegrationWorker, merge_checks
             from asmh.thread.api import evidence_status
             from asmh.verify.api import ProductValidation
-            host = GitHost(p.product_repo)
+            host = (p.host_factory or GitHost)(p.product_repo)
             (p.work / "product").mkdir(parents=True, exist_ok=True)
             pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
                                    human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
@@ -2608,6 +2612,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
                             max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
                                                   else {"wait": lambda s: None}))
+    if p.world is not None:
+        p.world.append((p, agents[0]))
     try:
         if resume:                                         # C02.7 on start of the new process
             p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
@@ -2883,6 +2889,191 @@ def test_the_composed_trial_survives_a_restart_and_resumes_to_done(evidence, bas
         ev2.close()
         s2.close()
 
+
+# ------------------------------------------------------------------ checkpoint 13 re-review A4/E09: composed recovery
+class _Died(BaseException):
+    """The control-plane process dies here (nothing in the plane may catch it)."""
+
+
+def _resume(db, evidence, producer, verifier, base_registry, work, carry, **kw):
+    """Compose a FRESH plane on the same files and drive the same project on (C02.7 recovery first)."""
+    from asmh.core.api import SqliteStateStore
+    s2 = SqliteStateStore(db)
+    ev2 = Evidence(producer, verifier, evidence.root)
+    out = trial(s2, evidence=ev2, work=work, merges=True, policy_registry=base_registry, resume=carry,
+                persistent=True, **{"rounds": 60, **kw})
+    return (*out, s2, ev2)
+
+
+def _crashed(db, evidence, base_registry, work, **kw):
+    """Run the trial on a SQLite store until the process dies (`_Died`); return the platform and the model double
+    as they were at that moment, with the store and evidence store closed."""
+    from asmh.core.api import SqliteStateStore
+    s1, world = SqliteStateStore(db), []
+    with pytest.raises(_Died):
+        trial(s1, evidence=evidence, work=work, merges=True, policy_registry=base_registry, persistent=True,
+              world=world, **{"rounds": 60, **kw})
+    p, agents = world[0]
+    return p, agents, s1
+
+
+def _intents(store):
+    with store.read() as u:
+        return [(i.entity_id, i.state) for i in u.projections.list("side_effect_intent")]
+
+
+@needs_grader
+def test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge(
+        evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
+    """A4/E09 external effects: the process dies after Git moved the protected branch and before the executor
+    recorded the outcome (the intent stays EXECUTING). The restarted plane moves it to UNKNOWN, the reconciler finds
+    the merge commit carrying the intent's trailer (PRESENT), and the loop ends DONE with exactly one merge commit
+    on the branch and one intent."""
+    from asmh.sched.integration.githost import GitHost
+    died = []
+
+    class DiesAfterTheMerge(GitHost):
+        def update_branch(self, branch, new, expected_old):
+            super().update_branch(branch, new, expected_old)
+            if not died:
+                died.append(new)
+                raise _Died("process died after the merge reached the host")
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    p, agents, s1 = _crashed(db, evidence, base_registry, work, host_factory=DiesAfterTheMerge)
+    merged = died[0]
+    assert GitHost(p.product_repo).head("main") == merged
+    assert [st for _, st in _intents(s1)] == ["EXECUTING"]
+    carry = carried(p, agents)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert p.recovery.intents_unknown and not rec.errors, (p.recovery, rec.errors)
+        assert rec.outcome == "DONE" and not any(rec.completion.values()), (rec.outcome, rec.completion, rec.blockers)
+        (iid, st), = _intents(s2)
+        assert st == "CONFIRMED", st
+        host = GitHost(p.product_repo)
+        assert host.head("main") == merged and host.merge_commit_for("main", iid) == merged   # merged exactly once
+        (mr,) = p.listing("record:merge_request")
+        assert mr.data["status"] == "MERGED" and s2.verify_chain().ok
+    finally:
+        ev2.close()
+        s2.close()
+
+
+@needs_grader
+def test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart(
+        evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
+    """A4/E09 budgets: the discovery run reserved a model call through the plane's BudgetControl (the gateway's port)
+    and the process died before the call settled. Recovery books that reservation at its maximum on the run and
+    project accounts (spend after the restart is never less than before), frees it, and the task's expired lease is
+    reaped so a new run finishes the trial: DONE with no reservation left open."""
+    from asmh.core.api import ReadView, budget_account
+    CALL = {"tokens": 100, "cost_usd": 0.05, "wall_seconds": 1}
+    held = []
+
+    def discovery(p, t):
+        run = t.data.get("current_run_id") or p.proj("task", t.entity_id).data["current_run_id"]
+        if not held:
+            held.append(p.cp.budget.reserve_or_suspend(run, CALL, purpose="model", idempotency_key="call-1"))
+            raise _Died("process died during the model call")
+        return TRIAL_SCRIPT["DISCOVERY"](p, t)
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    p, agents, s1 = _crashed(db, evidence, base_registry, work, script={**TRIAL_SCRIPT, "DISCOVERY": discovery})
+    (task,) = [t for t in p.tasks() if t.data.get("kind") == "DISCOVERY"]
+    agents.done.discard(task.entity_id)                      # the model double's call never finished either
+    with s1.read() as u:
+        spent0 = budget_account(ReadView(u), "project", p.prj)["spent"]["cost_usd"]
+    carry = carried(p, agents)
+    carry["clock"].advance(hours=2)                          # the dead process's lease runs out
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert p.recovery.budget_settled == (held[0],), p.recovery
+        with s2.read() as u:
+            v = ReadView(u)
+            r = u.projections.get("record:budget_reservation", held[0]).data
+            acc = budget_account(v, "project", p.prj)
+            open_ = [x.entity_id for x in u.projections.list("record:budget_reservation")
+                     if x.data.get("state") == "RESERVED"]
+        assert r["state"] == "SETTLED" and r["actual"]["cost_usd"] == 0.05 and r["recovered"]
+        assert acc["spent"]["cost_usd"] >= spent0 + 0.05 and acc["reserved"]["cost_usd"] == 0 and not open_
+        assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
+    finally:
+        ev2.close()
+        s2.close()
+
+
+class _Absent:
+    """A person who has not answered approvals of `kinds` yet; the operator decides the rest."""
+
+    def __init__(self, op, kinds):
+        self.op, self.kinds, self.seen = op, set(kinds), []
+
+    def decide(self, a):
+        if a.get("kind") in self.kinds:
+            self.seen.append(a["id"])
+            return None
+        return self.op.decide(a)
+
+
+@needs_grader
+def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(evidence, base_registry, tmp_path,
+                                                                          producer, verifier):  # noqa: F811
+    """A4/E09 human waiting: the trial waits on an open SPEC approval nobody has answered; the process stops there
+    (pending items reported). A fresh plane finds the same open approval from committed state, nothing re-requests
+    it, the person answers it after the restart and the trial ends DONE with exactly one SPEC approval."""
+    from asmh.core.api import SqliteStateStore
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    s1, absent = SqliteStateStore(db), []
+    p, rec, op, agents = trial(s1, evidence=evidence, rounds=30, work=work, merges=True,
+                               policy_registry=base_registry, persistent=True,
+                               human=lambda op: absent.append(_Absent(op, {"SPEC"})) or absent[-1])
+    pending = [x["approval"] for x in rec.pending_human if "approval" in x]
+    assert rec.outcome == "ROUND_LIMIT" and len(pending) == 1 and absent[0].seen, (rec.outcome, rec.pending_human)
+    assert p.conductor.no_progress_reason(rec) == "AWAITING_HUMAN"
+    carry = carried(p, agents)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
+        specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
+        assert [a.entity_id for a in specs] == pending and specs[0].state == "GRANTED", specs
+        assert ("SPEC", "GRANT") in [(d.kind, d.outcome) for d in op.log]
+    finally:
+        ev2.close()
+        s2.close()
+
+
+@needs_grader
+def test_a_restart_never_extends_the_trial_deadline(evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
+    """A4/E09 deadlines: the trial's wall limit is anchored on the project's first committed event. After a restart
+    past that deadline the new conductor ends the trial at WALL_LIMIT before its first round, however long the new
+    process has run; before the deadline it carries on."""
+    from asmh.core.api import SqliteStateStore
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    s1 = SqliteStateStore(db)
+    p, rec, op, agents = trial(s1, evidence=evidence, rounds=5, work=work, merges=True,
+                               policy_registry=base_registry, persistent=True)
+    assert rec.outcome == "ROUND_LIMIT" and not p.conductor.past_deadline()
+    started = p.conductor.trial_started_at()
+    carry = carried(p, agents)
+    carry["clock"].advance(seconds=p.conductor.wall_limit_s + 1)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert p.conductor.trial_started_at() == started
+        assert rec.outcome == "WALL_LIMIT" and rec.rounds == 0, (rec.outcome, rec.rounds)
+    finally:
+        ev2.close()
+        s2.close()
 
 def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
     from asmh.core.api import TRIAL_RUNNER

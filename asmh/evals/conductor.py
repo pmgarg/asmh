@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import AsmhError, Command, thaw
@@ -123,7 +124,8 @@ class Conductor:
                  progress_sources: Mapping[str, Callable[[str], Any]] | None = None,
                  human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
                  human_wait_s: float | None = None,
-                 provenance: Callable[[str], Mapping[str, str]] | None = None):
+                 provenance: Callable[[str], Mapping[str, str]] | None = None,
+                 clock: Callable[[], datetime] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -135,6 +137,9 @@ class Conductor:
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
+        # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
+        # plane's clock, so a crash and restart never extends a trial's deadline
+        self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
         self._tokens: dict[str, Any] = {}
 
@@ -156,7 +161,7 @@ class Conductor:
             if rec.rounds >= self.max_rounds:
                 rec.outcome = "ROUND_LIMIT"
                 return self._end(rec)
-            if self.monotonic() - started > self.wall_limit_s:
+            if self.monotonic() - started > self.wall_limit_s or self.past_deadline():
                 rec.outcome = "WALL_LIMIT"
                 return self._end(rec)
             rec.rounds += 1
@@ -181,6 +186,22 @@ class Conductor:
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
             return self._end(rec)
+
+    def trial_started_at(self) -> datetime | None:
+        """When the trial began, from committed state: the time of the project's first event."""
+        with self.cp.store.read() as u:
+            first = u.events.since(0, project_id=self.project_id, limit=1)
+        if not first:
+            return None
+        return datetime.fromisoformat(str(first[0].envelope["ts"]).replace("Z", "+00:00"))
+
+    def past_deadline(self) -> bool:
+        """A4/E09: the committed deadline (first event + wall limit) has passed on the plane's clock. It holds for any
+        conductor on the project, before or after a restart."""
+        if self.clock is None:
+            return False
+        t0 = self.trial_started_at()
+        return t0 is not None and (self.clock() - t0).total_seconds() > self.wall_limit_s
 
     def _end(self, rec: TrialRecord) -> TrialRecord:
         rec.completion = self.completion()
