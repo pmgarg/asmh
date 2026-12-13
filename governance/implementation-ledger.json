@@ -9,13 +9,15 @@
   "FR-CP-01": {
    "status": "IN_PROGRESS",
    "code_refs": [
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/proposals.py"
    ],
    "evidence": [
-    "tests/dev/test_transitions.py"
+    "tests/dev/test_transitions.py",
+    "tests/dev/test_proposals.py"
    ],
    "independent_review": null,
-   "note": "transition function is the only writer of projections (S1.1.2); proposal validation pipeline (C02.9) not yet"
+   "note": "transition function is the only writer of projections (S1.1.2); proposal validation pipeline (C02.9) asmh/sched/proposals.py with A's committers; owners' committers composed at the integration checkpoint"
   },
   "FR-CP-02": {
    "status": "IN_PROGRESS",
