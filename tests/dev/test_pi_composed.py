@@ -39,11 +39,14 @@ OBJECTIVE = b'{"manifest": {}, "contents": {"objective": "Fix calc.py so add() a
 
 
 class PiPlatform(RunPlatform):
-    def __init__(self, store, clock, root, script):
+    """`script` drives the scripted model double. tools/pi_smoke.py passes script=None with a real route instead
+    (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
+
+    def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN):
         self.root = root
         (root / "model").mkdir()
         (root / "model").chmod(0o777)
-        self.model = ScriptedModel(root / "model" / "model.sock", script)
+        self.model = ScriptedModel(root / "model" / "model.sock", script) if script is not None else None
         self.collector = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25))
         self.wt = root / "piws" / "wt" / "1"
         self.wt.mkdir(parents=True)
@@ -66,9 +69,9 @@ class PiPlatform(RunPlatform):
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
+        transports = {route.name: unix_transport(root / "model" / "model.sock")} if self.model is not None else {}
         self.gateway_for = self.cp.model_gateway_for(
-            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-            transports={"public": unix_transport(root / "model" / "model.sock")},
+            ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
 
     @staticmethod
@@ -79,7 +82,8 @@ class PiPlatform(RunPlatform):
     def close(self):
         for rid in list(self.adapter._runs):
             self.adapter.destroy(rid, reason="test cleanup")
-        self.model.close()
+        if self.model is not None:
+            self.model.close()
         self.b2.close()
 
 

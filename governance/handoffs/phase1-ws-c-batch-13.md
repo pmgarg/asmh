@@ -58,3 +58,17 @@ integration-verified tree. The signed gate evidence binds the candidate (`verifi
   against the merge commit, malformed verified_commit. Nothing is left checked out.
 For A: `cp.increment_workspace` maps the record as `VerifiedBaseline(commit=rec.commit, verified_commit=
 rec.verified_commit, tree=rec.tree, ...)`.
+
+## Real-model Pi smoke (S1.6.2), ready for the runner
+
+`tools/pi_smoke.py --budget-usd X` runs the composition from tests/dev/test_pi_composed.py, but against the real
+provider instead of the scripted model. B's RoutedGateway is on route api.anthropic.com, the model is pinned, the
+key is read on the runner from ~/.config/asmh/anthropic-api-key, and the aggregate-ledger entry for the Actions run
+must exist. The report is JSON (task/run state, calc.py fixed, model calls, charged USD, the run account and D's
+audit). Exit 0 only when the task is VERIFYING within budget. The budget is capped at USD 1 for a smoke.
+Local dry run with an invalid key, a temporary ledger entry and the real host: the full path ran, the provider
+answered 401, the run FAILED, the task went FAILED_RETRYABLE (A's K5 routing, live), and the gateway booked the
+call's maximum because no usage was reported. No real spend.
+For workstream A: add the ledger entry and a workflow_dispatch job on the self-hosted runner that runs
+`tools/model_budget.py check --usd 0.05` and then `tools/pi_smoke.py --budget-usd 0.05` (Pi image built by
+tools/build_pi_image.sh).
