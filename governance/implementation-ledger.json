@@ -3354,7 +3354,7 @@
    ]
   },
   "S1.4.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3386,12 +3386,13 @@
     "tests/dev/test_role_sandbox.py::test_run_api_cells_against_the_real_api",
     "tests/dev/test_role_sandbox.py::test_run_api_cell_fails_on_a_wrong_status",
     "tests/dev/test_role_sandbox.py::test_controller_drives_the_product_through_the_vsock_handshake",
-    "tests/dev/test_role_sandbox.py::test_judge_relay_joins_only_through_the_controller",
+    "tests/dev/test_role_sandbox.py::test_judge_reaches_the_candidate_only_through_the_gateway_and_the_controller",
     "tests/dev/test_role_sandbox.py::test_vsock_cells_fail_closed_without_vsock",
     "tests/dev/test_role_sandbox.py::test_frozen_candidate_store_holds_the_installed_product",
     "tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation",
     "tests/dev/test_identity_tools.py::test_api_token_verifier_run_human_stale_and_unknown",
-    "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only"
+    "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only",
+    "tests/dev/test_role_sandbox.py::test_guest_classifies_a_non_gateway_answer"
    ],
    "code_refs": [
     "asmh/security/roles.py",
@@ -3400,8 +3401,7 @@
     "tools/role_sandbox.py"
    ],
    "limitations": [
-    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage",
-    "judge-to-candidate path is a raw controller relay until D's TestInterfaceGateway (ws-d-batch-19) is in main"
+    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage"
    ]
   },
   "S1.4.5": {

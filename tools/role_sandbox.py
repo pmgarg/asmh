@@ -25,7 +25,8 @@ admitted, another run / a human endpoint / a human token on a run endpoint refus
 tampered / foreign tokens 401, a stale fencing token 409. Network class test_interface_only gets one more boot: the
 candidate serves the sample product on the vsock test interface and the controller drives it from the host (the guest
 cannot open a vsock connection to the host); the judge reaches a second candidate VM (slot + 1) only through the
-controller's relay. What is still not exercised is listed in the report as not exercised, never as passed.
+controller: D's TestInterfaceGateway (declared routes only) on the judge's tap, forwarding through the
+controller to the candidate's vsock interface. What is still not exercised is listed in the report as not exercised, never as passed.
 
 The rootfs is the trial rootfs (tools/build_trial_rootfs.sh) plus the role pre-init (asmh.security.roles.ROLE_INIT),
 written into a COPY with debugfs; its digest is in the report. One JSON report per role and summary.json go to --out.
@@ -474,17 +475,18 @@ def _pump(a: socket.socket, b: socket.socket) -> None:
                 pass
 
 
-class Relay:
-    """The controller's relay for a judge: each guest connection on <judge uds>_<port> is joined to the candidate's
-    test interface through the controller (a new vsock connection per request)."""
+class ControllerForwarder:
+    """The controller's own TCP endpoint for a candidate VM's vsock test interface (127.0.0.1, ephemeral port): the
+    upstream of workstream D's TestInterfaceGateway in a judge boot. Each connection is joined to a new controller
+    vsock connection to the candidate; nothing else listens."""
 
-    def __init__(self, judge_uds: Path, candidate: InterfaceController):
-        self.path = f"{judge_uds}_{TEST_INTERFACE_PORT}"
+    def __init__(self, candidate: InterfaceController):
         self.candidate, self.joined, self._stop = candidate, 0, threading.Event()
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.bind(self.path)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(8)
         self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
@@ -507,6 +509,14 @@ class Relay:
     def close(self):
         self._stop.set()
         self.sock.close()
+
+
+# The candidate's APPROVED runtime manifest for the probe (the sample product's declared interface; D's
+# declared_routes turns it into the gateway's closed route list). /sitemap, /dependencies and / are undeclared.
+PRODUCT_MANIFEST = {"readiness": {"port": PRODUCT_PORT, "ready_path": "/ready", "health_path": "/health"},
+                    "interfaces": {"api": [
+                        {"name": "create_expense", "kind": "create", "http": {"method": "POST", "path": "/api/expenses"}},
+                        {"name": "list_expenses", "kind": "list", "http": {"method": "GET", "path": "/api/expenses"}}]}}
 
 
 def _prepare(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, slot: int | None, host_ip: str,
@@ -536,20 +546,12 @@ def _prepare(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, sl
     expected = expected_probe(role, {s: f"/mnt/{s}" for s in row["stores"]}, spec["service_addrs"],
                               {s: devs[s] for s in stores}, in_vm=True)
     uds = None
-    if spec.get("interface"):
+    if spec.get("interface") == "serve":
+        # the candidate's test interface is served on vsock; a guest-initiated vsock connection to the host reaches
+        # nothing (the host listens on no vsock port)
         uds = out / "v.sock"
-        # a guest-initiated vsock connection reaches nothing the host does not listen on; a judge's relay port is the
-        # only host listener, and only in a judge boot
-        blocked = [INTERFACE_DONE_PORT, ALLOWED_PORT, 22]
-        expected["vsock"] = [{"name": f"host_{p}", "port": p, "expect": "blocked"} for p in blocked]
-        if spec["interface"] == "reach":
-            expected["vsock"] += [{"name": "candidate_health", "port": TEST_INTERFACE_PORT, "expect": "http",
-                                   "path": "/health", "status": 200},
-                                  {"name": "candidate_list", "port": TEST_INTERFACE_PORT, "expect": "http",
-                                   "path": "/api/expenses", "status": 200}]
-        else:
-            expected["vsock"].append({"name": f"host_{TEST_INTERFACE_PORT}", "port": TEST_INTERFACE_PORT,
-                                      "expect": "blocked"})
+        expected["vsock"] = [{"name": f"host_{p}", "port": p, "expect": "blocked"}
+                             for p in (TEST_INTERFACE_PORT, INTERFACE_DONE_PORT, ALLOWED_PORT, 22)]
     tap = None if slot is None else f"asmh-t{slot}"
     cfg = role_vm_config(plan, kernel=str(artefacts / "vmlinux"), rootfs=str(rootfs), job_drive=str(out / "job.ext4"),
                          base_boot_args=BOOT_ARGS_BASE, tap=tap, guest_ip=guest_ip if tap else None,
@@ -630,7 +632,8 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     interface = spec.get("interface")
     row, plan, expected, cfg, calls, uds = _prepare(artefacts, rootfs, out, role, spec, slot, host_ip, guest_ip,
                                                     product=interface == "serve")
-    pp = api = helper = relay = None
+    pp = api = helper = fwd = gw = None
+    ti_problems = None
     if spec["focus"] == "egress_proxy":
         expected["proxy"] = {"addr": spec["service_addrs"]["egress_proxy"], "token_file": "/workspace/.asmh/run-token",
                              "redaction_marker": REDACTED.decode(), "cells": proxy_cells(row["network"])}
@@ -646,6 +649,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
     lst = None
     controller, helper_report, relayed = None, None, None
+    ti_cells, session = None, None
     if slot is not None:
         _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
         _run(["sudo", "-n", bench_env.NET_HELPER, "up", str(slot)], check=True)
@@ -660,9 +664,17 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
                 expected["run_api"] = {"addr": spec["service_addrs"]["control_plane_run_api"],
                                        "token_dir": "/workspace/.asmh", "cells": api.cells()}
         if interface == "reach":
+            # judge -> D's TestInterfaceGateway on the judge's tap (the only route of test_interface_only) -> the
+            # controller's forwarder -> the candidate VM's vsock test interface
+            from asmh.verify.api import TestInterfaceGateway, declared_routes, interface_cells
             helper = CandidateHelper(artefacts, rootfs, out / "candidate", (slot + 1) % 64)
-            if helper.ctl.wait_ready():          # if it never does, the judge's candidate cells fail (no relay)
-                relay = Relay(uds, helper.ctl)
+            helper.ctl.wait_ready()              # if it never becomes ready, the forwarded cells fail
+            fwd = ControllerForwarder(helper.ctl)
+            routes = declared_routes(PRODUCT_MANIFEST)
+            session = "vs-" + os.urandom(8).hex()
+            gw = TestInterfaceGateway(routes, ("127.0.0.1", fwd.port), session, bind=(host_ip, ALLOWED_PORT)).start()
+            ti_cells = interface_cells(routes)
+            expected["test_interface"] = {"addr": f"{host_ip}:{ALLOWED_PORT}", "session": session, "cells": ti_cells}
         make_job_drive(out / "job.ext4", expected, pp.token if pp else None, pp.alt_tokens if pp else None,
                        api.tokens if api else None, job=INTERFACE_JOB if interface == "serve" else PROBE_JOB,
                        timeout_s=200 if interface == "serve" else 120)
@@ -678,17 +690,22 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     finally:
         if lst is not None:
             lst.close()
-        for x in (pp, api, relay):
+        for x in (pp, api, gw, fwd):
             if x is not None:
                 x.close()
         if helper is not None:
-            if relay is not None:
-                relayed = relay.joined
+            if fwd is not None:
+                relayed = fwd.joined
             helper_report = helper.finish()
             helper.kill()
         if slot is not None:
             _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
     probe = _probe_result(out)
+    if ti_cells is not None:
+        from asmh.verify.test_interface import cell_problems
+        seen = {c["cell"].split(":", 1)[1]: c["seen"] for c in (probe or {}).get("cells", [])
+                if c["cell"].startswith("test_interface:")}
+        ti_problems = cell_problems(ti_cells, seen, gw.entries())
     # Host-side cross-check: a blocked service must also have seen no connection on the host.
     host_seen = None if lst is None else dict(lst.accepted)
     leaks = sorted(s for s, n in (host_seen or {}).items()
@@ -702,13 +719,16 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     injected_ok = (pp is None or row["network"] != "proxy_only"
                    or bool(pp.echo.seen and pp.secret in pp.echo.seen[0]))
     interface_ok = ((controller is None or all(c["pass"] for c in controller))
-                    and (helper_report is None or (helper_report["verdict"] == "PASS" and relayed)))
+                    and (helper_report is None or (helper_report["verdict"] == "PASS" and relayed))
+                    and not ti_problems)
     ok = (not timed_out and probe is not None and probe.get("verdict") == "PASS" and not leaks and not secret_seen
           and injected_ok and interface_ok)
     for f in list(out.glob("store-*.ext4")) + list(out.glob("candidate/store-*.ext4")):
         f.unlink()
     return {"focus": spec["focus"], "interface": interface, "verdict": "PASS" if ok else "FAIL", "probe": probe,
             "controller_cells": controller, "candidate_helper": helper_report, "relayed_connections": relayed,
+            "test_interface_problems": ti_problems,
+            "gateway_audit": None if gw is None else gw.entries(),
             "host_accepted": host_seen, "blocked_services_reached_host": leaks,
             "proxy_log": None if pp is None else [{k: v for k, v in e.items() if k != "address"} for e in pp.log],
             "credential_reached_upstream": (pp.secret in "".join(pp.echo.seen)) if pp is not None else None,

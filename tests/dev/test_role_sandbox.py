@@ -371,27 +371,55 @@ def test_controller_drives_the_product_through_the_vsock_handshake(tmp_path):
         proc.wait()
 
 
-def test_judge_relay_joins_only_through_the_controller(tmp_path):
+def test_judge_reaches_the_candidate_only_through_the_gateway_and_the_controller(tmp_path):
+    """The judge boot's path without a VM: guest probe cells -> D's TestInterfaceGateway -> the controller forwarder ->
+    the candidate's (fake) vsock interface -> the real sample product. Every cell as expected; undeclared refused."""
+    from asmh.verify.api import TestInterfaceGateway, declared_routes, interface_cells
+    from asmh.verify.test_interface import cell_problems
     rs = _tool()
     proc, port = _product(tmp_path)
     fc = _FakeFirecrackerVsock(tmp_path / "c.sock", {rs.TEST_INTERFACE_PORT: port})
-    relay = None
+    fwd = gw = None
     try:
         cand = rs.InterfaceController(tmp_path / "c.sock")
         assert cand.wait_ready(20)
-        relay = rs.Relay(tmp_path / "j.sock", cand)
-        import socket
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:   # the judge VM's guest-initiated connection
-            s.connect(relay.path)
-            status, body = role_probe.http_over(s, "GET", "/health")
-        assert status == 200 and b"UP" in body and relay.joined == 1
-        assert relay.path.endswith(f"_{rs.TEST_INTERFACE_PORT}")
+        fwd = rs.ControllerForwarder(cand)
+        routes = declared_routes(rs.PRODUCT_MANIFEST)
+        gw = TestInterfaceGateway(routes, ("127.0.0.1", fwd.port), "vs-judge").start()
+        cells = interface_cells(routes)
+        host, gport = gw.address
+        rep = role_probe.run({"role": "semantic_judge",
+                              "test_interface": {"addr": f"{host}:{gport}", "session": "vs-judge", "cells": cells}})
+        seen = {c["cell"].split(":", 1)[1]: c["seen"] for c in rep["cells"]}
+        assert rep["verdict"] == "PASS", rep
+        assert cell_problems(cells, seen, gw.entries()) == []
+        assert fwd.joined >= 1 and seen["undeclared_path"] == "refused" and seen["declared_read"] == "forwarded"
     finally:
-        if relay is not None:
-            relay.close()
+        for x in (gw, fwd):
+            if x is not None:
+                x.close()
         fc.close()
         proc.kill()
         proc.wait()
+
+
+def test_guest_classifies_a_non_gateway_answer(tmp_path):
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def answer():
+        c, _ = srv.accept()
+        c.recv(4096)
+        c.sendall(b"HTTP/1.1 200 OK\r\nX-ASMH-Decision: FORWARDED\r\nContent-Length: 0\r\n\r\n")
+        c.close()
+    threading.Thread(target=answer, daemon=True).start()
+    got, status = role_probe.test_interface_cell({"addr": f"127.0.0.1:{srv.getsockname()[1]}", "session": "s"},
+                                                 {"name": "x", "method": "GET", "path": "/health"})
+    srv.close()
+    assert (got, status) == ("not_gateway", "200")                     # no session marker: not the gateway
 
 
 def test_vsock_cells_fail_closed_without_vsock(monkeypatch):
