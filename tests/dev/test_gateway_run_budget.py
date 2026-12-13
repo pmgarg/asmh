@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.core.api import ReadView, ValidationError, budget_account
-from asmh.sched.api import BudgetControl  # asmh.sched.api export lands with A's next push
+from asmh.sched.api import BudgetControl
 from asmh.security.model_routes import RoutedGateway, RunRequirements
 from tests.dev.test_model_routes import LEDGER, PUBLIC, RUN, Upstream, req
 from tests.dev.test_task_run_machines import PRJ, World, store  # noqa: F401 (fixture)
