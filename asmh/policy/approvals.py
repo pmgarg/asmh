@@ -34,8 +34,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (DISABLED, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
-                           PolicyDenied, Projection, ReadView, refusal,
+from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+                           PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
 
@@ -51,6 +51,20 @@ APPROVER_ROLES: dict[str, frozenset[str]] = {
     "POLICY_CHANGE": frozenset({"security_approver"}), "HARNESS_PROMOTION": frozenset({"owner"}),
     "RISK_ACCEPTANCE": frozenset({"owner"})}
 WAIVER_AUTHORITIES = frozenset({"waiver_authority", "security_approver"})    # K4 waivers/{id}:grant
+# CR-0012 (owner-approved 2026-12-13 10:21 UTC): a scoped evaluation operator decides only these kinds, as these
+# roles, only on evaluation projects whose protocol includes the current operator-rule digest. Everything else
+# (ASK/security_approver, ESCALATION, waivers, dependency, release, intent approvals) stays human-only.
+EVAL_OPERATOR_ID = "asmh-eval-operator"
+EVAL_OPERATOR_KIND = "evaluation_operator"
+EVAL_OPERATOR_ACTOR = {"id": EVAL_OPERATOR_ID, "kind": "service"}   # K5 principal kinds: never recorded as human
+EVAL_OPERATOR_GRANTS: dict[str, frozenset[str]] = {"DISCOVERY": frozenset({"owner"}),
+                                                   "SPEC": frozenset({"owner"}), "REVIEW": frozenset({"reviewer"}),
+                                                   "TEST_REVIEW": frozenset({"reviewer"})}   # amendment 2 (10:53 UTC)
+EVALUATION_KEYS = ("protocol_digest", "trial_id", "arm")
+# REVIEW by the operator: only of research plans and design records (CR-0012 item 3), i.e. subject ("artifact", id)
+# where id is a record of one of these types in the same project (WS-A design_stage).
+EVAL_OPERATOR_REVIEW_RECORDS = ("research_plan", "design_compilation")
+OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event")
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
@@ -157,9 +171,28 @@ def k5_view(entity_id: str, p: Projection) -> dict[str, Any]:
     return rec
 
 
+@lru_cache(maxsize=1)
+def _operator_validator():
+    """CR-0012 K5 overlay: used ONLY for a decided approval whose approver is the evaluation operator."""
+    import json
+
+    import jsonschema
+
+    from asmh.schemas import k5
+    schema = json.loads(resources.files("asmh.policy").joinpath("contracts", OPERATOR_SCHEMA_FILE).read_text("utf-8"))
+    reg = k5()
+    return jsonschema.Draft202012Validator(schema, registry=reg.registry,
+                                           format_checker=reg.validator("entities/approval.schema.json").format_checker)
+
+
 def _check_k5(rec: Mapping[str, Any]) -> None:
     from asmh.schemas import k5
-    errors = sorted(e.message for e in k5().validator("entities/approval.schema.json").iter_errors(dict(rec)))
+    ap = rec.get("approver")
+    if isinstance(ap, Mapping) and ap.get("id") == EVAL_OPERATOR_ID:
+        validator = _operator_validator()
+    else:
+        validator = k5().validator("entities/approval.schema.json")
+    errors = sorted(e.message for e in validator.iter_errors(dict(rec)))
     if errors:
         raise ValidationError(f"approval record violates K5: {errors[:3]}")
 
@@ -210,6 +243,11 @@ class Directory:
     def human_roles(self, pid: Any) -> frozenset[str]:
         return frozenset(self.principals[pid].get("roles", ())) if self.is_human(pid) else frozenset()
 
+    def is_eval_operator(self, pid: Any) -> bool:
+        """CR-0012: the owner-registered evaluation operator. Never a human and never holding human roles."""
+        p = self.principals.get(pid) if isinstance(pid, str) else None
+        return pid == EVAL_OPERATOR_ID and bool(p) and p.get("kind") == EVAL_OPERATOR_KIND
+
 
 # ------------------------------------------------------------------------------------------------ guards
 @dataclass
@@ -223,6 +261,8 @@ class ApprovalGuards:
     merge_binding_current: Guard | None = None
     waiver_authority: Any = None           # asmh.policy.waiver_authority.WaiverAuthority
     revoked_evidence: Callable[[], "set[str]"] | None = None   # signed revocations (EvidenceStore.revoked_ids)
+    # CR-0012 port (asmh.evals.api): operator_rule_current(project_data) -> (ok, reason). None: the operator is refused.
+    operator_rule_current: Callable[[Mapping[str, Any]], "tuple[bool, str]"] | None = None
 
     def __post_init__(self):
         if self.waivers_enabled:
@@ -238,10 +278,52 @@ class ApprovalGuards:
         binds = provider(view, subject[1])
         return None if binds is None else binds_digest(binds)
 
+    # -------------------------------------------------------------------------- CR-0012 evaluation operator
+    def operator_allowed(self, ctx: GuardContext) -> tuple[bool, str]:
+        """Every condition of CR-0012 item 6 for the evaluation operator deciding this approval record."""
+        data = thaw(ctx.entity.data)
+        ap = (ctx.command.guard_inputs or {}).get("approver")
+        if not self.directory.is_eval_operator(ap):
+            return False, "not the registered evaluation operator"
+        if dict(ctx.command.actor or {}) != EVAL_OPERATOR_ACTOR:
+            return False, "the evaluation operator is not the authenticated actor"
+        if ctx.machine != "approval":
+            return False, "the evaluation operator never decides waivers"
+        kind, need = data.get("kind"), data.get("required_role")
+        if need not in EVAL_OPERATOR_GRANTS.get(kind, ()):
+            return False, f"the evaluation operator cannot decide {kind} as {need} (CR-0012 item 3)"
+        pid = data.get("project_id") or ctx.command.project_id
+        proj = ctx.view.projection("project", pid) if isinstance(pid, str) else None
+        pdata = thaw(proj.data) if proj is not None else {}
+        ev = pdata.get("evaluation")
+        if not isinstance(ev, Mapping) or not all(isinstance(ev.get(k), str) and ev.get(k) for k in EVALUATION_KEYS):
+            return False, "not an evaluation project (no evaluation {protocol_digest, trial_id, arm} at creation)"
+        # C1: the engine (asmh.core evaluation_refusal) lets `evaluation` exist only when the trial runner created the
+        # project with it and never lets it change, so its presence is proof of a trial-runner-created project.
+        if kind == "REVIEW":
+            subj = _subject(data)
+            if subj is None or subj[0] != "artifact" or not any(
+                    (r := ctx.view.projection(f"record:{t}", subj[1])) is not None
+                    and thaw(r.data).get("project_id") == pid for t in EVAL_OPERATOR_REVIEW_RECORDS):
+                return False, "the evaluation operator reviews only research plans and design records of this project"
+        if self.operator_rule_current is None:
+            return False, "no operator-rule check composed (fail closed)"
+        try:
+            ok, why = self.operator_rule_current(pdata)
+        except AsmhError as e:
+            return False, f"operator rule check failed: {e}"
+        if ok is not True:
+            return False, why or "the protocol does not include the current operator-rule digest"
+        if ap == (data.get("created_by") or {}).get("id") or ap in data.get("authors", []):
+            return False, "approver is the requester or an author of a bound change"
+        return True, ""
+
     # -------------------------------------------------------------------------- decisions on a record
     def approver_authorised(self, ctx: GuardContext):
         data = thaw(ctx.entity.data)
         ap = (ctx.command.guard_inputs or {}).get("approver")
+        if ap == EVAL_OPERATOR_ID:
+            return self.operator_allowed(ctx)
         roles = self.directory.human_roles(ap)
         if ctx.machine == "waiver":
             if ctx.transition.id == "W01":
@@ -261,6 +343,8 @@ class ApprovalGuards:
         data = thaw(ctx.entity.data)
         ap = (ctx.command.guard_inputs or {}).get("approver")
         actor = ctx.command.actor or {}
+        if ap == EVAL_OPERATOR_ID:
+            return self.operator_allowed(ctx)
         if not self.directory.is_human(ap) or actor.get("id") != ap or actor.get("kind") != "human":
             return False, "approver is an agent, a service, unknown, or not the authenticated actor"
         if ap == (data.get("created_by") or {}).get("id") or ap in data.get("authors", []):
@@ -529,6 +613,16 @@ class ApprovalService:
                       guard_inputs=dict(guard_inputs), payload=dict(payload or {}))
         return self.engine.transition(cmd)
 
+    def _precheck_decision(self, machine: str, rid: str, p: Projection, state: str, approver: Mapping[str, str],
+                           extra: Mapping[str, Any]) -> None:
+        """The decided record must be K5-valid BEFORE the transition commits: the decision and its recording are two
+        transactions, so a decision whose record K5 refuses (e.g. a non-human approver) must never take effect."""
+        try:
+            _check_k5({**k5_view(rid, p), "state": state, "approver": dict(approver),
+                       "decided_at": _ts(self.clock()), **extra})
+        except ValidationError as e:
+            raise PreconditionFailed(f"the decision cannot be recorded as a K5 approval: {e}") from None
+
     def _decision_patch(self, machine: str, rid: str, approver: Mapping[str, str], extra: Mapping[str, Any]) -> None:
         p = self._get(machine, rid)
         patch = {"approver": dict(approver), "decided_at": _ts(self.clock()), **extra}
@@ -550,6 +644,9 @@ class ApprovalService:
         missing = sorted(set(p.data.get("required_acknowledgements", [])) - set(acks))
         if missing:
             raise ValidationError(f"the grant must acknowledge every UNVALIDATED assumption: missing {missing}")
+        tid = "A01" if machine == "approval" else "W01"
+        self._precheck_decision(machine, rid, p, k2().transitions[tid].to, approver,
+                                {"acknowledged_assumptions": acks} if acks else {})
         res = self._transition(machine, rid, "A01" if machine == "approval" else "W01", approver,
                                {"approver": approver.get("id"), "expected_binds_digest": expected_binds_digest},
                                {"acknowledged_assumptions": acks})
@@ -557,6 +654,8 @@ class ApprovalService:
         return res
 
     def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval") -> TransitionResult:
+        self._precheck_decision(machine, rid, self._get(machine, rid),
+                                k2().transitions["A02" if machine == "approval" else "W02"].to, approver, {})
         res = self._transition(machine, rid, "A02" if machine == "approval" else "W02", approver,
                                {"approver": approver.get("id"), "session": True})
         self._decision_patch(machine, rid, approver, {})

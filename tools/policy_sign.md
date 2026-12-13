@@ -12,11 +12,19 @@ Each person signs on their own machine with their own cosign key. Private keys a
 ```sh
 git clone https://github.com/pmgarg/asmh && cd asmh
 uv sync --frozen                          # or: python3 -m venv .venv && pip install -e .
-python3 tools/fetch_policy_tools.py       # pinned cosign v2.5.0, SHA-256 checked, into ~/.cache/asmh/bin
+python3 tools/fetch_policy_tools.py       # this platform's pinned OPA v1.4.2 + cosign v2.5.0, SHA-256 checked
+COSIGN=$(python3 tools/fetch_policy_tools.py --path cosign)
 mkdir -p ~/asmh-keys && cd ~/asmh-keys
-~/.cache/asmh/bin/cosign-v2.5.0 generate-key-pair      # prompts for a password; writes cosign.key + cosign.pub
+"$COSIGN" generate-key-pair               # prompts for a password; writes cosign.key + cosign.pub
 cd -
 ```
+
+Supported machines: Linux x86-64, macOS on Apple silicon (arm64) and macOS on Intel (x86-64). Each gets the binary of
+the same pinned release built for it (`cosign-darwin-arm64`, `cosign-darwin-amd64`, `cosign-linux-amd64` of v2.5.0),
+checked against the SHA-256 pinned in `asmh/security/toolchain.py`; a download with any other digest is deleted and
+refused, and any other platform (for example Windows outside WSL, or Linux arm64) is refused. The binary is cached as
+`~/.cache/asmh/bin/cosign-v2.5.0-<platform>`. If an older checkout left a Linux binary at
+`~/.cache/asmh/bin/cosign-v2.5.0` on a Mac ("exec format error"), delete that file; it is no longer used.
 
 Keep `cosign.key` and its password to yourself. Only `cosign.pub` is ever shared.
 

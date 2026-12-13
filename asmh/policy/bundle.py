@@ -219,7 +219,7 @@ class SignerEntry:
 @dataclass(frozen=True)
 class PolicyTrust:
     """Keys allowed to author or review policy bundles. The register file is owner-provisioned
-    (governance/policies/policy-signers.json); it is empty until the owner adds keys."""
+    (governance/policies/policy-signers.json); only the owner adds keys, by a reviewed governance change."""
     entries: Mapping[str, SignerEntry] = field(default_factory=dict)
 
     @classmethod
@@ -232,6 +232,10 @@ class PolicyTrust:
                 raise ValidationError(f"policy signer {e.principal}: keyid does not match the public key")
             if e.kind not in ("human", "service"):
                 raise ValidationError(f"policy signer {e.principal}: kind must be human or service")
+            if e.keyid in out:
+                # one key registered twice (e.g. for two principals) would let one key holder pass as two people
+                raise ValidationError(f"policy signer {e.principal}: key {e.keyid} is already registered for "
+                                      f"{out[e.keyid].principal}; every signer needs their own key pair")
             out[e.keyid] = e
         return cls(out)
 

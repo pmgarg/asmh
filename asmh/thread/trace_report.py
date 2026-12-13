@@ -22,9 +22,7 @@ from collections import defaultdict
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, thaw
-from asmh.thread.trace import RECORD, edge_rules
-
-SEMANTIC_FROM_PHASE = 2            # capability-availability.yaml: independent_trace_discovery available_from_phase
+from asmh.thread.trace import RECORD, SEMANTIC_FROM_PHASE, edge_rules
 
 
 def approved_criteria(view: Any, project_id: str) -> list[str]:

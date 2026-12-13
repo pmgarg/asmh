@@ -9,7 +9,7 @@ import shutil
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore
+from asmh.core.api import InMemoryStateStore, ValidationError
 from asmh.policy.api import (BASE_BUNDLE, REQUIRED_PACKAGES, BundleRefused, PolicyBundleRegistry, PolicyEngine,
                              PolicyTrust, bundle_digest, read_bundle_files)
 from asmh.schemas import k5
@@ -189,11 +189,45 @@ def test_shipped_base_bundle_is_unsigned_until_the_owner_signs(reg):
         reg.load(BASE_BUNDLE)
 
 
-def test_real_signer_register_is_owner_provisioned_and_empty():
+def _register_problems(trust: PolicyTrust) -> list[str]:
+    """What the owner-provisioned register must satisfy once it holds keys (without pinning any owner key)."""
+    entries = list(trust.entries.values())
+    problems = [f"{e.principal}: kind {e.kind}, must be human" for e in entries if e.kind != "human"]
+    problems += [f"{e.principal}: role owner is not provisioned until C14" for e in entries if "owner" in e.roles]
+    if len({e.keyid for e in entries}) != len(entries):
+        problems.append("duplicate keyid")
+    authors = {e.principal for e in entries if "policy_author" in e.roles}
+    approvers = {e.principal for e in entries if "security_approver" in e.roles}
+    if not authors or not approvers:
+        problems.append("needs a policy_author and a security_approver")
+    elif not any(a != b for a in authors for b in approvers):
+        problems.append("policy_author and security_approver must be different principals")
+    return problems
+
+
+def test_real_signer_register_is_owner_provisioned_and_well_formed():
     from pathlib import Path
     p = Path(__file__).resolve().parents[2] / "governance" / "policies" / "policy-signers.json"
-    trust = PolicyTrust.from_file(p)
-    assert trust.entries == {}
+    trust = PolicyTrust.from_file(p)                    # keyids checked against the PEMs, duplicates refused
+    if trust.entries:                                   # empty only before the owner's key ceremony
+        assert _register_problems(trust) == []
+
+
+def test_register_well_formedness_check_catches_bad_registers(policy_keys):
+    def rec(name, kind, *roles, key=None):
+        k = policy_keys[key or name]
+        return {"keyid": k.keyid, "public_key_pem": k.public_key_pem, "principal": name, "kind": kind,
+                "roles": list(roles)}
+    good = [rec("alice", "human", "policy_author"), rec("sam", "human", "security_approver")]
+    assert _register_problems(PolicyTrust.from_records(good)) == []
+    bad = {
+        "service": [good[0], rec("bot", "service", "security_approver")],
+        "owner": [*good, rec("mallory", "human", "owner")],
+        "approver": [good[0]],
+        "same": [rec("alice", "human", "policy_author", "security_approver")],
+    }
+    for why, recs in bad.items():
+        assert _register_problems(PolicyTrust.from_records(recs)), why
 
 
 def test_generated_policy_data_in_sync():
@@ -203,3 +237,12 @@ def test_generated_policy_data_in_sync():
     root = Path(__file__).resolve().parents[2]
     r = subprocess.run([sys.executable, str(root / "tools" / "gen_policy_data.py"), "--check"], capture_output=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_one_key_registered_for_two_principals_is_refused(policy_keys):
+    """The register refuses a key pair shared by two people: author and security approver must hold different keys."""
+    k = policy_keys["alice"]
+    recs = [{"keyid": k.keyid, "public_key_pem": k.public_key_pem, "principal": p, "kind": "human", "roles": [r]}
+            for p, r in (("alice", "policy_author"), ("sam", "security_approver"))]
+    with pytest.raises(ValidationError, match="already registered for alice"):
+        PolicyTrust.from_records(recs)

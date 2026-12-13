@@ -197,6 +197,12 @@ class EvidenceStore:
             out.add(self.verifier.verify_revocation(json.loads(env)).record["evidence_id"])
         return out
 
+    def all_evidence(self) -> list[Mapping[str, Any]]:
+        """Every evidence record of this project, re-verified on read (a tampered row raises, it is never served)."""
+        rows = self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'EVIDENCE' ORDER BY seq").fetchall()
+        recs = [self.verifier.verify_evidence(json.loads(e)).record for (e,) in rows]
+        return [r for r in recs if r["project_id"] == self.project_id]
+
     def by_subject(self, record_like: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         """This project's evidence about exactly the subject of `record_like` (its project_id, when given, must be
         this store's)."""
