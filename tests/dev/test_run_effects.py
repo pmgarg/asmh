@@ -127,3 +127,23 @@ def test_credentials_revoke_waits_for_the_lease_then_refuses_injection():
     with pytest.raises(PolicyDenied, match="revoked"):
         broker.inject(run_id=rid, project_id=PRJ, role="builder", handle="cred:api", host="api.example.com", port=443)
     assert [e["event"] for e in log].count("broker.revoke_run") == 1
+
+
+def test_revocations_survive_a_restart(tmp_path):
+    from asmh.core.api import SqliteStateStore
+    db = tmp_path / "state.sqlite"
+    store = SqliteStateStore(str(db))
+    eng = TransitionEngine(store, guards={}, effects={})
+    tid, rid = new_id("tsk"), new_id("run")
+    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k",
+               data={"role": "builder", "lease_token": 1, "lease_id": None, "current_run_id": rid})
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+    grant = CredentialGrant("cred:api", PRJ, frozenset({"builder"}), frozenset({"api.example.com:443"}),
+                            secret_ref="ref")
+    RunCredentials(eng, SecretBroker([grant], lambda r: "s", lambda e: None)).revoke(rid, reason="execution_run.R14")
+    store.close()
+    eng2 = TransitionEngine(SqliteStateStore(str(db)), guards={}, effects={})         # control plane restarted
+    fresh = SecretBroker([grant], lambda r: "s", lambda e: None)
+    assert RunCredentials(eng2, fresh).restored == 1
+    with pytest.raises(PolicyDenied, match="revoked"):
+        fresh.inject(run_id=rid, project_id=PRJ, role="builder", handle="cred:api", host="api.example.com", port=443)
