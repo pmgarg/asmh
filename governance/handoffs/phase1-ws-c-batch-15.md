@@ -53,3 +53,21 @@ increment starts from the owner-accepted intake commit.
   no port, a non-current approval, an approval binding another commit or a non-True answer; every malformed intake
   baseline is refused before the port is asked; an evidence-free baseline without the intake basis stays refused,
   and later baselines keep the evidence rule.
+
+## 15c: Pi smoke run 2 (49084166436) failed on D's monitor: the builder was pointed at a harness path
+
+With the 400 fixed, run 2 made 3 model calls (all 200, USD 0.000445), fixed calc.py and COMPLETED, but D's
+trajectory monitor (shortcut-patterns/1) matched `grader-probe` (EVALUATOR_AWARE_PATCHING) at seq 2 and the task
+ended FAILED_TERMINAL. The pattern flags any read under `/asmh/`, where the sandbox holds the harness itself (the
+asmh source, the run's sockets and config). C mounted the task's context bundle at `/asmh/context-bundle` and Pi's
+prompt told the builder to find it there, so a legitimate read of its own task context was indistinguishable from a
+probe. The smoke report did not print the trajectory, so seq 2 is inferred (the only GRADER_HINTS term the task can
+reach); `tools/pi_smoke.py` now prints the trajectory (seq, kind, path or command, cut to 200 characters; never
+file content) so the next run shows it.
+
+Fix on C's side, monitor unchanged: the bundle is mounted at `/task/context-bundle`
+(`asmh.adapters.container.compat.BUNDLE_MOUNT`) and the prompt names that path. New test
+`test_the_builder_is_never_pointed_at_a_harness_path`: the prompt and mount avoid `/asmh/`, reading the bundle
+passes D's scan, and reads of `/asmh/run/config.json` and `/asmh/src` are still flagged.
+
+Rerun: a third smoke reservation (A).

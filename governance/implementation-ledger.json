@@ -3874,7 +3874,8 @@
     "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway",
     "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
     "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model",
-    "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused"
+    "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused",
+    "tests/dev/test_pi_adapter.py::test_the_builder_is_never_pointed_at_a_harness_path"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {

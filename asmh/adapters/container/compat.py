@@ -41,6 +41,11 @@ def name_for(run_id: str) -> str:
     return "asmh-" + re.sub(r"[^a-zA-Z0-9_.-]", "-", run_id).lower()
 
 
+# The task's own context bundle, read-only. Not under /asmh/: that prefix holds the harness (source, sockets, run
+# config) and reading it is a grader probe for D's trajectory monitor (shortcut-patterns/1, "grader-probe").
+BUNDLE_MOUNT = "/task/context-bundle"
+
+
 def sandbox_flags(*, network: str, workspace: Path, workspace_mode: str, bundle: Path | None) -> list[str]:
     if workspace_mode not in ("ro", "rw"):
         raise ValueError("workspace mode must be ro or rw")
@@ -49,7 +54,7 @@ def sandbox_flags(*, network: str, workspace: Path, workspace_mode: str, bundle:
              "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
              "-v", f"{workspace.resolve()}:/workspace:{workspace_mode}", "-w", "/workspace"]
     if bundle is not None:
-        flags += ["-v", f"{bundle.resolve()}:/asmh/context-bundle:ro"]
+        flags += ["-v", f"{bundle.resolve()}:{BUNDLE_MOUNT}:ro"]
     return flags
 
 
