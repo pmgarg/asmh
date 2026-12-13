@@ -4596,7 +4596,8 @@
     "governance/handoffs/phase1-ws-d-batch-20.md",
     "governance/handoffs/phase1-ws-d-batch-24.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
-    "tests/dev/test_verify_worker.py"
+    "tests/dev/test_verify_worker.py",
+    "tests/dev/test_verify_build_jobs.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4607,7 +4608,8 @@
     "FR-VR-15"
    ],
    "code_refs": [
-    "asmh/verify/service.py"
+    "asmh/verify/service.py",
+    "asmh/verify/build_jobs.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_service.py::test_freeze_is_exact_commit_read_only_and_tamper_evident",
@@ -4634,7 +4636,10 @@
     "tests/dev/test_verify_worker.py::test_a_planning_kind_task_is_settled_with_its_empty_obligation_set_and_succeeds",
     "tests/dev/test_verify_worker.py::test_build_tasks_are_never_settled_empty_and_wait_for_a_build_job",
     "tests/dev/test_verify_worker.py::test_criteria_need_their_obligations_before_an_empty_settlement",
-    "tests/dev/test_verify_worker.py::test_t12_still_needs_the_composed_guards"
+    "tests/dev/test_verify_worker.py::test_t12_still_needs_the_composed_guards",
+    "tests/dev/test_verify_build_jobs.py::test_one_worker_turn_verifies_the_build_task_end_to_end_and_t12_succeeds",
+    "tests/dev/test_verify_build_jobs.py::test_an_unsupported_claim_is_a_gap_and_t12_is_refused",
+    "tests/dev/test_verify_build_jobs.py::test_missing_inputs_leave_the_request_waiting_with_nothing_recorded"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
