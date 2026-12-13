@@ -357,3 +357,7 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
 - CI note: cp14h/cp14i C-branch CI fail 2 tests outside C's lane (test_composed_crash_drill: sandbox.create PENDING
   not re-dispatched after B cp24's SandboxManager; str08 stale asmh/verify/test_jobs.py::bind_reviews, D's file);
   8,171 others pass. Both pass in A's composed checkpoint 13.
+- Exact-commit CI on C's branch: cp14i e4694bb run 49133743509 (2 failed / 8,171 passed), cp14j 5138a7e run
+  49134611325 (2 failed / 8,173 passed); the 2 failures in both are the cross-owner gaps above. Per plan rule 7 the
+  exact-commit evidence for cross-owner tests is A's checkpoint 13 branch; C stories stay IMPLEMENTED in the ledger
+  until A records that run.
