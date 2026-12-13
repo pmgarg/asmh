@@ -267,13 +267,22 @@ class RejectAllProposals:
 class EngineRunSink:
     """RunSink whose proposal and result effects are engine transitions made BEFORE the endpoint's own
     transaction (`prepare`), keyed by the endpoint's idempotency key, so the effect is exactly once and the
-    endpoint's stored reply follows it."""
+    endpoint's stored reply follows it.
+
+    Heartbeats (FR-CP-15, K1 s5; S1.17.2 with A): with a `renew(task_id, fencing_token) -> lease` port (the
+    composition passes the lease manager's renew: current token holder only, before expiry, capped at the policy
+    TTL) a heartbeat renews the task's lease in prepare(), and the heartbeat-ack carries the RENEWED expiry. A
+    refusal answers 409 with reason LEASE_EXPIRED or STALE_FENCING_TOKEN like the other endpoints. A replayed
+    heartbeat (same idempotency key) gets the stored reply from the endpoint and is never renewed twice. Without the
+    port a heartbeat renews nothing."""
 
     def __init__(self, engine: TransitionEngine, *, pipeline: ProposalPipeline | None = None,
                  telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None,
                  monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
-                 task_context: Callable[[Mapping[str, Any]], Any] | None = None):
+                 task_context: Callable[[Mapping[str, Any]], Any] | None = None,
+                 renew: Callable[[str, Any], Any] | None = None):
         self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
+        self._renew = renew
         self._log = log or (lambda rec: None)
         self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
         if (monitor is None) != (trajectory is None):
@@ -285,7 +294,20 @@ class EngineRunSink:
             return self._proposal(run, body)
         if endpoint == "result":
             return self._result(run, body)
+        if endpoint == "heartbeat" and self._renew is not None:
+            return self._heartbeat(run, body)
         return None
+
+    def _heartbeat(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            lease = self._renew(run.task_id, body["fencing_token"])
+        except Conflict as e:
+            reason = "LEASE_EXPIRED" if "expired" in str(e.detail) else "STALE_FENCING_TOKEN"
+            raise Conflict(f"heartbeat: {reason}", reason=reason) from None
+        expires = getattr(lease, "expires", None)
+        if not isinstance(expires, (int, float)):
+            raise Conflict("heartbeat: the renewed lease has no expiry", reason="LEASE_EXPIRED")
+        return {"expires_at": datetime.fromtimestamp(float(expires), timezone.utc)}
 
     def _proposal(self, run: RunView, p: Mapping[str, Any]) -> dict[str, Any]:
         pid = p["proposal_id"]
@@ -430,16 +452,19 @@ class LoopCheckedDecider:
 class RequestBuilder:
     """K1 requests from committed state (C03.2 data, assembled by the adapter side). Ports:
     context(run, task) -> {ref, digest}; credentials(run) -> handle; policy_bundle(run) -> {version, digest};
-    model(task) -> (model, model_profile_ref); workspace(task) -> {ref, mode}."""
+    model(task) -> (model, model_profile_ref); workspace(task) -> {ref, mode}; optional middleware(task) ->
+    {artifact_id, digest} of the bound middleware manifest (K1 start `middleware_manifest`; SR-22 is checked by the
+    catalogue at selection and again by the adapter at start)."""
 
     def __init__(self, store: StateStore, *, context: Callable, credentials: Callable, policy_bundle: Callable,
                  model: Callable, workspace: Callable, tools: Callable | None = None,
-                 limits: Mapping[str, Any] | None = None, min_context_tokens: int = 8000,
+                 middleware: Callable | None = None, limits: Mapping[str, Any] | None = None, min_context_tokens: int = 8000,
                  clock: Callable[[], datetime] | None = None, cancel_deadline_s: float = 30.0):
         self._store = store
         self._clock, self._cancel_s = clock or (lambda: datetime.now(timezone.utc)), cancel_deadline_s
         self._ctx, self._cred, self._bundle, self._model, self._ws = context, credentials, policy_bundle, model, workspace
         self._tools = tools or (lambda task: ["read_file", "edit_file", "search", "shell"])
+        self._middleware = middleware
         self._limits = dict(limits or {"cmd_idle_s": 60, "cmd_abs_s": 600, "output_cap_tokens": 4000,
                                        "subagent_depth": 1, "subagent_concurrency": 1})
         self._min_ctx = min_context_tokens
@@ -461,12 +486,16 @@ class RequestBuilder:
         lease = {"lease_id": t.get("lease_id"), "fencing_token": t.get("lease_token"),
                  "expires_at": rfc3339(datetime.fromtimestamp(t["lease_expires"], timezone.utc))}
         if op == "start":
-            return {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
+            start = {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
                     "mode": r.get("mode", "START"), "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
                     "context_bundle": dict(self._ctx(r, t)), "credentials_handle": self._cred(r),
                     "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
                     "model_profile": profile, "budget": dict(t.get("budget") or {}), "workspace": dict(self._ws(t)),
                     "limits": dict(self._limits)}
+            mw = self._middleware(t) if self._middleware is not None else None
+            if mw is not None:
+                start["middleware_manifest"] = dict(mw)
+            return start
         if op == "resume":
             cp = r.get("checkpoint")
             if not isinstance(cp, Mapping):
