@@ -3838,7 +3838,7 @@
    ]
   },
   "S1.6.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md",
@@ -3847,9 +3847,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
-    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md"
    },
    "requirements": [
     "FR-AD-03",
@@ -3875,7 +3873,8 @@
     "tests/dev/test_pi_adapter.py::test_pi_adapter_has_no_model_path_but_the_runs_gateway",
     "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway",
     "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
-    "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model"
+    "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model",
+    "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -4106,17 +4105,15 @@
    }
   },
   "S1.6.7": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
-    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md"
    },
    "requirements": [
     "FR-RT-15"
@@ -4130,7 +4127,8 @@
     "tests/dev/test_pi_adapter.py::test_tool_probe_fails_a_runtime_whose_edit_guard_is_off",
     "tests/dev/test_pi_adapter.py::test_edit_guard_fails_closed_without_the_linter",
     "tests/dev/test_pi_adapter.py::test_language_detection_keeps_the_guard_on",
-    "tests/dev/test_pi_adapter.py::test_e111_and_write_guard"
+    "tests/dev/test_pi_adapter.py::test_e111_and_write_guard",
+    "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
