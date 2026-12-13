@@ -3188,7 +3188,7 @@
    }
   },
   "S1.4.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3226,13 +3226,23 @@
     "tests/dev/test_policy_engine.py::test_nfr_pf_01_latency_p95_under_50ms",
     "tests/dev/test_policy_floor.py::test_floor_function_refuses",
     "tests/dev/test_policy_floor.py::test_floor_positive_controls",
-    "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration"
+    "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration",
+    "tests/dev/test_run_permissions.py::test_registered_tool_is_allowed_and_logged_before_the_answer",
+    "tests/dev/test_run_permissions.py::test_unregistered_tool_is_denied_and_shell_networking_is_constrained",
+    "tests/dev/test_run_permissions.py::test_rejection_limit_is_reported",
+    "tests/dev/test_run_permissions.py::test_requests_for_another_run_lease_or_params_are_refused_before_deciding",
+    "tests/dev/test_run_permissions.py::test_context_of_another_project_is_refused",
+    "tests/dev/test_run_permissions.py::test_no_verified_bundle_denies_every_call",
+    "tests/dev/test_run_permissions.py::test_ask_requests_once_then_a_grant_allows",
+    "tests/dev/test_run_permissions.py::test_ask_denied_or_expired_answers_deny",
+    "tests/dev/test_run_permissions.py::test_without_an_approval_service_ask_is_returned_as_is"
    ],
    "code_refs": [
     "asmh/policy/engine.py",
     "asmh/policy/pep.py",
     "asmh/policy/pdp.py",
-    "asmh/policy/floor.py"
+    "asmh/policy/floor.py",
+    "asmh/policy/run_permissions.py"
    ],
    "evidence_scope": "COMPONENT"
   },

@@ -1,0 +1,167 @@
+"""K1 permission requests decided by the real policy engine (S1.4.1, S1.4.3; K1 s2; K6 s1, s3, s5): the runtime
+endpoints' PermissionDecider maps a permission request to a K6 tool.call input, the active signed bundle decides it
+(real OPA), the decision is logged before it is answered, and ASK follows the PEP (request once, grant -> ALLOW,
+denied/expired -> DENY). The decision passes C's own K1 checks (schema, params digest)."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+
+from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, record_digest
+from asmh.policy.api import PolicyBundleRegistry, PolicyEngine, run_permission_decider
+from asmh.schemas import k5
+from tests.dev.policy_fixtures import PRJ, RUN, TSK, copy_base, set_meta, sign
+from tests.dev.test_approvals import H, World
+
+LEASE = "lse_01J00000000000000000000000"
+CTX = {"role": "builder", "task_kind": "IMPLEMENTATION",
+       "project": {"id": PRJ, "profile": ["web_saas"], "risk_class": "LOW", "lifecycle_state": "IMPLEMENTATION"},
+       "data_classes": ["SOURCE_CODE"], "context": {"time": "2026-12-13T00:00:00Z"}, "budget": {"remaining_usd": 4.0}}
+
+
+def run_view(**over):
+    return NS(**{"run_id": RUN, "task_id": TSK, "project_id": PRJ, "lease_id": LEASE, "fencing_token": 3,
+                 "policy_bundle": {"version": "x", "digest": "sha256:" + "0" * 64}, **over})
+
+
+def request(tool="read_file", params=None, **over):
+    params = {"path": "src/app.py"} if params is None else params
+    return {"run_id": RUN, "lease_id": LEASE, "fencing_token": 3, "idempotency_key": "k1", "tool": tool,
+            "params": params, "params_digest": record_digest(params), **over}
+
+
+def logged(store):
+    return [e.payload for e in store.iter_events() if e.type == "policy.decided"]
+
+
+def valid(d):
+    assert not list(k5().validator("policy/decision.schema.json").iter_errors(d)), d
+    return d
+
+
+@pytest.fixture
+def world(base_registry):
+    store = InMemoryStateStore()
+    eng = PolicyEngine(base_registry, store)
+    return store, eng, run_permission_decider(eng, context_of=lambda run: CTX)
+
+
+def test_registered_tool_is_allowed_and_logged_before_the_answer(world):
+    store, _eng, dec = world
+    d = valid(dec.decide(run_view(), request()))
+    assert d["decision"] == "ALLOW" and d["params_digest"] == request()["params_digest"]
+    (log,) = logged(store)
+    assert log["decision_id"] == d["decision_id"] and log["action_type"] == "tool.call" and log["run_id"] == RUN
+    subj = dict(log["input_redacted"]["subject"])
+    assert subj.pop("fencing_token") == "[REDACTED]"                       # the log redacts the lease token
+    assert subj == {"principal": RUN, "kind": "agent_role", "role": "builder", "run_id": RUN, "task_id": TSK,
+                    "task_kind": "IMPLEMENTATION"}
+
+
+def test_unregistered_tool_is_denied_and_shell_networking_is_constrained(world):
+    _s, _e, dec = world
+    assert valid(dec.decide(run_view(), request("launch_rocket", {})))["decision"] == "DENY"
+    m = valid(dec.decide(run_view(), request("shell", {"command": "pip install x", "network": "host"})))
+    assert m["decision"] == "MODIFY" and m["modified_action"]["params"]["network"] == "none"
+
+
+def test_rejection_limit_is_reported(world):
+    _s, _e, dec = world
+    reasons = [dec.decide(run_view(), request("launch_rocket", {"n": i}))["reasons"] for i in range(3)]
+    assert "rejection_limit_reached" not in reasons[1] and "rejection_limit_reached" in reasons[2]
+
+
+@pytest.mark.parametrize("over, err", [({"run_id": "run_01J00000000000000000000009"}, PolicyDenied),
+                                       ({"lease_id": "lse_01J00000000000000000000009"}, PolicyDenied),
+                                       ({"fencing_token": 2}, PolicyDenied),
+                                       ({"params_digest": "sha256:" + "1" * 64}, ValidationError),
+                                       ({"tool": ""}, ValidationError)])
+def test_requests_for_another_run_lease_or_params_are_refused_before_deciding(world, over, err):
+    store, _e, dec = world
+    with pytest.raises(err):
+        dec.decide(run_view(), request(**over))
+    assert logged(store) == []
+
+
+def test_context_of_another_project_is_refused(world):
+    store, eng, _ = world
+    other = {**CTX, "project": {**CTX["project"], "id": "prj_01J00000000000000000000009"}}
+    with pytest.raises(PolicyDenied):
+        run_permission_decider(eng, context_of=lambda r: other).decide(run_view(), request())
+    assert logged(store) == []
+
+
+def test_no_verified_bundle_denies_every_call(policy_trust):
+    store = InMemoryStateStore()
+    reg = PolicyBundleRegistry(policy_trust)                                 # nothing loaded
+    d = run_permission_decider(PolicyEngine(reg, store), context_of=lambda r: CTX).decide(run_view(), request())
+    assert valid(d)["decision"] == "DENY" and "no_verified_bundle" in d["reasons"]
+    reg.close()
+
+
+# ------------------------------------------------------------------ ASK through the PEP (a bundle that asks for shell)
+@pytest.fixture(scope="module")
+def ask_bundle(policy_keys, tmp_path_factory):
+    dest = copy_base(tmp_path_factory.mktemp("ask") / "b")
+    (dest / "policy" / "main.rego").write_text(
+        "package asmh.main\n\nimport rego.v1\n\n"
+        'decision := {"decision": "ASK", "reasons": ["test_ask"], "obligations": [], "ask": '
+        '{"approval_kind": "ASK", "required_role": "security_approver", "expires_in_s": 3600}}\n')
+    for f in (dest / "tests").iterdir():
+        f.unlink()
+    (dest / "tests" / "main_test.rego").write_text(
+        "package asmh.main_test\n\nimport rego.v1\n\nimport data.asmh.main\n\n"
+        'test_ask if main.decision.decision == "ASK"\n')
+    ex = json.loads((dest / "examples" / "decisions.json").read_text())
+    for e in ex:
+        e["expect"] = {"decision": "ASK", "reason": "test_ask"}
+    (dest / "examples" / "decisions.json").write_text(json.dumps(ex))
+    set_meta(dest, version="9.9.1-ask", serial=1)
+    sign(dest, policy_keys)
+    return dest
+
+
+@pytest.fixture
+def ask_world(policy_trust, ask_bundle):
+    reg = PolicyBundleRegistry(policy_trust)
+    reg.load(ask_bundle)
+    store = InMemoryStateStore()
+    w = World(store, registry=reg)
+    eng = PolicyEngine(reg, store, clock=w.clock)
+    yield w, run_permission_decider(eng, context_of=lambda r: CTX, approvals=w.svc)
+    reg.close()
+
+
+def test_ask_requests_once_then_a_grant_allows(ask_world):
+    w, dec = ask_world
+    d1 = valid(dec.decide(run_view(), request("shell", {"command": "make"})))
+    d2 = valid(dec.decide(run_view(), request("shell", {"command": "make"})))
+    assert d1["decision"] == d2["decision"] == "ASK"
+    with w.store.read() as u:
+        (apr,) = u.projections.list("approval")
+    rec = w.svc.record(apr.entity_id)
+    assert rec["kind"] == "ASK" and rec["required_role"] == "security_approver"
+    w.svc.grant(apr.entity_id, H("sec"), rec["binds_digest"])
+    d3 = valid(dec.decide(run_view(), request("shell", {"command": "make"})))
+    assert d3["decision"] == "ALLOW" and "ask_approval_granted" in d3["reasons"] and "ask" not in d3
+
+
+def test_ask_denied_or_expired_answers_deny(ask_world):
+    w, dec = ask_world
+    dec.decide(run_view(), request("shell", {"command": "rm"}))
+    with w.store.read() as u:
+        (apr,) = u.projections.list("approval")
+    w.svc.deny(apr.entity_id, H("sec"))
+    d = valid(dec.decide(run_view(), request("shell", {"command": "rm"})))
+    assert d["decision"] == "DENY" and "ask_approval_denied_or_expired" in d["reasons"]
+
+
+def test_without_an_approval_service_ask_is_returned_as_is(policy_trust, ask_bundle):
+    reg = PolicyBundleRegistry(policy_trust)
+    reg.load(ask_bundle)
+    d = run_permission_decider(PolicyEngine(reg, InMemoryStateStore()), context_of=lambda r: CTX).decide(
+        run_view(), request())
+    assert valid(d)["decision"] == "ASK"
+    reg.close()
