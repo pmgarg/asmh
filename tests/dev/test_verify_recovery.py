@@ -288,3 +288,16 @@ def test_accuracy_with_threshold():
 
 def test_controller_principal_constant():
     assert CONTROLLER == {"id": "asmh-verification-controller", "kind": "service"}
+
+
+@pytest.mark.parametrize("fc", ["REQUIREMENT_MISUNDERSTANDING", "MISSING_INFORMATION", "INCOMPATIBLE_DEPENDENCY",
+                                "ARCHITECTURAL_LIMIT", "SPEC_AMBIGUITY", "MISSING_CONTEXT"])
+def test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis(fc):
+    """LLD C03.5: these recovery classes end INVALIDATED + replan; a K5 run result names them in K5 vocabulary."""
+    from asmh.schemas import k5
+    k5_classes = set(k5().schema("common.schema.json")["$defs"]["failureClass"]["enum"])
+    assert fc in k5_classes or fc in ("SPEC_AMBIGUITY", "MISSING_CONTEXT")       # reference-kernel fact names
+    assert route(None, attempts=1, max_attempts=3, failure_class=fc).transition == "T16"
+    assert RECOVERY_GUARDS["replan_class"](None, fc)[0]
+    for other in ("LOCAL_DEFECT", "REGRESSION", "ENVIRONMENT", "POLICY", "TIMEOUT"):
+        assert not RECOVERY_GUARDS["replan_class"](None, other)[0]
