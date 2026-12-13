@@ -52,6 +52,7 @@ from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
+from asmh.sched.design_stage import DesignStagePredicates, artifact_binds
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
@@ -63,6 +64,7 @@ from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
                                api_token_verifier, broker_effects, sandbox_effects)
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
+from asmh.verify.api import CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
                              threat_model, verification_outcome)
@@ -101,6 +103,18 @@ class _NoReviewJobs:
 
     def order_review(self, subject, *, rubric_family, project_id=None):
         raise Unavailable("no review budget configured: review jobs are not composed; the review cannot be ordered")
+
+
+def _first_binds(*providers: Callable) -> Callable:
+    """One binds provider per subject type: the first provider that knows the artifact answers (C's manual design
+    record, then A's design-stage artifacts)."""
+    def binds(view, artifact_id):
+        for p in providers:
+            b = p(view, artifact_id)
+            if b is not None:
+                return b
+        return None
+    return binds
 
 
 class ApprovalsPort:
@@ -143,9 +157,11 @@ class ControlPlane:
     system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
     runtime_manifest: Callable[[Any, str], Any] | None = None       # P12: D RuntimeManifestRegistry.active(...)
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
+    protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
 
     def __post_init__(self):
-        self.subject_binds = {"project": project_binds, "artifact": design_binds, "task": task_binds,
+        self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
+                              "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
                               "requirement": compose_binds(requirement_binds,
                                                            threat_model.spec_binds_provider(self.profiles_of)),
@@ -177,6 +193,8 @@ class ControlPlane:
                                          system_evidence=self.system_evidence, runtime_manifest=self.runtime_manifest,
                                          retirement_evidence=self.retirement_evidence).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
+                 ("A", DesignStagePredicates(clock=self.clock.dt,
+                                             protected_readiness=self._protected_readiness).predicates()),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
@@ -276,6 +294,13 @@ class ControlPlane:
                                            current_versions_of=self.current_versions_of
                                            or (lambda _pid, _d: CurrentVersions()),
                                            evidence_status=evidence_status)}
+
+    def _protected_readiness(self, project_id: str, obligation_ids):
+        """D's obligation_readiness for P07 protected_suite_ready; no store composed = None (the guard refuses)."""
+        store = self.protected_store_of(project_id) if self.protected_store_of else None
+        if store is None:
+            return None
+        return store.obligation_readiness(PROTECTED_CONTROLLER, purpose="P07", obligation_ids=list(obligation_ids))
 
     def _approval_ok(self, ctx: Any, kind: str):
         """B's approval_current(KIND) on the guard's subject (A's predicates: ASK resolves a consultation suspension,
