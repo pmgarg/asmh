@@ -43,3 +43,8 @@ __all__ += ["ConfigurationBaselines", "RiskRegister", "SupplierRegister", "selec
 from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
 
 __all__ += ["compose_binds", "merge_binds"]
+from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
+                                   EVAL_OPERATOR_KIND, EVAL_OPERATOR_REVIEW_RECORDS)
+
+__all__ += ["EVAL_OPERATOR_ACTOR", "EVAL_OPERATOR_GRANTS", "EVAL_OPERATOR_ID", "EVAL_OPERATOR_KIND",
+            "EVAL_OPERATOR_REVIEW_RECORDS"]

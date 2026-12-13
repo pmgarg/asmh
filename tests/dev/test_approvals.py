@@ -104,9 +104,10 @@ class World:
     """Composition root for the tests: the approval guards and effects owned by C04 on a real transition engine;
     other owners' predicates are permissive stand-ins (they are tested by their owners)."""
 
-    def __init__(self, store, *, waivers_enabled=False, policy_engine=None, registry=None):
+    def __init__(self, store, *, waivers_enabled=False, policy_engine=None, registry=None, directory=None,
+                 operator_rule_current=None):
         self.store, self.clock = store, Clock()
-        self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}}   # subject type -> id -> current binds
+        self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}, "artifact": {}}   # subject type -> id -> current binds
         providers = {t: (lambda tbl: (lambda view, sid: tbl.get(sid)))(tbl) for t, tbl in self.binds.items()}
         if registry is not None:
             providers["policy_scope"] = policy_scope_binds(registry)
@@ -118,7 +119,8 @@ class World:
                                         lambda: self.c14_records if self.c14_records.get("available") else None,
                                         clock=self.clock)
         self.revoked: set = set()
-        self.g = ApprovalGuards(DIRECTORY, providers, clock=self.clock, waiver_authority=authority,
+        self.g = ApprovalGuards(directory or DIRECTORY, providers, operator_rule_current=operator_rule_current,
+                                clock=self.clock, waiver_authority=authority,
                                 revoked_evidence=lambda: self.revoked, policy_engine=policy_engine,
                                 decision_context=lambda ctx: {k: v for k, v in action_input("tool.call", "x", {}).items()
                                                               if k != "action"})

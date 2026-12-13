@@ -109,3 +109,20 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   run_id, task_id of the proposing task}, the run's project; endpoints resolved through `current_of(view, project_id)`
   (WS-A trace_node_versions); retry replays, another proposal reusing a link id is refused (Conflict).
 - Tests: tests/dev/test_thread_proposals.py. S1.12.1 and S1.12.3 IMPLEMENTED until CI on this commit is recorded.
+
+## Batch 10e (CR-0012 evaluation operator guards, owner-approved 2026-12-13 10:21 UTC + owner conditions 10:22 UTC)
+
+- `ApprovalGuards(operator_rule_current=)` port (WS-A/EXIT, asmh.evals.api): `(project_data) -> (ok, reason)`; None
+  refuses. approver_authorised and separation_of_duties accept `asmh-eval-operator` (directory kind
+  `evaluation_operator`, authenticated actor `{id: asmh-eval-operator, kind: service}`, never is_human) only when:
+  approval machine (never waivers); kind/role in EVAL_OPERATOR_GRANTS = DISCOVERY/owner, SPEC/owner, REVIEW/reviewer;
+  REVIEW only of subject ("artifact", id) that is a record:research_plan or record:design_compilation of the same
+  project; the project data holds `evaluation {protocol_digest, trial_id, arm}` (C1: the engine's
+  evaluation_refusal, WS-A, guarantees only the trial runner sets it at creation and it never changes); the port
+  accepts the protocol; the operator is not requester or author.
+- K5: operator-decided records are validated against the CR-0012 overlay, packaged byte copy
+  `asmh/policy/contracts/approval.cr-0012.schema.json` of governance/change-requests/CR-0012.approval-operator.schema.json
+  (sha256 cb1f83b3..., test compares bytes wherever governance is present); every other record against the frozen
+  schema. ApprovalService validates the decided record BEFORE the transition commits (grant/deny are two
+  transactions), so a decision K5 refuses never takes effect.
+- Tests: tests/dev/test_eval_operator.py (C6 negatives). S1.4.3 IMPLEMENTED until CI on this commit.
