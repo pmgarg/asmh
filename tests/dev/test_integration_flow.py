@@ -365,7 +365,9 @@ def protected_tests(p, content):
         if o.get("tier") != 2 or have[o["id"]]:
             continue
         c = o["criteria"][0]
-        req = reqs[c.split(".")[0]]
+        req = reqs.get(c.split(".")[0])
+        if req is None:                     # a criterion of no APPROVED requirement: no test (P07 stays closed)
+            continue
         t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
         t["requirement"]["version"] = req.data.get("version", 1)
         s.admit(PROTECTED_CONTROLLER, t, BODY, obligation=o, approved_criteria=p.criteria(),
