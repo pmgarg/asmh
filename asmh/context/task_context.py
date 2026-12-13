@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
+from asmh.core.api import thaw
 
 PROPOSE = ("Change project state only through proposals: call `proposal_schema` for a kind, send `propose` with a "
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
@@ -110,6 +111,31 @@ def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], 
     return out
 
 
+def plane_protected_of(store: Any, protected_store_of: Callable[[str], Any] | None, principal: Mapping[str, str], *,
+                       extra_of: Callable[[str], Sequence[str | bytes]] | None = None
+                       ) -> Callable[[str], list[str | bytes]]:
+    """C4 (checkpoint 13): the protected material the plane holds for a project, for TaskContext(protected_of=):
+    every protected test body of every criterion of the project's requirements, in-process and black-box (D's
+    tier-2 store, read as the verification controller `principal` with purpose CONTEXT_LEAK_SCAN, so each read is in
+    the store's access log), plus `extra_of(project)` (QA reference criteria and hidden grader material the
+    composition holds). The bodies are compared with the candidate context in the control plane and never leave
+    it. A project with no protected store yet has no protected tests: nothing to scan."""
+    def of(pid: str) -> list[str | bytes]:
+        with store.read() as u:
+            crits = sorted({c if isinstance(c, str) else c.get("id") for p in u.projections.list("requirement")
+                            if p.data.get("project_id") == pid for c in thaw(p.data).get("criteria") or ()} - {None})
+        out: list[str | bytes] = []
+        ps = protected_store_of(pid) if protected_store_of is not None else None
+        if ps is not None:
+            for c in crits:
+                out += list(ps.criterion_subset(principal, c, purpose="CONTEXT_LEAK_SCAN").values())
+                out += list(ps.blackbox_subset(principal, c, purpose="CONTEXT_LEAK_SCAN").values())
+        if extra_of is not None:
+            out += list(extra_of(pid) or ())
+        return out
+    return of
+
+
 def _cap(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -175,14 +201,19 @@ class TaskContext:
 
     def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
         """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
-        QA reference criteria, hidden grader data). Without the port nothing is scanned here; the composition that
-        holds protected material for a project must supply it."""
+        QA reference criteria, hidden grader data; plane_protected_of builds it from the plane). Checkpoint 13 C4: the
+        port is required for every task kind but VERIFICATION_JOB; without it no worker context is built at all."""
         if self.protected_of is None:
-            return
+            raise PolicyDenied(f"no protected-source port composed for project {pid}: a worker context is built only "
+                               "after it is checked for protected test, reference-criterion and grader material "
+                               "(C4, SR-15)")
         protected = list(self.protected_of(pid) or ())
         if not protected:
             return
-        public = [i.text for i in items if i.kind == "REQUIREMENT"]
+        # public = what an APPROVED requirement itself says (a test shares its criterion's words); never the request
+        # or a DRAFT, which anyone could have written to launder protected text into a context (checkpoint 13 C4)
+        public = [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
+                  and "[state: APPROVED]" in i.text.split("\n", 1)[0]]
         leaks = protected_leaks({i.ref: i.text for i in items}, protected, public)
         if leaks:
             raise PolicyDenied(f"context for project {pid} would carry protected test, reference-criterion or grader "

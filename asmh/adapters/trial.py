@@ -87,6 +87,16 @@ class PiTrial:
         self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock)
         self.launcher: RunLauncher | None = None
 
+    def qualify(self, *, policy_hook: Callable[[], tuple[bool, str]],
+                cancel_probe: Callable[[], tuple[bool, str]], now: Any = None) -> list[Any]:
+        """C1 (checkpoint 13): qualify this runtime INSIDE the composed control plane. The sandbox probes run on the
+        image as at construction; `policy_hook` and `cancel_probe` exercise the composed path (a real run whose tool
+        call the plane's own decider refuses; a real run cancelled by R09 -> runtime.cancel -> adapter -> R11). The
+        records go to the trial's durable probe ledger, so the plane's negotiation (T03, RuntimeCatalogue) uses
+        them; a capability whose probe fails stays absent."""
+        return run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes-composed"),
+                         now=now or self.clock(), policy_hook=policy_hook, cancel_probe=cancel_probe)
+
     def _persist_probe(self, rec: Any) -> None:
         import json as _json
         with (self.root / "runtime-probes.jsonl").open("a", encoding="utf-8") as f:
@@ -136,6 +146,10 @@ class PiTrial:
         for k, v in wanted.items():
             if k not in extra and hasattr(sandbox, k):
                 setattr(sandbox, k, v)
+        if protected_of is None:           # C4: the plane's own protected material (D's store), never "nothing"
+            from asmh.context.api import plane_protected_of
+            from asmh.verify.api import CONTROLLER
+            protected_of = plane_protected_of(cp.store, getattr(cp, "protected_store_of", None), CONTROLLER)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=kinds_for,
                                    protected_of=protected_of)      # C4: D's protected bodies, reference criteria

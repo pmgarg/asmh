@@ -4092,7 +4092,7 @@
    ]
   },
   "S1.6.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IN_PROGRESS",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md",
@@ -4104,7 +4104,7 @@
     "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
     "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
-    "note": "exact-commit CI is PR 48 head 26e49cf (main a83e656), which composes phase1/ws-c-cp14k 92e90275bd8047e62cd886d40a59a2bc86cf1569 (plan rule 7: cross-owner tests are evidenced on the checkpoint commit)"
+    "note": "IN_PROGRESS (checkpoint 13 re-review keeps C1 open): the FR-RT-13 subagent inheritance probe is unimplemented because no runtime offers subagents; composed qualification of the other declared capabilities is in tests/dev/test_pi_composed_qualification.py (handoff phase1-ws-c-batch-20.md cp14o)"
    },
    "requirements": [
     "FR-RT-02",
@@ -4120,7 +4120,8 @@
     "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
     "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed",
     "tests/dev/test_pi_qualification.py::test_every_declared_capability_of_the_real_pi_image_passes_its_probe",
-    "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent"
+    "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent",
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {

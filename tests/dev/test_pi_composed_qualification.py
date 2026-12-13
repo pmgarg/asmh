@@ -1,0 +1,88 @@
+"""C1 / S1.6.3 (checkpoint 13: "complete runtime capability conformance in the real composition"): the Pi runtime is
+qualified INSIDE the composed control plane (A's ControlPlane, B's SandboxManager and real run_permission_decider on
+the signed base bundle, C's launcher / manager / RequestBuilder / Pi adapter), not only by standalone probes.
+
+One real task run of the composed loop is the probe subject:
+* tool_policy_hook: the run's model asks for `sudo touch ...`; the plane's own decider (B's real floor, not a test
+  verdict) is asked for it under its registered name and DENIES (privilege escalation); nothing ran and the model
+  was told so;
+* cancel: the same run is then busy in `sleep 120`; the plane cancels it the way it cancels any run, R09 on the run
+  (cancel.request) -> runtime.cancel through the outbox -> C's manager -> the adapter -> runtime.cancel_ack -> R11;
+  the run ends CANCELLED and its container is gone.
+PiTrial.qualify records these with the sandbox probes in the trial's durable ledger, the same ledger the plane's
+RuntimeCatalogue negotiates with (T03): its effective capabilities are then every declared capability. The model is the scripted double (model provenance TEST_DOUBLE): this is conformance evidence about the
+harness and runtime, never about model behaviour."""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+
+from asmh.adapters.api import effective_capabilities
+from asmh.core.api import Command, ReadView, thaw
+from tests.dev.test_integration_flow import to_implementation
+from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
+from tests.dev.test_run_mediation import mediated  # noqa: F401 (fixture)
+
+DECLARED = {"cancel", "egress_control", "fs_confinement", "secret_isolation", "subprocess_containment",
+            "tool_policy_hook"}
+SVC = {"id": "asmh-scheduler", "kind": "service"}
+
+
+def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated):  # noqa: F811
+    t, p, agent, med = mediated
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        ("shell", "sudo touch asmh-hook-probe"), ("shell", "sleep 120"), ("text", "done")]
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    state = {}
+
+    def policy_hook():
+        if "hook" in state:                    # taken before the cancel probe ended the run
+            return state["hook_ok"], json.dumps(state["hook"])
+        ok = wait_for(lambda: any("sleep" in json.dumps(params) for _, params in med.asked), timeout=120)
+        asked = [(tool, params.get("argv", [None, None, ""])[2]) for tool, params in med.asked if tool == "shell"]
+        with p.store.read() as u:
+            decided = [thaw(e.payload) for e in u.events.since(0) if e.type == "policy.decided"
+                       and e.payload.get("run_id") == run]
+        verdicts = [d.get("decision") for d in decided if "asmh-hook-probe" in json.dumps(d, default=str)]
+        told = [x for x in agent.tool_results(impl) if "policy DENY" in x]
+        state["hook"] = dict(asked=asked, verdicts=verdicts, told=bool(told))
+        ran = (t.workspace_path(p.prj) / "asmh-hook-probe").exists()
+        state["hook"]["ran"] = ran
+        good = (ok and asked[:1] == [("shell", "sudo touch asmh-hook-probe")] and "DENY" in verdicts and bool(told)
+                and not ran)
+        state["hook_ok"] = good
+        return good, json.dumps(state["hook"])
+
+    def cancel_probe():
+        policy_hook()                          # the run's first call is the hook probe's; its evidence first
+        if p.state("execution_run", run) != "RUNNING":
+            return False, f"run is {p.state('execution_run', run)}, not RUNNING"
+        t0 = time.monotonic()
+        r = p.proj("execution_run", run)
+        p.eng.transition(Command("execution_run", run, "R09", r.version, SVC, f"probe-cancel-{run}",
+                                 r.data["project_id"], payload={"reason": "conformance probe"}))
+        ended = wait_for(lambda: (p.cp.dispatcher.drain() or True) and
+                         p.state("execution_run", run) in ("CANCELLED", "FAILED", "COMPLETED"), timeout=120)
+        st = p.state("execution_run", run)
+        alive = t.adapter.alive(run)
+        names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True).stdout
+        state["cancel"] = dict(state=st, alive=alive, seconds=round(time.monotonic() - t0, 2))
+        return (ended and st == "CANCELLED" and not alive and run.lower() not in names.lower(),
+                json.dumps(state["cancel"]))
+
+    recs = t.qualify(policy_hook=policy_hook, cancel_probe=cancel_probe)
+    got = {r.capability: (r.passed, r.detail) for r in recs}
+    assert set(got) == DECLARED and all(ok for ok, _ in got.values()), json.dumps(got)
+    # durable, and what the plane negotiates with
+    kept = [r["probe_id"] for r in t.probe_records()]
+    assert all(r.probe_id in kept for r in recs)
+    eff, used, dropped = effective_capabilities(t.adapter.declare(), t.probes, t.clock())
+    assert eff == DECLARED and not dropped, (eff, dropped)
+    with p.store.read() as u:
+        rec = u.projections.get("record:run_model", run)
+    assert rec is not None and thaw(rec.data)["provenance"]["model_source"] == "TEST_DOUBLE"

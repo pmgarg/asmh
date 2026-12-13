@@ -123,7 +123,7 @@ class RequirementsService:
         """The automated review attached to the requirement's CURRENT content (FR-RQ-07), or None: a review
         attached before the content changed (a clarification, say) is not the current one."""
         d = thaw(self.get("requirement", req_id).data)
-        if not d.get("review") or d.get("review_binding") != records.spec_binding(d):
+        if records.review_binding_problem(d):
             return None
         return d["review"]
 

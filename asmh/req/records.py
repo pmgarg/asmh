@@ -234,13 +234,35 @@ def spec_approval_request(data: Mapping[str, Any], assumptions: Mapping[str, Map
 
 def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     """Binds provider for subject type `requirement` (WS-B make_effects / ApprovalGuards): a SPEC approval binds the
-    requirement version and the digest of its content and clarifications (spec_binding). Any change to either makes
-    the approval's binds digest stale (409 on grant, approval_current false)."""
+    requirement version, the digest of its content and clarifications (spec_binding) and the digest of the automated
+    review (FR-RQ-07) attached to exactly that content. Any change to either makes the approval's binds digest stale
+    (409 on grant, approval_current false).
+
+    Checkpoint 13 C5: this provider runs inside EVERY Q01 transaction (B's approval.request(SPEC) effect), whatever
+    path issued the command (the service, the API, the evaluation operator or a direct engine transition). With no
+    review, or a review made for other content or another version, it returns None: the effect raises and Q01 does
+    not commit, and an existing SPEC approval stops being current."""
     p = view.projection("requirement", requirement_id)
     if p is None:
         return None
     d = thaw(p.data)
-    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": [spec_binding(d)]}
+    if review_binding_problem(d):
+        return None
+    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}],
+            "artifact_digests": [spec_binding(d), record_digest(d["review"])]}
+
+
+def review_binding_problem(data: Mapping[str, Any]) -> str | None:
+    """Why the requirement's attached automated review is not the review of its exact current version, or None."""
+    d = thaw(data)
+    review = d.get("review")
+    if not isinstance(review, Mapping) or "rounds" not in review:
+        return "no automated review report attached"
+    if d.get("review_binding") != spec_binding(d):
+        return f"the attached review was made for other content than version {d.get('version')}"
+    if d["id"] not in (d.get("review_set") or [d["id"]]):
+        return "the attached review does not cover this requirement"
+    return None
 
 
 def spec_grant_problems(grant: Mapping[str, Any], data: Mapping[str, Any], state: str,

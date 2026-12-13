@@ -44,7 +44,8 @@ def disc(request, tmp_path, pi_image):  # noqa: F811
 
     def context(plat):
         plat.task_context = TaskContext(s, bundles=bundles, model_of=lambda t: (MODEL, PROFILE_DOC),
-                                        gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for)
+                                        gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for,
+                                        protected_of=_protected_of(plat, s))
         return plat.task_context
 
     def pipeline(plat):
@@ -126,3 +127,11 @@ def test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline(di
     assert (p.state("execution_run", run), p.state("task", tid)) == ("COMPLETED", "VERIFYING")
     assert sandbox_plan(p.eng, run)["stores"] == {"workspace": "ro", "context_bundle": "ro"}   # B's planner profile
     p.adapter.finished(run)
+
+
+def _protected_of(plat, store):
+    """C4: the plane's protected material (D's store through the composed control plane, when it has one)."""
+    from asmh.context.api import plane_protected_of
+    from asmh.verify.api import CONTROLLER
+    cp = getattr(plat, "cp", None)
+    return plane_protected_of(store, getattr(cp, "protected_store_of", None), CONTROLLER)
