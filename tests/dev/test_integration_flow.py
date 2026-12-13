@@ -93,7 +93,14 @@ class CheckpointControlPlane(ControlPlane):
                  standin_effects: Mapping[str, Callable] | None = None, **kw):
         self._standin_guards = dict(standin_guards or {})
         self._standin_effects = dict(standin_effects or {})
+        self.protected_stores: dict[str, ProtectedTestStore] = {}
+        kw.setdefault("protected_store_of", self._protected_store)   # D's real store, one per project (not a stand-in)
         super().__init__(store, directory, clock, **kw)
+
+    def _protected_store(self, project_id):
+        if project_id not in self.protected_stores:
+            self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso)
+        return self.protected_stores[project_id]
 
     def _standin_parts(self):
         return self._standin_guards, self._standin_effects
@@ -187,8 +194,6 @@ class Platform:
         if evidence is not None:
             cp_kw.update(evidence_store_of=evidence.store, current_versions_of=evidence.versions,
                          revoked_evidence=evidence.revoked)
-        self.protected: dict[str, ProtectedTestStore] = {}
-        cp_kw.setdefault("protected_store_of", self.protected_store)
         self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
@@ -198,10 +203,8 @@ class Platform:
         self.prj = None
 
     def protected_store(self, project_id):
-        """D's protected test store of the project (in memory, one per project; S1.9.2)."""
-        if project_id not in self.protected:
-            self.protected[project_id] = ProtectedTestStore(project_id, self.clock.iso)
-        return self.protected[project_id]
+        """D's protected test store of the project (in memory, one per project; S1.9.2), held by the plane."""
+        return self.cp.protected_store_of(project_id)
 
     def criteria(self):
         with self.store.read() as u:
