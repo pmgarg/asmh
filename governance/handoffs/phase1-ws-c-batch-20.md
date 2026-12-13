@@ -313,3 +313,32 @@ the harness, not evidence about model behaviour.
 
 Checks (on this branch, B cp24 merged): the touched suites plus test_integration_flow, test_pi_greenfield,
 test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recorded when the push's run finishes.
+
+## cp14j: checkpoint 12 correction C1 (real runtime conformance qualification) + real-model smoke readiness
+
+### C1 runtime conformance qualification (S1.6.3; FR-RT-02, FR-RT-03, FR-RT-13; LLD C11.4)
+- Root cause: on the real Pi image `cancel` and `tool_policy_hook` were never probed (run_suite had no input for
+  them) and were recorded NO_PROBE_IMPLEMENTED, i.e. absent, so negotiation used a capability set smaller than the
+  declaration without anyone qualifying it; probe results lived only in memory (no audit of the probe ids a
+  negotiation named); FR-RT-13 (subagents) had no check at all.
+- Change: `asmh/adapters/conformance.py` `ProbeLedger(sink=)` / `attach()` (durable before in-memory; a refused write
+  is not evidence), `run_suite(policy_hook=)` (a real run whose tool call the control plane DENIES: passes only if the
+  call was asked and nothing ran), `subagent_problems()` (a runtime declaring no subagents: declaration consistent and
+  the tools a real run offered its model are exactly the declared + proposal tools). `asmh/adapters/trial.py`:
+  PiTrial persists every probe to `<root>/runtime-probes.jsonl` (append-only), `probe_records()`.
+- Tests: tests/dev/test_pi_qualification.py (real Pi image in Docker, no fixture capabilities): every declared
+  capability (4 sandbox probes, cancel of a real started run, DENY via the policy hook) PASSES, the records are on
+  disk, `effective_capabilities` == declared, `subagent_problems` empty for the observed model request and non-empty
+  for a subagent-declaring or undeclared-tool variant; negative: without probe input cancel/tool_policy_hook are
+  recorded FAILED and absent from negotiation.
+- Limitations: PiTrial's construction-time suite still has no cancel/hook input, so a task requiring those is refused
+  fail-closed there (the qualification test is the evidence); probes run in Docker, not a microVM; subagent
+  inheritance probe (a runtime WITH subagents) is still unimplemented because no runtime offers subagents.
+
+### Real-model smoke (C6 follow-up)
+- `tools/pi_smoke.py` now reads the run's recorded model provenance (record:run_model) and passes only when it is
+  PROVIDER (plus VERIFYING within budget). Its provider-error tap is a PinnedHTTPS subclass with the same host, port,
+  egress policy and TLS context, so it cannot relabel the transport; a gateway without PinnedHTTPS aborts the smoke.
+- Needs: an OPEN reservation (e.g. reservation:s1.6.2-pi-smoke-4, USD 0.05) from A and A's dispatch of pi-smoke.yml on
+  the KVM runner at this commit. Earlier smoke-3 (run 49085437127, ws-c-flow 9e46716) passed but predates the
+  provenance record and the checkpoint 12 corrections.

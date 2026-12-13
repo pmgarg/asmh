@@ -81,10 +81,22 @@ class PiTrial:
                                  criteria_of=self._criteria_of)
         self.adapter.profile_of = self._profile_of_request     # CR-0014: the adapter's own start check
         self.probes = ProbeLedger()
+        self.probes.attach(self._persist_probe)          # C1: every probe result is kept on disk, append-only
         if probe:                       # real sandbox probes of the image this trial runs (C11.4), never a fixture
             run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes"), now=self.clock())
         self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock)
         self.launcher: RunLauncher | None = None
+
+    def _persist_probe(self, rec: Any) -> None:
+        import json as _json
+        with (self.root / "runtime-probes.jsonl").open("a", encoding="utf-8") as f:
+            f.write(_json.dumps(rec.as_dict(), sort_keys=True) + "\n")
+
+    def probe_records(self) -> list[dict[str, Any]]:
+        """The durable probe evidence of this trial (runtime-probes.jsonl), in the order recorded."""
+        import json as _json
+        f = self.root / "runtime-probes.jsonl"
+        return [_json.loads(x) for x in f.read_text("utf-8").splitlines() if x.strip()] if f.exists() else []
 
     # ------------------------------------------------------------------------------------------------ composition
     def control_plane_kwargs(self) -> dict[str, Any]:
