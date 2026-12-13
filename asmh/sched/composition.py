@@ -73,7 +73,7 @@ from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, S
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
-from asmh.verify.api import CONTROLLER as PROTECTED_CONTROLLER
+from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
@@ -145,6 +145,15 @@ class ApprovalsPort:
                                     required_acknowledgements=list(must_acknowledge))
 
 
+def _run_profile(task_data: Mapping[str, Any]) -> str | None:
+    """CR-0014: a VERIFICATION_JOB run's Z4 execution profile from D's C13.14 assurance table (TEST_AUTHORING ->
+    test_author, ...), recorded on the run for B's sandbox manager; an unknown assurance type has none ("": the lease
+    fails closed). Other tasks: None (B plans from the task role)."""
+    if task_data.get("kind") != "VERIFICATION_JOB":
+        return None
+    return (ASSURANCE.get(str(task_data.get("assurance_type"))) or ("",))[0]
+
+
 @dataclass
 class ControlPlane:
     store: StateStore
@@ -190,7 +199,7 @@ class ControlPlane:
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
-        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for)
+        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile)
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
                                                 or self._store_criterion_results,
