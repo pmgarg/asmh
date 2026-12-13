@@ -1801,3 +1801,46 @@ def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
     manual_design(p, content, rid=d, version=rec.version)                    # reviewed new version of IF-APPROVE
     ok, why = guard()
     assert not ok and f"'unrealised_criteria': ['{c1}']" in why             # the realises link is stale now
+
+
+def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_ready(store):
+    """S1.16.1 acceptance, negative variant expired_lease (reference negatives.expired_lease) on the composed engine:
+    a result reported after lease expiry is refused (R12 coupled with T06, lease_token_current), the reaper returns
+    the task to READY (T08 with R14), the next lease has a higher fencing token and the old token stays refused."""
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(seconds=301)                                                # past lease_expires
+    with pytest.raises(PreconditionFailed, match=r"guards of \['T06'\] fail"):     # lease_token_current
+        p.fire("execution_run", run, "R12", RUNTIME, token=tok)
+    assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
+    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    p.tick()
+    new_tok = lease_of(p.proj("task", impl).data).token
+    assert new_tok > tok
+    with pytest.raises(Conflict, match="stale"):
+        PlannerAdmission(p.eng, p.leases).submit(impl, tok, {"objectives": [], "add_tasks": [],
+                                                              "remove_task_ids": []}, idempotency_key="late")
+
+
+def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store):
+    """S1.16.1 acceptance, negative variant stale_approval (the phase 1 parts of reference negatives.stale_approval;
+    the release parts are runtime-disabled until phase 4): Q04 is refused until an APPROVED version supersedes the
+    requirement; once it does, the READY build task bound to the old version is never leased (task_authorized is
+    re-checked at T03; A's replanner invalidates it in the same transaction), and a SPEC grant bound to an older
+    digest is refused (test_approval_bound_to_old_content_does_not_approve_the_new_content)."""
+    p = Platform(store)
+    rid, impl = to_implementation(p)
+    assert p.state("task", impl) in ("PENDING", "READY")                       # not leased yet
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("requirement", rid, "Q04", OWNER)
+    assert failed_guards(exc) == ["new_version_approved"]
+    approved_new_version(p, rid)
+    p.fire("requirement", rid, "Q04", OWNER)
+    assert p.state("task", impl) == "INVALIDATED"
+    p.tick()
+    assert lease_of(p.proj("task", impl).data).lease_id is None
+    with pytest.raises((PreconditionFailed, Conflict)):
+        p.fire("task", impl, "T03")
