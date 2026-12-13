@@ -17,6 +17,6 @@ gate_items_fail, waivers_cover_failures): unreachable by design in phase 1. Gate
 created without a CR; the same decisions are made by asmh.gates evaluator (G03-G06 semantics) and recorded with their
 K2 transition ids. Waivers (G06/W01) are also unauthorised until C14.
 
-Tests: `test_verify_composed.py::test_no_unresolved_gap_*`, `::test_candidate_current_for_t22_*` (real Docker
+Tests: `tests/dev/test_verify_guards.py` (test_no_unresolved_gap_*, test_candidate_current_for_t22_*) (real Docker
 verifier and B's signed store on A's composed plane). test_structural_conformance STR-08 currently lists
 record_intake_baseline as unregistered on this base: A registered it on the checkpoint 9 integration branch.

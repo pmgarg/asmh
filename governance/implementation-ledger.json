@@ -4591,8 +4591,8 @@
     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results",
     "tests/dev/test_verify_composed.py::test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once",
     "tests/dev/test_verify_composed.py::test_verification_enqueue_for_a_subject_that_already_left_verification_queues_nothing",
-    "tests/dev/test_verify_composed.py::test_no_unresolved_gap_reads_the_controllers_obligation_set_and_current_signed_evidence",
-    "tests/dev/test_verify_composed.py::test_candidate_current_for_t22_reads_the_controllers_frozen_candidate"
+    "tests/dev/test_verify_guards.py::test_no_unresolved_gap_reads_the_controllers_obligation_set_and_current_signed_evidence",
+    "tests/dev/test_verify_guards.py::test_candidate_current_for_t22_reads_the_controllers_frozen_candidate"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-24",
