@@ -109,3 +109,19 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   run_id, task_id of the proposing task}, the run's project; endpoints resolved through `current_of(view, project_id)`
   (WS-A trace_node_versions); retry replays, another proposal reusing a link id is refused (Conflict).
 - Tests: tests/dev/test_thread_proposals.py. S1.12.1 and S1.12.3 IMPLEMENTED until CI on this commit is recorded.
+
+## Batch 10e (CR-0012 evaluation operator guards, owner-approved 2026-12-13 10:21 UTC + owner conditions 10:22 UTC)
+
+- `ApprovalGuards(operator_rule_current=)` port (WS-A/EXIT, asmh.evals.api): `(project_data) -> (ok, reason)`; None
+  refuses. approver_authorised and separation_of_duties accept `asmh-eval-operator` (directory kind
+  `evaluation_operator`, authenticated actor `{id: asmh-eval-operator, kind: service}`, never is_human) only when:
+  approval machine (never waivers); kind/role in EVAL_OPERATOR_GRANTS = DISCOVERY/owner, SPEC/owner, REVIEW/reviewer
+  (CR item 3 text; DISCOVERY has no product_owner role in APPROVER_ROLES); the project data holds
+  `evaluation {protocol_digest, trial_id, arm}` and `created_by == TRIAL_RUNNER {asmh-trial-runner, service}` (C1,
+  the engine must stamp created_by from the creating actor and refuse later changes of either field); the port says
+  the protocol is approved and includes the current rule digest; the operator is not requester or author.
+- K5 BLOCKER: the frozen approval schema requires `approver.kind == human` for decided approvals. ApprovalService now
+  checks the decided record against K5 BEFORE the transition commits (grant/deny were two transactions), so an
+  operator decision is refused (PreconditionFailed) and nothing takes effect until an owner-approved K5 overlay allows
+  the operator as approver on evaluation projects.
+- Tests: tests/dev/test_eval_operator.py (C6 negatives). S1.4.3 IMPLEMENTED until CI on this commit.
