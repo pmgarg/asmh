@@ -5262,22 +5262,28 @@
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-10.md",
     "tests/dev/test_verifier_validation.py",
-    "governance/handoffs/phase1-ws-d-batch-30.md"
+    "governance/handoffs/phase1-ws-d-batch-30.md",
+    "governance/handoffs/phase1-ws-d-batch-35.md"
    ],
    "independent_review": null,
    "requirements": [
     "FR-VR-19"
    ],
    "code_refs": [
+    "asmh/verify/environments.py",
     "asmh/verify/policy.py",
     "asmh/verify/qualification.py",
+    "asmh/verify/typed_records.py",
     "asmh/verify/validation.py"
    ],
    "acceptance_tests": [
-    "tests/dev/test_verifier_qualification.py::test_a_changed_verifier_needs_a_new_qualification",
-    "tests/dev/test_verifier_qualification.py::test_a_public_dev_suite_never_qualifies_a_release_and_a_held_out_one_must_be_approved",
+    "tests/dev/test_verification_environments.py::test_a_record_whose_identity_does_not_hash_to_the_digest_is_refused",
+    "tests/dev/test_verification_environments.py::test_the_evidence_environment_digest_resolves_to_the_executor_identity_and_its_isolation",
     "tests/dev/test_verifier_qualification.py::test_suite_digest_covers_every_file_and_malformed_suites_are_refused",
     "tests/dev/test_verifier_qualification.py::test_the_real_verifier_is_valid_on_the_dev_suite_and_the_result_names_suite_and_version",
+    "tests/dev/test_verifier_qualification_signed.py::test_a_public_suite_another_executor_or_changed_code_never_qualify",
+    "tests/dev/test_verifier_qualification_signed.py::test_a_signed_qualification_is_authenticated_and_its_bindings_come_from_the_envelope",
+    "tests/dev/test_verifier_qualification_signed.py::test_unsigned_tampered_or_relabelled_qualifications_never_qualify",
     "tests/dev/test_verifier_validation.py::test_a_broken_level_makes_the_verifier_invalid_and_its_levels_pending",
     "tests/dev/test_verifier_validation.py::test_missing_mandatory_level_or_malformed_counts_fail_closed",
     "tests/dev/test_verifier_validation.py::test_tally_counts_detection_at_the_seeded_level_and_unverifiable_known_good_as_false_alarm",
@@ -5285,14 +5291,14 @@
     "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-30",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-30.md"
+    "branch": "phase1/ws-d-batch-35",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-35.md"
    },
-   "note": "batch 30: qualification bound to computed verifier version (code + executor) and suite digest; public dev suite VALID but DESCRIPTIVE; held-out (Z6) run is an owner step; stays IN_PROGRESS",
+   "note": "batch 35 (review N07): qualification is K3 signed typed-record evidence verified with B's trust material; isolation class enforced (MICROVM required by default); per-run executor identity resolvable from evidence environment_digest; held-out run + microVM executor open; stays IN_PROGRESS",
    "integration_pending": [
     {
      "with": "owner+independent verifier",
-     "item": "Z6 held-out verifier suite (format asmh-verifier-suite/1, kind HELD_OUT) authored outside the repo and never given to the builder; run `python -m asmh.verify.qualification run --suite <dir> --out <file>` on the owner's machine; owner approves the suite digest; release promotion checks qualification_problems(result, executor, approved_suites) == []",
+     "item": "Z6 held-out verifier suite (format asmh-verifier-suite/1, kind HELD_OUT) authored outside the repo and never given to the builder; run under the verification controller's signer (sign_result), owner approves the suite digest; release promotion checks qualification_problems(envelope, executor, approved_suites, verifier) == [] (MICROVM required, needs S1.9.7 executor)",
      "exercise": "before any release-grade verifier claim (phase 1 exit report states DESCRIPTIVE until then)"
     }
    ]
