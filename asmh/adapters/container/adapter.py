@@ -10,7 +10,11 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.interfaces import record_digest
 from asmh.adapters.container import compat
+import os
+import subprocess
+
 from asmh.adapters.container.sandbox import plan_mount_problems
+from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, link_problems, store_of, workspace_problems
 from asmh.adapters.sdk import AdapterBase, CancelDeadlineMissed, LaunchRefused, ResumeImpossible, utcnow
 
 ADAPTER_NAME = "asmh-container-cli"
@@ -31,7 +35,8 @@ class ContainerAdapter(AdapterBase):
                  bundle_resolver: Callable[[str], bytes], network: str = "none",
                  capabilities: Sequence[str] | None = None, tools: Sequence[str] = DEFAULT_TOOLS,
                  max_context_tokens: int = 200_000, clock: Callable[[], datetime] = utcnow,
-                 sandbox_plan: Callable[[str], Mapping[str, Any] | None] | None = None):
+                 sandbox_plan: Callable[[str], Mapping[str, Any] | None] | None = None,
+                 profile_of: Callable[[Mapping[str, Any]], str | None] | None = None):
         super().__init__(bundle_resolver=bundle_resolver, clock=clock)
         self.sandbox_plan = sandbox_plan          # C19 plan reader (B's sandbox_plan); the composition passes it
         self.image, self.argv, self.network = image, list(runtime_argv), network
@@ -44,6 +49,10 @@ class ContainerAdapter(AdapterBase):
         if not compat.version_supported(self._version):
             raise LaunchRefused(f"container engine {self._version} outside the supported range")
         self._bundles = Path(tempfile.mkdtemp(prefix="asmh-bundles-"))
+        self._stores = Path(tempfile.mkdtemp(prefix="asmh-stores-"))
+        # CR-0014: the run's execution profile, from committed state (composition); without it the request's role
+        # names the profile (planner, builder, research); a role with no Z4 profile (verifier) is refused.
+        self.profile_of = profile_of
 
     def _declaration(self) -> dict[str, Any]:
         config = {"image": self.image, "argv": self.argv, "network": self.network, "code": _code_digest()}
@@ -64,20 +73,59 @@ class ContainerAdapter(AdapterBase):
     def bundle_path(self, run_id: str) -> Path:
         return self._bundles / f"{run_id}.json"
 
+    def store_dir(self, store: str, run_id: str) -> Path:
+        """CR-0014: the run's own input store directory (its working directory when the profile has no workspace)."""
+        if store not in STORE_MOUNT or not run_id or "/" in run_id or ".." in run_id:
+            raise LaunchRefused(f"no input store {store!r} for run {run_id!r}")
+        return self._stores / store / run_id
+
+    def profile(self, request: Mapping[str, Any]) -> str | None:
+        return self.profile_of(request) if self.profile_of is not None else request.get("role")
+
+    def _fill_store(self, store: str, run_id: str, bundle: bytes) -> Path:
+        """The store directory holds the run's input file only, as one commit of a fresh repository (the result
+        names the commit the run was given, K5 run-result), with fixed identity and dates so it is reproducible."""
+        d = self.store_dir(store, run_id)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / STORE_FILE[store]).write_bytes(bundle)
+        env = {**os.environ, "GIT_AUTHOR_NAME": "asmh-adapter", "GIT_AUTHOR_EMAIL": "adapter@asmh.invalid",
+               "GIT_COMMITTER_NAME": "asmh-adapter", "GIT_COMMITTER_EMAIL": "adapter@asmh.invalid",
+               "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
+        if not (d / ".git").is_dir():
+            for argv in (["init", "-q"], ["add", STORE_FILE[store]], ["commit", "-q", "--no-verify", "-m", store]):
+                r = subprocess.run(["git", "-C", str(d), *argv], capture_output=True, text=True, env=env)
+                if r.returncode != 0:
+                    raise LaunchRefused(f"input store for {run_id} not prepared: {r.stderr.strip()[:200]}")
+        problems = link_problems(self._stores, d)
+        if problems:
+            raise LaunchRefused("WORKSPACE_REFUSED: " + "; ".join(problems[:3]))
+        return d
+
     def _launch(self, request: Mapping[str, Any], bundle: bytes) -> None:
-        ws = self.workspace(request["workspace"]["ref"])
-        bf = self.bundle_path(request["run_id"])
+        rid, wsreq = request["run_id"], request["workspace"]
+        problems = workspace_problems(self.profile(request), rid, wsreq)     # CR-0014, before anything is created
+        if problems:
+            raise LaunchRefused("WORKSPACE_REFUSED: " + "; ".join(problems[:3]))
+        store = store_of(wsreq["ref"])
+        if store is None:
+            ws, bf = self.workspace(wsreq["ref"]), self.bundle_path(rid)
+            mounts = {"workspace": (str(ws), wsreq["mode"]), "context_bundle": (str(bf), "ro")}
+        else:
+            ws, bf = None, None
+            mounts = {store: (str(self.store_dir(store, rid)), "ro")}
         if self.sandbox_plan is not None:           # no container outside the run's recorded C19 plan
-            problems = plan_mount_problems(self.sandbox_plan(request["run_id"]),
-                                           {"workspace": (str(ws), request["workspace"]["mode"]),
-                                            "context_bundle": (str(bf), "ro")}, network=self.network)
+            problems = plan_mount_problems(self.sandbox_plan(rid), mounts, network=self.network)
             if problems:
                 raise LaunchRefused("SANDBOX_PLAN_MISMATCH: " + "; ".join(problems[:3]))
-        ws.mkdir(parents=True, exist_ok=True)
-        bf.write_bytes(bundle)
-        flags = compat.sandbox_flags(network=self.network, workspace=ws, workspace_mode=request["workspace"]["mode"],
-                                     bundle=bf)
-        name = compat.name_for(request["run_id"])
+        if store is None:
+            ws.mkdir(parents=True, exist_ok=True)
+            bf.write_bytes(bundle)
+            flags = compat.sandbox_flags(network=self.network, workspace=ws, workspace_mode=wsreq["mode"], bundle=bf)
+        else:
+            d = self._fill_store(store, rid, bundle)
+            flags = compat.sandbox_flags(network=self.network, workspace=None, workspace_mode="ro", bundle=None,
+                                         store=(d, STORE_MOUNT[store]))
+        name = compat.name_for(rid)
         if compat.exists(name):                   # a previous delivery already started it: the ack is the same
             return
         flags += self._run_flags(request, bundle)
@@ -109,6 +157,11 @@ class ContainerAdapter(AdapterBase):
 
     def destroy(self, run_id: str, *, reason: str) -> None:
         compat.remove(compat.name_for(run_id))
+        for store in STORE_MOUNT:
+            d = self._stores / store / run_id
+            if d.is_dir() and not d.is_symlink():
+                import shutil
+                shutil.rmtree(d, ignore_errors=True)
 
     def exec(self, argv: list[str], *, workspace: Path, workspace_mode: str, timeout_s: float) -> tuple[int, str]:
         flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode=workspace_mode,

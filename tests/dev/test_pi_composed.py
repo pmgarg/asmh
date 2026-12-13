@@ -28,12 +28,14 @@ from asmh.api.telemetry import Collector, completeness
 from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.workspaces import IncrementWorkspaces
+from asmh.adapters.api import container_confinement_of, k1_workspace_of
+from asmh.adapters.trial import mount_plan_check
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
 from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
-from tests.dev.test_runflow import RunPlatform
+from tests.dev.test_runflow import AllowAll, RunPlatform
 
 PI_TOOLS = ["view", "search", "edit", "write", "shell"]
 BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}       # each call's bound: body + 4,096 + 8,192
@@ -45,7 +47,7 @@ class PiPlatform(RunPlatform):
     (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
 
     def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN,
-                 evidence=None, repo=None):
+                 evidence=None, repo=None, bundles=None, context=None, pipeline=None, workspace_port=None):
         self.root = root
         self.workspaces = None                     # repo given: the increment workspace port (S1.17.8) is composed
         (root / "model").mkdir()
@@ -61,16 +63,18 @@ class PiPlatform(RunPlatform):
         subprocess.run(g + ["commit", "-q", "-m", "seed"], check=True)
         subprocess.run(["chmod", "-R", "a+rwX", str(root / "piws")], check=True)
         pi = PiAdapter(workspace_root=root / "piws", model_profiles=[PROFILE],
-                       bundle_resolver=lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
+                       bundle_resolver=bundles.resolve if bundles is not None else lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
                        manifest_resolver=lambda ref: MANIFEST if ref == MREF else None,
                        model_gateway_for=lambda req: self.gateway_for(req), clock=lambda: clock.at,
                        run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id))
         decl = pi.declare()
         super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
                          tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,
-                         context=lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)},
-                         sandbox=self._sandbox_manager, evidence=evidence,
-                         workspace_port=None if repo is None else lambda plat: plat._increment_port(repo))
+                         context=(context(self) if context is not None
+                                  else lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)}),
+                         sandbox=self._sandbox_manager, evidence=evidence, pipeline=pipeline,
+                         workspace_port=workspace_port if repo is None else lambda plat: plat._increment_port(repo),
+                         policy=self._run_permissions)
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
@@ -78,6 +82,17 @@ class PiPlatform(RunPlatform):
         self.gateway_for = self.cp.model_gateway_for(
             ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+
+    @staticmethod
+    def _run_permissions(plat):
+        """B's real decider where the plane composes a policy engine (cp.run_permissions), its floor confined by
+        the container runtime's write roots; else the test allow-all (this module's own plane has no engine)."""
+        import inspect
+        rp = getattr(plat.cp, "run_permissions", None)
+        if getattr(plat.cp, "policy_engine", None) is None or rp is None \
+                or "confinement_of" not in inspect.signature(rp).parameters:
+            return AllowAll()
+        return rp(confinement_of=container_confinement_of(plat.cp.store))
 
     def _increment_port(self, repo):
         self.workspaces = IncrementWorkspaces(self.cp.engine, self.cp.increment_workspace, repo=repo,
@@ -91,7 +106,15 @@ class PiPlatform(RunPlatform):
         carries), else the seeded worktree."""
         def ref_of(run):                           # the RequestBuilder (and its port) is composed after the sandbox
             return plat.workspaces.ref_for_run(run) if plat.workspaces is not None else "wt/1"
-        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=ref_of))
+        import inspect
+        kw = {}
+        params = inspect.signature(SandboxManager).parameters
+        if "workspace_of" in params:   # CR-0014: B checks the K1 workspace (the same {ref, mode} RequestBuilder sends)
+            kw["workspace_of"] = k1_workspace_of(plat.cp.store, workspace=lambda t: plat._ws_port(t))
+        if "candidate_roots" in params:
+            kw["candidate_roots"] = (str(plat.root / "piws"),)
+        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=ref_of),
+                              mount_plan_check=mount_plan_check, **kw)
 
     def close(self):
         for rid in list(self.adapter._runs):

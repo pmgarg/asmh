@@ -29,7 +29,8 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import StateStore
 from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
-from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message,
+from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues, rfc3339,
+                              utcnow, validate_message,
                               same_token, warm_validators)
 
 
@@ -95,6 +96,13 @@ class RunEndpoints:
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
 
+    def authenticate(self, token: str) -> str | None:
+        """The run id the run token authenticates (B's run identity through the run directory), or None."""
+        try:
+            return self._runs.authenticate(token)
+        except Exception:                                   # noqa: BLE001 - any failure is "not authenticated"
+            return None
+
     def run_view(self, run_id: str) -> RunView | None:
         """The control plane's own view of a run (project, task, lease): adapters take identity from here, never
         from what the runtime reports (K1 section 9 span identity)."""
@@ -125,7 +133,8 @@ class RunEndpoints:
         if not idem_header or body.get("idempotency_key") != idem_header:
             raise ValidationError("Idempotency-Key header missing or different from the body idempotency_key")
 
-        issues = message_issues(op.request, body)
+        issues = (proposal_message_issues(op.request, body) if endpoint == "proposals"
+                  else message_issues(op.request, body))
         if issues:
             if endpoint == "result" and self._lease_problem(run, body) is None:
                 with self._store.transaction() as uow:

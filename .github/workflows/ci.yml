@@ -63,6 +63,8 @@ jobs:
         run: bash tools/build_runner_image.sh
       - name: Pi runtime image for workstream C tests (S1.6.2; pinned Node and npm lockfile, hash-checked)
         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
+      - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
+        run: if [ -f asmh/verify/images/browser/build.sh ]; then bash asmh/verify/images/browser/build.sh; fi
       - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1" }
         run: uv run --frozen python tools/run_tests.py

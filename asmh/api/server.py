@@ -340,11 +340,13 @@ class ApiApp:
             p = self._get("requirement", ref["id"], req.project_id)
             if p.data.get("version") != ref.get("version"):
                 raise Conflict(f"requirement {ref['id']} is at version {p.data.get('version')}, not {ref.get('version')}")
-            review = p.data.get("review")
+            review = svc.attached_review(ref["id"])          # the review of the CURRENT content (FR-RQ-07)
             if not review:
-                raise ValidationError(f"requirement {ref['id']} has no automated review report attached")
+                raise ValidationError(f"requirement {ref['id']} has no automated review report attached to its "
+                                      f"current version")
             out.append(svc.submit_spec(ref["id"], review=review, elicitation_report=req.body["elicitation_report"],
-                                       idempotency_key=f"api:{req.idempotency_key}:{ref['id']}"))
+                                       idempotency_key=f"api:{req.idempotency_key}:{ref['id']}",
+                                       submitted_by=req.actor))      # Q01 runs as the service; the owner may grant
         return Response(202, {"approval_requests": out})
 
     # ------------------------------------------------------------------ tasks and runs

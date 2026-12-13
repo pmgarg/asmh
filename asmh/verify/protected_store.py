@@ -32,6 +32,7 @@ from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, by
                            record_digest)
 from asmh.schemas import k5
 
+EVAL_OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}     # CR-0012 evaluation operator
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 DEFAULT_REVIEWER_ROLES = frozenset({"owner", "reviewer", "qa"})
 
@@ -66,6 +67,7 @@ class _Entry:
     critical: bool = False
     reviewed_by: str | None = None          # TEST_REVIEW approval id
     stale: bool = False
+    authored_by: dict | None = None         # the authoring job as the committer saw it (task, assurance type, profile)
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,10 @@ class ProtectedTestStore:
     _tests: dict[str, _Entry] = field(default_factory=dict)
     _log: list[AccessRecord] = field(default_factory=list)
     _req_versions: dict[str, int] = field(default_factory=dict)   # requirement id -> version in force (requirement_changed)
+    _refs: dict[str, str] = field(default_factory=dict)          # K5 reference (art_<ULID>) -> handle (proposal acks)
+    # CR-0012 amendment 2 (owner, 2026-12-13): the evaluation operator may decide TEST_REVIEW as reviewer ONLY in an
+    # evaluation project whose protocol binds the current rule. Default: never (production unchanged, fail closed).
+    operator_allowed: Callable[[str], bool] = lambda _project_id: False
 
     # ------------------------------------------------------------------ access control and logging
     def _who(self, principal: Mapping) -> str:
@@ -108,6 +114,8 @@ class ProtectedTestStore:
         """-> 'controller' | 'reviewer' | 'none'. Human roles come from trusted records, not from the request."""
         if dict(principal) == CONTROLLER:
             return "controller"
+        if dict(principal) == EVAL_OPERATOR and self.operator_allowed(self.project_id) is True:
+            return "operator"
         if principal.get("kind") == "human" and set(self.human_roles(str(principal.get("id")))) & self.reviewer_roles:
             return "reviewer"
         return "none"
@@ -138,7 +146,8 @@ class ProtectedTestStore:
 
     # ------------------------------------------------------------------ writes (controller only)
     def admit(self, principal: Mapping, test: Mapping, body: bytes, *, obligation: Mapping,
-              approved_criteria: Iterable[str], critical: bool, purpose: str = "protected_test.submit") -> str:
+              approved_criteria: Iterable[str], critical: bool, purpose: str = "protected_test.submit",
+              authored_by: Mapping | None = None) -> str:
         """Admit a PROPOSED test. Non-critical tests become ACCEPTED; a critical one stays PROPOSED until a GRANTED
         TEST_REVIEW is recorded (reference kernel commit_protected_test_submit). Returns the opaque handle."""
         self._gate(principal, "admit", purpose, test.get("obligation_id", "?"), {"controller"})
@@ -161,7 +170,8 @@ class ProtectedTestStore:
         if handle in self._tests:
             raise Conflict(f"protected test {handle} already admitted (append-only)")
         rec["status"] = "PROPOSED" if critical else "ACCEPTED"
-        self._tests[handle] = _Entry(rec, bytes(body), handle, critical=critical)
+        self._tests[handle] = _Entry(rec, bytes(body), handle, critical=critical,
+                                     authored_by=dict(authored_by) if authored_by is not None else None)
         return handle
 
     def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW"):
@@ -176,8 +186,11 @@ class ProtectedTestStore:
             raise ValidationError("TEST_REVIEW applies to tests of critical requirements only")
         if approval.get("kind") != "TEST_REVIEW" or approval.get("state") != "GRANTED":
             raise PolicyDenied("a critical test needs a GRANTED TEST_REVIEW approval")
-        if (approval.get("approver") or {}).get("kind") != "human":
-            raise PolicyDenied("TEST_REVIEW must be decided by a human")
+        approver = dict(approval.get("approver") or {})
+        if approver.get("kind") != "human" and not (approver == EVAL_OPERATOR
+                                                    and self.operator_allowed(self.project_id) is True):
+            raise PolicyDenied("TEST_REVIEW must be decided by a human (the evaluation operator only in an evaluation "
+                               "project whose protocol binds the rule, CR-0012 amendment 2)")
         if approval.get("subject") not in (None, handle):
             raise PolicyDenied("TEST_REVIEW approval is bound to another test")
         problems = self.review_binding_problems(handle, approval)
@@ -279,6 +292,77 @@ class ProtectedTestStore:
                 continue
             out[oid] = out.get(oid, False) or self.usable_for_pass(h)
         return dict(sorted(out.items()))
+
+    def obligation_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:
+        """Per named obligation, for the controller's authoring orders (no bodies): READY (a usable test, as P07 counts it),
+        AWAITING_TEST_REVIEW (a critical requirement's test is admitted, current or re-proposed after a requirement change,
+        and only lacks its human TEST_REVIEW), or MISSING (nothing usable and nothing awaiting review: a test must be
+        authored). Controller only; logged like every other access."""
+        wanted = sorted(set(obligation_ids))
+        self._gate(principal, "obligation_status", purpose, ",".join(wanted) if wanted else "*", {"controller"})
+        out = {o: "MISSING" for o in wanted}
+        for h, e in self._tests.items():
+            oid = e.record.get("obligation_id")
+            if oid not in out or out[oid] == "READY":
+                continue
+            if self.usable_for_pass(h):
+                out[oid] = "READY"
+            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+                out[oid] = "AWAITING_TEST_REVIEW"
+        return out
+
+    def review_facts(self, principal: Mapping, handle: str, *, purpose: str) -> dict:
+        """Read-only facts a TEST_REVIEW decision needs, without the body: obligation, criterion, requirement at the version
+        in force, body digest, critical, status, stale, the binds a review must carry now, and the authoring job as the
+        committer recorded it (``saw_candidate`` False when its profile mounts no candidate, product or workspace store).
+        Controller, and the evaluation operator where ``operator_allowed`` says so. Logged."""
+        self._gate(principal, "review_facts", purpose, handle, {"controller", "operator"})
+        e = self._entry(handle)
+        r = e.record["requirement"]
+        cur = {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}
+        return {"handle": handle, "obligation_id": e.record.get("obligation_id"), "criterion": e.record.get("criterion"),
+                "requirement": cur, "body_digest": bytes_digest(e.body), "critical": e.critical,
+                "status": "STALE" if e.stale else e.record["status"], "reviewed": e.reviewed_by is not None,
+                "binds": {"artifact_digests": [bytes_digest(e.body)], "requirement_versions": [cur]},
+                "authored_by": dict(e.authored_by) if e.authored_by is not None else None}
+
+    def reference(self, handle: str) -> str:
+        """The K5 id (``art_<ULID>``) under which the proposal pipeline acknowledges this admitted test: derived from the
+        project and the handle (no body, nothing guessable about it), stable, and mapped back by :meth:`handle_of`."""
+        self._entry(handle)
+        d = int(record_digest({"protected_test": handle, "project": self.project_id})[7:], 16)
+        alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        ref = "art_0" + "".join(alphabet[(d >> (5 * i)) & 31] for i in range(25))
+        self._refs[ref] = handle
+        return ref
+
+    def handle_of(self, ref: str) -> str:
+        if ref not in self._refs:
+            raise NotFound(f"no admitted protected test {ref}")
+        return self._refs[ref]
+
+    def review_binds_now(self, principal: Mapping, handle: str, *, purpose: str) -> dict | None:
+        """What a TEST_REVIEW of this critical test binds as it is now (body digest + requirement at the version in force),
+        for B's binds_digest_current; None for an unknown or non-critical test (B then fails closed). Controller only."""
+        self._gate(principal, "review_binds", purpose, handle, {"controller"})
+        e = self._tests.get(handle)
+        if e is None or not e.critical:
+            return None
+        r = e.record["requirement"]
+        return {"artifact_digests": [bytes_digest(e.body)],
+                "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
+
+    def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
+        """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,
+        obligation, body digest and the requirement at the version in force. Controller only; logged."""
+        self._gate(principal, "awaiting_review", purpose, "*", {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+                r = e.record["requirement"]
+                out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
+                            "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}})
+        return out
 
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))

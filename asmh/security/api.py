@@ -63,3 +63,7 @@ from asmh.security.run_effects import (RunCredentials, SandboxBackend, SandboxMa
                                        broker_effects, sandbox_effects, sandbox_plan)
 
 __all__ += ["RunCredentials", "SandboxBackend", "SandboxManager", "broker_effects", "sandbox_effects", "sandbox_plan"]
+from asmh.security.roles import (CANDIDATE_ISOLATED, PRIMARY_INPUT, host_path_problems,  # noqa: F401,E402
+                                 workspace_problems)
+
+__all__ += ["CANDIDATE_ISOLATED", "PRIMARY_INPUT", "host_path_problems", "workspace_problems"]

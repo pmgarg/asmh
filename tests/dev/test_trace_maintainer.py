@@ -1,0 +1,191 @@
+"""S1.12.1 / SR-11 / P10: the trace maintainer keeps realises (design record), verifies (signed CURRENT PASS
+evidence) and implements (verified commit -> interfaces of the evidence's obligation; builder proposals) links in
+step, proposed by the deriver and validated by the trace validator, so the trace report can reach COMPLETE, and goes
+INCOMPLETE again as soon as evidence is revoked or a node changes."""
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from asmh.core.api import ReadView, record_digest, thaw
+from asmh.core.store import InMemoryStateStore, SqliteStateStore
+from asmh.core.transitions import Command, TransitionEngine
+from asmh.thread.api import (EvidenceStore, TraceMaintainer, evidence_node_versions, project_trace_report,
+                             proposal_committers, sign_revocation)
+from tests.dev.test_evidence import COMMIT, CURRENT, PRJ, REQ, record, signer, verifier, producer  # noqa: F401
+
+AT = "2026-12-13T00:00:00.000Z"
+AC1, AC2 = f"{REQ}.AC1", f"{REQ}.AC2"
+SVC = {"id": "asmh-control-plane", "kind": "service"}
+CTRL = "asmh-verification-controller"
+
+
+class World:
+    def __init__(self, store, ev_store, criteria=(AC1,), observe=True):
+        self.store, self.ev = store, ev_store
+        self.engine = TransitionEngine(store, guards={}, effects={})
+        self.engine.create("requirement", REQ, project_id=PRJ, actor=SVC, idempotency_key="c",
+                           data={"criteria": list(criteria), "version": 2})
+        with store.transaction() as u:
+            cur = u.projections.get("requirement", REQ)
+            self.engine._write_entity(u, Command("requirement", REQ, "", 1, SVC, "", PRJ), "requirement", REQ,
+                                      "APPROVED", cur.data, 1, causation_id=None, note="fixture state")
+        self.design = {"interfaces": [{"id": "IF-SUBMIT", "kind": "API_OPERATION", "realises": [AC1]},
+                                      {"id": "IF-LIST", "kind": "API_OPERATION", "realises": [AC2]}],
+                       "test_obligations": [{"id": "TO-1", "interfaces": ["IF-SUBMIT"], "criteria": [AC1], "tier": 2}]}
+        self.baselines = {COMMIT}
+        self._tasks: list = []
+        if observe:
+            self.observe(record()["id"], "TO-1")
+        self.cv = CURRENT
+        self.m = TraceMaintainer(self.engine, current_of=self.current_of, evidence_store_of=lambda pid: self.ev,
+                                 current_versions=lambda view, pid: self.cv, design_of=lambda view, pid: self.design,
+                                 clock=lambda: AT)
+
+    def observe(self, eid, ob, *, candidate=COMMIT, by=CTRL, channel="CONTROLLER_OBSERVED", task_id=None):
+        """The verification controller's committed observation on the build task (task.data.obligation_set)."""
+        tid = task_id or "tsk_01J0000000000000000000000" + str(len(self._tasks) + 1)
+        self._tasks.append(tid)
+        data = {"project_id": PRJ, "kind": "IMPLEMENTATION",
+                "obligation_set": {"by": by, "candidate": candidate, "expected": [],
+                                   "observed": [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS",
+                                                 "current": True, "channel": channel, "candidate": candidate}]}}
+        self.engine.create("task", tid, project_id=PRJ, actor=SVC, idempotency_key=f"t{tid}", data=data)
+
+    def current_of(self, view, pid):
+        """Stand-in for WS-A trace_node_versions(view, pid, extra=evidence_node_versions(...))."""
+        reqs = {r.entity_id: thaw(r.data) for r in view.projections("requirement") if r.data.get("project_id") == pid}
+        ifaces = {i["id"]: i for i in self.design["interfaces"]}
+        extra = evidence_node_versions(self.ev, self.cv)
+
+        def cur(t, i):
+            if t == "CRITERION":
+                d = reqs.get(i.split(".", 1)[0])
+                return str(d.get("version", 1)) if d and i in d["criteria"] else None
+            if t == "INTERFACE":
+                return record_digest(ifaces[i]) if i in ifaces else None
+            if t == "COMMIT":
+                return i if i in self.baselines else None
+            return extra(t, i)
+        return cur
+
+    def report(self):
+        with self.store.read() as u:
+            v = ReadView(u)
+            return project_trace_report(v, PRJ, self.current_of(v, PRJ))
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def w(request, tmp_path, producer, verifier):  # noqa: F811
+    s = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    yield World(s, ev)
+    ev.close()
+    s.close()
+
+
+def test_one_round_derives_validates_and_completes_the_report(w):
+    assert w.report()["verdict"] == "INCOMPLETE"
+    acts = w.m.step(PRJ)
+    edges = sorted(a["edge"] for a in acts if a["action"] == "proposed")
+    assert edges == ["implements", "realises", "verifies"]
+    assert all(a["status"] == "VALIDATED" for a in acts if a["action"] == "validated")
+    r = w.report()
+    assert r["verdict"] == "COMPLETE", r
+    assert w.m.step(PRJ) == []                                            # idempotent: nothing more to do
+
+
+def test_links_are_proposed_by_the_deriver_and_validated_by_the_validator(w):
+    w.m.step(PRJ)
+    with w.store.read() as u:
+        links = [thaw(p.data) for p in u.projections.list("record:trace_link")]
+    assert links and all(lk["produced_by"]["principal"]["id"] == "asmh-trace-deriver" for lk in links)
+    assert all(lk["validation"]["by"]["id"] == CTRL for lk in links)
+    v = {lk["edge"]: lk for lk in links}["verifies"]
+    assert v["validation"]["assurance"]["behavioural"] == "PASS" and v["evidence"][0]["method"] == "TEST_RESULT"
+
+
+def test_each_missing_source_leaves_the_report_incomplete(w, tmp_path, verifier):  # noqa: F811
+    w.baselines = set()                                                   # commit not in a verified baseline
+    w.m.step(PRJ)
+    assert w.report()["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    w2 = World(InMemoryStateStore(), EvidenceStore(tmp_path / "e2.sqlite", verifier, project_id=PRJ))
+    w2.m.step(PRJ)                                                        # no evidence at all
+    r = w2.report()
+    assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    w3 = World(InMemoryStateStore(), w.ev)
+    w3.cv = None                                                          # no current versions composed
+    w3.m.step(PRJ)
+    assert w3.report()["verdict"] == "INCOMPLETE"
+
+
+def test_fail_or_stale_evidence_never_verifies(w, producer):  # noqa: F811
+    w.ev.append_evidence(producer.produce(record(id="evd_01J00000000000000000000009",
+                                                 subject={**record()["subject"], "requirement": {
+                                                     "id": REQ, "version": 2, "criterion_id": AC1}},
+                                                 result={"outcome": "FAIL", "details": "0/3",
+                                                         "logs_digest": "sha256:" + "6" * 64, "gaps": []})))
+    w.cv = dataclasses.replace(CURRENT, environment_digest="sha256:" + "9" * 64)   # PASS evidence now STALE
+    w.m.step(PRJ)
+    assert w.report()["criteria_without_behavioural_evidence"] == [AC1]
+
+
+def test_revocation_and_node_changes_make_the_report_incomplete_again(w, signer):  # noqa: F811
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "COMPLETE"
+    w.ev.append_revocation(sign_revocation(signer, CTRL, record()["id"], "VERIFIER_DEFECT",
+                                           {"id": CTRL, "kind": "service"}))
+    assert w.report()["criteria_without_behavioural_evidence"] == [AC1]
+    w.design["interfaces"][0]["signature"] = {"method": "POST"}            # the interface changed
+    acts = w.m.step(PRJ)
+    assert {a["edge"] for a in acts if a["action"] == "proposed"} == {"realises"}   # re-derived at the new version
+    r = w.report()                                     # the revoked evidence cannot verify or implement it again
+    assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+
+
+def test_other_approved_criteria_stay_uncovered(tmp_path, producer, verifier):  # noqa: F811
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2))
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["verdict"] == "INCOMPLETE" and r["criteria_without_behavioural_evidence"] == [AC2]
+    assert r["unimplemented_interfaces"] == ["IF-LIST"]
+
+
+@pytest.mark.parametrize("bad", [{"by": "builder-1"}, {"channel": "CANDIDATE_REPORTED"}, {"candidate": "b" * 40},
+                                 None])
+def test_implements_comes_only_from_the_controllers_observation_of_that_candidate(
+        tmp_path, producer, verifier, bad):  # noqa: F811
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    assert "obligation_id" not in ev.all_evidence()[0]                   # D's records do not name the obligation
+    w = World(InMemoryStateStore(), ev, observe=False)
+    if bad is not None:
+        w.observe(record()["id"], "TO-1", **bad)
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["unimplemented_interfaces"] == ["IF-SUBMIT"] and r["criteria_without_behavioural_evidence"] == []
+    w.observe(record()["id"], "TO-1")                                     # the controller's own observation
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "COMPLETE"
+
+
+def test_builder_implements_proposal_is_validated_structurally(w):
+    from types import SimpleNamespace as NS
+    run = "run_01J00000000000000000000001"
+    lk = {"artifact_type": "TraceLink", "schema_version": "1.0.0-draft.3", "project_id": PRJ, "version": 1,
+          "created_at": AT, "produced_by": {"principal": {"id": run, "kind": "agent_role"}, "run_id": run},
+          "link_id": "art_01J00000000000000000000077", "from": {"type": "COMMIT", "id": COMMIT, "version": COMMIT},
+          "to": {"type": "INTERFACE", "id": "IF-LIST", "version": record_digest(w.design["interfaces"][1])},
+          "edge": "implements", "origin": "AGENT_PROPOSED",
+          "artifact_version": {"source_commit": COMMIT, "artifact_digest": "sha256:" + "1" * 64},
+          "evidence": [{"method": "EXPLICIT_ANNOTATION", "ref": "src/app.py:list_expenses"}],
+          "validation": {"status": "PROPOSED"}}
+    c = proposal_committers(w.engine, current_of=w.current_of, clock=lambda: AT)["trace_link.propose"]
+    c(NS(run=NS(run_id=run, project_id=PRJ), task={"id": "tsk_01J00000000000000000000001"}, body={"link": lk},
+         idempotency_key="k"))
+    acts = w.m.step(PRJ)
+    assert {"action": "validated", "edge": "implements", "link_id": lk["link_id"], "status": "VALIDATED"} in acts

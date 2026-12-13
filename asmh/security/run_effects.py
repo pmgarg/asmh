@@ -27,7 +27,8 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import Conflict, NotFound, PolicyDenied, thaw
 from asmh.security.identity import EngineRunLeases
-from asmh.security.roles import VERIFICATION_PROFILES, VmPlan, plan_vm, role_matrix
+from asmh.security.roles import (PRIMARY_INPUT, VERIFICATION_PROFILES, VmPlan, host_path_problems, plan_vm, role_matrix,
+                                 workspace_problems)
 
 SANDBOX_OWNER = "C19.sandbox_manager"
 BROKER_OWNER = "C19.broker"
@@ -59,7 +60,8 @@ def _run_and_task(engine, run_id: str):
     return run, task, rec
 
 
-SANDBOX_RECORD_FIELDS = ("run_id", "status", "profile", "network", "identity", "routes", "limits", "stores", "backend")
+SANDBOX_RECORD_FIELDS = ("run_id", "status", "profile", "network", "identity", "routes", "limits", "stores",
+                         "workspace", "backend")
 
 
 def sandbox_plan(engine: Any, run_id: str) -> dict[str, Any] | None:
@@ -76,9 +78,18 @@ def sandbox_plan(engine: Any, run_id: str) -> dict[str, Any] | None:
 
 class SandboxManager:
     def __init__(self, engine: Any, backend: SandboxBackend, *, state_dirs: tuple[str, ...] = (),
-                 mount_plan_check: Callable[..., Any] | None = None):
+                 mount_plan_check: Callable[..., Any] | None = None,
+                 workspace_of: Callable[[str], "Mapping[str, str] | None"] | None = None,
+                 candidate_roots: tuple[str, ...] = ()):
+        """`workspace_of(run_id)` -> the run's K1 start-request workspace {ref, mode} (None: the run has none).
+        With it every run's workspace is checked against its profile (CR-0014: the sandbox enforces the reference and
+        mode independently of the runtime adapter); without it no research / test_author / trace_discovery /
+        semantic_judge run is created, and the other profiles keep their trust-zone mounts and modes only.
+        `candidate_roots`: host directories holding candidate code,
+        builder output or protected suites, never reachable by the candidate-isolated profiles (SR-15)."""
         self.engine, self.backend = engine, backend
         self.state_dirs, self.mount_plan_check = tuple(state_dirs), mount_plan_check
+        self.workspace_of, self.candidate_roots = workspace_of, tuple(candidate_roots)
 
     def profile_of(self, run, task) -> str:
         d = thaw(run.data)
@@ -99,14 +110,24 @@ class SandboxManager:
         assurance = None if task is None else thaw(task.data).get("assurance_type")
         if prof in VERIFICATION_PROFILES and self.mount_plan_check is None:
             raise PolicyDenied(f"profile {prof} needs the verify service's mount-plan check (fail closed)")
-        plan = plan_vm(prof, self.backend.host_paths(run_id, prof), state_dirs=self.state_dirs,
+        ws = None if self.workspace_of is None else self.workspace_of(run_id)
+        if self.workspace_of is None and prof in PRIMARY_INPUT:
+            raise PolicyDenied(f"run {run_id}: profile {prof} names its input store as K1 workspace and no workspace "
+                               "check is composed (CR-0014, fail closed)")
+        bad = [] if self.workspace_of is None else workspace_problems(prof, None if ws is None else thaw(ws))
+        host_paths = dict(self.backend.host_paths(run_id, prof))
+        bad += host_path_problems(prof, host_paths, self.candidate_roots)
+        if bad:
+            raise PolicyDenied(f"run {run_id}: sandbox refused for profile {prof}: {bad}")
+        plan = plan_vm(prof, host_paths, state_dirs=self.state_dirs,
                        mount_plan_check=self.mount_plan_check, assurance_type=assurance)
         info = thaw(self.backend.create(run_id, plan))
         self.engine.put_record("sandbox", run_id, {
             "run_id": run_id, "status": "ACTIVE", "profile": prof, "network": plan.network,
             "identity": plan.identity, "routes": list(plan.routes), "limits": dict(plan.limits),
             "stores": {d["drive_id"]: "ro" if d["is_read_only"] else "rw" for d in plan.drives},
-            "backend": info}, project_id=run.data.get("project_id"), actor=ACTOR, idempotency_key=f"create:{run_id}")
+            **({"workspace": dict(thaw(ws))} if ws is not None else {}), "backend": info},
+            project_id=run.data.get("project_id"), actor=ACTOR, idempotency_key=f"create:{run_id}")
 
     def destroy(self, run_id: str, *, reason: str) -> None:
         run, _task, rec = _run_and_task(self.engine, run_id)

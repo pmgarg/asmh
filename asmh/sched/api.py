@@ -9,13 +9,16 @@ retry backoff (S1.2.1); the replanner's invalidation fan-out (S1.2.5); the proje
 (S1.2.10); the recovery manager (S1.3.2; LLD C02.7).
 Implementation status is tracked per story in governance/implementation-ledger.json.
 """
-from asmh.sched.admission import MAX_OBJECTIVES, PlannerAdmission, Rejected, kahn_acyclic
+from asmh.sched.admission import (MAX_OBJECTIVES, PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems,
+                                  kahn_acyclic, split_planning_proposal)
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
 from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
+from asmh.sched.design_stage import (RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record,
+                                     derive_coverage)
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
@@ -25,9 +28,11 @@ from asmh.sched.scheduler import (BACKOFF_BASE_S, BACKOFF_CAP_S, Scheduler, back
 __all__ = ["CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
            "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
            "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement",
-           "MAX_OBJECTIVES", "PlannerAdmission", "Rejected", "kahn_acyclic", "MaintenanceJobs", "TaskRunEffects", "resumable",
+           "MAX_OBJECTIVES", "PLANNING_MEMBERS", "PlannerAdmission", "Rejected", "body_problems", "kahn_acyclic",
+           "split_planning_proposal", "MaintenanceJobs", "TaskRunEffects", "resumable",
            "task_binding", "task_binds",
            "DEPENDENCY_TYPES", "Replanner", "task_dependencies", "BACKOFF_BASE_S", "BACKOFF_CAP_S", "backoff_cap",
            "HOLD_REASON", "ProjectCapabilities", "convergence", "derive_status",
            "BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved",
-           "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome"]
+           "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome",
+           "RESEARCH_PLAN", "approved_criteria", "compilation_of", "current_design_record", "derive_coverage"]

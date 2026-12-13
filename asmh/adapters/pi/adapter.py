@@ -28,12 +28,14 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.adapters import middleware
 from asmh.adapters.container import compat
 from asmh.adapters.container.adapter import ContainerAdapter
+from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, store_of
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.model_channel import serve_model_channel
 from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, serve_json
 from asmh.adapters.sdk import LaunchRefused
 from asmh.adapters.tools import TOOLS
-from asmh.core.interfaces import record_digest
+from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
+from asmh.core.interfaces import bytes_digest, record_digest
 
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
@@ -41,7 +43,7 @@ SRC = Path(__file__).resolve().parents[2]                     # the asmh package
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
               "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
-              "context/bundle.py")
+              "context/bundle.py", "adapters/container/stores.py")
 HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
     ("before_context_build", "control_plane.bundle", True), ("before_model_call", "gateway.request", False),
     ("after_model_response", "gateway.response", False), ("before_tool_call", "shim.tool", True),
@@ -56,11 +58,29 @@ def code_digest() -> str:
     return "sha256:" + h.hexdigest()
 
 
+def workdir_of(request: Mapping[str, Any]) -> str:
+    """The run's working directory in the container: /workspace, or its own input store's mount (CR-0014)."""
+    store = store_of(str((request.get("workspace") or {}).get("ref", "")))
+    return STORE_MOUNT[store] if store else "/workspace"
+
+
+def bundle_at(request: Mapping[str, Any]) -> str:
+    store = store_of(str((request.get("workspace") or {}).get("ref", "")))
+    return f"{STORE_MOUNT[store]}/{STORE_FILE[store]}" if store else compat.BUNDLE_MOUNT
+
+
 def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
     data = json.loads(bundle)
     parts = [f"## {ref}\n{text}" for ref, text in data.get("contents", {}).items()]
-    return ("You are the builder for one task. The task context follows; the same bundle is at "
-            f"{compat.BUNDLE_MOUNT}. Use only the provided tools. Stop when the objective is met.\n\n"
+    role, kind = request.get("role", "builder"), request.get("task_kind", "IMPLEMENTATION")
+    kinds = proposal_config(role, kind)["proposal_kinds"] if role and kind else []
+    ask = ("" if not kinds else
+           " You change project state only through proposals: call `proposal_schema` for a kind, then `propose` with a "
+           "body valid against it; read the answer, and fix and resend a REJECTED proposal. Proposal kinds offered: "
+           + ", ".join(kinds) + ".")
+    tid = request.get("task_id")
+    return (f"You are the {role} for one {kind} task{f' ({tid})' if tid else ''}. The task context follows; the same bundle is at "
+            f"{bundle_at(request)}. Use only the provided tools.{ask} Stop when the objective is met.\n\n"
             + "\n\n".join(parts))
 
 
@@ -70,7 +90,8 @@ class PiAdapter(ContainerAdapter):
                  manifest_resolver: Callable[[Mapping[str, str]], Mapping[str, Any] | None],
                  model_gateway_for: Callable[[Mapping[str, Any]], Any] | None = None, model_id_of: Callable[[Mapping[str, Any]], str] | None = None,
                  prompt_of: Callable[[Mapping[str, Any], bytes], str] = default_prompt,
-                 image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800, **kw: Any):
+                 image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800,
+                 criteria_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None, **kw: Any):
         if not callable(model_gateway_for):
             raise ValueError("PiAdapter needs model_gateway_for: the run's model gateway (budget reservation per call, "
                              "FR-CP-07) is the only model path")
@@ -85,6 +106,8 @@ class PiAdapter(ContainerAdapter):
         self._runs: dict[str, dict[str, Any]] = {}
         self._runs_lock = threading.Lock()
         self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
+        self._outputs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-outputs-"))
+        self.criteria_of = criteria_of
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
@@ -104,6 +127,8 @@ class PiAdapter(ContainerAdapter):
         auth = headers.get(TOKEN_HEADER) or headers.get(TOKEN_HEADER.lower()) or ""
         token = auth[7:] if auth.startswith("Bearer ") else None
         key = headers.get(KEY_HEADER) or headers.get(KEY_HEADER.lower())
+        if parts[3] == "outputs":
+            return self._output(parts[2], token, body)
         r = self.endpoints.handle(parts[3], parts[2], token=token, idempotency_key=key, body=body)
         return r.status, r.body
 
@@ -135,11 +160,16 @@ class PiAdapter(ContainerAdapter):
             raise
         model_sock = "/asmh/sock/model.sock"
         lim = request["limits"]
+        props = proposal_config(request["role"], request["task_kind"])     # A-PRN-1: kinds of (role, task kind)
         cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
                "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
                "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
                "prompt": self.prompt_of(request, bundle),
-               "tools": [t for t in TOOLS if t in request["tool_allowlist"]],
+               "tools": [t for t in TOOLS if t in request["tool_allowlist"]] + (list(PROPOSAL_TOOLS) if props["proposal_kinds"] else []),
+               **props, "workspace_mode": request["workspace"].get("mode", "rw"),
+               "workspace": workdir_of(request),
+               "outputs": store_of(str(request["workspace"]["ref"])) is not None,     # CR-0014 run outputs
+               "criteria": list(self.criteria_of(request)) if self.criteria_of is not None else [],
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION}
@@ -149,6 +179,45 @@ class PiAdapter(ContainerAdapter):
             self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
         return ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1",
                 "-v", f"{sock}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro"]
+
+    # ------------------------------------------------------------------------------------------- run outputs
+    MAX_OUTPUT_BYTES = 1 << 20
+    MAX_OUTPUTS = 64
+
+    def _output(self, run_id: str, token: str | None, body: Any) -> tuple[int, Any]:
+        """CR-0014 run outputs: the run's token must authenticate THIS run (B2's run directory), the run must be
+        live on this adapter, and the bytes are kept outside every sandbox mount under their digest."""
+        import base64
+        if self.endpoints is None or token is None or self.endpoints.authenticate(token) != run_id:
+            return 401, {"title": "run token does not authenticate this run"}
+        with self._runs_lock:
+            live = run_id in self._runs
+        if not live or not isinstance(body, Mapping) or not isinstance(body.get("content_b64"), str):
+            return 409, {"title": "no live run or no content"}
+        try:
+            data = base64.b64decode(body["content_b64"], validate=True)
+        except ValueError:
+            return 400, {"title": "content is not base64"}
+        d = self._outputs_root / run_id
+        if len(data) > self.MAX_OUTPUT_BYTES or (d.is_dir() and len(list(d.iterdir())) >= self.MAX_OUTPUTS):
+            return 413, {"title": "run output too large or too many outputs"}
+        digest = bytes_digest(data)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / digest.split(":", 1)[1]).write_bytes(data)
+        return 200, {"digest": digest, "bytes": len(data)}
+
+    def output_of(self, run_id: str, digest: str) -> bytes | None:
+        """The bytes a run uploaded under `digest` (re-checked), or None."""
+        if not isinstance(digest, str) or not digest.startswith("sha256:") or "/" in run_id or ".." in run_id:
+            return None
+        hexd = digest.split(":", 1)[1]
+        if len(hexd) != 64 or any(c not in "0123456789abcdef" for c in hexd):
+            return None
+        p = self._outputs_root / run_id / hexd
+        if not p.is_file() or p.is_symlink():
+            return None
+        data = p.read_bytes()
+        return data if bytes_digest(data) == digest else None
 
     def _cleanup(self, run_id: str) -> None:
         with self._runs_lock:

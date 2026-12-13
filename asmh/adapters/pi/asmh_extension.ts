@@ -1,4 +1,5 @@
-// ASMH extension for Pi (S1.6.2; FR-RT-12). Registers the five harness tools and nothing else. Each tool call is
+// ASMH extension for Pi (S1.6.2; FR-RT-12). Registers the five harness tools, plus propose and
+// proposal_schema when the run may submit proposals, and nothing else. Each tool call is
 // sent to the shim over the private socket named by ASMH_TOOL_SOCK; the shim applies the policy decision, loop
 // detector, timeouts, output cap and secret scan before and after running it (asmh/adapters/pi/runtime.py). This
 // file holds no policy of its own: if the shim is unreachable the call fails, it never runs locally.
@@ -49,8 +50,25 @@ const TOOLS = [
     parameters: Type.Object({ command: Type.String() }) },
 ];
 
+// Proposal tools (A-PRN-1): offered only when the run may submit a kind (ASMH_PROPOSAL_KINDS, set by the shim from
+// proposal-kinds.yaml for the run's role and task kind). The shim fills the envelope and returns the K1 ack.
+const KINDS = (process.env.ASMH_PROPOSAL_KINDS || "").split(",").filter((k) => k.length > 0);
+const PROPOSAL_TOOLS = KINDS.length === 0 ? [] : [
+  { name: "proposal_schema", description: "Return the JSON Schema (draft 2020-12) of the body of one proposal kind. " +
+      "Kinds offered to this run: " + KINDS.join(", ") + ".",
+    parameters: Type.Object({ kind: Type.String() }) },
+  { name: "propose", description: "Submit a proposal: the only way to change project state. `kind` is one of " +
+      KINDS.join(", ") + "; `body` must be valid against proposal_schema(kind). Optional `target` " +
+      "({entity, id?, expected_version?}) and `rationale`. Returns the control plane's answer: ACCEPTED with the " +
+      "committed {entity, id, version}, DUPLICATE, or REJECTED with errors (fix the body and resend).",
+    parameters: Type.Object({ kind: Type.String(), body: Type.Object({}, { additionalProperties: true }),
+      target: Type.Optional(Type.Object({ entity: Type.String(), id: Type.Optional(Type.String()),
+                                          expected_version: Type.Optional(Type.Integer({ minimum: 0 })) })),
+      rationale: Type.Optional(Type.String()) }) },
+];
+
 export default function (pi: ExtensionAPI) {
-  for (const t of TOOLS) {
+  for (const t of [...TOOLS, ...PROPOSAL_TOOLS]) {
     pi.registerTool({
       name: t.name, label: t.name, description: t.description, parameters: t.parameters,
       async execute(_id: string, params: Record<string, unknown>) {

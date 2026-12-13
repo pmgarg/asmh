@@ -28,8 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.interfaces import bytes_digest, new_id, record_digest
-from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339,
+from asmh.core.interfaces import ValidationError, bytes_digest, new_id, record_digest
+from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
+                               rfc3339,
                                utcnow, validate_message)
 
 # transport(endpoint, idempotency_key, body, timeout_s) -> (HTTP status, JSON body or None); raises OSError/TimeoutError
@@ -113,7 +114,12 @@ class Shim:
         if self._stopped is not None:
             raise RunRevoked(self._stopped)
         op = OP_BY_ENDPOINT[endpoint]
-        validate_message(op.request, body, what=f"shim {endpoint} message")
+        if endpoint == "proposals":                       # CR-0013 planning members (workstream A's overlay)
+            issues = proposal_message_issues(op.request, body)
+            if issues:
+                raise ValidationError(f"shim {endpoint} message fails {op.request}", issues=issues)
+        else:
+            validate_message(op.request, body, what=f"shim {endpoint} message")
         last: tuple[int | None, Any] = (None, None)
         for attempt in range(self.cfg.retries):
             try:
@@ -194,8 +200,9 @@ class Shim:
 
     # -------------------------------------------------------------------------------------- proposals, events
     def propose(self, kind: str, target: Mapping[str, Any], body: Mapping[str, Any], *,
-                rationale: str | None = None, proposal_id: str | None = None) -> dict[str, Any]:
-        msg = self._header()
+                rationale: str | None = None, proposal_id: str | None = None,
+                idempotency_key: str | None = None) -> dict[str, Any]:
+        msg = self._header(idempotency_key)
         msg.update({"proposal_id": proposal_id or new_id("prp"), "task_id": self.cfg.task_id, "kind": kind,
                     "target": dict(target), "body": dict(body)})
         if rationale:
@@ -282,6 +289,26 @@ class Shim:
         return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {rel}]", rel)
 
     # ------------------------------------------------------------------------------------------------ result
+    def upload_output(self, name: str, data: bytes, *, max_bytes: int = 1 << 20) -> dict[str, Any]:
+        """A content-addressed run output (CR-0014: a run without a writable workspace, e.g. a test author, hands
+        files to the control side only this way). Not a K1 endpoint: the adapter's own channel on the run's control
+        socket, authenticated with the run token, stores the bytes outside the sandbox under their digest."""
+        if self._stopped is not None:
+            raise RunRevoked(self._stopped)
+        if len(data) > max_bytes:
+            raise ValidationError(f"run output {name} is larger than {max_bytes} bytes")
+        import base64
+        body = {**self._header(f"{self.cfg.run_id}:out:{bytes_digest(data)}"), "name": name,
+                "content_b64": base64.b64encode(data).decode()}
+        status, resp = self._send("outputs", body["idempotency_key"], body, self.cfg.request_timeout_s)
+        if status == 409:
+            self._stop("STALE_OR_REVOKED_LEASE")
+            raise RunRevoked("control plane rejected the lease (409)")
+        if status != 200 or not isinstance(resp, Mapping) or resp.get("digest") != bytes_digest(data):
+            raise DeliveryFailed("outputs", status, resp)
+        return {"path": f"outputs/{name}", "digest": resp["digest"], "bytes": len(data),
+                "media_type": "application/octet-stream"}
+
     def artifact(self, rel_path: str, media_type: str) -> dict[str, Any]:
         data = (self.cfg.workspace / rel_path).read_bytes()
         return {"path": rel_path, "digest": bytes_digest(data), "bytes": len(data), "media_type": media_type}

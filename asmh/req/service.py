@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import Command, NotFound, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Command, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
-from asmh.req.review import apply_quality_review
+from asmh.req.review import apply_quality_review, review_rounds
 
 ACTOR = {"id": "asmh-requirements", "kind": "service"}
 
@@ -28,8 +28,12 @@ class JobPort(Protocol):
 
 class RequirementsService:
     def __init__(self, engine: TransitionEngine, *, approvals: ApprovalPort, jobs: JobPort,
-                 clock: Callable[[], str]):
+                 clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False):
+        """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
+        do the owner's spec submit on this project? The composition answers True only for evaluation projects;
+        the default refuses every service principal, so production is unchanged."""
         self.engine, self.approvals, self.jobs, self.now = engine, approvals, jobs, clock
+        self.operator_allowed = operator_allowed
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -97,22 +101,64 @@ class RequirementsService:
                                            p.data["project_id"], payload={"review_ref": review_ref}))
         return r.state
 
+    def attached_review(self, req_id: str) -> dict[str, Any] | None:
+        """The automated review attached to the requirement's CURRENT content (FR-RQ-07), or None: a review
+        attached before the content changed (a clarification, say) is not the current one."""
+        d = thaw(self.get("requirement", req_id).data)
+        if not d.get("review") or d.get("review_binding") != records.spec_binding(d):
+            return None
+        return d["review"]
+
+    def submit_attached_spec(self, req_id: str, *, actor: Mapping[str, str], idempotency_key: str) -> str:
+        """The owner's spec submit (Q01) on the attached automated review of the current content, as the spec/submit
+        API and the evaluation operator (CR-0012 amendment 1) do it. The linked elicitation report is resolved by its
+        reference. A human actor was authorised by the API (B's ApiAuthorizer); a service actor only where
+        `operator_allowed(project)` (evaluation projects); the actor is recorded as `spec_submitted_by` (Q01 itself
+        runs as this service, see submit_spec)."""
+        p = self.get("requirement", req_id)
+        pid = p.data["project_id"]
+        kind = (actor or {}).get("kind")
+        if kind != "human" and not (kind == "service" and self.operator_allowed(pid)):
+            raise PolicyDenied(f"{(actor or {}).get('id')!r} may not submit a SPEC on project {pid}: only the owner "
+                               f"(or the evaluation operator on an evaluation project)")
+        review = self.attached_review(req_id)
+        if review is None:
+            raise ValidationError(f"requirement {req_id} has no automated review attached to its current version")
+        link = thaw(p.data).get("elicitation_report") or None
+        report = None
+        if link:
+            with self.engine.store.read() as u:
+                r = u.projections.get("record:elicitation_report", link.get("artifact_id", ""))
+            if r is None or r.data.get("digest") != link.get("digest"):
+                raise ValidationError(f"the elicitation report {link.get('artifact_id')} linked from {req_id} is not "
+                                      f"the recorded one")
+            report = thaw(r.data)["report"]
+        return self.submit_spec(req_id, review=review, elicitation_report=report, idempotency_key=idempotency_key,
+                                submitted_by=dict(actor))
+
     def submit_spec(self, req_id: str, *, review: Mapping[str, Any], elicitation_report: Mapping[str, Any] | None,
-                    idempotency_key: str, assumptions: Mapping[str, Mapping[str, Any]] | None = None) -> str:
+                    idempotency_key: str, assumptions: Mapping[str, Mapping[str, Any]] | None = None,
+                    submitted_by: Mapping[str, str] | None = None) -> str:
         """Q01. The review report is attached first (a data event); Q01 then re-checks the guards in its own
-        transaction and records approval.request(SPEC) with what the approval binds."""
+        transaction and records approval.request(SPEC) with what the approval binds. The Q01 command actor is always
+        this service (ACTOR): B's approval.request records the command actor as the SPEC approval's requester, and
+        separation of duties refuses a requester as approver, so a single owner who submits must still be able to
+        grant. The submitting principal is recorded separately: requirement data `spec_submitted_by` and the Q01
+        payload `submitted_by`."""
         p = self.get("requirement", req_id)
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
         if errs:
             raise ValidationError("; ".join(errs))
         asm = assumptions if assumptions is not None else records.report_assumptions(
             [elicitation_report] if elicitation_report else [])
-        p = self._put("requirement", req_id, {"review": thaw(review),
-                                              "blocking_ambiguity": bool(records.blocking_open(elicitation_report))},
-                      "automated review attached")
+        patch = {"review": thaw(review), "blocking_ambiguity": bool(records.blocking_open(elicitation_report))}
+        if submitted_by:
+            patch["spec_submitted_by"] = dict(submitted_by)
+        p = self._put("requirement", req_id, patch, "automated review attached")
         req = records.spec_approval_request(p.data, asm)
-        r = self.engine.transition(Command("requirement", req_id, "Q01", p.version, ACTOR, idempotency_key,
-                                           p.data["project_id"], payload={"approval": req}))
+        payload = {"approval": req, **({"submitted_by": dict(submitted_by)} if submitted_by else {})}
+        r = self.engine.transition(Command("requirement", req_id, "Q01", p.version, ACTOR,
+                                           idempotency_key, p.data["project_id"], payload=payload))
         return r.state
 
     def apply_quality_review(self, req_ids: list[str], result: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -179,6 +225,26 @@ class RequirementsService:
         return rec
 
     # ------------------------------------------------------------------------------------------- discovery
+    def attach_review(self, project_id: str, *, report: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+        """FR-RQ-07 automated specification review (S1.7.1): run the deterministic review over the project's DRAFT
+        requirements (and the latest elicitation report, when given) and attach the report {rounds, unambiguity,
+        completeness, consistency, testability, findings} to each of them as a data event. Nothing is submitted:
+        Q01 (submit_spec, the spec/submit API) reads the attached report, and findings go to the human with it. The
+        set is re-reviewed whenever it changes (a new draft or report), so the attached report is always the
+        current set's. Returns the review, or None when the project has no DRAFT requirement."""
+        with self.engine.store.read() as u:
+            drafts = sorted((p for p in u.projections.list("requirement")
+                             if p.data.get("project_id") == project_id and p.state == "DRAFT"
+                             and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+        if not drafts:
+            return None
+        review, _ = review_rounds([thaw(p.data) for p in drafts], thaw(report) if report else None, max_rounds=0)
+        for p in drafts:
+            self._put("requirement", p.entity_id, {"review": review, "review_set": [d.entity_id for d in drafts],
+                                                   "review_binding": records.spec_binding(p.data)},
+                      "automated specification review attached (FR-RQ-07)")
+        return review
+
     def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest
         (P02 then needs that approval to be current)."""

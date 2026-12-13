@@ -11,7 +11,7 @@ from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, LoadedBundle, 
                                 PolicyTrust, SignerEntry, author_sign, bundle_digest, check_bundle_signature,
                                 read_bundle_files, review_sign, sign_bundle, signed_statement)
 from asmh.policy.engine import PolicyEngine, redact, worst_of  # noqa: F401
-from asmh.policy.floor import deny_floor  # noqa: F401
+from asmh.policy.floor import Confinement, deny_floor  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
 from asmh.policy.pep import (ASK_SUBJECT, ApprovalRequired, Deferred, PolicyEnforcementPoint,  # noqa: F401
                              RejectionLimitReached, ask_binds, policy_scope_binds)
@@ -29,7 +29,7 @@ PROFILES = _Path(__file__).resolve().parent / "profiles"
 
 __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "LoadedBundle", "PolicyBundleRegistry", "PolicyTrust", "SignerEntry",
            "bundle_digest", "read_bundle_files", "sign_bundle", "author_sign", "review_sign", "signed_statement",
-           "check_bundle_signature", "PolicyEngine", "redact", "worst_of", "deny_floor",
+           "check_bundle_signature", "PolicyEngine", "redact", "worst_of", "deny_floor", "Confinement",
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
            "ASK_SUBJECT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
@@ -43,3 +43,12 @@ __all__ += ["ConfigurationBaselines", "RiskRegister", "SupplierRegister", "selec
 from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
 
 __all__ += ["compose_binds", "merge_binds"]
+from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
+                                   EVAL_OPERATOR_KIND, EVAL_OPERATOR_REVIEW_RECORDS)
+
+__all__ += ["EVAL_OPERATOR_ACTOR", "EVAL_OPERATOR_GRANTS", "EVAL_OPERATOR_ID", "EVAL_OPERATOR_KIND",
+            "EVAL_OPERATOR_REVIEW_RECORDS"]
+from asmh.policy.run_permissions import (RunPermissionDecider, permission_input,  # noqa: F401,E402
+                                         run_permission_decider)
+
+__all__ += ["RunPermissionDecider", "permission_input", "run_permission_decider"]

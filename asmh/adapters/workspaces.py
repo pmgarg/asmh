@@ -52,6 +52,49 @@ def workspace_mode(role: Any) -> str:
     return mode
 
 
+def run_profile(task: Mapping[str, Any], run: Mapping[str, Any] | None = None) -> str | None:
+    """A run's execution profile from committed state (CR-0014): run.profile, else the VERIFICATION_JOB's assurance
+    profile (D's C13.14 table), else the task's role."""
+    if run is not None and isinstance(run.get("profile"), str):
+        return run["profile"]
+    if task.get("kind") == "VERIFICATION_JOB":
+        from asmh.verify.api import profile_for
+        return profile_for(task.get("assurance_type"))["id"]
+    return task.get("role")
+
+
+def k1_workspace_of(store: Any, *, workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None
+                    ) -> Callable[[str], dict[str, str]]:
+    """`run_id -> {ref, mode}`: the K1 workspace RequestBuilder puts in a run's start request, for any plane (B's
+    SandboxManager workspace_of). A profile without a workspace mount gets its own input store (CR-0014,
+    the bare store name, ro); a workspace profile gets `workspace(task)` (the plane's RequestBuilder workspace
+    port; without one, the default per-project layout `projects/<project id>` at the profile's mode). Unknown run,
+    task or profile: PolicyDenied (fail closed)."""
+    from asmh.adapters.container.stores import expected_workspace
+
+    def of(run_id: str) -> dict[str, str]:
+        with store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if task is None:
+            raise PolicyDenied(f"run {run_id}: no committed run with a task (fail closed)")
+        t = {**thaw(task.data), "id": task.entity_id, "current_run_id": run_id}
+        try:
+            want = expected_workspace(run_profile(t, thaw(run.data)), run_id)
+        except KeyError:
+            raise PolicyDenied(f"run {run_id}: no execution profile with a working directory (fail closed)") from None
+        if "ref" in want:
+            return dict(want)
+        if workspace is not None:
+            got = dict(workspace(t))
+            if got.get("mode") != want["mode"]:
+                raise PolicyDenied(f"run {run_id}: workspace mode {got.get('mode')!r} is not the profile's "
+                                   f"{want['mode']!r}")
+            return got
+        return {"ref": f"projects/{t['project_id']}", "mode": want["mode"]}
+    return of
+
+
 class IncrementWorkspaces:
     """`workspace(task) -> {ref, mode}` for RequestBuilder. `increment(task_id, *, repo, workspace)` is the control
     plane's increment port (returns an IncrementStart); `engine.put_record` / `store.read` persist the per-task
@@ -122,3 +165,35 @@ class IncrementWorkspaces:
 
 
 __all__ = ["ACTOR", "RECORD", "IncrementWorkspaces", "workspace_mode"]
+
+
+def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | None]:
+    """`run -> {workspace_root, outputs_root}`: the trusted write roots of a container-runtime run as the runtime sees
+    them (ControlPlane.run_permissions(confinement_of=...), B's deny floor), from committed state only, never from
+    tool params. A workspace profile works in /workspace; a profile without a workspace mount (CR-0014) works in its
+    own read-only input store's mount and writes only its run outputs, under OUTPUTS_ROOT. `run` is a run id or a
+    run view with `run_id`. Unknown run, task or profile: None (no roots, so the floor refuses every write)."""
+    from asmh.adapters.container.stores import OUTPUTS_ROOT, PRIMARY_STORE, STORE_MOUNT, WORKSPACE_MOUNT, \
+        expected_workspace
+
+    def of(run: Any) -> dict[str, str] | None:
+        run_id = run if isinstance(run, str) else getattr(run, "run_id", None)
+        if not isinstance(run_id, str):
+            return None
+        with store.read() as u:
+            rv = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", rv.data.get("task_id")) if rv is not None else None
+        if task is None:
+            return None
+        t = {**thaw(task.data), "id": task.entity_id, "current_run_id": run_id}
+        try:
+            prof = run_profile(t, thaw(rv.data))
+            expected_workspace(prof, run_id)
+        except Exception:       # noqa: BLE001 - no known profile: no roots (fail closed)
+            return None
+        st = PRIMARY_STORE.get(prof)
+        if st is not None:
+            return {"workspace_root": STORE_MOUNT[st], "outputs_root": OUTPUTS_ROOT}
+        return {"workspace_root": WORKSPACE_MOUNT}
+
+    return of

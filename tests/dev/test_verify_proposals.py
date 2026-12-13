@@ -47,14 +47,16 @@ def test_protected_test_submit_admits_into_the_staging_store_through_sr15():
     p = Ports()
     out = submit(p)
     assert out["entity"] == "protected_test" and out["version"] == 1
-    assert p.store.status(out["id"]) == "ACCEPTED" and p.store.usable_for_pass(out["id"]) and p.reviews == []
+    h = p.store.handle_of(out["id"])                                # the ack names a K5 id; the store maps it to the handle
+    assert p.store.status(h) == "ACCEPTED" and p.store.usable_for_pass(h) and p.reviews == []
     assert [r.action for r in p.store.access_log()][-1] == "admit"
 
 
 def test_a_critical_test_stays_proposed_and_requests_a_test_review():
     p = Ports(critical=True)
     out = submit(p)
-    assert p.store.status(out["id"]) == "PROPOSED" and p.reviews == [(out["id"], TA_TASK["id"])]
+    h = p.store.handle_of(out["id"])
+    assert p.store.status(h) == "PROPOSED" and p.reviews == [(h, TA_TASK["id"])]
 
 
 @pytest.mark.parametrize("case", ["builder", "wrong_assurance", "unknown_obligation", "no_body", "body_mismatch",
@@ -101,6 +103,7 @@ def test_merge_request_records_awaiting_verification_through_the_integration_con
     out = c["merge.request"](ctx({"source_branch": "a", "target_branch": "main", "commit": ca}, task=task))
     assert out["entity"] == "record:merge_request" and w.ctl.requests[out["id"]].status == "AWAITING_VERIFICATION"
     assert w.ctl.requests[out["id"]].task == task["id"] and out["version"] >= 1
+    _ack(out)                                                        # a K5 id: the ack validates
     with pytest.raises(ValidationError):
         c["merge.request"](ctx({"source_branch": "a", "target_branch": "nope", "commit": ca}, task=task))
     with pytest.raises(NotFound):
@@ -114,3 +117,18 @@ def test_rubric_score_submit_needs_a_verification_job_and_its_judge_job():
         c["rubric_score.submit"](ctx({"score": {}}, task={**TA_TASK, "kind": "IMPLEMENTATION"}))
     with pytest.raises(NotFound):
         c["rubric_score.submit"](ctx({"score": {}}))
+
+
+def _ack(committed):
+    from asmh.schemas import k5
+    ack = {"proposal_id": "prp_01J00000000000000000000001", "status": "ACCEPTED", "committed": dict(committed)}
+    k5().validate("runtime/proposal-ack.schema.json", ack)
+    return ack
+
+
+def test_every_committed_reference_is_a_k5_id_so_the_ack_validates(tmp_path):
+    """C's sink validates the pipeline's answer as a K5 runtime/proposal-ack: committed.id must be a K5 id."""
+    p = Ports(critical=True)
+    out = submit(p)
+    assert _ack(out)["committed"]["id"].startswith("art_")
+    assert submit(Ports(), test=PS.ptest()) == submit(Ports(), test=PS.ptest())          # stable reference per test

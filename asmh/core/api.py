@@ -17,6 +17,8 @@ from asmh.core.store import (DuplicateEvent, EventRepository, IdempotencyRecord,
                              SqliteStateStore, StateStore, UnitOfWork, projection)
 from asmh.core.enablement import (DISABLED, OPERATIONS_RUN_STATES, RELEASE_INTENTS, RUNTIME_PHASE,  # noqa: F401
                                   refusal, subject_refusal)
+from asmh.core.evaluation import (EVALUATION_KEYS, TRIAL_RUNNER, evaluation_of,  # noqa: F401
+                                  evaluation_refusal, evaluation_shape_problems)
 from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
                                    TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
 from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
@@ -32,7 +34,8 @@ from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Recon
 from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
                                      prepare_state_dir, require_safe_store)
 
-__all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_overrides", "config_model", "loosening",
+__all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "evaluation_refusal",
+                           "evaluation_shape_problems", "ConfigModel", "ConfigSnapshot", "KeySpec", "apply_overrides", "config_model", "loosening",
                            "snapshot", "validate_config", "validate_partial", "FrozenDict", "freeze", "thaw",
                            "ChainProblem", "ChainReport", "Event", "EventDraft", "checkpoint", "checkpoint_signature_ok",
                            "genesis_hash", "sign_checkpoint", "verify_chain", "DuplicateEvent", "EventRepository",

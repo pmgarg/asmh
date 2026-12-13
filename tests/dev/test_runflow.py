@@ -17,10 +17,10 @@ from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
-                               RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder)
+                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, run_result_of)
 from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
-from asmh.core.api import Command, InMemoryStateStore, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
+from asmh.core.api import Command, InMemoryStateStore, ReadView, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
 from asmh.sched.leases import lease_of
 from tests.dev.k1_support import BUNDLE, BUNDLE_DIGEST, COMMIT, POLICY_BUNDLE, ProcessAdapter, Sandbox, declaration
 from tests.dev.test_integration_flow import (DIRECTORY, SVC, CheckpointControlPlane, UNOWNED_EFFECTS, UNOWNED_GUARDS, Clock, Jobs, Platform,
@@ -51,7 +51,8 @@ class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
-                 context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None):
+                 context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None,
+                 policy=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.evidence = evidence
         cp_kw = ({} if evidence is None else
@@ -73,13 +74,15 @@ class RunPlatform(Platform):
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
         self.prj = None
+        # the RequestBuilder's workspace port; the sandbox manager reads the same {ref, mode} (k1_workspace_of)
+        self._ws_port = (workspace_port(self) if workspace_port is not None
+                         else lambda t: {"ref": "wt/1", "mode": "rw"})
         self.sandbox = sandbox(self) if sandbox is not None else Sandbox(self.adapter)
         builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
                                  model=lambda t: (MODEL, PROFILE),
-                                 workspace=(workspace_port(self) if workspace_port is not None
-                                            else lambda t: {"ref": "wt/1", "mode": "rw"}), clock=self.clock_dt)
+                                 workspace=self._ws_port, clock=self.clock_dt)
         self.manager = AdapterManager(adapters=self.catalogue.adapters,
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)
@@ -87,11 +90,13 @@ class RunPlatform(Platform):
         self.launcher = RunLauncher(self.eng, self.catalogue)
         self.tokens: dict[str, str] = {}
         self.trajectory = TrajectoryRecorder(self.eng)
-        self.sink = EngineRunSink(self.eng, monitor=self.cp.monitor, trajectory=self.trajectory, telemetry=telemetry,
+        self.sink = EngineRunSink(self.eng, pipeline=pipeline(self) if pipeline is not None else None,
+                                  monitor=self.cp.monitor, trajectory=self.trajectory, telemetry=telemetry,
                                   renew=self.cp.leases.renew)
         self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
             run_id=run, context_bundle_digest=BUNDLE_DIGEST))
-        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor,
+        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(policy(self) if policy is not None else AllowAll(),
+                                                                                 self.monitor,
                                                                                  trajectory=self.trajectory),
                                clock=self.clock_dt,
                                runs=EngineRunDirectory(store, authenticate=self.tokens.get,
@@ -555,3 +560,68 @@ def test_t21_is_refused_on_the_composed_plane_while_a_runtime_remains(tmp_path):
     finally:
         p.close()
         s.close()
+
+
+# ------------------------------------------------------------------------------------------ durable run result
+
+def _record(p, run):
+    return p.proj(f"record:{RESULT_RECORD}", run)
+
+
+def _result_of(p, impl, run):
+    with p.eng.store.read() as u:
+        return run_result_of(ReadView(u), thaw(p.proj("task", impl).data), run)
+
+
+def test_an_accepted_result_is_recorded_as_received_and_the_run_names_it(plat):
+    """A's ask (D's build jobs): after a COMPLETED result on the composed plane run_result_of returns the K1 result
+    as received, and the run's result_ref (in the R12 after-state) names its record."""
+    impl, run, tok = started(plat)
+    rep = post(plat, run, "result", result(impl), key="res-durable-01")
+    assert rep.body["status"] == "ACCEPTED"
+    got = _result_of(plat, impl, run)
+    assert got is not None and got["commit"] == COMMIT and got["idempotency_key"] == "res-durable-01"
+    assert got["status"] == "COMPLETED" and got["run_id"] == run and got["fencing_token"] == tok
+    assert plat.proj("execution_run", run).data["result_ref"] == run
+    rec = _record(plat, run)
+    assert rec.data["outcome"] == "ACCEPTED" and rec.data["transition"] == "R12" and rec.data["task_id"] == impl
+    with plat.eng.store.read() as u:
+        r12 = [e for e in u.events.since(0) if e.transition_id == "R12" and e.subject_id == run]
+    assert len(r12) == 1 and r12[0].payload["projection"]["data"]["result_ref"] == run
+    assert r12[0].payload["command"]["payload"]["result_ref"] == run
+
+
+def test_a_refused_result_is_never_read_as_accepted(plat):
+    impl, run, tok = started(plat)
+    rep = post(plat, run, "result", result(impl, proposal_ids=[new_id("prp")]), key="res-refused-01")
+    assert rep.body["status"] == "REJECTED" and plat.state("execution_run", run) == "RUNNING"
+    rec = _record(plat, run)
+    assert rec.data["outcome"] == "REFUSED" and rec.data["errors"]
+    assert _result_of(plat, impl, run) is None                         # refused: nothing for the build jobs
+    rep = post(plat, run, "result", result(impl), key="res-refused-02")  # the runtime's corrected result
+    assert rep.body["status"] == "ACCEPTED"
+    assert _result_of(plat, impl, run)["idempotency_key"] == "res-refused-02"
+
+
+def test_a_failed_result_is_recorded_and_read_with_the_failed_run(plat):
+    impl, run, tok = started(plat)
+    body = result(impl, status="FAILED", failure={"class": "INFRASTRUCTURE", "detail": "host lost"})
+    del body["commit"]
+    assert post(plat, run, "result", body).body["status"] == "ACCEPTED"
+    got = _result_of(plat, impl, run)
+    assert got["status"] == "FAILED" and _record(plat, run).data["transition"] == "R13"
+
+
+def test_a_received_result_without_its_transition_is_not_returned(plat):
+    """Crash between the record and R12: the record says RECEIVED, the run is still RUNNING, the reader says None."""
+    impl, run, tok = started(plat)
+    sink = EngineRunSink(plat.eng)
+    t = plat.proj("task", impl)
+    r = {"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": tok, "idempotency_key": "res-crash-01",
+         **result(impl)}
+    view = EngineRunDirectory(plat.eng.store, authenticate=lambda tok: None, policy_bundle=lambda t: {},
+                              clock=lambda: datetime.now(timezone.utc)).view(run)
+    assert sink._record_result(view, r, "R12") == run
+    assert _record(plat, run).data["outcome"] == "RECEIVED"
+    assert plat.proj("execution_run", run).data["result_ref"] == run
+    assert _result_of(plat, impl, run) is None

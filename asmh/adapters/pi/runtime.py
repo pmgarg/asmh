@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -30,7 +31,9 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from asmh.adapters import proposal_tool as PT
 from asmh.adapters import tools as T
+from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
@@ -74,11 +77,15 @@ def git(ws: Path, *args: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=120)
 
 
-def commit_workspace(ws: Path, message: str) -> str | None:
+def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str | None:
     """Commit the run's changes on the workspace branch (the result names this commit). Harness files under .asmh/
-    stay out of the commit. Returns the commit SHA, or None when the workspace is not a git repository."""
+    stay out of the commit. Returns the commit SHA, or None when the workspace is not a git repository. A read-only
+    workspace (planner, K5 start-request) cannot change: its result names the commit it was given."""
     if git(ws, "rev-parse", "--is-inside-work-tree").returncode != 0:
         return None
+    if read_only:
+        r = git(ws, "rev-parse", "HEAD")
+        return r.stdout.strip() if r.returncode == 0 else None
     excl = ws / ".git" / "info" / "exclude"
     if excl.parent.is_dir() and ".asmh/" not in (excl.read_text() if excl.exists() else ""):
         with excl.open("a") as f:
@@ -92,9 +99,25 @@ def commit_workspace(ws: Path, message: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+OUTPUTS = Path(OUTPUTS_ROOT)        # CR-0014: a read-only run writes its outputs here (tmpfs, in the sandbox)
+OUTPUT_REF = re.compile(r"\{\{output:([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\}\}")
+CLAIM_LINE = re.compile(r"^\s*CLAIM\s+(\S+?)\s*:\s*(.+?)\s*$", re.M)
+
+
+def claims_of(text: str, criteria: Any) -> tuple[list[str], list[str]]:
+    """K1 result claims from the final answer: each line `CLAIM <criterion id>: <statement>` for a criterion the
+    task names becomes "<criterion id>: <statement>"; a line naming any other criterion is refused (returned apart)."""
+    allowed = set(criteria or ())
+    ok, refused = [], []
+    for cid, stmt in CLAIM_LINE.findall(text or ""):
+        (ok if cid in allowed else refused).append(f"{cid}: {stmt}"[:2000])
+    return list(dict.fromkeys(ok)), refused
+
+
 class Runtime:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = cfg
+        self.outputs: dict[str, dict[str, Any]] = {}
         self.ws = Path(cfg.get("workspace", "/workspace"))
         self.pi: subprocess.Popen | None = None
         self.shim = Shim(ShimConfig(run_id=cfg["run_id"], task_id=cfg["task_id"], project_id=cfg["project_id"],
@@ -156,12 +179,28 @@ class Runtime:
                 pass
 
     # ------------------------------------------------------------------------------------------- tool calls
+    def root_for(self, args: Mapping[str, Any]) -> Any:
+        """The directory a file tool's path is under: the run's outputs (CR-0014) or the working directory."""
+        if self.cfg.get("outputs") and str(args.get("path", "")).startswith("outputs/"):
+            return OUTPUTS
+        return self.ws
+
+    def permission_requests(self, name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]] | None:
+        return T.permission_requests(self.read_text, name, args)
+
+    def read_text(self, path: str) -> str:
+        """A file as the file tools read it (outputs/... from the run's outputs): edit permission requests name it."""
+        if self.root_for({"path": path}) is OUTPUTS:
+            return T.reader(OUTPUTS)(path[len("outputs/"):])
+        return T.reader(self.ws)(path)
+
     def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """One tool call from Pi: policy, loop detector, execution, secret scan. Returns {text, isError}."""
         with self._lock:
             if self.suspended:
                 return {"isError": True, "text": f"[asmh: run suspended ({self.suspended})]"}
-            if name not in T.TOOLS or name not in self.cfg.get("tools", T.TOOLS):
+            offered = self.cfg.get("tools", T.TOOLS)
+            if name not in offered or name not in (*T.TOOLS, *self.proposal_tools()):
                 return {"isError": True, "text": f"[asmh: unknown tool {name!r}]"}
             verdict = self.loop.observe_tool_call(name, args)
             if verdict.action == "SUSPEND":
@@ -169,34 +208,51 @@ class Runtime:
         if verdict.action == "SUSPEND":
             if verdict.reason == "LOOP_DETECTED":
                 try:        # the call still goes to the control plane, whose own monitor persists the suspension
-                    self.shim.request_permission(name, args)
+                    reqs = self.permission_requests(name, args) or [(name, args)]
+                    self.shim.request_permission(*reqs[0])
                 except Exception:       # noqa: BLE001 - never executed either way; the run is stopping
                     pass
             threading.Thread(target=self._kill_pi, daemon=True).start()
             return {"isError": True, "text": f"[asmh: run suspended ({verdict.reason})]"}
         args_digest = "sha256:" + hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
-        t0 = time.time()
-        try:
-            decision = self.shim.request_permission(name, args)
-        except RunRevoked as e:
-            return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
-        bundle = decision.get("bundle") or {}
-        self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
-                                                   "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
-                                                   "asmh.policy.action": f"tool.{name}"})
-        if not self.shim.allowed(decision):
-            rec = {"tool": name, "decision": decision.get("decision"), "executed": False}
-            self.calls.append(rec)
-            return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {decision.get('reason', '')}]"}
+        if name in PT.TOOL_NAMES:
+            return self.proposal_tool(name, args, args_digest)
+        # K6 names the registered tool (B's registry), never Pi's own name: one request per registered action
+        reqs = self.permission_requests(name, args)
+        if reqs is None:
+            self.calls.append({"tool": name, "decision": "UNDESCRIBABLE", "executed": False})
+            hint = (" edits must be a list of [start_line, end_line, replacement] (integer, integer, string) inside"
+                    " the file's lines." if name == "edit" else "")
+            return {"isError": True, "text": f"[asmh: {name} call arguments are invalid; nothing was run.{hint}"
+                                             " The file has NOT been changed.]"}
+        for reg, params in reqs:
+            t0 = time.time()
+            try:
+                decision = self.shim.request_permission(reg, params)
+            except RunRevoked as e:
+                return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
+            bundle = decision.get("bundle") or {}
+            self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
+                                                       "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
+                                                       "asmh.policy.action": f"tool.{reg}"})
+            if not self.shim.allowed(decision):
+                rec = {"tool": name, "registered": reg, "decision": decision.get("decision"), "executed": False}
+                self.calls.append(rec)
+                why = decision.get("reason") or ", ".join(decision.get("reasons") or [])
+                return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {why}]"}
         t1, code = time.time(), 0
         try:
             if name == "shell":
-                out = self.shim.run_command(["bash", "-c", str(args["command"])], cwd=self.ws)
+                out = self.shim.run_command([*T.SHELL_ARGV, str(args["command"])], cwd=self.ws)
                 text = f"{out.output}\n[exit code: {out.exit_code if out.exit_code is not None else out.killed}]"
                 err = out.exit_code != 0
                 code = out.exit_code if out.exit_code is not None else -9
             else:
-                res = T.run_tool(self.ws, name, args)
+                root, a = self.ws, args
+                if self.root_for(args) is OUTPUTS:
+                    OUTPUTS.mkdir(parents=True, exist_ok=True)   # CR-0014: the run's own outputs, never the store
+                    root, a = OUTPUTS, {**args, "path": str(args["path"])[len("outputs/"):]}
+                res = T.run_tool(root, name, a)
                 text, err = json.dumps(res, indent=1), bool(res.get("error"))
                 code = 1 if err else 0
         except Exception as e:                        # reported to the model as a tool error
@@ -211,6 +267,85 @@ class Runtime:
             text = "\n".join(warn) + "\n" + text
         self.calls.append({"tool": name, "decision": "ALLOW", "executed": True, "redactions": hits})
         return {"isError": err, "text": text}
+
+    # ------------------------------------------------------------------------------------------- proposals
+    def proposal_tools(self) -> tuple[str, ...]:
+        """The proposal tools are offered only when the run may submit at least one kind."""
+        return PT.TOOL_NAMES if self.cfg.get("proposal_kinds") else ()
+
+    def proposal_tool(self, name: str, args: dict[str, Any], args_digest: str) -> dict[str, Any]:
+        """`proposal_schema` answers from the run config; `propose` sends a K1 proposal through the shim and returns
+        the control plane's ack. No tool permission request: the proposal pipeline decides K6 `proposal.commit` for
+        the proposal itself (C02.9), and nothing runs in the sandbox."""
+        kinds = list(self.cfg.get("proposal_kinds") or ())
+        t1, err = time.time(), True
+        if name == "proposal_schema":
+            kind = args.get("kind")
+            schema = (self.cfg.get("proposal_schemas") or {}).get(kind) if kind in kinds else None
+            if schema is None:
+                text = f"[asmh: kind {kind!r} is not offered to this run; offered: {', '.join(kinds)}]"
+            else:
+                text, err = json.dumps(schema, separators=(",", ":")), False
+        else:
+            kind, body, target = args.get("kind"), args.get("body"), args.get("target")
+            try:
+                body = self.expand_outputs(body)
+            except (OSError, ValueError, ValidationError) as e:
+                body, problems_out = None, [f"run output: {e}"]
+            else:
+                problems_out = []
+            problems = problems_out or PT.check_call(kinds, kind, body, target)
+            if problems:
+                text = json.dumps({"status": "NOT_SENT", "errors": problems})
+            else:
+                tgt = dict(target) if target is not None else PT.default_target(kind)
+                rationale = args.get("rationale") if isinstance(args.get("rationale"), str) else None
+                rationale = rationale[:4000] if rationale else None
+                pid, key = PT.envelope_ids(self.cfg["run_id"], kind, tgt, body, rationale)
+                try:
+                    ack = self.shim.propose(kind, tgt, body, rationale=rationale,
+                                            proposal_id=pid, idempotency_key=key)
+                    text, err = json.dumps(ack, indent=1), ack.get("status") == "REJECTED"
+                except RunRevoked as e:
+                    return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
+                except ValidationError as e:          # the shim's own K5 check: the message never left the sandbox
+                    issues = (getattr(e, "extensions", None) or {}).get("issues") or ()
+                    text = json.dumps({"status": "NOT_SENT", "errors": [
+                        f"{i.get('pointer') or '(root)'}: {i.get('message')}"[:500] for i in list(issues)[:20]]
+                        or [str(e)]}, indent=1)
+                except Exception as e:                # delivery failure: reported, nothing assumed committed
+                    text = f"[asmh: proposal not delivered: {type(e).__name__}: {e}]"
+        text, hits = redact(text, self.cfg.get("canaries", []))
+        self.span("asmh.tool", t1, time.time(), {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest,
+                                                 "asmh.tool.exit_code": 1 if err else 0,
+                                                 "asmh.tool.output_bytes": len(text.encode()),
+                                                 "asmh.tool.redactions": hits})
+        warn = self.loop.turn_preamble()
+        if warn:
+            text = "\n".join(warn) + "\n" + text
+        self.calls.append({"tool": name, "decision": "PIPELINE", "executed": True, "redactions": hits})
+        return {"isError": err, "text": text}
+
+    def expand_outputs(self, value: Any) -> Any:
+        """Replace each `{{output:<name>}}` in a proposal body by the digest of the run output `outputs/<name>`,
+        uploaded first (content-addressed) through the shim; a body names outputs only by digest."""
+        if isinstance(value, str):
+            def sub(m: re.Match) -> str:
+                name = m.group(1)
+                if ".." in name.split("/"):
+                    raise ValueError(f"output name {name!r}")
+                if name not in self.outputs:
+                    p = OUTPUTS / name
+                    if not self.cfg.get("outputs") or p.is_symlink() or not p.is_file():
+                        raise ValueError(f"no run output {name!r} (write it to outputs/{name} first)")
+                    self.outputs[name] = self.shim.upload_output(name, p.read_bytes())
+                return self.outputs[name]["digest"]
+            return OUTPUT_REF.sub(sub, value)
+        if isinstance(value, dict):
+            return {k: self.expand_outputs(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.expand_outputs(v) for v in value]
+        return value
 
     def _serve(self) -> None:
         def handler(path, headers, body):
@@ -244,7 +379,8 @@ class Runtime:
         self.shim.start_heartbeats(float(self.cfg.get("heartbeat_s", 30)))
         before = snapshot(self.ws)
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
-               "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1"}
+               "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
+               "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ())}
         self.pi = subprocess.Popen(self._pi_argv(), cwd=self.ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
         try:
@@ -259,10 +395,15 @@ class Runtime:
         after = snapshot(self.ws)
         changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
         arts = [self.shim.artifact(p, "application/octet-stream") for p in changed if p in after]
+        arts += list(self.outputs.values())             # uploaded run outputs (content-addressed)
+        claims, refused = claims_of(text, self.cfg.get("criteria"))
+        if refused:
+            print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
         if not self.suspended and not timed_out and self.pi.returncode == 0:
-            commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}")
+            commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
+                                      read_only=self.cfg.get("workspace_mode") == "ro")
         if self.suspended:
             status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
         elif timed_out:
@@ -286,7 +427,7 @@ class Runtime:
         try:
             self.shim.submit_result(status=status, final_message=text[-20000:] or "(no output)", usage=usage,
                                     changed_files=changed, artifacts=arts, failure=failure,
-                                    commit=commit)
+                                    commit=commit, claims=claims)
         except RunRevoked:
             return 3
         except ValidationError as e:                  # never silently: the control plane sees no result -> lease expiry

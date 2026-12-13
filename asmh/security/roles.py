@@ -19,7 +19,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, thaw
+import os
+import re
+
+from asmh.core.api import PolicyDenied, ValidationError, is_under_any, thaw
 from asmh.security.sandbox import check_profile_request, profile, state_mount_problems, trust_zones
 
 DEFAULT_LIMITS = {"vcpu": 2, "mem_mib": 4096, "disk_gib": 20}       # LLD C19.1 default (TBC per profile)
@@ -90,6 +93,60 @@ def expected_probe(role: str, mount_points: Mapping[str, str], service_addrs: Ma
             raise ValidationError(f"role {role} mounts control-plane state {STATE_STORES}")
         out["state_isolation"] = {"forbidden": list(STATE_STORES),
                                   "block_devices": 2 + sum(1 for m in row["stores"].values() if m != "none")}
+    return out
+
+
+# CR-0014 (owner-approved 2026-12-13 11:56 UTC with conditions): the K1 start request's `workspace` is the run's
+# working directory. A profile with a `workspace` mount uses it at the profile's mode; these profiles have none and
+# name their own primary input store, always read-only. Every other profile has no K1 workspace at all.
+PRIMARY_INPUT = {"research": "context_bundle", "semantic_judge": "context_bundle",
+                 "test_author": "assurance_inputs", "trace_discovery": "assurance_inputs"}
+# SR-15 / G02: stores of these profiles must never reach candidate code, builder output or the protected suite
+# (host paths handed to them may not be, contain or sit inside a candidate root). trace_discovery legitimately reads
+# the product snapshot, so only its assurance inputs are checked.
+CANDIDATE_ISOLATED = {"test_author": None, "research": None, "semantic_judge": None,
+                      "trace_discovery": ("assurance_inputs",)}
+_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}){0,7}$")
+
+
+def workspace_problems(role: str, workspace: Mapping[str, Any] | None) -> list[str]:
+    """Independent sandbox-side check of the K1 start request's workspace for `role` (CR-0014; C's start check is the
+    other one). Returns the reasons to refuse."""
+    mounts = {m["store"]: m["mode"] for m in profile(role)["mounts"]}
+    if "workspace" in mounts:
+        want = ("workspace", mounts["workspace"])
+    elif role in PRIMARY_INPUT:
+        want = (PRIMARY_INPUT[role], "ro")
+    else:
+        return [] if workspace is None else [f"profile {role} has no K1 workspace (CR-0014)"]
+    if not isinstance(workspace, Mapping) or set(workspace) != {"ref", "mode"}:
+        return [f"profile {role} needs a K1 workspace {{ref, mode}}"]
+    ref, mode = workspace.get("ref"), workspace.get("mode")
+    out = []
+    if mode != want[1]:
+        out.append(f"workspace mode {mode!r}: profile {role} allows only {want[1]!r}")
+    if not isinstance(ref, str) or not _REF.match(ref) or ".." in ref.split("/"):
+        out.append("workspace ref is not a plain relative name (absolute paths, '..', empty parts refused)")
+    elif want[0] != "workspace" and ref != want[0]:
+        out.append(f"workspace ref {ref!r}: profile {role} may name only its own input store {want[0]!r}")
+    return out
+
+
+def host_path_problems(role: str, host_paths: Mapping[str, str], candidate_roots: tuple[str, ...] = ()) -> list[str]:
+    """Every host path is absolute, has no '..' part and no symlinked component (it resolves to itself), and for the
+    candidate-isolated profiles does not reach a candidate root (SR-15)."""
+    out = []
+    for store, path in sorted(host_paths.items()):
+        if not isinstance(path, str) or not os.path.isabs(path) or ".." in path.split(os.sep):
+            out.append(f"{store}: host path must be absolute without '..'")
+        elif os.path.realpath(path) != os.path.normpath(path):
+            out.append(f"{store}: host path goes through a symlink")
+    if role in CANDIDATE_ISOLATED:
+        only = CANDIDATE_ISOLATED[role]
+        roots = [r for r in candidate_roots if r]
+        for store, path in sorted(host_paths.items()):
+            if (only is None or store in only) and roots and isinstance(path, str) and is_under_any(path, roots):
+                out.append(f"{store}: host path reaches candidate code or builder output (SR-15)")
     return out
 
 

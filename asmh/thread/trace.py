@@ -27,11 +27,19 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import PolicyDenied, ValidationError, is_id, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, is_id, thaw
 
 RECORD = "trace_link"
 VALIDATOR_ID = "asmh-verification-controller"
 LEVELS = ("structural", "semantic", "behavioural", "release_bound")
+SEMANTIC_FROM_PHASE = 2            # capability-availability.yaml: independent_trace_discovery available_from_phase
+
+
+def required_levels(edge: str, phase: int = RUNTIME_PHASE) -> list[str]:
+    """Assurance levels a VALIDATED link of this edge needs now: semantic assurance is a phase 2 capability
+    (independent trace discovery); before that the STRUCTURAL_ONLY fallback applies and the report says NOT_RUN."""
+    need = edge_rules()[edge]["validated_requires"]
+    return [a for a in need if not (phase < SEMANTIC_FROM_PHASE and a == "semantic")]
 TOWARD_INTENT = frozenset({"built_from", "implements", "realises", "covers", "verifies", "tests", "produced_by",
                            "executes", "decides"})
 
@@ -72,8 +80,8 @@ def _is_validator(p: Mapping[str, Any]) -> bool:
 class TraceGraph:
     """`current(type, id)` returns the node's current version (str) or None if it does not exist."""
 
-    def __init__(self, engine: Any, current: Callable[[str, str], str | None]):
-        self.engine, self.current = engine, current
+    def __init__(self, engine: Any, current: Callable[[str, str], str | None], *, phase: int = RUNTIME_PHASE):
+        self.engine, self.current, self.phase = engine, current, phase
 
     # ---- writes -----------------------------------------------------------------------------------------
     def propose(self, link: Mapping[str, Any], *, actor: Mapping[str, str], idempotency_key: str) -> dict[str, Any]:
@@ -116,12 +124,13 @@ class TraceGraph:
         levels = {lvl: "NOT_ASSESSED" for lvl in LEVELS}
         levels.update({k: v for k, v in assurance.items() if k in LEVELS})
         levels["structural"] = "PASS" if self._endpoints_current(link) else "FAIL"
-        need = edge_rules()[link["edge"]]["validated_requires"]
+        need = required_levels(link["edge"], self.phase)
+        assessed = edge_rules()[link["edge"]]["validated_requires"]    # a level assessed anyway still decides
         ev = list(link["evidence"]) + [dict(e) for e in evidence]
-        if all(levels[n] == "PASS" for n in need) and ev:
-            status = "VALIDATED"
-        elif any(levels[n] == "FAIL" for n in need):
+        if any(levels[n] == "FAIL" for n in assessed):
             status = "REJECTED"
+        elif all(levels[n] == "PASS" for n in need) and ev and not any(levels[n] == "ABSTAIN" for n in assessed):
+            status = "VALIDATED"
         else:
             status = "PROPOSED"                           # ABSTAIN / not assessed: human review, never valid
         link["evidence"] = ev

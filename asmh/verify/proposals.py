@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import NotFound, PolicyDenied, ValidationError, bytes_digest, thaw
+from asmh.verify.jobs import TEST_AUTHOR_FORBIDDEN, profile_for
 from asmh.verify.protected_store import CONTROLLER as STORE_CONTROLLER
 
 TEST_AUTHORING = "TEST_AUTHORING"
@@ -74,11 +75,15 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             if not isinstance(content, (bytes, bytearray)) or bytes_digest(bytes(content)) != digest:
                 raise PolicyDenied("the run's output has no test body with the submitted content digest")
             critical = bool(critical_of(pid, test["requirement"]))
+            prof = profile_for(TEST_AUTHORING)
+            seen = sorted({m["store"] for m in prof.get("mounts") or []} & set(TEST_AUTHOR_FORBIDDEN))
+            authored = {"task_id": t.get("id"), "assurance_type": t.get("assurance_type"), "profile": prof["id"],
+                        "mounts": sorted(m["store"] for m in prof.get("mounts") or []), "saw_candidate": bool(seen)}
             handle = store.admit(STORE_CONTROLLER, test, bytes(content), obligation=ob,
-                                 approved_criteria=list(approved_criteria_of(pid)), critical=critical)
+                                 approved_criteria=list(approved_criteria_of(pid)), critical=critical, authored_by=authored)
             if critical:
                 request_test_review(pid, handle, test, t)
-            return {"entity": "protected_test", "id": handle, "version": 1}
+            return {"entity": "protected_test", "id": store.reference(handle), "version": 1}   # K5 id (proposal-ack)
         out["protected_test.submit"] = protected_test_submit
 
     if integration_of is not None:

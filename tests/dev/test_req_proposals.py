@@ -18,6 +18,7 @@ from asmh.core.api import (
     thaw,
 )
 from asmh.req.api import is_brownfield, proposal_committers
+from asmh.req.service import ACTOR as SVC_ACTOR
 from tests.dev.test_integration_flow import (
     OWNER,
     ROOT,
@@ -193,3 +194,79 @@ def test_committers_refuse_a_task_outside_their_proposer_pairs(p):
         p.c["requirement.clarify"](ctx(p, elic, "requirement.clarify",
                                        {"requirement_ref": {"id": new_id("req"), "version": 1},
                                         "consultation_id": new_id("evd"), "clarification": "x"}))
+
+
+def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_reads_it(p):
+    """FR-RQ-07 (S1.7.1): each draft and each elicitation report re-runs the deterministic review over the project's
+    DRAFT set and attaches it to every draft (no submit); Q01 then works from the attached report, as the
+    spec/submit API does. Findings are kept, never turned into a PASS."""
+    elic = to_requirements(p).entity_id
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    first = thaw(p.proj("requirement", a).data)["review"]
+    assert first["rounds"] == 0 and first["findings"] == [] and first["testability"] == "PASS"
+    b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
+                                     draft_body(title="Approve expense", statement="Expenses are approved quickly."),
+                                     key="d2"))["id"]
+    ra, rb = (thaw(p.proj("requirement", r).data) for r in (a, b))
+    assert ra["review"] == rb["review"] and sorted(ra["review_set"]) == sorted([a, b])   # one review of the set
+    assert ra["review"]["consistency"] == "FAIL" and any("same title" in f for f in ra["review"]["findings"])
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    assert p.state("requirement", a) == "DRAFT"                                     # attached, not submitted
+    review = thaw(p.proj("requirement", a).data)["review"]
+    assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
+
+
+OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
+
+
+def test_the_owner_or_the_evaluation_operator_submits_on_the_attached_review_of_the_current_version(p):
+    """CR-0012 amendment 1: submit_attached_spec uses the review attached to the CURRENT content (attached_review),
+    resolves the linked elicitation report, and records the actor as given. A service principal is refused unless
+    operator_allowed(project) (the composition answers True only for evaluation projects); a changed requirement's
+    old review is not current."""
+    elic = to_requirements(p).entity_id
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Reject expense",
+                                     statement="A manager can reject a pending expense."), key="d2"))["id"]
+    assert p.req.attached_review(a) == thaw(p.proj("requirement", a).data)["review"]
+    with pytest.raises(PolicyDenied, match="evaluation operator"):              # production project: refused
+        p.req.submit_attached_spec(a, actor=OPERATOR, idempotency_key="op-a")
+    assert p.state("requirement", a) == "DRAFT"
+    p.req.operator_allowed = lambda pid: pid == p.prj                            # an evaluation project
+    assert p.req.submit_attached_spec(a, actor=OPERATOR, idempotency_key="op-a") == "PROPOSED"
+    q01 = [e.as_dict() for e in p.store.iter_events()]
+    q01 = [e for e in q01 if (e.get("subject") or {}).get("id") == a and e.get("transition_id") == "Q01"]
+    assert q01 and q01[-1]["actor"] == SVC_ACTOR and q01[-1]["payload"]["command"]["payload"]["submitted_by"] == OPERATOR
+    assert thaw(p.proj("requirement", a).data)["spec_submitted_by"] == OPERATOR
+    p.req._put("requirement", b, {"statement": "A manager can reject any expense."}, "test: content changed")
+    assert p.req.attached_review(b) is None                                      # reviewed before the change
+    with pytest.raises(ValidationError, match="current version"):
+        p.req.submit_attached_spec(b, actor=OWNER, idempotency_key="own-b")
+    p.req.attach_review(p.prj, report=rep)                                       # re-reviewed: current again
+    assert p.req.submit_attached_spec(b, actor=OWNER, idempotency_key="own-b") == "PROPOSED"
+    assert thaw(p.proj("requirement", b).data)["spec_submitted_by"] == OWNER
+
+
+def test_whoever_submits_the_spec_can_still_grant_it(p):
+    """A single-owner project: Q01 runs as the requirements service, so B's approval.request does not make the
+    submitting owner (or the evaluation operator) the SPEC approval's requester, and separation of duties lets the
+    same owner grant it; the submitter stays on the record."""
+    elic = to_requirements(p).entity_id
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Reject expense",
+                                     statement="A manager can reject a pending expense."), key="d2"))["id"]
+    p.req.operator_allowed = lambda pid: pid == p.prj
+    assert p.req.submit_attached_spec(a, actor=OWNER, idempotency_key="own-a") == "PROPOSED"
+    assert p.req.submit_attached_spec(b, actor=OPERATOR, idempotency_key="op-b") == "PROPOSED"
+    for rid, who in ((a, OWNER), (b, OPERATOR)):
+        apr = p.proj("requirement", rid).data["pending_spec_approval"]
+        assert p.proj("approval", apr).data.get("created_by") != who
+        p.grant(apr, OWNER)                                                  # SoD: not the requester
+        p.fire("requirement", rid, "Q02")
+        assert p.state("requirement", rid) == "APPROVED", rid
+        assert thaw(p.proj("requirement", rid).data)["spec_submitted_by"] == who

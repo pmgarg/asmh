@@ -47,6 +47,9 @@ ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
 SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
 ACK_RECORD = "proposal_ack"
+RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
+RESULT_FROM = {"R12": ("RUNNING",), "R13": ("STARTING", "RUNNING", "RESUMING")}
+RESULT_STATE = {"COMPLETED": "COMPLETED", "FAILED": "FAILED"}   # K1 result status -> the run state that accepts it
 
 
 def _task_of(view, machine: str, entity):
@@ -344,24 +347,63 @@ class EngineRunSink:
         status = r["status"]
         if status == "CANCELLED":
             return {"run_id": run.run_id, "status": "ACCEPTED"}     # the cancel path (R09/R11) owns this run's end
+        tid = "R12" if status == "COMPLETED" else "R13"
+        ref = self._record_result(run, r, tid)
         with self.engine.store.read() as u:
             cur = u.projections.get("execution_run", run.run_id)
-        tid = "R12" if status == "COMPLETED" else "R13"
         gi: dict[str, Any] = {"result": thaw(r)}
         if status == "FAILED":
             gi["failure_class"] = r["failure"]["class"]
         try:
             self.engine.transition(Command("execution_run", run.run_id, tid, cur.version, SINK_ACTOR,
                                            r["idempotency_key"], run.project_id, guard_inputs=gi,
-                                           payload={"trigger": "runtime.result", "status": status},
+                                           payload={"trigger": "runtime.result", "status": status, "result_ref": ref},
                                            fencing_token=r["fencing_token"]))
         except (PreconditionFailed, Conflict) as e:
             # The engine logged the refusal (request.rejected); a repeat is answered from the endpoint's record.
             failed = [f"{f}" for f in (e.extensions.get("failed") or ())]
             self._log({"run_id": run.run_id, "transition": tid, "refused": str(e), "failed": failed})
+            self._mark_result(run, r, ref, "REFUSED", tid, [str(e), *failed])
             return {"run_id": run.run_id, "status": "REJECTED", "errors": [str(e), *failed]}
+        self._mark_result(run, r, ref, "ACCEPTED", tid, [])
         self._audit(run)
         return {"run_id": run.run_id, "status": "ACCEPTED"}
+
+    def _record_result(self, run: RunView, r: Mapping[str, Any], tid: str) -> str | None:
+        """Durable K1 result (S1.6.1; D's build jobs read it): `record:run_result` <run id> holds the result AS
+        RECEIVED with outcome RECEIVED, and the run's `result_ref` names it BEFORE R12/R13, so the transition's
+        after-state carries it. Nothing here makes it accepted: `run_result_of` answers only when the run itself
+        reached the state the result's status asks for (a refused R12 leaves the run where it was), and the outcome
+        mark after the transition (ACCEPTED / REFUSED) is a readable trace, not the authority. A run already past
+        R12/R13 keeps its accepted record; a later result to it is only refused by the engine."""
+        with self.engine.store.read() as u:
+            cur = u.projections.get("execution_run", run.run_id)
+            prior = u.projections.get(f"record:{RESULT_RECORD}", run.run_id)
+        if cur is None or cur.state not in RESULT_FROM[tid] or (prior is not None and prior.data.get("outcome") == "ACCEPTED"):
+            return None
+        data = {"run_id": run.run_id, "task_id": run.task_id, "project_id": run.project_id, "result": thaw(r),
+                "outcome": "RECEIVED", "transition": tid}
+        self.engine.put_record(RESULT_RECORD, run.run_id, data, project_id=run.project_id, actor=SINK_ACTOR,
+                               idempotency_key=f"{r['idempotency_key']}:received",     # the R12/R13 event owns the key
+                               expected_version=0 if prior is None else prior.version)
+        if cur.data.get("result_ref") != run.run_id:
+            self.engine.record_data("execution_run", run.run_id, {"result_ref": run.run_id},
+                                    expected_version=cur.version, project_id=run.project_id, actor=SINK_ACTOR,
+                                    note="runtime.result recorded")
+        return run.run_id
+
+    def _mark_result(self, run: RunView, r: Mapping[str, Any], ref: str | None, outcome: str, tid: str,
+                     errors: list[str]) -> None:
+        if ref is None:
+            return
+        with self.engine.store.read() as u:
+            rec = u.projections.get(f"record:{RESULT_RECORD}", ref)
+        if rec is None or rec.data.get("result", {}).get("idempotency_key") != r["idempotency_key"]:
+            return
+        data = {k: v for k, v in thaw(rec.data).items() if k != "project_id"}
+        data.update(outcome=outcome, transition=tid, errors=errors)
+        self.engine.put_record(RESULT_RECORD, ref, data, project_id=run.project_id, actor=SINK_ACTOR,
+                               idempotency_key=f"{r['idempotency_key']}:{outcome.lower()}", expected_version=rec.version)
 
     def _audit(self, run: RunView) -> None:
         """S1.9.4: every completed builder run is audited by D's MonitorEnforcer over the controller's trajectory
@@ -503,7 +545,7 @@ class RequestBuilder:
         if op == "start":
             start = {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
                     "mode": r.get("mode", "START"), "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
-                    "context_bundle": dict(self._ctx(r, t)), "credentials_handle": self._cred(r),
+                    "context_bundle": dict(self._ctx({**r, "id": run_id}, {**t, "id": task.entity_id})), "credentials_handle": self._cred(r),
                     "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
                     "model_profile": profile, "budget": dict(t.get("budget") or {}),
                     "workspace": dict(self._ws({**t, "id": task.entity_id})),
@@ -523,6 +565,31 @@ class RequestBuilder:
         raise ValidationError(f"unknown K1 operation {op!r}")
 
 
-__all__ = ["ACK_RECORD", "TRAJECTORY_RECORD", "TrajectoryRecorder", "trajectory_event", "EngineRunDirectory",
+def run_result_of(view: Any, task_data: Mapping[str, Any], run_id: str | None) -> Mapping[str, Any] | None:
+    """The K1 run result recorded for `run_id` (D's build_jobs `run_result_of` port), or None. Only a result the run
+    ACCEPTED counts: the run names the record (`result_ref`), the record is for this run and the task, and the run
+    is in the state the result's status leads to (COMPLETED via R12, FAILED via R13). A received result whose
+    transition was refused, or that is still awaiting it, is never returned."""
+    if not run_id:
+        return None
+    run = view.projection("execution_run", run_id)
+    if run is None or run.data.get("result_ref") != run_id:
+        return None
+    rec = view.projection(f"record:{RESULT_RECORD}", run_id)
+    if rec is None:
+        return None
+    d = thaw(rec.data)
+    result = d.get("result")
+    if not isinstance(result, Mapping) or d.get("run_id") != run_id or result.get("run_id") != run_id:
+        return None
+    tid = task_data.get("id") if isinstance(task_data, Mapping) else None
+    if d.get("task_id") != run.data.get("task_id") or (tid is not None and tid != d.get("task_id")):
+        return None
+    if d.get("outcome") == "REFUSED" or RESULT_STATE.get(result.get("status")) != run.state:
+        return None
+    return result
+
+
+__all__ = ["ACK_RECORD", "RESULT_RECORD", "run_result_of", "TRAJECTORY_RECORD", "TrajectoryRecorder", "trajectory_event", "EngineRunDirectory",
            "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals",
            "RequestBuilder", "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection"]

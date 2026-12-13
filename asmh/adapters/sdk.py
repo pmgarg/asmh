@@ -86,6 +86,30 @@ def warm_validators() -> None:
     message_issues("policy/decision", {})
 
 
+PLANNING_MEMBERS = ("capabilities", "planning_cycle")       # CR-0013, as asmh.sched.api.PLANNING_MEMBERS
+
+
+def proposal_message_issues(schema: str, message: Any) -> list[dict[str, Any]]:
+    """K1 proposal message issues with CR-0013 (workstream A's overlay): a task_graph.update body carrying the
+    planner's capability list or SR-24 candidates is checked as the frozen envelope without those members plus the
+    full body against the overlay, as asmh.sched.api.split_planning_proposal does (a test pins the two together).
+    Self-contained on purpose: the shim runs in the sandbox, which carries no control-plane dependencies. Any other
+    message: message_issues."""
+    body = message.get("body") if isinstance(message, dict) else None
+    if not (isinstance(body, dict) and message.get("kind") == "task_graph.update"
+            and any(k in body for k in PLANNING_MEMBERS)):
+        return message_issues(schema, message)
+    from asmh.adapters.proposal_tool import overlay_validator
+    env = {**message, "body": {k: v for k, v in body.items() if k not in PLANNING_MEMBERS}}
+    v = overlay_validator("task_graph.update")
+    if v is None:                       # no overlay in force: the members are unknown to the frozen schema
+        return message_issues(schema, message)
+    extra = [{"pointer": "/body/" + "/".join(map(str, e.absolute_path)), "keyword": "cr-0013",
+              "message": f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}",
+              "schema_path": "task-graph-update.cr-0013"} for e in v.iter_errors(body)]
+    return message_issues(schema, env) + sorted(extra, key=lambda i: i["message"])
+
+
 def validate_message(schema: str, message: Any, *, what: str = "K1 message") -> None:
     """Raise ValidationError (400) listing every schema issue. Never modifies the message."""
     issues = message_issues(schema, message)

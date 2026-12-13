@@ -27,7 +27,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, PolicyDenied
 
-MOUNTABLE = ("workspace", "context_bundle")
+MOUNTABLE = ("workspace", "context_bundle", "assurance_inputs")
 CONTAINER_KIND = "container"
 
 
@@ -48,8 +48,11 @@ class ContainerSandboxBackend:
         other = sorted(set(stores) - set(MOUNTABLE))
         if other:
             raise PolicyDenied(f"profile {profile}: the container adapter cannot mount {other} (fail closed)")
-        paths = {"workspace": str(self.adapter.workspace(self.workspace_ref_of(run_id))),
-                 "context_bundle": str(self.adapter.bundle_path(run_id))}
+        if "workspace" in stores:
+            paths = {"workspace": str(self.adapter.workspace(self.workspace_ref_of(run_id))),
+                     "context_bundle": str(self.adapter.bundle_path(run_id))}
+        else:                                       # CR-0014: the profile's own input store is its working directory
+            paths = {s: str(self.adapter.store_dir(s, run_id)) for s in stores}
         return {s: paths[s] for s in stores}
 
     def create(self, run_id: str, plan: Any) -> Mapping[str, Any]:

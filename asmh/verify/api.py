@@ -16,7 +16,7 @@ from asmh.verify.diagnosis import (DIAG_CONFIDENCE, DIAG_MARGIN, DIAG_TABLE, MAS
                                    check_diagnosis, map_diagnosis, rule_label)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, SanitizedReport, leaks, sanitize
 from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, scan
-from asmh.verify.protected_store import AccessRecord, ProtectedTestStore, sr15_problems
+from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTestStore, sr15_problems
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
@@ -29,7 +29,7 @@ from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILU
 from asmh.verify import oracles
 from asmh.verify.manifest import (RegisteredManifest, RequirementsView, RuntimeManifestRegistry, obligation_digest,
                                   require_active, runtime_manifest_current)
-from asmh.verify.product_runtime import (ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
+from asmh.verify.product_runtime import (BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
                                          sandbox_isolated)
 from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
 from asmh.verify import journeys
@@ -62,7 +62,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
-           "runtime_manifest_current", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
+           "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
            "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session",
            "journeys", "ASSURANCE_KINDS", "ProductValidationService", "assurance_report", "defect_key",
            "CALIBRATED_JUDGE_FROM_PHASE", "POLICY", "POLICY_VERSION", "JudgeRecord", "JudgeRegistry", "derive_calibration",
@@ -104,3 +104,25 @@ __all__ += ["task_verification_guards"]
 from asmh.verify.proposals import proposal_committers  # noqa: E402
 
 __all__ += ["proposal_committers"]
+# Protected-test authoring orders for P07 (batch 27)
+from asmh.verify.test_jobs import ProtectedTestJobs, protected_test_binds, review_request_port  # noqa: E402
+
+__all__ += ["ProtectedTestJobs", "protected_test_binds", "review_request_port"]
+__all__ += ["EVAL_OPERATOR"]
+# build_job port of VerificationController.work (batch 27)
+from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E402
+
+__all__ += ["build_jobs", "verification_versions"]
+# system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
+from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs  # noqa: E402
+
+__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs"]
+# product validation inside the build loop (durable sessions, merge-tree session; batch 27)
+from asmh.verify.product_loop import RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
+
+__all__ += ["RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
+# for the integration worker (asmh.sched.integration.worker; batch 27)
+from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
+from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402
+
+__all__ += ["MONITOR_AUDIT", "design_compilation"]

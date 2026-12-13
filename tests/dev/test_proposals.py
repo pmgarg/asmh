@@ -259,3 +259,102 @@ def test_agent_principal_names_the_role_and_run():
         run, task = R(), {"role": "builder"}
     assert agent_of(C()) == {"id": "builder:run_1", "kind": "agent_role"}
 
+
+
+# ------------------------------------------------------------------------------------------------ CR-0013
+SIG = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
+       "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def wu(request, tmp_path):
+    s = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
+    yield World(s, planned=False)
+    s.close()
+
+
+def planning_pipeline(w, with_caps=True):
+    from asmh.sched.convergence import ProjectCapabilities
+    caps = ProjectCapabilities(w.eng, criterion_results=lambda v, p, c: {}) if with_caps else None
+    cs = planner_committers(w.eng, w.leases, caps)
+    return ProposalPipeline(w.store, committers=cs, decide=Decider(), clock=lambda: NOW), caps
+
+
+def planning_body(w, objectives=("o1",), status=None):
+    cap = {"id": "CAP-1", "name": "approve expense", "requirement_refs": [{"id": w.req, "version": 2}]}
+    if status:
+        cap["status"] = status
+    return {**graph(w, "a"), "objectives": list(objectives), "capabilities": [cap],
+            "planning_cycle": {"candidates": [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1",
+                                               "signals": dict(SIG)}]}}
+
+
+def test_cr_0013_the_planner_sends_its_capabilities_and_candidates_with_the_task_graph(wu):
+    """CR-0013: one task_graph.update carries the capability list and the SR-24 candidates; A records the list
+    (statuses derived), runs the planning cycle (selection derived) and then admits the build task against it."""
+    pipe, caps = planning_pipeline(wu)
+    run = live_run(wu)
+    before = set(wu.tasks())
+    ack = pipe.accept(run, proposal(run, "task_graph.update", planning_body(wu)))
+    assert ack["status"] == "ACCEPTED", ack
+    reg = caps.register(wu.prj)
+    assert [c["id"] for c in reg["capabilities"]] == ["CAP-1"] and reg["capabilities"][0]["status"] == "NOT_STARTED"
+    assert len(set(wu.tasks()) - before) == 1
+
+
+def test_cr_0013_a_declared_status_other_than_descoped_is_refused_by_the_overlay(wu):
+    pipe, caps = planning_pipeline(wu)
+    run = live_run(wu)
+    before = caps.register(wu.prj)
+    ack = pipe.accept(run, proposal(run, "task_graph.update", planning_body(wu, status="VERIFIED")))
+    assert "'DESCOPED' was expected" in errors(ack) and caps.register(wu.prj) == before     # nothing recorded
+
+
+def test_cr_0013_without_a_composed_register_the_planning_members_are_refused(wu):
+    pipe, _ = planning_pipeline(wu, with_caps=False)
+    run = live_run(wu)
+    assert "not composed" in errors(pipe.accept(run, proposal(run, "task_graph.update", planning_body(wu))))
+
+
+def test_cr_0013_objectives_must_match_the_derived_selection(wu):
+    """The planner's own selection is ignored (SR-24): objectives naming anything else are refused at admission, the
+    cycle stays recorded with no admitted task (CR-0013 ordering)."""
+    pipe, caps = planning_pipeline(wu)
+    run = live_run(wu)
+    before = set(wu.tasks())
+    ack = pipe.accept(run, proposal(run, "task_graph.update", planning_body(wu, objectives=("o2",))))
+    assert ack["status"] == "REJECTED" and set(wu.tasks()) == before
+    assert caps.register(wu.prj)["planning"]["candidates"][0]["objective"] == "o1"
+
+
+def test_cr_0013_a_body_without_planning_members_still_validates_against_the_frozen_schema(w):
+    from asmh.sched.admission import body_problems
+    assert body_problems(graph(w, "a")) == []
+    assert body_problems({**graph(w, "a"), "extra": 1})            # frozen schema: unknown members refused
+
+
+def test_cr_0013_overlay_is_the_governance_text():
+    import hashlib
+    from importlib import resources
+    packaged = resources.files("asmh.sched").joinpath("contracts", "task-graph-update.cr-0013.schema.json").read_bytes()
+    gov = ROOT / "governance/change-requests/CR-0013.task-graph-update.schema.json"
+    if gov.exists():                                              # integration and main carry the governance file
+        assert gov.read_bytes() == packaged
+    assert hashlib.sha256(packaged).hexdigest() == PINNED_CR_0013
+
+
+PINNED_CR_0013 = "f7df79b2de42755d040f8d6f5976aaff10df38cae5279a0fea582f264ec671cd"
+
+
+def test_cr_0013_k1_validators_split_the_planning_members_off_the_envelope(wu):
+    """CR-0013 for every K1 proposal validator (C's run endpoint too): the frozen events/proposal envelope sees the body
+    without the planning members; the full body is checked against the overlay; other messages pass through unchanged."""
+    from asmh.sched.api import split_planning_proposal
+    msg = {"kind": "task_graph.update", "body": planning_body(wu)}
+    env, problems = split_planning_proposal(msg)
+    assert problems == [] and not set(env["body"]) & {"capabilities", "planning_cycle"}
+    assert list(k5().validator("proposals/task-graph-update.schema.json").iter_errors(env["body"])) == []
+    bad = {"kind": "task_graph.update", "body": planning_body(wu, status="VERIFIED")}
+    assert any("'DESCOPED' was expected" in p for p in split_planning_proposal(bad)[1])
+    other = {"kind": "requirement.draft", "body": {"capabilities": []}}
+    assert split_planning_proposal(other) == (other, [])

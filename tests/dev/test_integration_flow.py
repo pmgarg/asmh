@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from typing import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
@@ -25,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (BudgetExhausted, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
+from asmh.core.api import (BudgetExhausted, PolicyDenied, bytes_digest, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
@@ -41,6 +42,7 @@ from asmh.sched.leases import lease_of
 from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_verify_service import needs_grader  # noqa: E402 (the real isolated executor: required in CI)
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -99,7 +101,8 @@ class CheckpointControlPlane(ControlPlane):
 
     def _protected_store(self, project_id):
         if project_id not in self.protected_stores:
-            self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso)
+            self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso,
+                                                                   operator_allowed=self.operator_allowed)
         return self.protected_stores[project_id]
 
     def _standin_parts(self):
@@ -187,15 +190,16 @@ class Evidence:
 
 
 class Platform:
-    def __init__(self, store, clock=None, evidence=None, **cp_kw):
+    def __init__(self, store, clock=None, evidence=None, directory=None, **cp_kw):
         self.store, self.clock = store, clock or Clock()
         self.jobs = Jobs()
         self.evidence = evidence
         if evidence is not None:
-            cp_kw.update(evidence_store_of=evidence.store, current_versions_of=evidence.versions,
-                         revoked_evidence=evidence.revoked)
-        self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
-                               standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
+            cp_kw.setdefault("current_versions_of", evidence.versions)
+            cp_kw.update(evidence_store_of=evidence.store, revoked_evidence=evidence.revoked)
+        self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
+                               standin_guards={n: standin(n) for n in UNOWNED_GUARDS     # a runtime's own guards
+                                               if n not in (cp_kw.get("runtime_guards") or {})},  # are never stood in
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
                                                            self.cp.requirements)
@@ -291,12 +295,14 @@ def store(request, tmp_path):
 # ------------------------------------------------------------------------------------------------ flows
 
 
-def to_requirements(p):
-    """INTAKE -> DISCOVERY -> REQUIREMENTS through real P01 / C discovery / B DISCOVERY approval / P02."""
+def to_requirements(p, evaluation=None):
+    """INTAKE -> DISCOVERY -> REQUIREMENTS through real P01 / C discovery / B DISCOVERY approval / P02. With
+    `evaluation` the trial runner creates the project as an evaluation project (CR-0012)."""
+    from asmh.core.api import TRIAL_RUNNER
     p.prj = new_id("prj")
-    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+    p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                       "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -311,10 +317,10 @@ def to_requirements(p):
     return p.task_of("ELICITATION")
 
 
-def approved_requirement(p, elic):
+def approved_requirement(p, elic, criterion=None):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
-                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit()],
                              "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     assert p.req.submit_spec(rid, review=REVIEW, elicitation_report=None, idempotency_key="s1") == "PROPOSED"
@@ -339,12 +345,15 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     return new
 
 
-def compilation(p, interfaces=("IF-APPROVE",)):
+def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     """A K5 design-compilation for the project's APPROVED criteria: every interface realises every criterion and has
     its own tier-2 obligation (each realiser covered, SR-01 JOINT), in one implementation step."""
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     crits = p.criteria()
     iface, ob = base["interfaces"][0], base["test_obligations"][0]
+    if kind:                                 # a read-only operation of the given kind (GET: no durable state)
+        iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="GET /add"),
+                     signature={"operation": "GET /add"})
     base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits) for i in interfaces],
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
@@ -358,13 +367,16 @@ def protected_tests(p, content):
     s = p.protected_store(p.prj)
     with p.store.read() as u:
         reqs = {r.entity_id: r for r in u.projections.list("requirement") if r.state == "APPROVED"}
+    obligations = content.get("test_obligations") or []     # a free-form (non-K5) design has none: no tests
     have = s.obligation_readiness(PROTECTED_CONTROLLER, purpose="fixture",
-                                  obligation_ids=[o["id"] for o in content["test_obligations"]])
-    for o in content["test_obligations"]:
+                                  obligation_ids=[o["id"] for o in obligations])
+    for o in obligations:
         if o.get("tier") != 2 or have[o["id"]]:
             continue
         c = o["criteria"][0]
-        req = reqs[c.split(".")[0]]
+        req = reqs.get(c.split(".")[0])
+        if req is None:                     # a criterion of no APPROVED requirement: no test (P07 stays closed)
+            continue
         t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
         t["requirement"]["version"] = req.data.get("version", 1)
         s.admit(PROTECTED_CONTROLLER, t, BODY, obligation=o, approved_criteria=p.criteria(),
@@ -2040,3 +2052,826 @@ def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store)
     assert lease_of(p.proj("task", impl).data).lease_id is None
     with pytest.raises((PreconditionFailed, Conflict)):
         p.fire("task", impl, "T03")
+
+
+# ------------------------------------------------------------------------------------------------ trial conductor
+# EXIT (S1.15.1, CR-0012): the conductor drives an evaluation project on the composed plane; the evaluation operator
+# answers the CR-0012 approvals by its frozen rule; agent work enters only as proposals through the composed
+# pipeline. The runtime transitions R01/R03/T04 are the declared FLOW_STANDINS (the Pi path is C's composed test).
+OPERATOR_DIRECTORY = Directory({**{k: dict(v) for k, v in DIRECTORY.principals.items()},
+                                "asmh-eval-operator": {"kind": "evaluation_operator", "roles": []},
+                                "quinn": {"kind": "human", "roles": ["qa"]}})
+
+
+def _eval_protocol(qa=None):
+    """The packaged protocol, with SLICE-1's QA pre-attested manifest bound when `qa` (the pre-attestation) is given
+    (the revision the owner approves once a human QA attested the slice), and an owner review of exactly that digest."""
+    from asmh.evals.api import load_protocol, protocol_digest, ProtocolReview
+    p = thaw(load_protocol())
+    if qa is not None:
+        p["slices"][0]["qa_manifest"] = {"status": "QA_ATTESTED", "template_digest": qa["template_digest"],
+                                         "obligation_digests": sorted(qa["obligations"].values())}
+    return p, ProtocolReview(protocol_digest(p), "Prateek (owner)", "APPROVED", "2026-12-13T12:00:00Z", ())
+
+
+RUNTIME_GUARDS = ("proposals_settled", "run_result_valid", "runtime_negotiable")     # C's, real on PiTrial
+SLICE_REF = "req_01JS1REF0000000000000000S1.AC1"   # the slice's reference criterion (protected in a real trial)
+
+
+def slice_preattestation():
+    """SLICE-1's runtime manifest template as a human QA attested it before any trial (CR-0012 amendment 3): the
+    template's checks name the reference criterion; its text equals the trial's criterion exactly."""
+    from asmh.verify.manifest import qa_preattestation
+    template = trial_manifest([SLICE_REF])
+    return template, qa_preattestation(template, QA_HUMAN, criteria={SLICE_REF: crit()},
+                                       human_roles=OPERATOR_DIRECTORY.human_roles,
+                                       clock=lambda: "2026-12-13T11:30:00Z")
+
+
+class ScriptedAgents:
+    """The agent side of a trial with a scripted model: for each LEASED task with a REQUESTED run, the run starts
+    (stand-in R01/R03/T04) and posts the task kind's scripted proposals on its B2 endpoint, once."""
+
+    def __init__(self, p, b2, ids, script):
+        self.p, self.b2, self.ids, self.script, self.done, self.acks = p, b2, ids, script, set(), []
+        self.outputs: dict = {}
+        self.results: dict = {}
+
+    def output(self, ctx, digest):
+        """D's test_body_of port for the scripted runs: the run's own output with that content digest."""
+        return self.outputs.get((ctx.run.run_id, digest))
+
+    def launch_all(self, pid):
+        out = []
+        for t in self.p.tasks():
+            run = t.data.get("current_run_id")
+            if t.state != "LEASED" or not run or t.entity_id in self.done:
+                continue
+            if self.p.state("execution_run", run) != "REQUESTED":
+                continue
+            self.done.add(t.entity_id)
+            tok = run_task(self.p, t.entity_id)
+            bearer = self.ids.issue(run_id=run, task_id=t.entity_id, project_id=pid, fencing_token=tok,
+                                    audience="control_plane_run_api").token
+            over = {}
+            for kind, target, body, *files in self.script.get(t.data.get("kind"), lambda p, t: [])(self.p, t):
+                if kind == "result":                                       # the run's own result fields
+                    over.update(body)
+                    continue
+                for blob in (files[0] if files else ()):                   # the run's outputs, by content digest
+                    self.outputs[(run, bytes_digest(blob))] = blob
+                r = _b2_call(self.p, self.b2, "proposals", run, bearer,
+                             {"task_id": t.entity_id, "proposal_id": new_id("prp"), "kind": kind,
+                              "target": {"entity": target}, "body": body})
+                self.acks.append((t.data.get("kind"), kind, r.body.get("status"), r.body.get("errors") or r.body.get("detail")))
+            res = {"task_id": t.entity_id, "status": "COMPLETED", "commit": "0" * 40, "changed_files": [],
+                   "artifacts": [], "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
+                   "usage": {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}, **over}
+            self.results[run] = res
+            r = _b2_call(self.p, self.b2, "result", run, bearer, res)
+            self.acks.append((t.data.get("kind"), "result", r.body.get("status"), r.body.get("errors")))
+            out.append(run)
+        return out
+
+
+def _research_plan(p):
+    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
+    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
+    return {"plan": plan}
+
+
+def _planning(p, t):
+    """The planner's task graph with its capability list and SR-24 candidates (CR-0013)."""
+    refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
+    item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs)
+    sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
+           "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+    return [("task_graph.update", "task", {
+        "objectives": ["o1"], "add_tasks": [item], "remove_task_ids": [],
+        "capabilities": [{"id": "CAP-1", "name": "approve expense", "requirement_refs": refs}],
+        "planning_cycle": {"candidates": [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1", "signals": sig}]}})]
+
+
+def _protected_test(p, t):
+    """The TEST_AUTHORING job's agent: one protected test for the ordered obligation, its body a run output."""
+    from tests.dev.test_verify_isolation import BB_TEST as BODY
+    from tests.dev.test_verify_protected_store import ptest
+    d = thaw(t.data)
+    o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
+    c = o["criteria"][0]
+    req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
+    test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
+                 mode="BLACK_BOX", body=BODY)
+    test["requirement"]["version"] = req["version"]
+    test["authoring"]["job_task_id"] = t.entity_id
+    return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
+
+
+def _product_repo(root):
+    """The evaluation project's repository host (bare): `main` holds the control plane's empty initial commit
+    (CR-0010 greenfield intake); every build works in its own clone, pushes its task branch, and reaches `main` only
+    through D's integration controller."""
+    from asmh.sched.integration.githost import init_bare
+    from tests.dev import test_verify_service as TVS
+    host = root / "product.git"
+    init_bare(host)
+    seed = root / "intake"
+    TVS.git(root, "clone", "-q", str(host), str(seed))
+    TVS.git(seed, "-c", "user.name=c", "-c", "user.email=c@x", "commit", "-q", "--allow-empty", "-m", "intake")
+    TVS.git(seed, "push", "-q", "origin", "HEAD:main")
+    return host
+
+
+def _build(p, t):
+    """The builder's run: the product (an add service over HTTP) committed on the task's branch in its own clone of
+    the project repository and pushed; the result names its commit and claims the one criterion it implements; with
+    merges composed the run also proposes the merge of that branch into main (D's merge.request)."""
+    from tests.dev import test_verify_service as TVS
+    ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
+    TVS.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
+    TVS.git(ws, "checkout", "-q", "-B", branch, "origin/main")
+    files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE, **TRIAL_FILES}
+    for k, v in files.items():
+        (ws / k).parent.mkdir(parents=True, exist_ok=True)
+        (ws / k).write_text(v)
+    TVS.git(ws, "add", "-A")
+    TVS.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", f"build {t.entity_id}")
+    TVS.git(ws, "push", "-q", "origin", branch)
+    sha = TVS.git(ws, "rev-parse", "HEAD")
+    p.repos[t.data["current_run_id"]] = ws
+    crit = thaw(t.data["acceptance_criteria_refs"])[0]
+    out = [("result", None, {"commit": sha, "claims": [f"{crit}: a manager can approve a pending expense"]})]
+    if getattr(p, "merges", False):
+        out.insert(0, ("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}))
+    return out
+
+
+TRIAL_SERVER = '''
+import http.server, json, os, sys, urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from calc import add
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path in ("/ready", "/health"):
+            return self._send(200, {"status": "UP"})
+        if u.path == "/dependencies":
+            return self._send(200, {"dependencies": {}})
+        if u.path == "/add":
+            q = urllib.parse.parse_qs(u.query)
+            try:
+                return self._send(200, {"result": add(int(q["a"][0]), int(q["b"][0]))})
+            except (KeyError, ValueError):
+                return self._send(400, {"error": "a and b are integers"})
+        return self._send(404, {"error": "not found"})
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+'''
+TRIAL_FILES = {
+    "server.py": TRIAL_SERVER,
+    "build.sh": "#!/bin/sh\nset -eu\nrm -rf dist && mkdir -p dist\ntar -czf dist/product.tar.gz server.py calc\n",
+    "install.sh": ("#!/bin/sh\n# install.sh ARTIFACT TARGET\nset -eu\nmkdir -p \"$2\"\n"
+                   "if [ -d \"$1\" ]; then cp -R \"$1/server.py\" \"$1/calc\" \"$2/\"; else tar -xzf \"$1\" -C \"$2\"; fi\n"),
+}
+QA_HUMAN = {"kind": "human", "id": "quinn"}
+
+
+def trial_manifest(criteria):
+    """The application runtime manifest of the trial product (FR-VR-36), written and attested by QA: an API-only
+    service; one mandatory API check per criterion (GET /add answers the sum)."""
+    def check(i, c):
+        return {"id": f"add-{i}", "criteria": [c], "channel": "API", "mandatory": True,
+                "actions": [{"op": "api", "method": "GET", "path": "/add?a=2&b=3"}],
+                "oracle": {"type": "EXPECTED_OUTPUT", "field": "body.result", "expected": 5}}
+    return {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
+            "startup": {"command": ["python", "-I", "server.py"], "env": {"PORT": "8080"}},
+            "dependencies": [],
+            "readiness": {"port": 8080, "ready_path": "/ready", "health_path": "/health",
+                          "dependencies_path": "/dependencies", "timeout_s": 20},
+            "interfaces": {"api": [{"name": "add", "kind": "calculate"}], "pages": {}, "page_views": {},
+                           "cli": [], "devices": []},
+            "journeys": [], "checks": [check(i, c) for i, c in enumerate(sorted(criteria), 1)],
+            "resource_budgets": {}, "monitoring": {}, "cleanup": {}, "environment": {"network": "DENY_EXCEPT_DECLARED"},
+            "profile": {"category": "SERVICE", "adapters": ["API"], "oracles": ["EXPECTED_OUTPUT"]}}
+
+
+TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
+                 "service_command": ("python", "-I", "/ws/server.py"), "service_port": 8080, "timeout_s": 60}
+
+
+TRIAL_SCRIPT = {
+    "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
+    "ELICITATION": lambda p, t: [("requirement.draft", "artifact",
+                                  {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                                   "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                                   "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                   "assumption_ids": []})],
+    "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
+    "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
+                             {"compilation": compilation(p, kind="API_OPERATION")})],
+    "PLANNING": _planning,
+    "VERIFICATION_JOB": _protected_test,
+    "IMPLEMENTATION": _build,
+}
+
+
+def _latest_build_repo(p, pid):
+    """The work tree of the project's latest verified build (the integrated candidate until a merge exists)."""
+    builds = [t for t in p.tasks() if t.data.get("project_id") == pid and t.state == "SUCCEEDED"
+              and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
+    if not builds:
+        return None
+    last = max(builds, key=lambda t: str((t.data.get("verification_job") or {}).get("verified_at") or ""))
+    return p.repos.get(last.data.get("current_run_id"))
+
+
+def _policy_engine(registry, store):
+    """B's PolicyEngine over the signed base bundle (synthetic test keys, as every policy test): I01 re-decides
+    each intent's K6 action, e.g. git.merge is ALLOW only for the integration controller (asmh.merge)."""
+    from asmh.policy.api import PolicyEngine
+    return PolicyEngine(registry, store)
+
+
+class MergePolicy:                      # B's policy engine port for git.merge: the base bundle's asmh.merge rule
+    """Only the integration controller merges (it is the only caller); protected `main` is the only target."""
+    def __call__(self, kind, branch):
+        return kind == "MERGE" and branch == "main"
+
+
+class PiRuntime:
+    """The trial's agent side on C's real runtime: PiTrial (a real Pi container per run on the composed plane: C's
+    local negotiation and run guards, B's sandbox manager, B's K6 decision for every tool call, the budgeted model
+    gateway, the run endpoints into the proposal pipeline) with C's ScriptedAgent as the model behind the gateway,
+    the only double. A task kind's script becomes the agent's tool calls: proposals through `propose`, a build's files
+    through `write` and its commit through `shell`; the runtime itself submits the K1 result naming that commit.
+    Plans are fixed at launch from committed state (the model socket answers on its own thread)."""
+    TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
+    PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
+
+    def __init__(self, work, clock):
+        from asmh.adapters.api import PiTrial
+        from tests.dev.test_pi_adapter import PROFILE
+        self.work = Path(work)
+        (self.work / "model").mkdir(parents=True, exist_ok=True)
+        (self.work / "model").chmod(0o777)
+        self.sock = self.work / "model" / "model.sock"
+        self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at)
+        self.agent, self.p, self.plans = None, None, {}
+
+    def bind(self, p, ids, pipeline, script):
+        from asmh.adapters.api import ScriptedAgent
+        from asmh.adapters.pi.model_channel import unix_transport
+        from asmh.security.api import RunRequirements
+        from tests.dev.k1_support import POLICY_BUNDLE
+        from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
+        from tests.dev.test_runflow import MODEL
+        self.p, self.script = p, script
+        self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
+        self.trial.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
+                            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                            transports={ROUTE.name: unix_transport(self.sock)},
+                            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
+                        run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
+                        model=lambda task: (MODEL, PROFILE),
+                        profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
+                                                                              "TEST_DATA"]},
+                        gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
+                        repo_of=lambda pid: p.product_repo)
+
+    # ---------------------------------------------------------------- the conductor's launcher port
+    def launch_all(self, pid):
+        for t in self.p.tasks():
+            run = t.data.get("current_run_id")
+            if t.state == "LEASED" and run and t.entity_id not in self.plans \
+                    and self.p.state("execution_run", run) == "REQUESTED":
+                self.plans[t.entity_id] = self.plan(t)
+        return self.trial.launch_all(pid)
+
+    def plan(self, t):
+        kind = t.data.get("kind")
+        if kind == "IMPLEMENTATION":
+            return _pi_build(self.p, t)
+        acts = []
+        for k, target, body, *files in self.script.get(kind, lambda p, t: [])(self.p, t):
+            if k == "result":
+                continue
+            for n, blob in enumerate(files[0] if files else (), 1):     # a run output, named by digest in the body
+                name = f"output-{n}.py"
+                acts.append(("output", name, blob.decode() if isinstance(blob, bytes) else blob))
+                body = _replace_value(body, bytes_digest(blob if isinstance(blob, bytes) else blob.encode()),
+                                      f"{{{{output:{name}}}}}")
+            acts.append((k, {"entity": target} if target else None, body))
+        return acts + [("text", f"{kind}: submitted.")]
+
+    # ---------------------------------------------------------------- ports for the owners' workers
+    def repo_of(self, task_data):
+        """D's build_jobs: the builder's workspace (a clone of the project repository holding the run's commit)."""
+        return self.trial.workspace_path(task_data["project_id"])
+
+    def candidate_source_of(self, task_id):
+        """D's IntegrationWorker fetches the requested commit from here (the sandbox never pushes)."""
+        ws = self.trial.workspace_path(self.p.prj)
+        return ws if (ws / ".git").is_dir() else None
+
+    def test_body_of(self, ctx, digest):
+        """D's committer port: the bytes the proposing run uploaded under that digest (C's authenticated outputs)."""
+        return self.trial.test_body_of(ctx, digest)
+
+    @property
+    def acks(self):
+        with self.p.store.read() as u:
+            out = []
+            for a in u.projections.list("record:proposal_ack"):
+                t = u.projections.get("task", a.data.get("task_id"))
+                out.append((t and t.data.get("kind"), a.data.get("kind"), a.data.get("status"),
+                            thaw(a.data.get("ack") or {}).get("errors")))
+            return out
+
+    def close(self):
+        self.trial.close()
+        if self.agent is not None:
+            self.agent.close()
+
+
+def _pi_build(p, t):
+    """The builder's run on the real runtime: the trial product written into the run's workspace (a clone of the
+    project repository), committed with the shell tool, and (with merges composed) the merge of that commit proposed;
+    the runtime's K1 result names the commit."""
+    from tests.dev import test_verify_service as TVS
+    files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE, **TRIAL_FILES}
+    acts = [("write", k, v) for k, v in files.items()] + [("commit", f"build {t.entity_id}")]
+    if getattr(p, "merges", False):
+        acts.append(("merge.request", None, {"source_branch": f"task/{t.entity_id}", "target_branch": "main",
+                                             "commit": "{{commit}}"}))
+    crit = thaw(t.data["acceptance_criteria_refs"])[0]
+    return acts + [("claim", crit, "a manager can approve a pending expense"),
+                   ("text", "Built the add service and committed it.")]
+
+
+def _replace_value(v, old, new):
+    if isinstance(v, dict):
+        return {k: _replace_value(x, old, new) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_replace_value(x, old, new) for x in v]
+    return new if v == old else v
+
+
+def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
+          merges=False, merge_ports=None, policy_registry=None, pi=None):
+    """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
+    (or `human(op)`), D's verification worker and protected-test orders as composed workers.
+
+    `pi`: run every agent task on C's real runtime instead (PiTrial: real Pi containers, C's three run guards, B's
+    sandbox manager, B's K6 permission decisions for every tool call, the budgeted model gateway) with C's
+    ScriptedAgent as the model behind the gateway: the model is the only double. Needs `policy_registry`."""
+    from asmh.core.api import TRIAL_RUNNER
+    from asmh.evals.conductor import Conductor
+    from asmh.evals.operator import EvaluationOperator, RuleCheck
+    from tests.dev.k1_support import POLICY_BUNDLE
+    template, pre = slice_preattestation()
+    proto, review = _eval_protocol(pre)
+    rule = RuleCheck(proto, review)
+    versions: list = []                      # D's committed-state provider, bound once the engine exists
+    sysev: list = []                         # D's P12 reader, bound once the plane exists
+    clock = Clock()
+    work = work or Path(tempfile.mkdtemp())
+    runtime = PiRuntime(work, clock) if pi else None
+    p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
+                 current_versions_of=lambda pid, d: versions[0](pid, d),
+                 system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
+                 **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
+                 **(runtime.trial.control_plane_kwargs() if runtime else {}))
+    store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
+    p.prj = new_id("prj")
+    from asmh.evals.api import protocol_digest
+    from asmh.verify.api import verification_versions
+    versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL))
+    if evidence is not None:
+        from asmh.thread.api import evidence_status
+        from asmh.verify.api import system_evidence
+        sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
+                                     evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
+    p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
+    p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
+                       **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
+                       "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
+                                      "slice": "SLICE-1"}})
+    fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    agents: list = []
+    p.work, p.repos = work, {}
+    p.product_repo = _product_repo(p.work)
+    decide = p.cp.policy_engine.decide if policy_registry else ProposalDecider()   # K6 proposal.commit
+    if runtime:
+        ports = {"test_body_of": runtime.test_body_of}
+        runtime.bind(p, ids, p.cp.proposal_pipeline(decide=decide, verify_ports=ports), script)
+        agents.append(runtime)
+    else:
+        ports = {"test_body_of": lambda ctx, d: agents[0].output(ctx, d)}      # the scripted runs' outputs
+        b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                                pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
+        agents.append(ScriptedAgents(p, b2, ids, script))
+    op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
+                            qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed)
+    build_job = None
+    if evidence is not None:
+        from asmh.adapters.api import run_result_of as c_run_result_of       # C: the durable K1 run result
+        from asmh.verify.api import EvidencePublisher, build_jobs
+        from asmh.verify.service import DockerExecutor, VerifierService
+        (p.work / "verify").mkdir(parents=True, exist_ok=True)
+        verifier = VerifierService(DockerExecutor(), p.protected_store(p.prj), p.work / "verify")
+        pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
+                                {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
+        vc = p.cp.verification(verifier, pub)
+        build_job = build_jobs(p.eng, repo_of=(runtime.repo_of if runtime else lambda d: p.repos.get(d.get("current_run_id"))),
+                               product_of=lambda pid: TRIAL_PRODUCT,
+                               protected_store_of=p.cp.protected_store_of,
+                               run_result_of=c_run_result_of)
+    else:
+        vc = p.cp.verification(None, None)
+    jobs = p.cp.protected_test_jobs(p.task_budget)
+
+    def said(acts):
+        return [" ".join(str(x) for x in (a.get("action"), a.get("task") or a.get("obligation"),
+                                          a.get("failed") or a.get("reason") or "") if x) for a in acts
+                if a.get("action") not in ("JOB_OPEN",)]
+    workers = {"operator": lambda pid: op.submit_specs(pid, p.cp.requirements),     # CR-0012 amendment 1
+               "protected_tests": lambda pid: said(jobs.order_missing(pid)),
+               "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
+               "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
+    if evidence is not None:
+        from asmh.verify.api import SystemVerification, system_jobs
+        tm = p.cp.trace_maintainer()
+        system = SystemVerification(p.eng, verifier, pub, p.clock.iso)
+        system_job = system_jobs(p.eng, repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
+                                 product_of=lambda pid: TRIAL_PRODUCT, protected_store_of=p.cp.protected_store_of)
+        workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
+        if merges:
+            from asmh.sched.integration.githost import GitHost
+            from asmh.sched.integration.worker import IntegrationWorker, merge_checks
+            from asmh.thread.api import evidence_status
+            from asmh.verify.api import ProductValidation
+            host = GitHost(p.product_repo)
+            (p.work / "product").mkdir(parents=True, exist_ok=True)
+            pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
+                                   human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product")
+            p.pv = pv
+            checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
+                                  current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
+                                  policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
+                                  host_of=lambda pid: host, product_validation_of=pv.merge_check,
+                                  **(merge_ports or {}))
+            ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
+            p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
+                                                                  protected={"main"})})
+            integ = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, verifier,
+                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso, product=pv,
+                                      **({"candidate_source_of": runtime.candidate_source_of} if runtime else {}))
+
+            # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
+            workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
+            p.merges = True
+            workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
+                                                  + (f" {a['reasons']}" if a.get("reasons") else "")
+                                                  for a in integ.work(pid)]
+        workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
+                                         for a in system.work(pid, system_job=system_job)]
+    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
+                            max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
+                                                  else {"wait": lambda s: None}))
+    try:
+        rec = p.conductor.run()
+    finally:
+        if runtime:
+            runtime.close()
+    return p, rec, op, agents[0]
+
+
+def test_trial_without_verification_composed_fails_closed_at_the_increment(store):
+    """S1.15.1 / CR-0012 negative: the same trial with no evidence store, verifier, merge path or system verification
+    composed. The operator still decides exactly its rule's steps (and submits the spec, amendment 1), but no task
+    is ever SUCCEEDED without independent verification, so the conductor STALLS in IMPLEMENTATION and P10 names why:
+    the build task is not SUCCEEDED, the capability register has no evidence store, the trace has no behavioural
+    evidence. Nothing passes for lack of a component."""
+    p, rec, op, agents = trial(store)
+    assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "IMPLEMENTATION"
+    assert [(d.kind, d.outcome) for d in op.log] == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
+                                                    ("REVIEW", "GRANT"), ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")]
+    assert {t.state for t in p.tasks()} == {"VERIFYING"}
+    (spec,) = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
+    assert spec.state == "GRANTED" and spec.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
+    (r,) = p.listing("requirement")
+    assert r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"}
+    p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
+    assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
+                                                       "trace_report_complete"], p10
+
+
+@needs_grader
+def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evidence, base_registry, tmp_path):
+    """S1.15.1 (EXIT) / CR-0012 amendments 1-2: the phase 1 loop on the composed plane, from an accepted request to a
+    verified increment, driven only by the conductor: scripted agents (the model is the only double), the evaluation
+    operator by its frozen rule (DISCOVERY, the SPEC submit act, SPEC, registering the slice's runtime manifest that a
+    human QA pre-attested (amendment 3), the two REVIEWs, TEST_REVIEW), and the owners' workers: D verifies every task in the real isolated executor and
+    signs the evidence with B's producer; D orders and binds the protected test; the builder's merge request goes
+    through D's integration verification, the MERGE_CANDIDATE product validation in the real product sandbox, B's I01
+    re-decision on the signed base bundle (only the integration controller may merge) and A's side-effect executor;
+    D records the verified baseline; B's trace maintainer derives realises, verifies and implements; P10 fires; D's
+    system verification of the merged main passes and P12's system_evidence_current holds (DONE). Nothing is fired by
+    hand, nothing is stood in."""
+    earlier = set(USED_STANDINS)
+    USED_STANDINS.clear()
+    try:
+        p, rec, op, agents = trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
+                                   policy_registry=base_registry)
+        used = set(USED_STANDINS)
+    finally:
+        USED_STANDINS.update(earlier)
+    assert not rec.errors, rec.errors
+    assert rec.outcome == "DONE" and rec.final_state == "VERIFICATION", (rec.outcome, rec.blockers)
+    # the B2-scripted agents post to the run endpoints without a runtime, so only C's three run guards are stood in
+    # here; test_trial_on_the_real_runtime_* runs the same loop on PiTrial with none
+    assert used == set(RUNTIME_GUARDS), f"the loop ran on other stand-ins: {sorted(used - set(RUNTIME_GUARDS))}"
+    kinds = {t.data.get("kind"): t.state for t in p.tasks()}
+    assert kinds == dict.fromkeys(("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB", "PLANNING",
+                                   "IMPLEMENTATION"), "SUCCEEDED"), kinds
+    assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), agents.acks
+    decided = [(d.kind, d.outcome) for d in op.log]
+    assert decided == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
+                       ("REGISTER_MANIFEST", "REGISTER"), ("REVIEW", "GRANT"), ("REVIEW", "GRANT"),
+                       ("TEST_REVIEW", "GRANT")], decided
+    (man,) = p.listing("record:runtime_manifest")                # amendment 3: registered, not attested, by the operator
+    assert man.data["registrar"] == {"id": "asmh-eval-operator", "kind": "service"}
+    assert man.data["attestation"]["qa"] == QA_HUMAN and man.data["mappings"][0]["reference_criterion"] == SLICE_REF
+    assert not p.listing("record:obligation_attestation")
+    assert all(not any(d.checks.values()) for d in op.log)
+    fired = [x["action"].split()[-1] for x in rec.actions if x["actor"] == "triggers" and x["action"].startswith("project")]
+    assert fired == ["P02", "P03", "P05", "P07", "P10"], fired
+    (mr,) = p.listing("record:merge_request")
+    assert mr.data["status"] == "MERGED" and mr.data["reconciliation"]["status"] == "MATCH"
+    (intent,) = p.listing("side_effect_intent")
+    assert intent.data["kind"] == "MERGE" and intent.state in ("CONFIRMED", "RECONCILED")
+    from asmh.sched.integration.controller import latest_verified_baseline
+    base = latest_verified_baseline(p.eng, p.prj)
+    impl = p.task_of("IMPLEMENTATION")
+    assert base["verified_commit"] == impl.data["verification_job"]["candidate"]
+    assert base["commit"] == mr.data["reconciliation"]["merge_commit"]
+    edges = sorted({x.data["edge"] for x in p.listing("record:trace_link") if x.data["validation"]["status"] == "VALIDATED"})
+    assert edges == ["implements", "realises", "verifies"], edges
+    (sv,) = p.listing("record:system_verification")
+    assert sv.data["outcome"] == "PASS"
+    assert p.conductor.verified_increment() is True
+
+
+def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
+    from asmh.core.api import TRIAL_RUNNER
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.operator import EvaluationOperator, RuleCheck
+    proto, review = _eval_protocol()
+    if not review_ok:
+        from asmh.evals.api import ProtocolReview
+        review = ProtocolReview("sha256:" + "0" * 64, "Prateek (owner)", "APPROVED", "t", ())
+    rc = rule or RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    p.prj = new_id("prj")
+    data = {"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+            "budget": PROJECT_BUDGET}
+    if evaluation:
+        data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
+    p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
+                 idempotency_key="c", data=data)
+    return p, EvaluationOperator(store, rc)
+
+
+def _discovery_request(p, report=None, **kw):
+    """The discovery report on the project and a DISCOVERY approval bound to its digest (as C's submit_discovery)."""
+    from asmh.core.api import record_digest
+    rep = report or discovery_report(p.prj)["report"]
+    digest = record_digest(rep)
+    p.eng.record_data("project", p.prj, {"discovery_report": rep, "discovery_report_digest": digest},
+                      expected_version=p.proj("project", p.prj).version, project_id=p.prj, actor=SVC, note="report")
+    return p.approvals.request(project_id=p.prj, kind="DISCOVERY", scope={"action": "approve.DISCOVERY",
+                               "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
+                               subject=("project", p.prj), requested_by=SVC, **kw)
+
+
+def _refused_by_operator_guards(p, rid):
+    """A forced operator grant is refused by B's operator guards (not by anything incidental such as the binds)."""
+    from asmh.evals.operator import OPERATOR
+    with pytest.raises(PreconditionFailed) as exc:
+        p.approvals.grant(rid, OPERATOR, p.proj("approval", rid).data["binds_digest"])
+    failed = exc.value.extensions.get("failed")
+    if failed is None:                     # refused before the transition: the CR-0012 K5 overlay rejects the record
+        assert "cannot be recorded as a K5 approval" in exc.value.detail, exc.value.detail
+    else:
+        assert all(f.split(":")[0] in ("approver_authorised", "separation_of_duties") for f in failed), failed
+    assert p.state("approval", rid) == "REQUESTED"
+
+
+def _open(p, rid):
+    a = p.proj("approval", rid)
+    return {**thaw(a.data), "id": rid, "state": a.state}
+
+
+def test_operator_is_refused_on_a_production_project_and_r3_stays_human(store):
+    """C1/C5: on a project without evaluation data (production, and the R3 functional run) the operator leaves every
+    approval open, and B's guards refuse it even if it is forced to act; the owner can still decide it."""
+    from asmh.evals.operator import OPERATOR
+    p, op = _operator_world(store, evaluation=False)
+    rid = _discovery_request(p)
+    assert op.decide(_open(p, rid)) is None and op.log[-1].outcome == "LEFT_OPEN"
+    assert "not an evaluation project" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+    p.grant(rid, OWNER)
+    assert p.state("approval", rid) == "GRANTED"
+
+
+def test_operator_is_refused_with_an_unapproved_or_stale_protocol_digest(store):
+    """C2 and stale digests: a review bound to another digest, or a protocol carrying another rule digest, means the
+    rule is not in force: the operator leaves the approval open and B's guard refuses a forced grant."""
+    from asmh.evals.operator import OPERATOR, RuleCheck
+    p, op = _operator_world(store, review_ok=False)
+    rid = _discovery_request(p)
+    assert op.decide(_open(p, rid)) is None and "not owner-approved" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+    proto, review = _eval_protocol()
+    stale = RuleCheck(proto, review, rule={**__import__("asmh.evals.operator", fromlist=["x"]).load_rule(),
+                                           "version": 99})
+    assert stale({"evaluation": dict(p.proj("project", p.prj).data["evaluation"])})[1].startswith(
+        "the approved protocol carries another operator rule digest")
+
+
+@pytest.mark.parametrize("kind,role", [("ESCALATION", "owner"), ("TEST_REVIEW", "owner"), ("ASK", "owner"),
+                                       ("RISK_ACCEPTANCE", "owner"), ("REVIEW", "owner")])
+def test_operator_leaves_unauthorized_kinds_and_roles_open(store, kind, role):
+    """C6 unauthorized kinds/roles: anything outside DISCOVERY/owner, SPEC/owner, REVIEW/reviewer and (amendment 2)
+    TEST_REVIEW/reviewer stays open (it expires, expiry counts as deny) and a forced decision is refused by B."""
+    from asmh.evals.operator import OPERATOR
+    p, op = _operator_world(store)
+    try:
+        rid = p.approvals.request(project_id=p.prj, kind=kind, scope={"action": f"approve.{kind}",
+                                  "target": f"project/{p.prj}"}, binds={}, subject=("project", p.prj),
+                                  requested_by=SVC, required_role=role)
+    except (ValidationError, PolicyDenied):
+        return                                       # the kind/role pair cannot even be requested
+    assert op.decide(_open(p, rid)) is None and "not an operator decision" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+
+
+def test_operator_denies_a_test_review_that_is_not_about_an_admitted_protected_test(store):
+    """CR-0012 amendment 2: TEST_REVIEW/reviewer is an operator decision, but only for a protected test D's store
+    admitted; any other subject is denied with the failed check recorded (never granted)."""
+    p, op = _operator_world(store)
+    rid = p.approvals.request(project_id=p.prj, kind="TEST_REVIEW", scope={"action": "approve.TEST_REVIEW",
+                              "target": f"project/{p.prj}"}, binds={}, subject=("project", p.prj),
+                              requested_by=SVC, required_role="reviewer")
+    d = op.decide(_open(p, rid))
+    assert d is not None and d.grant is False and op.log[-1].outcome == "DENY"
+    assert op.log[-1].checks["test_admitted"].startswith("no admitted protected test")
+
+
+def test_operator_is_never_requester_or_author_and_never_a_human(store):
+    """C6 separation of duties: as requester or author the operator leaves the approval open and B refuses a forced
+    grant; the directory never reports it as a human principal."""
+    from asmh.evals.operator import OPERATOR
+    p, op = _operator_world(store)
+    rid = _discovery_request(p, authors=["asmh-eval-operator"])
+    assert op.decide(_open(p, rid)) is None and "requester or an author" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+    assert not OPERATOR_DIRECTORY.is_human("asmh-eval-operator")
+
+
+def test_operator_denies_when_a_check_fails_and_records_why(store):
+    """The rule grants only when every check passes: a discovery report with no journey is denied, with the failed
+    check in the decision log and the denial recorded by B as the operator's (CR-0012 overlay)."""
+    p, op = _operator_world(store)
+    rep = discovery_report(p.prj)["report"]
+    rep["journeys"] = []
+    rid = _discovery_request(p, rep)
+    from asmh.evals.conductor import Conductor
+    c = Conductor(p.cp, p.prj, human=op, max_rounds=1, wait=lambda s: None)
+    c.run()
+    assert p.state("approval", rid) == "DENIED"
+    (d,) = op.log
+    assert d.outcome == "DENY" and d.checks["discovery_report_has_journeys_and_seeds"]
+
+
+def test_operator_report_counts_decisions_charges_audit_minutes_and_blocks_on_material_disagreement():
+    """C3/C4: decisions by kind, the audit sample (10 percent, at least 3), audit cost at the protocol rate, and a
+    material unresolved disagreement blocks qualification of the trials it affects."""
+    from asmh.evals.operator import OperatorDecision, audit_sample, operator_report
+    log = [OperatorDecision(f"apr_{i}", "SPEC", "GRANT" if i % 4 else "DENY", {}, "sha256:x") for i in range(40)]
+    log.append(OperatorDecision("apr_x", "ESCALATION", "LEFT_OPEN", {}, "sha256:x", "not an operator decision"))
+    s = audit_sample(log, seed="batch-1")
+    assert len(s) == 4 and all(d.outcome != "LEFT_OPEN" for d in s) and s == audit_sample(log, seed="batch-1")
+    assert len(audit_sample(log[:5], seed=1)) == 3 and len(audit_sample(log[:2], seed=1)) == 2
+    rep = operator_report(log, audit_minutes=24, human_review_rate=75,
+                          disagreements=[{"approval_id": "apr_3", "material": True, "trials": ["t1", "t2"]},
+                                         {"approval_id": "apr_5", "material": False, "trials": ["t3"]},
+                                         {"approval_id": "apr_7", "material": True, "trials": ["t4"],
+                                          "resolved_by": "independent reviewer"}])
+    assert rep["decisions"]["SPEC"] == {"GRANT": 30, "DENY": 10, "LEFT_OPEN": 0}
+    assert rep["decisions"]["ESCALATION"]["LEFT_OPEN"] == 1 and rep["audit_cost_usd"] == 30.0
+    assert rep["qualification_blocked_for"] == ["t1", "t2"] and "not by human" in rep["statement"]
+
+
+# ------------------------------------------------------------------ CR-0012 amendment 3: REGISTER_MANIFEST by the operator
+def _manifest_world(store, *, bound=True, evaluation=True, slice_id="SLICE-1", criterion=None, given="same"):
+    """An evaluation project (trial runner) whose requirement is APPROVED by the owner, D's ProductValidation on it and
+    the operator holding SLICE-1's QA pre-attested template (or `given`: a tampered one, or none)."""
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.operator import EvaluationOperator, RuleCheck
+    from asmh.verify.api import ProductValidation
+    template, pre = slice_preattestation()
+    proto, review = _eval_protocol(pre if bound else None)
+    rc = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    ev = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
+          **({"slice": slice_id} if slice_id else {})}
+    elic = to_requirements(p, evaluation=ev if evaluation else None)
+    rid, apr = approved_requirement(p, elic, criterion)
+    p.grant(apr, OWNER)
+    p.fire("requirement", rid, "Q02")
+    pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {}, human_roles=OPERATOR_DIRECTORY.human_roles)
+    qa = {"same": (template, pre), "none": None}.get(given, given) if isinstance(given, str) else given
+    op = EvaluationOperator(store, rc, qa_manifests={"SLICE-1": qa} if qa else {},
+                            operator_allowed=p.cp.operator_allowed)
+    return p, op, pv, rid
+
+
+def test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests(store):
+    p, op, pv, rid = _manifest_world(store)
+    assert op.register_manifests(p.prj, pv) == ["registered the QA pre-attested SLICE-1 manifest"]
+    assert pv.manifest_ready(p.prj) == (True, "")
+    (d,) = op.log
+    assert (d.kind, d.outcome) == ("REGISTER_MANIFEST", "REGISTER") and not any(d.checks.values())
+    (man,) = p.listing("record:runtime_manifest")
+    assert man.data["registrar"] == {"id": "asmh-eval-operator", "kind": "service"}
+    assert man.data["attestation"]["qa"] == QA_HUMAN                      # the human QA stays the attester (K07)
+    from asmh.evals.api import protocol_digest
+    _, pre = slice_preattestation()
+    assert thaw(man.data["mappings"]) == [{"requirement": {"id": rid, "version": 1}, "criterion": f"{rid}.AC1",
+                                           "reference_criterion": SLICE_REF,
+                                           "obligations": sorted(pre["obligations"].values()),
+                                           "protocol_digest": protocol_digest(op.rule_check.protocol)}]
+    assert not p.listing("record:obligation_attestation")                 # nothing attested by the operator
+    assert "given" not in str(man.data["mappings"])                       # only digests of the protected reference
+    assert op.register_manifests(p.prj, pv) == [] and len(op.log) == 1    # registered once
+
+
+def test_operator_leaves_the_manifest_to_a_human_qa_without_an_exact_criterion_match(store):
+    """Owner decision 12:00 UTC: exact match after NFC and whitespace only; a case difference is a different text."""
+    p, op, pv, _ = _manifest_world(store, criterion=crit(then="The expense status is APPROVED and an audit entry is recorded"))
+    out = op.register_manifests(p.prj, pv)
+    assert out and out[0].startswith("left the runtime manifest") and pv.manifest_ready(p.prj)[0] is False
+    (d,) = op.log
+    assert d.outcome == "LEFT_OPEN" and "no exact authorised mapping" in d.checks["registered_by_d"]
+    assert not p.listing("record:runtime_manifest")
+
+
+def test_whitespace_only_differences_still_match_exactly(store):
+    c = crit()
+    p, op, pv, _ = _manifest_world(store, criterion={k: "  " + v.replace(" ", "   ") + " " for k, v in c.items()})
+    assert op.register_manifests(p.prj, pv) == ["registered the QA pre-attested SLICE-1 manifest"]
+
+
+@pytest.mark.parametrize("world, failed", [
+    ({"bound": False}, "slice_qa_manifest_bound_in_protocol"),             # the approved protocol binds no digests
+    ({"slice_id": None}, "trial_names_a_protocol_slice"),                  # the trial names no slice
+    ({"slice_id": "SLICE-9"}, "trial_names_a_protocol_slice"),
+    ({"given": "none"}, "preattested_template_available")])
+def test_operator_registers_nothing_without_a_bound_slice_template(store, world, failed):
+    p, op, pv, _ = _manifest_world(store, **world)
+    op.register_manifests(p.prj, pv)
+    (d,) = op.log
+    assert d.outcome == "LEFT_OPEN" and d.checks[failed] and pv.manifest_ready(p.prj)[0] is False
+
+
+def test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_human_qa(store):
+    """Amendment 3 item 6: modified obligations, a forged attestation (no human QA), an operator 'attestation'."""
+    from asmh.verify.manifest import qa_preattestation
+    template, pre = slice_preattestation()
+    changed = thaw(template)
+    changed["checks"][0]["oracle"]["expected"] = 6
+    forged = {**thaw(pre), "qa": {"kind": "human", "id": "olivia"}}               # not a QA; digest no longer matches
+    for given in ((changed, pre), (template, forged)):
+        p, op, pv, _ = _manifest_world(InMemoryStateStore(), given=given)
+        op.register_manifests(p.prj, pv)
+        (d,) = op.log
+        assert d.outcome == "LEFT_OPEN" and d.checks["registered_by_d"], d.checks
+        assert not p.listing("record:runtime_manifest")
+    with pytest.raises(PolicyDenied):                                             # the operator can never attest
+        qa_preattestation(template, {"id": "asmh-eval-operator", "kind": "service"}, criteria={SLICE_REF: crit()},
+                          human_roles=OPERATOR_DIRECTORY.human_roles, clock=lambda: "2026-12-13T12:00:00Z")
+
+
+def test_operator_never_registers_on_a_production_project(store):
+    p, op, pv, _ = _manifest_world(store, evaluation=False)
+    assert op.register_manifests(p.prj, pv) == [] and op.log == [] and pv.manifest_ready(p.prj)[0] is False
