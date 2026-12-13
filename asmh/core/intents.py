@@ -195,8 +195,9 @@ def intent_binds(view, intent_id: str) -> dict[str, Any] | None:
     if p is None:
         return None
     d = thaw(p.data)
-    return {"intent": intent_id, "fingerprint": d.get("fingerprint"), "state": p.state,
-            "receipts_digest": record_digest(d.get("receipts", []))}
+    # B's canonical_binds accepts only its BIND_KEYS: the intent's operation and observations go in as one digest
+    return {"artifact_digests": [record_digest({"intent": intent_id, "fingerprint": d.get("fingerprint"),
+                                                "state": p.state, "receipts": d.get("receipts", [])})]}
 
 
 def intent_guards(*, clock: Callable[[], float] = time.time,
