@@ -2577,17 +2577,41 @@
    ]
   },
   "S1.1.4": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
+    "tests/dev/test_event_log_isolation.py",
     "tests/dev/test_store_placement.py",
-    "governance/handoffs/phase1-ws-a-batch-03.md"
+    "tests/dev/test_sandbox_state_mounts.py",
+    "governance/handoffs/phase1-ws-a-batch-19.md"
    ],
    "independent_review": null,
-   "note": "control-plane placement audit done (WS-A); sandbox mount refusal done by WS-B on phase1/ws-b-policy 1be2a19 (asmh/security/sandbox.py check_firecracker_config, tests/dev/test_sandbox_state_mounts.py); becomes CANDIDATE_READY once both are on one branch",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-03.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-a-batch-19.md"
+   },
+   "requirements": [
+    "FR-CP-03"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_event_log_isolation.py::test_no_profile_outside_the_control_plane_mounts_the_log",
+    "tests/dev/test_event_log_isolation.py::test_untrusted_profiles_reach_the_control_plane_only_through_the_run_api",
+    "tests/dev/test_event_log_isolation.py::test_the_sandbox_identity_is_accepted_by_no_store_or_signing_service",
+    "tests/dev/test_event_log_isolation.py::test_every_untrusted_role_vm_refuses_any_host_path_reaching_the_state_dir",
+    "tests/dev/test_event_log_isolation.py::test_the_store_audit_reports_every_write_route_and_the_store_refuses_to_open_there",
+    "tests/dev/test_store_placement.py::test_store_inside_a_sandbox_or_workspace_root_is_refused",
+    "tests/dev/test_sandbox_state_mounts.py::test_state_dir_mounts_refused"
+   ],
+   "code_refs": [
+    "asmh/core/storage_guard.py",
+    "asmh/core/store.py",
+    "asmh/security/sandbox.py",
+    "asmh/security/roles.py",
+    "asmh/core/contracts/trust-zones.yaml"
+   ],
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "B: in-VM state:* cells per Z4 role (phase1/ws-b-policy 4f7a3e2, tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation); KVM run of 4f7a3e2 to be recorded"
+   ]
   },
   "S1.1.5": {
    "status": "CANDIDATE_READY",
