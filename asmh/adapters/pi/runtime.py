@@ -268,7 +268,8 @@ class Runtime:
         elif timed_out:
             status, failure = "FAILED", {"class": "INFRASTRUCTURE", "detail": "run timeout"}
         elif self.pi.returncode != 0:
-            status, failure = "FAILED", {"class": "UNKNOWN", "detail": f"pi exited {self.pi.returncode}"}
+            status, failure = "FAILED", {"class": gateway_failure_class(text),
+                                         "detail": f"pi exited {self.pi.returncode}"}
         elif commit is None:
             status, failure = "FAILED", {"class": "ENVIRONMENT",
                                          "detail": "workspace is not a git repository or the commit failed"}
@@ -294,6 +295,20 @@ class Runtime:
         finally:
             self.shim.stop_heartbeats()
         return 0 if status == "COMPLETED" else 1
+
+
+GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gateway refused the reservation
+                  ("gateway_refused", "POLICY"),                  # route, model, inventory or request policy
+                  ("gateway_upstream_error", "INFRASTRUCTURE"))   # the provider could not be reached
+
+
+def gateway_failure_class(output: str) -> str:
+    """K5 recovery class (LLD C03.5) of a Pi run that ended on a model-gateway error, from the error type the gateway
+    returned (Pi prints it). Anything else stays UNKNOWN: it is never guessed as a local defect."""
+    for marker, cls in GATEWAY_ERRORS:
+        if f'"type":"{marker}"' in output or f'"type": "{marker}"' in output:
+            return cls
+    return "UNKNOWN"
 
 
 def main(argv: list[str]) -> int:

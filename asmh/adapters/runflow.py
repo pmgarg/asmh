@@ -41,7 +41,7 @@ from asmh.core.interfaces import ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities
 from asmh.adapters.endpoints import RunView
 from asmh.adapters.middleware import sr22_problems
-from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339
+from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
 
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
@@ -152,8 +152,7 @@ class RuntimeGuards:
         if result["run_id"] != run.entity_id or result["task_id"] != task.entity_id:
             return False, "run result is for another run or task"
         tok = task.data.get("lease_token")
-        if not (isinstance(tok, int) and not isinstance(tok, bool) and result["fencing_token"] == tok
-                and ctx.command.fencing_token == tok):
+        if not (same_token(result["fencing_token"], tok) and same_token(ctx.command.fencing_token, tok)):
             return False, f"run result from a stale run: token {result['fencing_token']} != current {tok}"
         return True, "ok"
 
