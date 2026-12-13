@@ -113,7 +113,8 @@ class RequirementsService:
         """The owner's spec submit (Q01) on the attached automated review of the current content, as the spec/submit
         API and the evaluation operator (CR-0012 amendment 1) do it. The linked elicitation report is resolved by its
         reference. A human actor was authorised by the API (B's ApiAuthorizer); a service actor only where
-        `operator_allowed(project)` (evaluation projects); the actor is recorded on Q01 as given."""
+        `operator_allowed(project)` (evaluation projects); the actor is recorded as `spec_submitted_by` (Q01 itself
+        runs as this service, see submit_spec)."""
         p = self.get("requirement", req_id)
         pid = p.data["project_id"]
         kind = (actor or {}).get("kind")
@@ -133,25 +134,31 @@ class RequirementsService:
                                       f"the recorded one")
             report = thaw(r.data)["report"]
         return self.submit_spec(req_id, review=review, elicitation_report=report, idempotency_key=idempotency_key,
-                                actor=dict(actor))
+                                submitted_by=dict(actor))
 
     def submit_spec(self, req_id: str, *, review: Mapping[str, Any], elicitation_report: Mapping[str, Any] | None,
                     idempotency_key: str, assumptions: Mapping[str, Mapping[str, Any]] | None = None,
-                    actor: Mapping[str, str] | None = None) -> str:
+                    submitted_by: Mapping[str, str] | None = None) -> str:
         """Q01. The review report is attached first (a data event); Q01 then re-checks the guards in its own
-        transaction and records approval.request(SPEC) with what the approval binds."""
+        transaction and records approval.request(SPEC) with what the approval binds. The Q01 command actor is always
+        this service (ACTOR): B's approval.request records the command actor as the SPEC approval's requester, and
+        separation of duties refuses a requester as approver, so a single owner who submits must still be able to
+        grant. The submitting principal is recorded separately: requirement data `spec_submitted_by` and the Q01
+        payload `submitted_by`."""
         p = self.get("requirement", req_id)
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
         if errs:
             raise ValidationError("; ".join(errs))
         asm = assumptions if assumptions is not None else records.report_assumptions(
             [elicitation_report] if elicitation_report else [])
-        p = self._put("requirement", req_id, {"review": thaw(review),
-                                              "blocking_ambiguity": bool(records.blocking_open(elicitation_report))},
-                      "automated review attached")
+        patch = {"review": thaw(review), "blocking_ambiguity": bool(records.blocking_open(elicitation_report))}
+        if submitted_by:
+            patch["spec_submitted_by"] = dict(submitted_by)
+        p = self._put("requirement", req_id, patch, "automated review attached")
         req = records.spec_approval_request(p.data, asm)
-        r = self.engine.transition(Command("requirement", req_id, "Q01", p.version, dict(actor or ACTOR),
-                                           idempotency_key, p.data["project_id"], payload={"approval": req}))
+        payload = {"approval": req, **({"submitted_by": dict(submitted_by)} if submitted_by else {})}
+        r = self.engine.transition(Command("requirement", req_id, "Q01", p.version, ACTOR,
+                                           idempotency_key, p.data["project_id"], payload=payload))
         return r.state
 
     def apply_quality_review(self, req_ids: list[str], result: Mapping[str, Any]) -> dict[str, list[str]]:

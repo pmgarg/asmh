@@ -89,3 +89,13 @@ The one failure is `test_structural_conformance::test_str08_every_use_of_granted
 registers `asmh/verify/test_jobs.py::bind_reviews`, which is on D's branch, not in A + C alone; it passes once D's
 batch is composed. So this branch stays on cp13b; there the structural, evaluation, scheduler and lifecycle files
 pass (234), and every C file above passes.
+
+## cp14b: Q01 runs as the requirements service; the submitter is recorded separately (A, 11:46 UTC)
+
+`submit_attached_spec` and `POST .../spec/submit` no longer make the submitting principal the Q01 command actor:
+B's approval.request records the command actor as the SPEC approval's requester, and separation of duties then
+refused that principal as approver, which deadlocked single-owner projects and the evaluation operator. Q01 runs as
+`asmh-requirements` again; `submit_spec(..., submitted_by=)` records the submitter as requirement data
+`spec_submitted_by` and Q01 payload `submitted_by`. operator_allowed unchanged. Test
+`test_whoever_submits_the_spec_can_still_grant_it` (owner submits and the same owner grants -> APPROVED; the operator
+submits on an evaluation project and the owner grants -> APPROVED); it fails with the old actor.
