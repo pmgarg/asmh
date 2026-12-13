@@ -4652,7 +4652,8 @@
     "governance/handoffs/phase1-ws-d-batch-24.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
     "tests/dev/test_verify_worker.py",
-    "tests/dev/test_verify_build_jobs.py"
+    "tests/dev/test_verify_build_jobs.py",
+    "tests/dev/test_verify_system.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4664,7 +4665,8 @@
    ],
    "code_refs": [
     "asmh/verify/service.py",
-    "asmh/verify/build_jobs.py"
+    "asmh/verify/build_jobs.py",
+    "asmh/verify/system.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_service.py::test_freeze_is_exact_commit_read_only_and_tamper_evident",
@@ -4694,7 +4696,9 @@
     "tests/dev/test_verify_worker.py::test_t12_still_needs_the_composed_guards",
     "tests/dev/test_verify_build_jobs.py::test_one_worker_turn_verifies_the_build_task_end_to_end_and_t12_succeeds",
     "tests/dev/test_verify_build_jobs.py::test_an_unsupported_claim_is_a_gap_and_t12_is_refused",
-    "tests/dev/test_verify_build_jobs.py::test_missing_inputs_leave_the_request_waiting_with_nothing_recorded"
+    "tests/dev/test_verify_build_jobs.py::test_missing_inputs_leave_the_request_waiting_with_nothing_recorded",
+    "tests/dev/test_verify_system.py::test_system_run_signs_current_pass_evidence_for_every_in_scope_criterion",
+    "tests/dev/test_verify_system.py::test_a_failing_integrated_candidate_is_a_failed_system_verification"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
@@ -4800,6 +4804,11 @@
      "with": "A",
      "item": "S1.16.1: compose asmh.verify.api.task_verification_guards(evidence_store_of=, current_versions_of=, evidence_status=) into ControlPlane._verification_guards (no_unresolved_gap T12, candidate_current T22) and drop the no_unresolved_gap stand-in",
      "exercise": "checkpoint flow T12/T22 before phase 1 exit"
+    },
+    {
+     "with": "A+B",
+     "item": "compose SystemVerification(engine, verifier, publisher, clock).work(pid, system_job=system_jobs(...)) as a conductor worker; system_evidence(...) into system_evidence_current (P12), system_failed into system_verification_failed (P11); P10 needs B's verifies trace links (trace_report_complete)",
+     "exercise": "checkpoint trial: project reaches VERIFICATION and P12's system_evidence_current holds"
     }
    ],
    "evidence_scope": "COMPONENT",

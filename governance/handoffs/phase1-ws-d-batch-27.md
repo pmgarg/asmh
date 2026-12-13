@@ -140,3 +140,22 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
   the port. Unknown parts are left out (B treats them as not current).
 * Tests in `tests/dev/test_verify_build_jobs.py`: the end-to-end test now uses this provider (no hook); a changed
   protected suite refuses T12; another run's job names no candidate.
+
+## System-level verification (K2 P10 effect, P12 / P11 readers; asked by A)
+
+* `asmh.verify.api.SystemVerification(engine, verifier, publisher, clock)`: `pending(pid)` = project-subject
+  verification requests (from `verification.enqueue(system)`) of a project still in VERIFICATION with no record;
+  `work(pid, system_job=...)` -> VERIFIED / WAITING actions; `verify(pid, request_id, *, candidate, repo, plan,
+  requirement_versions, suite)` runs the protected suite of every in-scope criterion (APPROVED, non-stale requirements)
+  against the integrated candidate in the isolated verifier (task kind SYSTEM: level 2, plus 3/4 by risk), signs
+  CRITERION-scope evidence (K5 has no SYSTEM scope) and writes `record:system_verification` (one per request).
+* `system_jobs(engine, *, repo_of(pid), product_of, protected_store_of)`: candidate = latest `record:verified_baseline`
+  commit, else the latest SUCCEEDED build task's verified candidate.
+* `system_evidence(*, evidence_store_of, protected_store_of, evidence_status, policy_digest_of, environment_digest_of=None)`
+  -> `(view, pid) -> [outcome...]` for A's `system_evidence_current` (all PASS and non-empty): each cited record's signed
+  outcome while CURRENT for the integrated candidate (requirements in force, suite now, policy), else its status; a
+  record that no longer covers every in-scope criterion adds SCOPE_CHANGED. `system_failed(view, pid)` for P11.
+* `tests/dev/test_verify_build_jobs.py`: the "no design" case now makes its own non-K5 design record (A's integration IF
+  records a K5 compilation by default).
+* Tests: `tests/dev/test_verify_system.py` (3, real Docker). P10 itself waits on B's `verifies` trace links, so the
+  request-driven path is exercised at the checkpoint.

@@ -113,3 +113,7 @@ __all__ += ["EVAL_OPERATOR"]
 from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E402
 
 __all__ += ["build_jobs", "verification_versions"]
+# system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
+from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs  # noqa: E402
+
+__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs"]
