@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,9 +18,27 @@ from asmh.verify.service import CONTROLLER, ExecutorUnavailable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_product_runtime import SERVICES, needs_grader  # noqa: E402
-from test_product_validation import ENV, REQV, real_manifest, real_sample, real_service  # noqa: E402
+from test_product_validation import ENV, REQV, real_manifest, real_sample, real_service as _service  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def ensure_browser_image() -> None:
+    """Build the browser adapter image from asmh/verify/images/browser when missing (pinned base, hash-checked wheels); a failed
+    build fails the test (never a skip). CI builds it before the tests (workstream A's step)."""
+    if subprocess.run(["docker", "image", "inspect", BROWSER_IMAGE], capture_output=True).returncode == 0:
+        return
+    script = Path(__file__).resolve().parents[2] / "asmh" / "verify" / "images" / "browser" / "build.sh"
+    r = subprocess.run(["bash", str(script), BROWSER_IMAGE], capture_output=True, text=True, timeout=1800)
+    assert r.returncode == 0, f"browser adapter image build failed: {r.stderr[-2000:]}"
+
+
+def real_service(**kw):
+    ensure_browser_image()
+    s = _service()
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return s
 
 
 def _pages(bundle):

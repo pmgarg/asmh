@@ -7,7 +7,7 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
 
 | Story | Requirements | Acceptance | Implementation | Tests (evidence) |
 |---|---|---|---|---|
-| S1.18.3 Requirement-derived user journeys through UI and API adapters with bound runtime evidence | FR-VR-33, FR-VR-35 | "... evidence bundle (screenshots, trajectory, logs, API responses, DB diff) bound to artifact, environment, configuration, manifest and requirement versions." | `asmh/verify/images/browser/` (Dockerfile, requirements.txt, build.sh), `asmh/verify/product_runtime.py` (browser container, `_shoot`, separation), `asmh/verify/product_validation.py` (`browser_image`, `screenshot_problems`) | `tests/dev/test_product_browser.py` (7), plus the batch 8 tests in `tests/dev/test_product_validation.py`, which now run with the browser |
+| S1.18.3 Requirement-derived user journeys through UI and API adapters with bound runtime evidence | FR-VR-33, FR-VR-35 | "... evidence bundle (screenshots, trajectory, logs, API responses, DB diff) bound to artifact, environment, configuration, manifest and requirement versions." | `asmh/verify/images/browser/` (Dockerfile, requirements.txt, build.sh), `asmh/verify/product_runtime.py` (browser container, `_shoot`, separation), `asmh/verify/product_validation.py` (`browser_image`, `screenshot_problems`) | `tests/dev/test_product_browser.py` (7), plus the batch 8 real-product tests in `tests/dev/test_product_validation.py` (A-owned, unchanged), which now run with the browser |
 
 ## What changed
 
@@ -28,9 +28,10 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
 
 ## For workstream A
 
-* CI: please add `bash asmh/verify/images/browser/build.sh` before the python tests (next to the runner and Pi images). Until
-  then the tests build the image on demand (`ensure_browser_image` in `tests/dev/test_product_runtime.py`, a failed build fails
-  the test). The image is about 3.4 GB (Playwright base).
+* CI (needed before composing this batch): please add `bash asmh/verify/images/browser/build.sh` before the python tests (next
+  to the runner and Pi images). The real-product sessions in your shared `tests/dev/test_product_validation.py` now run with the
+  browser by default and need the image; D's new `tests/dev/test_product_browser.py` builds it on demand (`ensure_browser_image`,
+  a failed build fails the test). The image is about 3.4 GB (Playwright base).
 * Composition: `ProductValidationService(...)` with the default `browser_image` (`asmh.verify.api.BROWSER_IMAGE`).
 
 ## Checks run
