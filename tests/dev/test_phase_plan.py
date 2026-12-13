@@ -142,6 +142,23 @@ def test_release_and_ops_are_disabled_and_baseline_forbidden_for_every_branch(br
     assert errs.count("forbidden path") == 2
 
 
+def test_a_new_verbatim_contract_copy_is_allowed_only_when_byte_identical_to_the_baseline(monkeypatch):
+    blobs = {("H", "asmh/core/contracts/external-operations.yaml"): "b1",
+             ("H", "design/baseline/05-contracts/external-operations.yaml"): "b1",
+             ("H", "asmh/core/contracts/edited.yaml"): "b2",
+             ("H", "design/baseline/05-contracts/edited.yaml"): "b3"}
+    monkeypatch.setattr(cpp, "_blob", lambda ref, path: blobs.get((ref, path)))
+
+    def errs(changes):
+        return "\n".join(cpp.check_changes(PLAN, "phase1/ws-a-core", changes, "B", "H"))
+    assert "forbidden path" not in errs([("asmh/core/contracts/external-operations.yaml", "A")])
+    assert "forbidden path" in errs([("asmh/core/contracts/external-operations.yaml", "M")])   # copies never change
+    assert "forbidden path" in errs([("asmh/core/contracts/edited.yaml", "A")])                # not the baseline bytes
+    assert "forbidden path" in errs([("asmh/core/contracts/new.yaml", "A")])                   # no baseline source
+    assert "forbidden path" in errs([("asmh/schemas/k5/x.json", "A")])                         # no verbatim source dir
+    assert "forbidden path" in errs([("design/baseline/05-contracts/edited.yaml", "A")])
+
+
 # ------------------------------------------------------------------------------------------------ rule 7: integration
 
 INTEG = PLAN["integration_branch"]

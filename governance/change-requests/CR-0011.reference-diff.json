@@ -1,0 +1,98 @@
+{
+ "rev7_attacks": {
+  "cases": 49,
+  "changed": {}
+ },
+ "rev8_attacks": {
+  "cases": 48,
+  "changed": {}
+ },
+ "rev9_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev10_attacks": {
+  "cases": 43,
+  "changed": {}
+ },
+ "rev11_attacks": {
+  "cases": 49,
+  "changed": {}
+ },
+ "rev12_attacks": {
+  "cases": 29,
+  "changed": {}
+ },
+ "rev13_attacks": {
+  "cases": 26,
+  "changed": {}
+ },
+ "rev14_attacks": {
+  "cases": 21,
+  "changed": {}
+ },
+ "rev15_attacks": {
+  "cases": 21,
+  "changed": {}
+ },
+ "rev16_attacks": {
+  "cases": 26,
+  "changed": {}
+ },
+ "rev17_attacks": {
+  "cases": 25,
+  "changed": {}
+ },
+ "rev18_attacks": {
+  "cases": 24,
+  "changed": {}
+ },
+ "rev19_attacks": {
+  "cases": 13,
+  "changed": {}
+ },
+ "rev20_attacks": {
+  "cases": 18,
+  "changed": {}
+ },
+ "rev21_attacks": {
+  "cases": 18,
+  "changed": {}
+ },
+ "rev23_attacks": {
+  "cases": 46,
+  "changed": {}
+ },
+ "rev24_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev25_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev26_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev27_attacks": {
+  "cases": 19,
+  "changed": {}
+ },
+ "rev28_attacks": {
+  "cases": 14,
+  "changed": {}
+ },
+ "rev29_attacks": {
+  "cases": 17,
+  "changed": {}
+ },
+ "rev30_attacks": {
+  "cases": 15,
+  "changed": {}
+ },
+ "lifecycle": {
+  "cases": 74,
+  "changed": {}
+ }
+}
