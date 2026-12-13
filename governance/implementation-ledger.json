@@ -2522,12 +2522,13 @@
     "tests/dev/test_transitions.py",
     "governance/handoffs/phase1-ws-a-batch-02.md",
     "tests/dev/test_proposals.py",
-    "governance/handoffs/phase1-ws-a-batch-32.md"
+    "governance/handoffs/phase1-ws-a-batch-32.md",
+    "governance/handoffs/phase1-ws-a-batch-35.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-32.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-35.md"
    },
    "requirements": [
     "FR-CP-01",
@@ -2537,7 +2538,8 @@
    ],
    "code_refs": [
     "asmh/core/transitions.py",
-    "asmh/sched/proposals.py"
+    "asmh/sched/proposals.py",
+    "asmh/core/evaluation.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically",
@@ -2554,7 +2556,11 @@
     "tests/dev/test_proposals.py::test_a_kind_not_listed_for_the_role_and_task_kind_is_rejected",
     "tests/dev/test_proposals.py::test_a_kind_without_a_composed_committer_is_rejected_never_accepted_as_a_no_op",
     "tests/dev/test_proposals.py::test_only_a_policy_allow_commits",
-    "tests/dev/test_proposals.py::test_the_owners_semantic_refusal_is_the_rejection_and_commits_nothing"
+    "tests/dev/test_proposals.py::test_the_owners_semantic_refusal_is_the_rejection_and_commits_nothing",
+    "tests/dev/test_evaluation_projects.py::test_forged_evaluation_data_from_any_other_creator_is_refused",
+    "tests/dev/test_evaluation_projects.py::test_evaluation_data_can_never_be_changed_or_removed_after_creation",
+    "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
+    "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either"
    ],
    "limitations": [
     "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."
