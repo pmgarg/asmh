@@ -37,7 +37,7 @@ from typing import Any, Callable, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
@@ -47,12 +47,15 @@ from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDir
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
-from asmh.sched.design_stage import DesignStagePredicates, artifact_binds
+from asmh.sched.design_stage import DesignStagePredicates, approved_criteria, artifact_binds, compilation_of
+from asmh.arch.api import current_design_record
+from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
@@ -67,6 +70,8 @@ from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, S
 from asmh.thread.api import (CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_guards,
                              trace_impact)
 from asmh.verify.api import CONTROLLER as PROTECTED_CONTROLLER
+from asmh.verify.api import proposal_committers as verify_committers
+from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
                              threat_model, verification_outcome)
@@ -623,6 +628,58 @@ class ControlPlane:
         log and protected-branch guard (S1.17.1 with S1.17.10)."""
         return MergeAdapter(host, source=SourceTrack.for_host(host, self.engine, project_id=project_id, repo=repo,
                                                               protected=protected, clock=self.clock.iso))
+
+    # ------------------------------------------------------------------------------------------- C02.9
+    def proposal_pipeline(self, *, decide: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+                          verify_ports: Mapping[str, Callable] | None = None,
+                          owners: Mapping[str, Mapping[str, Callable]] | None = None) -> ProposalPipeline:
+        """The proposal validation pipeline (C02.9) for C's run sink, with every owner's committers: A (task graph,
+        design-stage records), B (memory.propose, trace_link.propose over this plane's node versions), C (requirement
+        drafts, derivations, clarifications, discovery and elicitation reports, constraints, consultations) and D
+        (protected tests, merge requests, rubric scores: each only when all its ports are supplied in `verify_ports`;
+        the protected store, the current design's obligations and the approved criteria come from this plane).
+        `decide` is B's PolicyEngine.decide (K6 proposal.commit). A kind offered twice is refused; a kind nobody
+        offers stays refused at run time (fail closed). `owners` adds test-only parts."""
+        ports = {"protected_store_of": self.protected_store_of, "obligation_of": self._obligation,
+                 "approved_criteria_of": self._approved_criteria, **dict(verify_ports or {})}
+        committers: dict[str, Callable] = {}
+        offered: dict[str, str] = {}
+        for owner, part in (("A", planner_committers(self.engine, self.leases)),
+                            ("A", design_committers(self.engine, self.clock.dt)),
+                            ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
+                            ("C", req_committers(self.requirements)),
+                            ("D", verify_committers(**ports)),
+                            *sorted((owners or {}).items())):
+            for kind, fn in part.items():
+                if kind in committers:
+                    raise ValidationError(f"proposal kind {kind} offered twice ({offered[kind]}, then {owner})")
+                committers[kind], offered[kind] = fn, owner
+        self.proposal_owners = offered
+
+        def budget_of(view: ReadView, run_id: str) -> float | None:
+            acc = budget_account(view, "run", run_id)
+            if not acc:
+                return None
+            lim, spent, res = (acc.get(k) or {} for k in ("limits", "spent", "reserved"))
+            if "cost_usd" not in lim:
+                return None
+            return max(0.0, float(lim["cost_usd"]) - float(spent.get("cost_usd", 0)) - float(res.get("cost_usd", 0)))
+
+        return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
+                                profiles_of=self.profiles_of, budget_of=budget_of)
+
+    def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
+        """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
+        with self.store.read() as u:
+            content, _ = compilation_of(current_design_record(ReadView(u), project_id))
+        for o in (content or {}).get("test_obligations") or ():
+            if o.get("id") == obligation_id:
+                return o
+        return None
+
+    def _approved_criteria(self, project_id: str) -> list[str]:
+        with self.store.read() as u:
+            return approved_criteria(ReadView(u), project_id)
 
     # ------------------------------------------------------------------------------------------- K4 API
     def run_endpoints(self, *, policy: Any, policy_bundle: Callable[[str], Any], run_identity: WorkloadIdentityIssuer,

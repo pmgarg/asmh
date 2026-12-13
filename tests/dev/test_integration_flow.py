@@ -422,7 +422,8 @@ def to_design(p):
     assert p.state("project", p.prj) == "DESIGN"
 
 
-def to_implementation(p, budget=BUDGET):
+def to_planning(p):
+    """Request to a LEASED PLANNING task whose planning cycle derived objective o1 (SR-24)."""
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)                 # B's Q01 effect asks for the owner (required_role); product_owner is refused
@@ -444,13 +445,22 @@ def to_implementation(p, budget=BUDGET):
            "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
     assert p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1",
                                                  "signals": sig}], actor=SVC, idempotency_key="plan-1") == ["o1"]
-    adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
-    item = {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
+    return rid, planner
+
+
+def build_item(rid, budget=BUDGET):
+    return {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
             "kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": [{"id": rid, "version": 1}],
             "acceptance_criteria_refs": [f"{rid}.AC1"], "depends_on": [], "required_policies": ["egress_control"],
             "risk_class": "LOW", "budget": dict(budget)}
+
+
+def to_implementation(p, budget=BUDGET):
+    rid, planner = to_planning(p)
+    adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
     (impl,) = adm.submit(planner.entity_id, planner.data["lease_token"],
-                         {"objectives": ["o1"], "add_tasks": [item], "remove_task_ids": []}, idempotency_key="g1")
+                         {"objectives": ["o1"], "add_tasks": [build_item(rid, budget)], "remove_task_ids": []},
+                         idempotency_key="g1")
     return rid, impl
 
 
@@ -1343,6 +1353,117 @@ def test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_
     assert r.status == 409 and len(col.spans) == n                               # not the current fencing token
     r = _b2_call(p, b2, "events", run, bearer[:-4] + "AAAA", {"spans": spans()})
     assert r.status == 401 and len(col.spans) == n                               # forged bearer
+
+
+class ProposalDecider:                  # B's PolicyEngine.decide port: the base bundle's asmh.proposals rule
+    def __init__(self):
+        self.inputs = []
+
+    def __call__(self, inp):
+        from asmh.sched.admission import proposal_kinds
+        self.inputs.append(inp)
+        k = proposal_kinds()[inp["action"]["params"]["kind"]]
+        ok = inp["subject"]["role"] in k["roles"] and inp["subject"]["task_kind"] in k["task_kinds"]
+        return {"decision": "ALLOW" if ok else "DENY", "reasons": ["proposal_kind_permitted" if ok else "not listed"]}
+
+
+def test_a_planner_run_commits_its_task_graph_only_through_the_composed_proposal_pipeline(store):
+    """C02.9 on the composed plane (S1.1.2 FR-CP-01): the planner's run posts task_graph.update on its B2 proposals
+    endpoint. Without a pipeline C's sink rejects it (fail closed); with ControlPlane.proposal_pipeline the proposal
+    passes the run, lease and kind checks and the K6 decision and A's PlannerAdmission commits the build task, which
+    the scheduler then leases. A kind the planner may not submit, or a superseded fencing token, commits nothing."""
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    tid = planner.entity_id
+    tok = run_task(p, tid)
+    run = p.proj("task", tid).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=tid, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    graph = {"task_id": tid, "proposal_id": new_id("prp"), "kind": "task_graph.update", "target": {"entity": "task"},
+             "body": {"objectives": ["o1"], "add_tasks": [build_item(rid)], "remove_task_ids": []}}
+    r = _b2_call(p, _b2(p, ids), "proposals", run, bearer, graph)
+    assert r.status == 202 and r.body["status"] == "REJECTED" and not p.tasks("IMPLEMENTATION")   # no pipeline
+    decide = ProposalDecider()
+    from tests.dev.k1_support import POLICY_BUNDLE
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=decide))
+    assert p.cp.proposal_owners["task_graph.update"] == "A"
+    design = {"task_id": tid, "proposal_id": new_id("prp"), "kind": "design_compilation.submit",
+              "target": {"entity": "artifact"}, "body": {"compilation": compilation(p)}}
+    r = _b2_call(p, b2, "proposals", run, bearer, design)
+    assert r.body["status"] == "REJECTED" and "not permitted" in r.body["errors"][0]["message"]
+    r = _b2_call(p, b2, "proposals", run, bearer, {**graph, "proposal_id": new_id("prp")}, token=tok + 1)
+    assert r.status == 409 and not p.tasks("IMPLEMENTATION")
+    r = _b2_call(p, b2, "proposals", run, bearer, {**graph, "proposal_id": new_id("prp")})
+    assert r.body["status"] == "ACCEPTED", r.body
+    (impl,) = p.tasks("IMPLEMENTATION")
+    assert r.body["committed"] == {"entity": "task", "id": impl.entity_id, "version": impl.version}
+    assert impl.data["created_by"] == tid and [i["action"]["type"] for i in decide.inputs] == ["proposal.commit"]
+    p.tick()
+    assert p.state("task", impl.entity_id) == "LEASED"
+
+
+def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane(store):
+    """Pre-specification tasks (S1.2.7 AUTH-1, S1.7.x) produce their artifacts only as proposals through the composed
+    pipeline: the DISCOVERY run's discovery report (C) requests the DISCOVERY approval, its memory entry (B) is
+    recorded with the run as origin, and after P02 the ELICITATION run's requirement draft (C) creates a DRAFT
+    requirement. Every owner's kinds are composed once."""
+    from tests.dev.k1_support import POLICY_BUNDLE
+    p = Platform(store)
+    p.prj = new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+    p.tick()
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
+    owners = p.cp.proposal_owners
+    assert {owners[k] for k in ("discovery_report.submit", "requirement.draft", "constraint.add")} == {"C"}
+    assert {owners[k] for k in ("memory.propose", "trace_link.propose")} == {"B"}
+    assert owners["design_compilation.submit"] == "A" and "protected_test.submit" not in owners   # D: no ports
+
+    def post(task_id, kind, body):
+        tok = run_task(p, task_id)
+        run = p.proj("task", task_id).data["current_run_id"]
+        bearer = ids.issue(run_id=run, task_id=task_id, project_id=p.prj, fencing_token=tok,
+                           audience="control_plane_run_api").token
+        return _b2_call(p, b2, "proposals", run, bearer, {"task_id": task_id, "proposal_id": new_id("prp"),
+                                                          "kind": kind, "target": {"entity": "artifact"},
+                                                          "body": body}), run, bearer
+
+    disc = p.task_of("DISCOVERY").entity_id
+    r, run, bearer = post(disc, "discovery_report.submit", discovery_report(p.prj))
+    assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"] == "project", r.body
+    pj = p.proj("project", p.prj)
+    assert pj.data["discovery_report_digest"]
+    mem = {"data_class": "SPEC", "entry_kind": "DECISION", "origin_run": run, "text": "managers approve in the app"}
+    t = p.proj("task", disc)
+    r = b2.handle("proposals", run, token=bearer, idempotency_key="k-mem-0001",
+                  body={"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": t.data["lease_token"],
+                        "idempotency_key": "k-mem-0001", "task_id": disc, "proposal_id": new_id("prp"),
+                        "kind": "memory.propose", "target": {"entity": "memory"}, "body": mem})
+    assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"].startswith("record:"), r.body
+    (apr,) = [a for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
+    p.grant(apr.entity_id)
+    fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02")
+    p.tick()
+    elic = p.task_of("ELICITATION").entity_id
+    body = {"title": "Approve expense", "statement": "A manager can approve a pending expense.", "kind": "FUNCTIONAL",
+            "priority": "MANDATORY", "acceptance_criteria": [crit()],
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}], "assumption_ids": []}
+    r, _, _ = post(elic, "requirement.draft", body)
+    assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"] == "requirement", r.body
+    assert p.state("requirement", r.body["committed"]["id"]) == "DRAFT"
+
+
+def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
+    p = Platform(store)
+    with pytest.raises(ValidationError, match="offered twice"):
+        p.cp.proposal_pipeline(decide=ProposalDecider(),
+                               owners={"C": {"task_graph.update": lambda ctx: None}})
 
 
 def _baseline_repo(root):
