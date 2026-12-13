@@ -36,11 +36,13 @@ from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.core.api import (Checkpoints, OutboxDispatcher, ReadView, StateStore, TransitionEngine, Unavailable, ValidationError,
+from asmh.core.api import (Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+                           Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
-from asmh.adapters.api import AdapterManager, EngineRuns, register_runtime_effects
+from asmh.adapters.api import (AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
+                               RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
@@ -54,7 +56,8 @@ from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTRO
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
-from asmh.security.api import RoutedGateway
+from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
+from asmh.security.api import EngineRunLeases, RoutedGateway, WorkloadIdentityIssuer, api_token_verifier
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
@@ -155,7 +158,7 @@ class ControlPlane:
             if clash:
                 raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
             scoped[n].update(ps)
-        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of)
+        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of, clock=self.clock.ts)
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
@@ -310,6 +313,21 @@ class ControlPlane:
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
 
+    def cancellation(self, project_id: str, *, sandbox: Any,
+                     verification: VerificationController | None = None,
+                     cancel_timeout_s: float = CANCEL_TIMEOUT_S) -> CancellationController:
+        """S1.2.6: cancel_requested tasks leave by their run (R09 -> adapter confirmation R11, or at the timeout the
+        lease is revoked, credentials checked gone, the sandbox destroyed (C's SandboxPort, the one the adapter manager uses), then R11
+        cancel.timeout; T19 couples). Run credentials (B's run tokens and broker injections) are lease-bound, so
+        `revoke_credentials` holds exactly when no lease is left for the run (B's EngineRunLeases view). A VERIFYING
+        task is stopped through D's VerificationController.stop first."""
+        leases = EngineRunLeases(self.engine)
+        return CancellationController(
+            self.engine, project_id, clock=self.clock.ts, cancel_timeout_s=cancel_timeout_s,
+            revoke_credentials=lambda run_id: leases.lease(run_id) is None,
+            destroy_sandbox=lambda run_id: sandbox.destroy(run_id, reason="cancel.timeout"),
+            stop_verification=None if verification is None else (lambda task_id, _run: verification.stop(task_id)))
+
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
         verification controller; B's evidence_current_signed (composed above) decides T12."""
@@ -367,8 +385,43 @@ class ControlPlane:
                                                               protected=protected, clock=self.clock.iso))
 
     # ------------------------------------------------------------------------------------------- K4 API
-    def api(self, *, verify_token: Callable, run_endpoints: Any = None, telemetry: Any = None,
+    def run_endpoints(self, *, policy: Any, policy_bundle: Callable[[str], Any], run_identity: WorkloadIdentityIssuer,
+                      telemetry: Any = None, pipeline: Any = None, loop_monitor: Any = None) -> RunEndpoints:
+        """C's B2 run endpoints on committed state (S1.17.2, FR-CP-15). The bearer is B's run token for the run API
+        audience: a forged, expired or other-audience token authenticates nothing (401); an authentic token whose
+        lease is no longer current names its run, so C's endpoint answers the precise 409 (LEASE_EXPIRED,
+        STALE_FENCING_TOKEN, or REVOKED on a heartbeat). Heartbeats renew through A's LeaseManager (renewal only from
+        the current holder before expiry); D's MonitorEnforcer audits completed builder runs."""
+        trajectory = TrajectoryRecorder(self.engine)
+        sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
+                             trajectory=trajectory, renew=self.leases.renew)
+        decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory)
+
+        def authenticate(bearer: str) -> str | None:
+            try:
+                return run_identity.verify(bearer).run_id
+            except Conflict as e:                       # signature, audience and token expiry verified first
+                run_id = e.extensions.get("run_id")
+                return run_id if isinstance(run_id, str) else None
+            except PolicyDenied:
+                return None
+        runs = EngineRunDirectory(self.store, authenticate=authenticate, policy_bundle=policy_bundle,
+                                  clock=self.clock.dt)
+        return RunEndpoints(store=self.store, sink=sink, policy=decider, clock=self.clock.dt, runs=runs)
+
+    def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
+        """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""
+        return WorkloadIdentityIssuer(keys, active_kid, EngineRunLeases(self.engine), clock=self.clock.ts)
+
+    def api(self, *, verify_token: Callable | None = None, run_identity: WorkloadIdentityIssuer | None = None,
+            human_tokens: Callable[[str], Any] | None = None, run_endpoints: Any = None, telemetry: Any = None,
             extra: Mapping[str, Any] | None = None):
+        """K4 API. Bearer tokens: `verify_token`, or B's api_token_verifier(run_identity, human_tokens): a run token
+        of the run API audience -> RunToken (stale lease -> 409), otherwise the human verifier."""
+        if verify_token is None:
+            if run_identity is None:
+                raise ValidationError("the API needs verify_token or run_identity (fail closed)")
+            verify_token = api_token_verifier(run_identity, human_tokens)
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra=extra)

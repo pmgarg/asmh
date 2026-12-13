@@ -13,8 +13,8 @@ permission, proposals and result. For every request, in this order:
  6. a repeated idempotency key replays the stored response; the same key with a different body is 409 (FR-SM-09);
  7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
     the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
-    A sink whose proposal / result effect is a transition of the core engine (which opens its own transaction)
-    offers `prepare(endpoint, run, body)`: it runs first, keyed by the same idempotency key so the engine applies
+    A sink whose heartbeat (lease renewal) / proposal / result effect is a write of the core engine (which opens its
+    own transaction) offers `prepare(endpoint, run, body)`: it runs first, keyed by the same idempotency key so the engine applies
     it once, and its acknowledgement is what the endpoint then stores (asmh.adapters.runflow.EngineRunSink).
 
 Recording effects (transitions R04 to R13, proposal validation C02.9) belongs to the core transition function; this
@@ -30,7 +30,7 @@ from typing import Any, Callable, Mapping, Protocol
 from asmh.core.api import StateStore
 from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
 from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message,
-                              warm_validators)
+                              same_token, warm_validators)
 
 
 class Unauthenticated(AsmhError):
@@ -155,8 +155,8 @@ class RunEndpoints:
 
         decision = self._decide(run, body) if endpoint == "permission" else None
         prepare = getattr(self._sink, "prepare", None)
-        pre = (prepare(endpoint, run, body) if callable(prepare) and endpoint in ("proposals", "result")
-               and body["task_id"] == run.task_id else None)
+        pre = (prepare(endpoint, run, body) if callable(prepare) and endpoint in ("heartbeat", "proposals", "result")
+               and body.get("task_id", run.task_id) == run.task_id else None)
         with self._store.transaction() as uow:
             prior = uow.idempotency.get(scope, body["idempotency_key"])   # lost a race: replay the winner
             if prior is not None:
@@ -171,7 +171,7 @@ class RunEndpoints:
     # -------------------------------------------------------------------------------------------------- checks
     @staticmethod
     def _header_current(run: RunView, body: Mapping[str, Any]) -> bool:
-        return body.get("lease_id") == run.lease_id and body.get("fencing_token") == run.fencing_token
+        return body.get("lease_id") == run.lease_id and same_token(body.get("fencing_token"), run.fencing_token)
 
     def _lease_problem(self, run: RunView, body: Mapping[str, Any]) -> str | None:
         if not self._header_current(run, body):
@@ -186,7 +186,8 @@ class RunEndpoints:
     def _effect(self, endpoint, uow, run: RunView, body, decision, pre=None) -> Reply:
         if endpoint == "heartbeat":
             self._sink.heartbeat(uow, run, body)
-            ack = {"run_id": run.run_id, "status": "OK", "expires_at": rfc3339(run.expires_at)}
+            expires = pre["expires_at"] if isinstance(pre, Mapping) and "expires_at" in pre else run.expires_at
+            ack = {"run_id": run.run_id, "status": "OK", "expires_at": rfc3339(expires)}   # the renewed expiry
             validate_message("runtime/heartbeat-ack", ack)
             return Reply(200, ack)
         if endpoint == "events":

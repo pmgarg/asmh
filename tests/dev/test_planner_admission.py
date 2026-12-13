@@ -237,3 +237,27 @@ def test_kahn_agrees_with_a_dfs_cycle_check(graph):
         return False
     has_cycle = any(state.get(x) is None and cyclic(x) for x in sorted(nodes))
     assert bool(kahn_acyclic(nodes, e)) == has_cycle
+
+
+def test_risk_enum_matches_k5():
+    import json
+    from importlib import resources
+    from asmh.sched.admission import RISK_ORDER
+    common = json.loads((resources.files("asmh.schemas") / "k5" / "common.schema.json").read_text())
+    assert list(RISK_ORDER) == common["$defs"]["riskClass"]["enum"]
+
+
+@pytest.mark.parametrize("project, declared, stored", [
+    ("LOW", "LOW", "LOW"), ("LOW", "HIGH", "HIGH"), ("HIGH", "LOW", "HIGH"), ("MEDIUM", "LOW", "MEDIUM"),
+    ("HIGH", "CRITICAL", "CRITICAL"), ("CRITICAL", "MEDIUM", "CRITICAL")])
+def test_a_planner_can_raise_a_task_risk_class_but_never_lower_it_below_the_project(w, project, declared, stored):
+    """S1.17.11 STR-07: risk_class is a planner claim read by verification depth, gate applicability and model
+    routes, so the stored class is max(declared, the owner-assessed project class)."""
+    w.set("project", w.prj, risk_class=project)
+    (tid,) = w.submit([w.item("a", risk_class=declared)])
+    assert w.tasks()[tid].data["risk_class"] == stored
+
+
+def test_a_project_without_a_known_risk_class_admits_no_task(w):
+    w.set("project", w.prj, risk_class="UNASSESSED")
+    assert "risk class" in rejected(w, [w.item("a")])

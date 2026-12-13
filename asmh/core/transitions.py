@@ -428,6 +428,11 @@ class TransitionEngine:
                 if pe is None:
                     continue
                 match = [c for c in cands if pe.state in self.k2.transition(c).from_states]
+                # K2 partner triggers (S1.2.9): a partner whose trigger names this transition ("task.T10") is the
+                # one this primary drives; one triggered by its own event (R14 lease.expired, R13 runtime.error)
+                # couples only when IT is the primary. Stable: K2 order decides among equals.
+                named = f"{machine}.{tid}"
+                match.sort(key=lambda c: named not in (a.strip() for a in self.k2.transition(c).trigger.split("|")))
                 ok = [c for c in match if not self._failed_guards(u, cmd, pm, pe, self.k2.transition(c))]
                 if ok:
                     queue.append((pm, pid, ok[0], False))

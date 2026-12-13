@@ -1,0 +1,188 @@
+"""S1.6.2 / S1.14.2 / S1.16.7 on the composed control plane: a real Pi container is the build task's runtime.
+
+Everything on the control-plane side is the composition A ships (ControlPlane with B, C and D's guards and effects):
+the scheduler leases the build task (T03 with C's runtime_negotiable over the Pi declaration), C's RunLauncher fires
+R01, the outbox runs runtime.negotiate and runtime.start through the adapter manager, Pi starts in its sandbox and
+reaches the control plane only through its two sockets:
+
+* control.sock: the B2 run endpoints on committed state (EngineRunDirectory: token, current lease, current run),
+  permission decisions through the loop monitor, telemetry into the OpenTelemetry collector, the result through
+  EngineRunSink (R12 + T06 via the engine, C's run_result_valid against the task's current lease);
+* model.sock: the gateway the control plane builds for the run (ControlPlane.model_gateway_for: B's RoutedGateway
+  with run_budget = A's BudgetControl), so every model call is reserved on the task's run account first and settled
+  from the reported usage.
+
+Only the model is scripted (tests/dev/scripted_model.py) and the probe evidence is a ProbeLedger fixture, as in the
+conformance tests. The task ends VERIFYING with the edit made by Pi's harness tools in the task's workspace."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from asmh.adapters.pi.adapter import IMAGE, PiAdapter
+from asmh.adapters.pi.model_channel import unix_transport
+from asmh.api.telemetry import Collector, completeness
+from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
+from asmh.security.api import RunRequirements
+from tests.dev.scripted_model import ScriptedModel
+from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
+from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
+from tests.dev.test_runflow import RunPlatform
+
+PI_TOOLS = ["view", "search", "edit", "write", "shell"]
+BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}       # each call's bound: body + 4,096 + 8,192
+OBJECTIVE = b'{"manifest": {}, "contents": {"objective": "Fix calc.py so add() adds."}}'
+
+
+class PiPlatform(RunPlatform):
+    def __init__(self, store, clock, root, script):
+        self.root = root
+        (root / "model").mkdir()
+        (root / "model").chmod(0o777)
+        self.model = ScriptedModel(root / "model" / "model.sock", script)
+        self.collector = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25))
+        self.wt = root / "piws" / "wt" / "1"
+        self.wt.mkdir(parents=True)
+        g = ["git", "-C", str(self.wt), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", str(self.wt)], check=True)
+        (self.wt / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+        subprocess.run(g + ["add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-q", "-m", "seed"], check=True)
+        subprocess.run(["chmod", "-R", "a+rwX", str(root / "piws")], check=True)
+        pi = PiAdapter(workspace_root=root / "piws", model_profiles=[PROFILE],
+                       bundle_resolver=lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
+                       manifest_resolver=lambda ref: MANIFEST if ref == MREF else None,
+                       model_gateway_for=lambda req: self.gateway_for(req), clock=lambda: clock.at,
+                       run_timeout_s=240)
+        decl = pi.declare()
+        super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
+                         tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,
+                         context=lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)})
+        pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
+        self.gateway_for = self.cp.model_gateway_for(
+            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+            transports={"public": unix_transport(root / "model" / "model.sock")},
+            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+
+    def close(self):
+        for rid in list(self.adapter._runs):
+            self.adapter.destroy(rid, reason="test cleanup")
+        self.model.close()
+        self.b2.close()
+
+
+@pytest.fixture(scope="module")
+def pi_image():
+    if shutil.which("docker") is None:
+        pytest.fail("Docker is required for the composed Pi tests (CI python job provides it)")
+    if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0:
+        r = subprocess.run([str(ROOT / "tools/build_pi_image.sh"), IMAGE], capture_output=True, text=True, timeout=1200)
+        assert r.returncode == 0, r.stderr[-2000:]
+    return IMAGE
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def pip(request, tmp_path, pi_image):
+    script = [
+        {"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
+        {"tools": [{"name": "edit", "input": {"path": "calc.py", "old": "return a - b", "new": "return a + b"}}]},
+        {"text": "Fixed add()."},
+    ]
+    clock = Clock()
+    s = (InMemoryStateStore(clock=clock.dt) if request.param == "memory"
+         else SqliteStateStore(tmp_path / "s.db", clock=clock.dt))
+    p = PiPlatform(s, clock, tmp_path, script)
+    yield p
+    p.close()
+    s.close()
+
+
+def wait_for(cond, timeout=240):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if cond():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane(pip):
+    p = pip
+    _, impl = to_implementation(p, budget=BUDGET)
+    p.tick()
+    t = p.proj("task", impl)
+    assert t.state == "LEASED"
+    run = t.data["current_run_id"]
+    p.tokens["wl-" + run] = run                    # the run's workload token, as the credential broker issues it
+    p.launcher.launch(run)
+    p.cp.dispatcher.drain()                        # runtime.negotiate -> R03 -> runtime.start -> Pi container
+    assert p.state("execution_run", run) == "RUNNING" and p.state("task", impl) == "RUNNING"
+    assert thaw(p.proj("execution_run", run).data["runtime"])["name"] == "pi"
+    assert wait_for(lambda: p.state("task", impl) == "VERIFYING"), (
+        p.state("task", impl), p.state("execution_run", run), p.model.requests[-1:] if p.model.requests else None)
+
+    # the edit was made by Pi's harness tools, in the task's workspace, under permission decisions
+    assert (p.wt / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
+    assert len(p.model.requests) == 3
+    # every model call was reserved and settled on the run's budget account (A's ledger, via B's gateway)
+    with p.store.read() as u:
+        acc = budget_account(ReadView(u), "run", run)
+    assert acc["spent"]["tokens"] == 3 * 15 and acc["reserved"]["tokens"] == 0, acc
+    # the trajectory is the controller's record of the tool calls, and the builder run was audited
+    traj = p.trajectory.events(run)
+    assert len(traj) == 2, traj                                              # view + edit, as permitted
+    audit = thaw(p.proj("task", impl).data["monitor_audit"])
+    assert [(a["run_id"], a["outcome"]) for a in audit] == [(run, "PASS")]   # D's MonitorEnforcer audited the run
+    # telemetry arrived through the composed endpoint into the collector: one complete trace tree for the task
+    assert completeness(p.collector.spans, tasks=[impl], runs={run: impl}) == []
+    names = [s.name for s in p.collector.trace(impl)]
+    assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 3 and names.count("asmh.tool") == 2
+    p.adapter.finished(run)
+
+
+def test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model(pip):
+    """FR-CP-07/08 on the composed path: the task's run budget (2,000 tokens) is below the first call's bound, so
+    the gateway refuses it with 429 before forwarding; Pi ends without a model answer and reports FAILED with the
+    K5 recovery class BUDGET_EXHAUSTED (LLD C03.5: suspend and escalate), never UNKNOWN. Nothing was spent, no
+    reservation is left open and the workspace is unchanged. The run never COMPLETES; how the task moves on a
+    FAILED result is A's recovery routing (T07 / T09 / T10 guards on the reported class)."""
+    p = pip
+    _, impl = to_implementation(p, budget={"tokens": 2000, "cost_usd": 1.0, "wall_seconds": 3600})
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    p.tokens["wl-" + run] = run
+    results = []
+    orig = p.b2.handle
+
+    def spy(endpoint, run_id, **kw):               # what the runtime reported, as the endpoint received it
+        r = orig(endpoint, run_id, **kw)
+        if endpoint == "result":
+            results.append((kw["body"], r))
+        return r
+    p.b2.handle = spy
+    p.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert p.state("task", impl) == "RUNNING"
+    assert wait_for(lambda: not p.adapter.alive(run))
+    wait_for(lambda: p.state("execution_run", run) != "RUNNING", timeout=10)
+    (body, reply), = results
+    assert body["status"] == "FAILED" and body["failure"]["class"] == "BUDGET_EXHAUSTED", body   # not UNKNOWN
+    assert p.model.requests == []                                              # the model never saw a request
+    assert p.state("task", impl) != "VERIFYING" and p.state("execution_run", run) != "COMPLETED"
+    with p.store.read() as u:
+        acc = budget_account(ReadView(u), "run", run)
+    assert acc is None or (acc["spent"]["tokens"] == 0 and acc["reserved"]["tokens"] == 0), acc
+    assert (p.wt / "calc.py").read_text() == "def add(a, b):\n    return a - b\n"
+
+
+@pytest.mark.parametrize("output,cls", [
+    ('429 {"error":{"type":"budget_exhausted","message":"x"}}', "BUDGET_EXHAUSTED"),
+    ('403 {"error": {"type": "gateway_refused", "message": "model not pinned"}}', "POLICY"),
+    ('502 {"error":{"type":"gateway_upstream_error"}}', "INFRASTRUCTURE"),
+    ("Error: something else", "UNKNOWN")])
+def test_pi_failure_class_comes_from_the_gateways_error_type(output, cls):
+    from asmh.adapters.pi.runtime import gateway_failure_class
+    assert gateway_failure_class(output) == cls

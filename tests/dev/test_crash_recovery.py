@@ -138,7 +138,7 @@ class Rig:
         self.leases = LeaseManager(None, clock=clock, ttl=LEASE_TTL)
         self.fx = TaskRunEffects()
         self.budget = BudgetControl(None)
-        self.checkpoints = Checkpoints(None, workspace_of=lambda run: workspace)
+        self.checkpoints = Checkpoints(None, workspace_of=lambda run: workspace, clock=clock)
         guards = {p: (lambda ctx: True) for p in PREDICATES}           # other owners' guards: stand-ins
         for real in (self.leases.guards(), self.fx.guards(), self.budget.guards(), self.checkpoints.guards(),
                      dict(INTENT_GUARDS)):
