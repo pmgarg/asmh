@@ -2423,23 +2423,26 @@ def _replace_value(v, old, new):
 
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
-          merges=False, merge_ports=None, policy_registry=None, pi=None):
+          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
     `pi`: run every agent task on C's real runtime instead (PiTrial: real Pi containers, C's three run guards, B's
     sandbox manager, B's K6 permission decisions for every tool call, the budgeted model gateway) with C's
-    ScriptedAgent as the model behind the gateway: the model is the only double. Needs `policy_registry`."""
-    from asmh.core.api import TRIAL_RUNNER
-    from asmh.evals.conductor import Conductor
-    from asmh.evals.operator import EvaluationOperator, RuleCheck
-    from tests.dev.k1_support import POLICY_BUNDLE
+    ScriptedAgent as the model behind the gateway: the model is the only double. Needs `policy_registry`.
+
+    `resume` (A4 restart drill): {"project": id, "clock": the world's clock, "agents": the model double's state,
+    "protected": D's protected stores}: compose a FRESH plane on the same store files and work directory and drive
+    the existing project on from committed state (no create, no P01, the product repository already exists). Only
+    the model double's memory and, until D's persistent protected store exists, the protected stores are carried.
+    The C02.7 recovery runs before the conductor's first round."""
+    from asmh.evals.operator import RuleCheck
     template, pre = slice_preattestation()
     proto, review = _eval_protocol(pre)
     rule = RuleCheck(proto, review)
     versions: list = []                      # D's committed-state provider, bound once the engine exists
     sysev: list = []                         # D's P12 reader, bound once the plane exists
-    clock = Clock()
+    clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
     runtime = PiRuntime(work, clock) if pi else None
     p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
@@ -2448,7 +2451,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
                  **(runtime.trial.control_plane_kwargs() if runtime else {}))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
-    p.prj = new_id("prj")
+    p.prj = resume["project"] if resume else new_id("prj")
+    if resume and resume.get("protected") is not None:   # carried objects get the NEW plane's ports (no old handle)
+        for st in resume["protected"].values():
+            st.operator_allowed = p.cp.operator_allowed
+        p.cp.protected_stores.update(resume["protected"])
     from asmh.evals.api import protocol_digest
     from asmh.verify.api import verification_versions
     versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL))
@@ -2458,6 +2465,19 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
+    if not resume:
+        _new_trial_project(p, proto, runtime)
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    agents: list = []
+    p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
+    p.product_repo = (work / "product.git") if resume else _product_repo(p.work)
+    return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
+                       merges, merge_ports, policy_registry, versions, resume)
+
+
+def _new_trial_project(p, proto, runtime):
+    from asmh.core.api import TRIAL_RUNNER
+    from asmh.evals.api import protocol_digest
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
@@ -2465,10 +2485,14 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1"}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
-    ids = p.cp.run_identity(RUN_KEYS, "k1")
-    agents: list = []
-    p.work, p.repos = work, {}
-    p.product_repo = _product_repo(p.work)
+
+
+def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
+                merge_ports, policy_registry, versions, resume):
+    from asmh.evals.conductor import Conductor
+    from asmh.evals.operator import EvaluationOperator
+    from tests.dev.k1_support import POLICY_BUNDLE
+    work = p.work
     decide = p.cp.policy_engine.decide if policy_registry else ProposalDecider()   # K6 proposal.commit
     if runtime:
         ports = {"test_body_of": runtime.test_body_of}
@@ -2479,6 +2503,10 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                                 pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
         agents.append(ScriptedAgents(p, b2, ids, script))
+        if resume:
+            agents[0].done, agents[0].outputs, agents[0].results = (set(resume["agents"]["done"]),
+                                                                    dict(resume["agents"]["outputs"]),
+                                                                    dict(resume["agents"]["results"]))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
@@ -2549,11 +2577,22 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                             max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
                                                   else {"wait": lambda s: None}))
     try:
+        if resume:                                         # C02.7 on start of the new process
+            p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
         rec = p.conductor.run()
     finally:
         if runtime:
             runtime.close()
     return p, rec, op, agents[0]
+
+
+def carried(p, agents):
+    """What a restart drill carries across processes: the world's clock, the model double's memory and (until D's
+    persistent protected store, review A4/RC3) the protected stores. Nothing of the control plane."""
+    return {"project": p.prj, "clock": p.clock,
+            "agents": {"repos": dict(p.repos), "done": set(agents.done), "outputs": dict(agents.outputs),
+                       "results": dict(agents.results)},
+            "protected": dict(p.cp.protected_stores)}
 
 
 def test_trial_without_verification_composed_fails_closed_at_the_increment(store):
@@ -2767,6 +2806,48 @@ def test_done_needs_every_phase1_completion_fact(store, evidence, base_registry,
                               "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
                               subject=("project", p.prj), requested_by=SVC, required_role="owner")
     assert c.completion()["no_open_approvals"] == f"open approvals ['{rid}']"
+
+
+@needs_grader
+@pytest.mark.parametrize("stop_at", [2, 5, 8, 11])
+def test_the_composed_trial_survives_a_restart_and_resumes_to_done(evidence, base_registry, tmp_path, stop_at,
+                                                                    producer, verifier):  # noqa: F811
+    """Review A4: crash/restart of the composed application. The whole loop runs on a SQLite store and stops after
+    `stop_at` conductor rounds; every in-process object of the control plane is dropped and the store closed. A fresh
+    plane is composed on the same files (event log, B's evidence store, the product repository, the work tree), C02.7
+    recovery runs, and a new conductor drives the same project from committed state to DONE with every completion
+    fact. The chain verifies and the live projections equal the rebuild from the log after the restart."""
+    from asmh.core.api import SqliteStateStore
+    from asmh.core.transitions import rebuild
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    s1 = SqliteStateStore(db)
+    p, rec, op, agents = trial(s1, evidence=evidence, rounds=stop_at, work=work, merges=True,
+                               policy_registry=base_registry)
+    assert rec.outcome == "ROUND_LIMIT" and not rec.errors, (rec.outcome, rec.errors)
+    carry = carried(p, agents)
+    evidence.close()
+    s1.close()
+    del p, op, agents
+    s2 = SqliteStateStore(db)
+    ev2 = Evidence(producer, verifier, evidence.root)
+    try:
+        p, rec, op, agents = trial(s2, evidence=ev2, rounds=60, work=work, merges=True, policy_registry=base_registry,
+                                   resume=carry)
+        assert p.recovery.chain_ok and not p.recovery.read_only
+        assert not rec.errors, rec.errors
+        assert rec.outcome == "DONE" and not any(rec.completion.values()), (rec.outcome, rec.completion, rec.blockers)
+        assert s2.verify_chain().ok
+        with s2.read() as u:
+            live = u.projections.digest()
+        assert rebuild(s2) == live
+        assert {t.data.get("kind"): t.state for t in p.tasks()} == dict.fromkeys(
+            ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB", "PLANNING", "IMPLEMENTATION"),
+            "SUCCEEDED")
+        (mr,) = p.listing("record:merge_request")
+        assert mr.data["status"] == "MERGED" and len(p.listing("side_effect_intent")) == 1      # merged exactly once
+    finally:
+        ev2.close()
+        s2.close()
 
 
 def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
