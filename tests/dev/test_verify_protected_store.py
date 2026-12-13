@@ -242,8 +242,13 @@ def test_sr15_equals_reference_kernel(muts, ob_polarity, with_ob, approved):
 
 
 # ------------------------------------------------------------------ critical requirements and STALE
-def review(h, state="GRANTED", kind="TEST_REVIEW", approver=ALICE):
-    return {"id": "apr_01J00000000000000000000001", "kind": kind, "state": state, "approver": approver, "subject": h}
+def review(h, state="GRANTED", kind="TEST_REVIEW", approver=ALICE, *, body=BODY, req=REQ, version=1, binds=None):
+    from asmh.core.api import bytes_digest
+    from asmh.policy.api import binds_digest
+    b = binds if binds is not None else {"requirement_versions": [{"id": req, "version": version}],
+                                         "artifact_digests": [bytes_digest(body)]}
+    return {"id": "apr_01J00000000000000000000001", "kind": kind, "state": state, "approver": approver, "subject": h,
+            "binds": b, "binds_digest": binds_digest(b)}
 
 
 def test_critical_needs_granted_human_test_review():
@@ -281,8 +286,32 @@ def test_new_requirement_version_makes_tests_stale_until_rereview():
     assert [t["handle"] for t in m["tests"]] == [h2]
     with pytest.raises(PolicyDenied):
         s.requirement_changed(AGENTS[0], REQ2, 2)
-    s.record_review(CONTROLLER, h1, review(h1))
+    with pytest.raises(PolicyDenied, match="not bound"):
+        s.record_review(CONTROLLER, h1, review(h1))                  # bound to the superseded version 1
+    s.record_review(CONTROLLER, h1, review(h1, version=2))
     assert s.status(h1) == "ACCEPTED"
+
+
+def test_test_review_must_bind_this_tests_body_and_current_requirement_version():
+    """S1.17.11 STR-08: the store checks the approval's binding itself, like every other GRANTED reader."""
+    from asmh.core.api import bytes_digest
+    s = store()
+    h = admit(s, critical=True)
+    bad = [review(h, body=b"another body\n"),                          # a review of another test text
+           review(h, req=REQ2),                                         # of another requirement
+           review(h, version=2),                                        # of a version not in force
+           review(h, binds={}),                                         # binds nothing
+           {**review(h), "binds": None},
+           {**review(h), "binds_digest": "sha256:" + "0" * 64},         # binding altered after the grant
+           review(h, binds={"requirement_versions": [{"id": REQ, "version": 1}],
+                            "artifact_digests": [bytes_digest(BODY), "sha256:" + "9" * 64]})]   # binds a non-current artefact
+    for a in bad:
+        with pytest.raises(PolicyDenied):
+            s.record_review(CONTROLLER, h, a)
+        assert s.status(h) == "PROPOSED" and not s.usable_for_pass(h)
+    assert s.review_binding_problems(h, review(h)) == []
+    s.record_review(CONTROLLER, h, review(h))
+    assert s.status(h) == "ACCEPTED"
 
 
 def test_same_version_does_not_stale():

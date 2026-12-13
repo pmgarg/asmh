@@ -13,6 +13,11 @@ A run token is a compact JWS (HS256, key held by the issuer in Z2) with claims
   endpoints and current fencing token.
 * Project isolation: `require_project(token, project_id)` and `ProjectScoped` refuse any access whose project differs
   from the token's, for every store wrapper that takes a project id.
+* `EngineRunLeases(engine)` is the `LeaseView` over the control plane's own state: a run's lease is its task's CURRENT
+  lease (`lease_token`, `lease_id`, `lease_expires`, written only by the scheduler's lease effects), never a value the
+  run reports. `api_token_verifier(issuer, human=...)` is the API's bearer verifier: a valid run token becomes a
+  `RunToken`; a run token whose lease has moved on raises Conflict (409, stale fencing); anything else is offered to
+  the human (OIDC) verifier, and an unverifiable token is None (401).
 """
 from __future__ import annotations
 
@@ -136,6 +141,42 @@ def require_project(token: Any, project_id: str) -> None:
     """Project isolation: a run identity reaches only its own project's data."""
     if getattr(token, "project_id", None) != project_id:
         raise PolicyDenied("cross-project access refused", project_id=project_id)
+
+
+class EngineRunLeases:
+    """LeaseView over the transition engine's projections: execution_run.task_id -> the task's current lease."""
+
+    def __init__(self, engine: Any):
+        self.engine = engine
+
+    def lease(self, run_id: str) -> tuple[int, float] | None:
+        if not is_id(run_id, "run"):
+            return None
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task_id = None if run is None else run.data.get("task_id")
+            task = u.projections.get("task", task_id) if isinstance(task_id, str) else None
+        if task is None or task.data.get("current_run_id", run_id) != run_id:
+            return None
+        tok, lid, exp = task.data.get("lease_token"), task.data.get("lease_id"), task.data.get("lease_expires")
+        if (lid is None or isinstance(tok, bool) or not isinstance(tok, int)
+                or isinstance(exp, bool) or not isinstance(exp, (int, float))):
+            return None
+        return tok, float(exp)
+
+
+def api_token_verifier(issuer: WorkloadIdentityIssuer, human: Callable[[str], Any] | None = None,
+                       audience: str = "control_plane_run_api") -> Callable[[str], Any]:
+    """Bearer verifier for the K4 API (asmh.api TokenVerifier): run token -> RunToken, stale lease -> Conflict,
+    otherwise the human verifier's answer (None when there is none or it does not know the token)."""
+
+    def verify(bearer: str):
+        try:
+            return issuer.verify(bearer, audience)
+        except PolicyDenied:
+            pass                                   # not a valid run token for this audience: maybe a human token
+        return None if human is None else human(bearer)
+    return verify
 
 
 class ProjectScoped:

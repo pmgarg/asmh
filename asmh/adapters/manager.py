@@ -20,7 +20,7 @@ from typing import Any, Callable, Mapping, Protocol
 from asmh.core.interfaces import ValidationError
 from asmh.adapters.conformance import ProbeLedger, negotiate
 from asmh.adapters.sdk import (OPS, AdapterBase, CancelDeadlineMissed, message_issues, resume_idempotency_key,
-                               start_idempotency_key)
+                               same_token, start_idempotency_key)
 
 EFFECTS = ("runtime.negotiate", "runtime.start", "runtime.resume", "runtime.cancel")
 STALE_DROP = "STALE_DROP"
@@ -60,7 +60,7 @@ class AdapterManager:
     def handle(self, effect: str, run_id: str, fencing_token: int) -> str:
         if effect not in EFFECTS:
             raise ValidationError(f"adapter manager does not own effect {effect!r}")
-        if self._runs.fencing_token(run_id) != fencing_token:
+        if not same_token(fencing_token, self._runs.fencing_token(run_id)):
             return STALE_DROP
         adapter = self._adapters.get(self._runs.adapter_id(run_id))
         if adapter is None:
@@ -85,12 +85,12 @@ class AdapterManager:
     def _start(self, adapter: AdapterBase, run_id: str, token: int) -> str:
         key = start_idempotency_key(run_id, token)
         req = self._runs.build_request(run_id, "start", idempotency_key=key)
-        if req.get("idempotency_key") != key or req.get("lease", {}).get("fencing_token") != token:
+        if req.get("idempotency_key") != key or not same_token(req.get("lease", {}).get("fencing_token"), token):
             raise ValidationError("start request does not carry the current lease and run_id:fencing_token key")
         ack = adapter.start(req)
         if self._invalid(run_id, token, "start", ack):
             return "runtime.error"
-        if ack["status"] == "STARTED" and ack["idempotency_key"] == key and ack["fencing_token"] == token:
+        if ack["status"] == "STARTED" and ack["idempotency_key"] == key and same_token(ack["fencing_token"], token):
             self._runs.record(run_id, "runtime.start_ack", ack, fencing_token=token)
             return "runtime.start_ack"
         detail = ack.get("reason") or "start-ack does not match the current lease"
@@ -101,7 +101,7 @@ class AdapterManager:
     def _resume(self, adapter: AdapterBase, run_id: str, token: int) -> str:
         key = resume_idempotency_key(run_id, token)
         req = self._runs.build_request(run_id, "resume", idempotency_key=key)
-        if req.get("idempotency_key") != key or req.get("new_lease", {}).get("fencing_token") != token:
+        if req.get("idempotency_key") != key or not same_token(req.get("new_lease", {}).get("fencing_token"), token):
             raise ValidationError("resume request does not carry the current lease and run_id:fencing_token:resume")
         resp = adapter.resume(req)
         if self._invalid(run_id, token, "resume", resp):

@@ -39,7 +39,11 @@ ESCALATE_ACTIONS = ("ESCALATE", "SUSPEND")
 ACTION_TRANSITION = {**{a: "T14" for a in RETRY_ACTIONS}, **{a: "T16" for a in REPLAN_ACTIONS},
                      **{a: "T15" for a in ESCALATE_ACTIONS}}
 # Fallbacks for an undiagnosed failure (reference predicates.py)
-REPLAN_FAILURE_CLASSES = frozenset({"SPEC_AMBIGUITY", "MISSING_CONTEXT", "ARCHITECTURAL_LIMIT", "INCOMPATIBLE_DEPENDENCY"})
+# Failure classes that route to replanning (T16) when there is no diagnosis: the reference kernel's fact names AND the K5
+# failureClass / LLD C03.5 recovery classes whose next state is INVALIDATED + replan (REQUIREMENT_MISUNDERSTANDING,
+# MISSING_INFORMATION, INCOMPATIBLE_DEPENDENCY, ARCHITECTURAL_LIMIT). A K5 run result carries the latter.
+REPLAN_FAILURE_CLASSES = frozenset({"SPEC_AMBIGUITY", "MISSING_CONTEXT", "ARCHITECTURAL_LIMIT", "INCOMPATIBLE_DEPENDENCY",
+                                    "REQUIREMENT_MISUNDERSTANDING", "MISSING_INFORMATION"})
 DIAGNOSIS_LABELS = frozenset(k5().schema("artifacts/diagnosis.schema.json")["properties"]["labels"]["items"]
                              ["properties"]["label"]["enum"])
 HUMAN_DIAGNOSIS_ROLES = frozenset({"qa", "architect"})

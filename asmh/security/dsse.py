@@ -108,6 +108,24 @@ def sign_envelope(payload: bytes, payload_type: str, signers: list[CosignKeySign
             "signatures": [{"keyid": s.keyid, "sig": base64.b64encode(s.sign(msg)).decode("ascii")} for s in signers]}
 
 
+def add_signature(envelope: Mapping[str, Any], signer: CosignKeySigner) -> dict[str, Any]:
+    """A copy of `envelope` with one more signature over the SAME payload (a second signer on another machine, e.g. a
+    reviewer co-signing what an author signed). Refuses a malformed envelope and a key that already signed it."""
+    try:
+        payload = base64.b64decode(envelope["payload"], validate=True)
+        ptype = envelope["payloadType"]
+        sigs = [dict(s) for s in envelope["signatures"]]
+        if not isinstance(ptype, str) or not all(isinstance(s.get("keyid"), str) for s in sigs):
+            raise ValueError("payloadType and keyed signatures are required")
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValidationError(f"malformed DSSE envelope: {e}") from e
+    if any(s["keyid"] == signer.keyid for s in sigs):
+        raise ValidationError("this key already signed the envelope")
+    sig = base64.b64encode(signer.sign(pae(ptype, payload))).decode("ascii")
+    return {"payload": envelope["payload"], "payloadType": ptype, "signatures": sigs + [{"keyid": signer.keyid,
+                                                                                          "sig": sig}]}
+
+
 @dataclass(frozen=True)
 class VerifiedEnvelope:
     payload: bytes
