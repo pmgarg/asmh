@@ -31,7 +31,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, ReadView, record_digest, thaw
 from asmh.schemas import k5
-from asmh.sched.admission import proposal_kinds
+from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
 
 ENVELOPE = "events/proposal.schema.json"
 LIVE_RUN = ("STARTING", "RUNNING", "RESUMING")
@@ -103,8 +103,13 @@ class ProposalPipeline:
     def _admit(self, run: Any, p: Mapping[str, Any]) -> tuple[ProposalContext | None, list[str]]:
         if not isinstance(p, Mapping):
             return None, ["proposal is not an object"]
+        env = thaw(p)
+        if env.get("kind") == "task_graph.update" and isinstance(env.get("body"), dict):
+            # CR-0013: the planning members are validated against the overlay by the committer (body_problems); the
+            # frozen envelope checks everything else of the body.
+            env["body"] = {k: v for k, v in env["body"].items() if k not in PLANNING_MEMBERS}
         errs = sorted({f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
-                       for e in self._envelope.iter_errors(thaw(p))})
+                       for e in self._envelope.iter_errors(env)})
         if errs:
             return None, ["schema: " + e for e in errs[:10]]
         # 2. the run and its lease
@@ -176,15 +181,38 @@ def _committed(entity: str, proj: Any) -> Committed:
     return Committed(entity, proj.entity_id, int(proj.version))
 
 
-def planner_committers(engine: Any, leases: Any) -> dict[str, Committer]:
+def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
-    update, the planner task)."""
-    from asmh.sched.admission import PlannerAdmission
+    update, the planner task).
+
+    CR-0013: the body may also carry the planner's capability list (`capabilities`) and the SR-24 candidates of a
+    planning cycle (`planning_cycle`), validated against the CR-0013 overlay. They are committed first, in this order,
+    through `capabilities` (A's ProjectCapabilities: statuses are never taken from the planner, SR-17; the selection is
+    derived, never taken from the planner, SR-24), then the task graph is admitted against the derived selection.
+    Without a composed `capabilities` a body carrying them is refused (fail closed)."""
+    from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
     admission = PlannerAdmission(engine, leases)
 
     def task_graph_update(ctx: ProposalContext) -> Committed:
-        new = admission.submit(ctx.run.task_id, ctx.proposal["fencing_token"], thaw(ctx.body),
+        body = thaw(ctx.body)
+        planning = {k: body.pop(k) for k in PLANNING_MEMBERS if k in body}
+        if planning:
+            errs = body_problems({**body, **planning})
+            if errs:
+                raise Rejected(errs)
+            if capabilities is None:
+                raise Rejected(["the capability register is not composed: capabilities and planning_cycle are "
+                                "refused (fail closed)"])
+            admission.leases.lease_live(ctx.run.task_id, ctx.proposal["fencing_token"])
+            pid, actor = ctx.run.project_id, agent_of(ctx)
+            if "capabilities" in planning:
+                capabilities.define(pid, planning["capabilities"], actor=actor,
+                                    idempotency_key=f"{ctx.idempotency_key}:capabilities")
+            if "planning_cycle" in planning:
+                capabilities.plan_cycle(pid, planning["planning_cycle"]["candidates"], actor=actor,
+                                        idempotency_key=f"{ctx.idempotency_key}:planning_cycle")
+        new = admission.submit(ctx.run.task_id, ctx.proposal["fencing_token"], body,
                                idempotency_key=ctx.idempotency_key)
         tid = new[0] if new else ctx.run.task_id
         with engine.store.read() as u:
@@ -230,7 +258,8 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
             from asmh.core.api import ReadView
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
-        rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content},
+        rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content,
+                                                             "submitted_by": agent_of(ctx)},
                                 project_id=ctx.run.project_id, actor=agent_of(ctx), idempotency_key=ctx.idempotency_key,
                                 expected_version=cur.version if cur is not None else 0)
         return _committed("record:design_compilation", rec)

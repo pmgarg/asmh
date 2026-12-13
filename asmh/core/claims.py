@@ -163,6 +163,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/design_stage.py::granted_on": (
         "AUTHORITY", "A's design-stage predicates (P05/P07, ADR acceptance): GRANTED, unexpired, kind, subject = the "
         "artifact, binds artifact_digests hold its CURRENT content digest and binds_digest == digest(binds)"),
+    "asmh/sched/design_stage.py::_reviews": (
+        "NON_AUTHORITY", "A's design-stage controller: which (artifact, digest) pairs already have a REQUESTED or "
+        "GRANTED REVIEW, only to avoid requesting a second review; authorises nothing (P05/P07 use granted_on)"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),

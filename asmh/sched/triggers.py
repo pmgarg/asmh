@@ -1,0 +1,107 @@
+"""Condition triggers of the control plane (S1.2.8 / S1.16.1 with FR-CP-01, FR-SM-01; LLD C02, C03; K2 triggers).
+
+K2 names a trigger for every transition. Agent results (C's run sink), human acts (K4 API), the scheduler, the
+outbox and the clock jobs fire their own. What is left are the transitions whose trigger is a CONDITION over
+committed state rather than an act: discovery.approved (P02), spec.approved (P03/P04), research.concluded (P05),
+design.compiled (P07), increment.complete (P10), a SPEC approval granted (Q02) or denied (Q03), and a suspended task
+whose suspension is resolved (T11/T22). `TriggerRouter.advance(project_id)` evaluates them after every step of the
+loop.
+
+Event triggers are NOT conditions and stay with their sources: requirement.change_needed (P06), research.needed
+(P08), redesign.needed (P09) and verification.failed (P11). Their guards read standing facts (a SUPERSEDED
+requirement, the depth selector) or the triggering report carried by the command, so firing them on a poll would
+loop: P05 then P08 for as long as the project is new, P06 for as long as a superseded requirement exists. A test
+pins that loop and the router refuses any firing that would return an entity to a state it already left in the
+same advance (cycle guard).
+
+* every candidate is first checked with the engine's dry run (`TransitionEngine.check`: guards evaluated, nothing
+  written, no rejection logged), and only an enabled transition is fired; its guards are evaluated again inside the
+  committing transaction, so a race can only refuse, never pass;
+* P03 and P04 have mutually exclusive guards (research_required / no_research_required), so their order never
+  matters; the router fires at most one transition per step and re-reads state before the next;
+* Q03 (approval.denied) has no guard in K2, so its trigger condition is checked here: the requirement's pending
+  SPEC approval is DENIED. A transition with no guard and no checkable condition is never fired by the router;
+* the release path (P12 onwards) stays with its own controller and is refused at run time until phase 4;
+* each firing uses an idempotency key derived from (transition, entity, version): a repeated advance after a crash
+  replays instead of firing twice.
+
+Human-act triggers (P16, P17, Q05, T17, I07, A01, A02, A05) are never fired here."""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from asmh.core.api import AsmhError, Command, thaw
+
+ROUTER = {"id": "asmh-trigger-router", "kind": "service"}
+PROJECT = {
+    "DISCOVERY": ("P02",),
+    "REQUIREMENTS": ("P03", "P04"),
+    "RESEARCH": ("P05",),
+    "DESIGN": ("P07",),
+    "IMPLEMENTATION": ("P10",),
+}
+REQUIREMENT = {"PROPOSED": ("Q02", "Q03")}
+TASK = {"SUSPENDED": ("T11", "T22")}
+MAX_ROUNDS = 25
+
+
+class TriggerRouter:
+    def __init__(self, engine: Any):
+        self.engine = engine
+
+    def advance(self, project_id: str) -> list[tuple[str, str, str]]:
+        """Fire every enabled condition-triggered transition of the project until none is enabled.
+        Returns [(machine, entity id, transition id)] in firing order."""
+        fired: list[tuple[str, str, str]] = []
+        left: set[tuple[str, str, str]] = set()          # (machine, id, state) each entity has left in this advance
+        for _ in range(MAX_ROUNDS):
+            step = self._one(project_id, left)
+            if step is None:
+                return fired
+            fired.append(step)
+        return fired                     # bounded: a non-converging loop is the convergence monitor's to report
+
+    def _one(self, project_id: str, left: set) -> tuple[str, str, str] | None:
+        for machine, entity_id, tid, version, state in self._candidates(project_id):
+            if (machine, entity_id, self.engine.k2.transition(tid).to) in left:
+                continue                 # cycle guard: never back to a state this advance already left
+            cmd = Command(machine, entity_id, tid, version, ROUTER, f"trigger:{tid}:{entity_id}:{version}", project_id)
+            if self.engine.check(cmd):
+                continue
+            try:
+                self.engine.transition(cmd)
+            except AsmhError:            # lost a race: refused (and logged) inside the transaction; try the rest
+                continue
+            left.add((machine, entity_id, state))
+            return machine, entity_id, tid
+        return None
+
+    def _candidates(self, project_id: str):
+        with self.engine.store.read() as u:
+            pj = u.projections.get("project", project_id)
+            out = []
+            if pj is not None:
+                out += [("project", project_id, t, pj.version, pj.state) for t in PROJECT.get(pj.state, ())]
+            for r in u.projections.list("requirement"):
+                if r.data.get("project_id") != project_id:
+                    continue
+                for t in REQUIREMENT.get(r.state, ()):
+                    if t == "Q03" and not _spec_denied(u, r):
+                        continue
+                    out.append(("requirement", r.entity_id, t, r.version, r.state))
+            for task in u.projections.list("task"):
+                if task.data.get("project_id") == project_id:
+                    out += [("task", task.entity_id, t, task.version, task.state) for t in TASK.get(task.state, ())]
+        return out
+
+
+def _spec_denied(u: Any, req: Any) -> bool:
+    d: Mapping[str, Any] = thaw(req.data)
+    aid = d.get("pending_spec_approval")
+    if not isinstance(aid, str):
+        return False
+    a = u.projections.get("approval", aid)
+    return a is not None and a.state == "DENIED"
+
+
+__all__ = ["PROJECT", "REQUIREMENT", "ROUTER", "TASK", "TriggerRouter"]

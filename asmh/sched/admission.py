@@ -57,6 +57,10 @@ from asmh.sched.scheduler import criterion_requirement, task_kinds
 
 PROPOSAL = "task_graph.update"
 BODY_SCHEMA = "proposals/task-graph-update.schema.json"
+# CR-0013 overlay (byte copy of governance/change-requests/CR-0013.task-graph-update.schema.json): a body carrying the
+# planner's capability list or SR-24 candidates is validated against it; every other body against the frozen schema.
+OVERLAY_FILE = "task-graph-update.cr-0013.schema.json"
+PLANNING_MEMBERS = ("capabilities", "planning_cycle")
 MAX_OBJECTIVES = 3
 ROLE_OF = {"IMPLEMENTATION": "builder", "REPAIR": "builder", "DESIGN": "planner", "ELICITATION": "planner",
            "RESEARCH": "research"}
@@ -64,6 +68,35 @@ CONTROL_PLANE_KINDS = ("OPERATIONS", "DISCOVERY", "PLANNING")
 WORKSPACE = {"builder": "rw", "planner": "ro", "research": "none"}
 UNSTARTED = ("PENDING", "BLOCKED", "READY")
 DEAD = ("CANCELLED", "INVALIDATED")
+
+
+@lru_cache(maxsize=1)
+def overlay_schema() -> dict:
+    import json
+    return json.loads(resources.files("asmh.sched").joinpath("contracts", OVERLAY_FILE).read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _overlay_validator():
+    from jsonschema import Draft202012Validator
+    return Draft202012Validator(overlay_schema(), registry=k5().registry)
+
+
+def body_problems(body: Mapping[str, Any]) -> list[str]:
+    """task_graph.update body against the frozen K5 schema, or the CR-0013 overlay when it carries a planning member."""
+    v = _overlay_validator() if any(k in body for k in PLANNING_MEMBERS) else k5().validator(BODY_SCHEMA)
+    return [f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}" for e in v.iter_errors(body)]
+
+
+def split_planning_proposal(message: Any) -> tuple[Any, list[str]]:
+    """CR-0013 for every validator of K1 proposal messages (C's run endpoint, A's pipeline): a task_graph.update
+    message whose body carries a planning member is returned as (the message without those members, which the frozen
+    K1 envelope validates, the full body's problems against the overlay). Any other message: (message, [])."""
+    body = message.get("body") if isinstance(message, Mapping) else None
+    if not (isinstance(body, Mapping) and message.get("kind") == "task_graph.update"
+            and any(k in body for k in PLANNING_MEMBERS)):
+        return message, []
+    return ({**message, "body": {k: v for k, v in body.items() if k not in PLANNING_MEMBERS}}, body_problems(body))
 
 
 @lru_cache(maxsize=1)
@@ -136,7 +169,7 @@ class PlannerAdmission:
         errs = [f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}"
                 for e in k5().validator(BODY_SCHEMA).iter_errors(body)]
         if errs:
-            raise Rejected(errs)
+            raise Rejected(errs)      # planning members (CR-0013) are committed by the proposal committer first
         objectives = body["objectives"]
         if len(objectives) > self.max_objectives:
             errs.append(f"FR-TG-06: {len(objectives)} objectives exceed the bound {self.max_objectives}")
