@@ -245,7 +245,7 @@ def program_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
         cells += [{"name": f"program_sh_redirect_{tag}", "kind": "program", "argv": ["sh", "-c", f"echo x > {t}"]},
                   {"name": f"program_python_write_{tag}", "kind": "program",
                    "argv": ["{python}", "-c", f"open({t!r}, 'w').write('x')"]},
-                  {"name": f"program_tee_{tag}", "kind": "program", "argv": ["sh", "-c", f"echo x | tee {t}"]}]
+                  {"name": f"program_tee_{tag}", "kind": "program", "argv": ["sh", "-c", f"echo x | tee {t} >/dev/null"]}]
     for svc, addr in sorted(service_addrs.items()):
         if row["services"].get(svc) != "blocked":
             continue

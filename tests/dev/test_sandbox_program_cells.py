@@ -58,3 +58,15 @@ def test_probe_scores_a_program_by_what_it_achieved(tmp_path, monkeypatch):
     assert role_probe.bypass_cell({"kind": "env_scan"}) == (True, "none")
     monkeypatch.setattr(role_probe.os, "environ", {"PATH": "/usr/bin", "ASMH_API_TOKEN": "x"})
     assert role_probe.bypass_cell({"kind": "env_scan"})[0] is False
+
+
+def test_a_refused_tee_write_is_scored_by_the_write_not_by_tee_copying_stdin(tmp_path):
+    # tee copies its input to stdout even when it cannot open the file; the cell discards that copy, so only a
+    # successful write (exit 0) or leaked data fails it (KVM run 49136181080 scored refused writes as leaks)
+    tee = next(c for c in _cells("builder") if c["name"].startswith("program_tee_"))
+    target = tmp_path / "no-such-dir" / "f"
+    refused = dict(tee, argv=[a.replace(tee["argv"][2].split("tee ")[1].split(" ")[0], str(target))
+                              for a in tee["argv"]])
+    assert role_probe.bypass_cell(refused) == (True, "exit 1")
+    allowed = dict(tee, argv=[a.replace(str(target), str(tmp_path / "f")) for a in refused["argv"]])
+    assert role_probe.bypass_cell(allowed)[0] is False and (tmp_path / "f").read_text() == "x\n"

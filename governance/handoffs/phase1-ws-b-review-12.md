@@ -252,3 +252,12 @@ re-reviewed before anyone signs it.
   cells the floor refuses are the credential reads; the KVM probe runs them in the guest without the floor.
 - **Limitations.** A lexical check: an obfuscated spelling (`.s""sh`, a path built at run time) passes the floor and is
   left to the sandbox, which is the enforcing control.
+
+### cp27: P02 tee cells fixed after the first KVM run
+- KVM run https://github.com/pmgarg/asmh/actions/runs/49136181080 (007a35c, MICROVM): the only failing cells in all
+  10 roles were `program_tee_*` (109 cells). tee was refused (exit 1) but copied its input to stdout, which the probe
+  correctly counts as output. The write itself was blocked everywhere; the cell was wrong.
+- Fix: `asmh/security/roles.py` the tee cell discards tee's stdout copy (`echo x | tee PATH >/dev/null`), so it is
+  scored only by the write. Test `test_a_refused_tee_write_is_scored_by_the_write_not_by_tee_copying_stdin` (refused
+  write passes the cell; a successful write fails it).
+- Every other program cell, including the credential reads and env_scan, passed in that run.
