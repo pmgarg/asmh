@@ -16,7 +16,10 @@ control plane, a worker harness or a sandbox:
 5. SUSPENDED tasks stay suspended (resume R06 or restart R08 only when leased again);
 6. the outbox is re-dispatched (handlers are idempotent by (event_id, effect) or by their own key);
 7. intents in EXECUTING move to UNKNOWN (I03), which enqueues the reconciler; the re-dispatch then reconciles them
-   against the real target state, never performing again.
+   against the real target state, never performing again;
+8. budget reservations still RESERVED (their gateway call died with the old process) are settled at their reserved
+   maximum, so no spend is ever lost and no headroom stays reserved forever (BudgetLedger.settle_orphans; checkpoint
+   13 re-review A4/E09).
 
 The report carries the measured recovery time (NFR-RE-01: RTO under 5 minutes; RPO 0 is the store's: SQLite WAL with
 synchronous=FULL, an acknowledged event is on disk).
@@ -27,7 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from asmh.core.api import OutboxDispatcher, TransitionEngine, recover, recover_intents
+from asmh.core.api import BudgetLedger, OutboxDispatcher, TransitionEngine, recover, recover_intents
 from asmh.sched.leases import LeaseManager, lease_of
 
 RTO_LIMIT_S = 300.0                 # NFR-RE-01 (TBC): recovery under 5 minutes
@@ -46,6 +49,7 @@ class RecoveryOutcome:
     suspended: tuple[str, ...] = ()             # step 5: left as they are
     outbox_done: int = 0                        # step 6
     intents_unknown: tuple[str, ...] = ()       # step 7: EXECUTING -> UNKNOWN, reconciled by the re-dispatch
+    budget_settled: tuple[str, ...] = ()        # step 8: orphaned reservations booked at their maximum
     elapsed_s: float = 0.0
     notes: tuple[str, ...] = field(default_factory=tuple)
 
@@ -92,6 +96,7 @@ class RecoveryManager:
                           if lease_of(t.data).live(now))                               # step 4
         suspended = sorted(t.entity_id for t in self._tasks("SUSPENDED"))              # step 5
         unknown = recover_intents(self.engine)                                         # step 7 (before 6: the
+        settled = BudgetLedger(self.engine).settle_orphans()                           # step 8 (before 6 too)
         done = self.dispatcher.drain(self.max_rounds) if self.dispatcher else 0       # re-dispatch reconciles them)
         left = self._requested_runs()
         if left and self.relaunch is None:
@@ -99,4 +104,4 @@ class RecoveryManager:
         return RecoveryOutcome(True, False, rep.rebuilt, rep.stale_projections, rep.projections_digest,
                                expired=tuple(expired), relaunched=tuple(relaunched),
                                awaiting_heartbeat=tuple(awaiting), suspended=tuple(suspended), outbox_done=done,
-                               intents_unknown=tuple(unknown), elapsed_s=time.monotonic() - t0, notes=tuple(notes))
+                               intents_unknown=tuple(unknown), budget_settled=tuple(settled), elapsed_s=time.monotonic() - t0, notes=tuple(notes))
