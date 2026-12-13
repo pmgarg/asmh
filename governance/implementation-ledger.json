@@ -3534,7 +3534,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3578,7 +3578,12 @@
     "tests/dev/test_run_effects.py::test_sandbox_create_plans_the_profile_and_is_idempotent",
     "tests/dev/test_run_effects.py::test_destroy_without_create_still_tears_down_and_records",
     "tests/dev/test_run_effects.py::test_no_profile_or_verification_profile_without_mount_check_fails_closed",
-    "tests/dev/test_run_effects.py::test_state_directories_are_never_mounted"
+    "tests/dev/test_run_effects.py::test_state_directories_are_never_mounted",
+    "tests/dev/test_run_effects.py::test_profiles_start_with_their_own_workspace_reference",
+    "tests/dev/test_run_effects.py::test_unauthorized_workspace_references_and_modes_are_refused",
+    "tests/dev/test_run_effects.py::test_input_store_profiles_need_the_composed_workspace_check",
+    "tests/dev/test_run_effects.py::test_host_path_traversal_and_symlink_escapes_are_refused",
+    "tests/dev/test_run_effects.py::test_test_author_never_reaches_candidate_code_or_builder_output"
    ],
    "code_refs": [
     "asmh/security/roles.py",
