@@ -326,13 +326,30 @@ def integration_ledger_errors(plan, before, after, by_ref, authors) -> list[str]
 LEDGER_PATH = "governance/implementation-ledger.json"
 
 
+def _blob(ref: str, path: str) -> str | None:
+    r = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True)
+    return r.stdout.strip() or None if r.returncode == 0 else None
+
+
+def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str | None) -> bool:
+    """A NEW file under a verbatim-copy directory is allowed only when it is byte-identical (same git blob) to the
+    file of the same name in one of the plan's baseline source directories at the same commit. Edits, deletions and
+    renames stay forbidden: the copies are never changed, only added from the frozen baseline."""
+    sources = plan.get("verbatim_copies", {}).get(prefix)
+    if not sources or not status.startswith("A") or not head:
+        return False
+    mine = _blob(head, f)
+    name = f[len(prefix):]
+    return mine is not None and any(_blob(head, src + name) == mine for src in sources)
+
+
 def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None) -> list[str]:
     errors: list[str] = []
     phase = plan["phase"]
     changes = [(x, "M") if isinstance(x, str) else x for x in files]           # (path, git status letter)
-    for f, _ in changes:
+    for f, st in changes:
         for p, why in plan.get("forbidden_paths", {}).items():
-            if _under(f, p):
+            if _under(f, p) and not _verbatim_addition(plan, f, st, p, head):
                 errors.append(f"{f}: forbidden path ({why})")
         for p, ph in plan.get("disabled_until_phase", {}).items():
             if _under(f, p) and phase < ph:
