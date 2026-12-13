@@ -10,7 +10,8 @@ budgeted model gateway. Two steps, because the plane needs the runtime choice wh
     trial = PiTrial(root=Path(...))                                 # probes the Pi image (real sandbox probes)
     cp = ControlPlane(store, directory, clock, **trial.control_plane_kwargs(), ...)
     trial.bind(cp, model_gateway_for=cp.model_gateway_for(...), run_identity=cp.run_identity(keys, kid),
-               policy=<B decider>, policy_bundle=..., pipeline=cp.proposal_pipeline(decide=...),
+               policy=<B decider; default cp.run_permissions(confinement_of=trial.confinement_of)>,
+               policy_bundle=..., pipeline=cp.proposal_pipeline(decide=...),
                model=<task -> (model, profile ref)>, profile_document=<the profile document>,
                gateway_allows=<route data-class policy>, state_dirs=(<the plane's state dirs>,))
     Conductor(cp, pid, human=..., launcher=trial, ...).run()
@@ -35,7 +36,7 @@ from asmh.adapters import middleware
 from asmh.adapters.conformance import ProbeLedger, run_suite
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import expected_workspace
-from asmh.adapters.workspaces import k1_workspace_of, run_profile
+from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
@@ -91,7 +92,7 @@ class PiTrial:
                 "runtime_guards": RuntimeGuards(self.catalogue).guards()}
 
     def bind(self, cp: Any, *, model_gateway_for: Callable[[Mapping[str, Any]], Any], run_identity: Any,
-             policy: Any, policy_bundle: Callable[[str], Any], model: Callable[[Mapping[str, Any]], tuple],
+             policy: Any = None, policy_bundle: Callable[[str], Any], model: Callable[[Mapping[str, Any]], tuple],
              profile_document: Mapping[str, Any], gateway_allows: Callable[[str], bool],
              state_dirs: Sequence[str], pipeline: Any = None, telemetry: Any = None, loop_monitor: Any = None,
              credentials: Callable[[Mapping[str, Any]], str] | None = None,
@@ -100,6 +101,8 @@ class PiTrial:
              repo_of: Callable[[str], Any] | None = None) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
+        if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
+            policy = cp.run_permissions(confinement_of=self.confinement_of)
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
                                    telemetry=telemetry, pipeline=pipeline, loop_monitor=loop_monitor)
         self.adapter.endpoints = self.b2
@@ -176,6 +179,11 @@ class PiTrial:
     def profile_of_task(task: Mapping[str, Any], run: Mapping[str, Any] | None = None) -> str | None:
         """The run's execution profile from committed state (asmh.adapters.api.run_profile)."""
         return run_profile(task, run)
+
+    def confinement_of(self, run: Any) -> dict[str, str] | None:
+        """The run's trusted write roots as this runtime sees them (ControlPlane.run_permissions confinement_of
+        port): asmh.adapters.api.container_confinement_of over the plane's store."""
+        return container_confinement_of(self.cp.store)(run)
 
     def workspace_of(self, run_id: str) -> dict[str, str]:
         """The K1 workspace {ref, mode} of a run, the one RequestBuilder puts in its start request (B's

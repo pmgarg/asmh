@@ -2,8 +2,8 @@
 C19.2): view -> read_file, write -> write_file, edit -> edit_file (one request per replaced span), search -> search,
 shell -> shell {argv}. The params fit each registered input_schema, B's real decider on the signed base bundle
 allows them, and Pi's own names are unregistered there (so a request naming them would be DENY tool_unregistered).
-A write also names `workspace_root` (B's deny floor refuses a write without one; the registry's input_schema does
-not list it, so the schema check here is on the registered fields)."""
+The write roots B's floor checks paths against come from trusted run context (`confinement`, the runtime's
+confinement_of port: asmh.adapters.api.container_confinement_of), never from params."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -21,16 +21,16 @@ REGISTRY = yaml.safe_load((Path(__file__).resolve().parents[2] / "asmh/security/
                           .read_text())["tools"]
 SCHEMAS = {t["name"]: t["input_schema"] for t in REGISTRY}
 APP = "def approve(e):\n    e['s'] = 'A'\n    return e\n"
-WS = {"workspace_root": "/workspace"}
+CONFINED = {**CTX, "confinement": {"workspace_root": "/workspace"}}
 
 CALLS = [
     ("view", {"path": "app.py", "first": 2}, [("read_file", {"path": "app.py"})]),
-    ("write", {"path": "app.py", "content": APP}, [("write_file", {"path": "app.py", "content": APP, **WS})]),
+    ("write", {"path": "app.py", "content": APP}, [("write_file", {"path": "app.py", "content": APP})]),
     ("edit", {"path": "app.py", "old": "'A'", "new": "'B'"},
-     [("edit_file", {"path": "app.py", "old": "'A'", "new": "'B'", **WS})]),
+     [("edit_file", {"path": "app.py", "old": "'A'", "new": "'B'"})]),
     ("edit", {"path": "app.py", "edits": [[1, 1, "def approve(x):"], [2, 3, "    return x"]]},
-     [("edit_file", {"path": "app.py", "old": "def approve(e):", "new": "def approve(x):", **WS}),
-      ("edit_file", {"path": "app.py", "old": "    e['s'] = 'A'\n    return e", "new": "    return x", **WS})]),
+     [("edit_file", {"path": "app.py", "old": "def approve(e):", "new": "def approve(x):"}),
+      ("edit_file", {"path": "app.py", "old": "    e['s'] = 'A'\n    return e", "new": "    return x"})]),
     ("search", {"term": "approve"}, [("search", {"pattern": "approve"})]),
     ("search", {"term": "approve", "path": "src"}, [("search", {"pattern": "approve", "path": "src"})]),
     ("shell", {"command": "pytest -q"}, [("shell", {"argv": ["bash", "-c", "pytest -q"]})]),
@@ -47,7 +47,7 @@ def test_each_pi_call_names_registered_tools_with_schema_valid_params(tool, args
     got = T.permission_requests(read, tool, args)
     assert got == want
     for name, params in got:
-        jsonschema.validate({k: v for k, v in params.items() if k != "workspace_root"}, SCHEMAS[name])
+        jsonschema.validate(params, SCHEMAS[name])
 
 
 def test_line_edits_name_the_lines_as_the_earlier_spans_leave_them():
@@ -72,12 +72,12 @@ def test_a_call_that_cannot_be_described_is_refused_not_guessed(tool, args):
 
 def test_b_s_real_decider_allows_the_registered_requests_and_not_pi_s_own_names(base_registry):
     store = InMemoryStateStore()
-    dec = run_permission_decider(PolicyEngine(base_registry, store), context_of=lambda run: CTX)
+    dec = run_permission_decider(PolicyEngine(base_registry, store), context_of=lambda run: CONFINED)
     for i, (tool, args, _want) in enumerate(CALLS):
         for name, params in T.permission_requests(read, tool, args):
             d = dec.decide(run_view(), request(name, params, idempotency_key=f"k{i}-{name}"))
             assert d["decision"] == "ALLOW", (tool, name, d)
-    d = run_permission_decider(PolicyEngine(base_registry, InMemoryStateStore()), context_of=lambda run: CTX) \
+    d = run_permission_decider(PolicyEngine(base_registry, InMemoryStateStore()), context_of=lambda run: CONFINED) \
         .decide(run_view(), request("write", {"path": "app.py", "content": APP}))
     assert d["decision"] == "DENY" and "tool_unregistered" in d["reasons"], d
 
@@ -88,15 +88,26 @@ def test_the_registry_lists_every_registered_name_the_mapping_uses():
     assert set(T.TOOLS) & set(SCHEMAS) == {"search", "shell"}       # view, edit, write are Pi's names only
 
 
-def test_an_output_write_names_its_absolute_path_under_the_outputs_root():
-    got = T.permission_requests(read, "write", {"path": "outputs/t.json", "content": "{}"}, workspace_root="/assurance",
-                                outputs=("outputs/", "/tmp/asmh-outputs"))
-    assert got == [("write_file", {"path": "/tmp/asmh-outputs/t.json", "content": "{}",
-                                   "workspace_root": "/tmp/asmh-outputs"})]
+def test_an_output_write_is_named_relative_and_only_the_trusted_outputs_root_admits_it(base_registry):
+    """A test author (VERIFICATION_JOB, a no-effect kind) writes only its run outputs: `outputs/<name>`, relative,
+    under the outputs root its confinement names. Without that root, or outside outputs/, B's floor refuses."""
+    (req,) = T.permission_requests(read, "write", {"path": "outputs/t.json", "content": "{}"})
+    assert req == ("write_file", {"path": "outputs/t.json", "content": "{}"})
+    author = {**CTX, "role": "test_author", "task_kind": "VERIFICATION_JOB",
+              "confinement": {"workspace_root": "/assurance", "outputs_root": "/tmp/asmh-outputs"}}
+
+    def decide(ctx, params, key):
+        dec = run_permission_decider(PolicyEngine(base_registry, InMemoryStateStore()), context_of=lambda run: ctx)
+        return dec.decide(run_view(), request("write_file", params, idempotency_key=key))
+    assert decide(author, req[1], "o1")["decision"] == "ALLOW"
+    assert decide({**author, "confinement": {"workspace_root": "/assurance"}}, req[1], "o2")["decision"] == "DENY"
+    assert decide(author, {"path": "app.py", "content": "{}"}, "o3")["decision"] == "DENY"
 
 
-def test_b_s_floor_refuses_a_write_that_names_no_workspace_root(base_registry):
-    """Why the root is sent: without it the floor answers DENY write_outside_workspace."""
+def test_b_s_floor_refuses_a_root_named_in_params_and_a_write_without_trusted_roots(base_registry):
     dec = run_permission_decider(PolicyEngine(base_registry, InMemoryStateStore()), context_of=lambda run: CTX)
     d = dec.decide(run_view(), request("write_file", {"path": "app.py", "content": APP}))
     assert d["decision"] == "DENY" and "write_outside_workspace" in d["reasons"], d
+    dec = run_permission_decider(PolicyEngine(base_registry, InMemoryStateStore()), context_of=lambda run: CONFINED)
+    d = dec.decide(run_view(), request("write_file", {"path": "app.py", "content": APP, "workspace_root": "/"}))
+    assert d["decision"] == "DENY" and "untrusted_workspace_root" in d["reasons"], d

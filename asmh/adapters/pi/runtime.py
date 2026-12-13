@@ -33,6 +33,7 @@ from typing import Any, Mapping
 
 from asmh.adapters import proposal_tool as PT
 from asmh.adapters import tools as T
+from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
@@ -98,7 +99,7 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-OUTPUTS = Path("/tmp/asmh-outputs")        # CR-0014: a read-only run writes its outputs here (tmpfs, in the sandbox)
+OUTPUTS = Path(OUTPUTS_ROOT)        # CR-0014: a read-only run writes its outputs here (tmpfs, in the sandbox)
 OUTPUT_REF = re.compile(r"\{\{output:([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\}\}")
 CLAIM_LINE = re.compile(r"^\s*CLAIM\s+(\S+?)\s*:\s*(.+?)\s*$", re.M)
 
@@ -185,8 +186,7 @@ class Runtime:
         return self.ws
 
     def permission_requests(self, name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]] | None:
-        outputs = ("outputs/", str(OUTPUTS)) if self.cfg.get("outputs") else None
-        return T.permission_requests(self.read_text, name, args, workspace_root=str(self.ws), outputs=outputs)
+        return T.permission_requests(self.read_text, name, args)
 
     def read_text(self, path: str) -> str:
         """A file as the file tools read it (outputs/... from the run's outputs): edit permission requests name it."""
