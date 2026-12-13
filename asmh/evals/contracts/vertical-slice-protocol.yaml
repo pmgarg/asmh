@@ -30,12 +30,15 @@ arms:
   - {id: F, name: full ASMH, kind: ASMH}
   # the seventh arm is F-minus: one registered ablation per slice (slices[].ablations), compared against F
 
-human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C6 10:22 UTC)
+human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C6 10:22 UTC; amendments 1-2 10:52/10:53 UTC)
   arms: [F, F-minus]                 # the arms whose loop has human steps; no other arm has any
   operator: {id: asmh-eval-operator, kind: service}   # never a human principal
   operator_rule: asmh/evals/contracts/eval-operator-rule.yaml
-  operator_rule_digest: sha256:7db365a4db505b18947ca238f3e4ed27b9bcd9a9d4036d4e1c4dd24c5b93c6f5
-  decides: [DISCOVERY/owner, SPEC/owner, REVIEW/reviewer of research plans and design records]
+  operator_rule_digest: sha256:cda514d650c91fef97f5ec820678268ad7221ce90ccf49d8b1182471a9e78461
+  decides: [DISCOVERY/owner, SPEC/owner, REVIEW/reviewer of research plans and design records,
+    TEST_REVIEW/reviewer of protected tests of critical requirements]
+  acts: [REQUEST_ACCEPT by asmh-trial-runner at project creation, SPEC_SUBMIT by the operator once the automated
+    requirement review is attached and every SPEC check passes]
   other_approvals: left open, expire (expiry counts as deny), recorded as needs-human in the trial record
   projects: evaluation projects only (created by asmh-trial-runner with evaluation data naming this protocol digest)
   audit: owner audits a random sample of operator decisions after each run batch (10 percent, at least 3); audit

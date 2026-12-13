@@ -2118,7 +2118,7 @@ def _protected_test(p, t):
     """The TEST_AUTHORING job's agent: one protected test for the ordered obligation, its body a run output."""
     from tests.dev.test_verify_protected_store import BODY, ptest
     d = thaw(t.data)
-    o = p.cp._obligation(p.prj, d["test_order"]["obligation"])
+    o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     c = o["criteria"][0]
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
@@ -2177,7 +2177,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
     b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                             pipeline=p.cp.proposal_pipeline(decide=ProposalDecider(), verify_ports=ports))
     agents.append(ScriptedAgents(p, b2, ids, script))
-    op = EvaluationOperator(store, rule)
+    op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts)
     vc = p.cp.verification(None, None)
     jobs = p.cp.protected_test_jobs(BUDGET)
 

@@ -38,7 +38,7 @@ from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
 from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
-                           PreconditionFailed, Unavailable, ValidationError,
+                           NotFound, PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
@@ -179,6 +179,7 @@ class ControlPlane:
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
                               "requirement": compose_binds(requirement_binds,
                                                            threat_model.spec_binds_provider(self.profiles_of)),
+                              "protected_test": self._protected_test_binds,       # TEST_REVIEW (FR-VR-06)
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
@@ -696,6 +697,46 @@ class ControlPlane:
         if r is None or r.data.get("project_id") != project_id or r.data.get("version", 1) != (ref or {}).get("version"):
             return True
         return r.data.get("critical") is not False
+
+    def _protected_test_binds(self, view: ReadView, handle: str) -> dict | None:
+        """Binds provider of a protected test (TEST_REVIEW subject): its body's content digest and its requirement at
+        the version in force in D's store, the two things D's record_review checks. The project comes from the
+        test's open or decided TEST_REVIEW approvals (a test handle is unique: it digests its project). Unknown -> None
+        (B's binds_digest_current then fails closed)."""
+        pids = {a.data.get("project_id") for a in view.projections("approval")
+                if a.data.get("kind") == "TEST_REVIEW" and (a.data.get("subject") or {}).get("type") == "protected_test"
+                and (a.data.get("subject") or {}).get("id") == handle}
+        if len(pids) != 1:
+            return None
+        store = self.protected_store_of(next(iter(pids))) if self.protected_store_of else None
+        if store is None:
+            return None
+        try:
+            rec = store.record_of(PROTECTED_CONTROLLER, handle, purpose="TEST_REVIEW binds")
+        except (NotFound, KeyError):
+            return None
+        req = thaw(rec.get("requirement")) or {}
+        if not req.get("id"):
+            return None
+        return {"artifact_digests": [rec["body"]["content_digest"]],
+                "requirement_versions": [{"id": req["id"],
+                                          "version": store.current_requirement_version(req["id"], req.get("version"))}]}
+
+    def protected_test_facts(self, project_id: str, handle: str, approval: Mapping[str, Any]) -> dict | None:
+        """The CR-0012 operator's read port for a TEST_REVIEW (amendment 2): metadata of an admitted protected test
+        (never its body), read by the controller with a logged purpose, and D's own binding check of the approval
+        against the test as it is now. None when the project has no store or no such test."""
+        store = self.protected_store_of(project_id)
+        if store is None:
+            return None
+        try:
+            rec = store.record_of(PROTECTED_CONTROLLER, handle, purpose="CR-0012 operator TEST_REVIEW facts")
+        except (NotFound, KeyError):
+            return None
+        return {"status": store.status(handle), "obligation_id": rec.get("obligation_id"),
+                "criterion": rec.get("criterion"), "requirement": thaw(rec.get("requirement")),
+                "saw_candidate": (rec.get("authoring") or {}).get("saw_candidate"),
+                "binding_problems": list(store.review_binding_problems(handle, approval))}
 
     def protected_test_jobs(self, budget: Mapping[str, Any]) -> ProtectedTestJobs:
         """D's protected-test authoring orders (P07 protected_suite_ready, SR-15) on this plane's protected stores: a

@@ -79,11 +79,13 @@ class Conductor:
 
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
     humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: cp.maintenance(project_id)
-    or None. `stop_states`: project states that end the trial (default: IMPLEMENTATION done = VERIFIED_INCREMENT and
-    the terminal states). `wait(seconds)` sleeps while runs are live."""
+    or None. `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
+    ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
+    until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
 
     def __init__(self, cp: Any, project_id: str, *, human: HumanPort, launcher: Any = None, jobs: Any = None,
-                 stop_states: frozenset[str] = frozenset({"VERIFIED_INCREMENT", "RETIRED", "CANCELLED"}),
+                 stop_states: frozenset[str] = frozenset({"RETIRED", "CANCELLED"}),
                  max_rounds: int = 500, wall_limit_s: float = 4 * 3600.0, poll_s: float = 5.0,
                  wait: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
                  workers: Mapping[str, Callable[[str], list[str]]] | None = None):
@@ -102,7 +104,10 @@ class Conductor:
             state = self._project_state()
             rec.final_state = state
             if state in self.stop_states:
-                rec.outcome = "DONE" if state == "VERIFIED_INCREMENT" else "EXIT_STATE"
+                rec.outcome = "EXIT_STATE"
+                return rec
+            if self.verified_increment():
+                rec.outcome = "DONE"
                 return rec
             if rec.rounds >= self.max_rounds:
                 rec.outcome = "ROUND_LIMIT"
@@ -154,7 +159,9 @@ class Conductor:
         try:
             done = fn() or []
         except AsmhError as exc:         # an actor refused: recorded, the loop goes on (the guard said no)
-            rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"})
+            failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
+            rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}",
+                               **({"failed": failed} if failed else {})})
             return
         rec.actions.extend({"round": rec.rounds, "actor": actor, "action": a} for a in done)
 
@@ -194,6 +201,18 @@ class Conductor:
         with self.cp.store.read() as u:
             p = u.projections.get("project", self.project_id)
         return None if p is None else p.state
+
+    def verified_increment(self) -> bool:
+        """Phase 1's end of the loop: VERIFICATION with CURRENT, all-PASS system-level evidence (P12 dry run: no
+        ``system_evidence_current`` failure). The dry run writes nothing."""
+        with self.cp.store.read() as u:
+            p = u.projections.get("project", self.project_id)
+        if p is None or p.state != "VERIFICATION":
+            return False
+        cmd = Command("project", self.project_id, "P12", p.version, CONDUCTOR, f"probe:P12:{p.version}", self.project_id)
+        failed = [str(f) for f in (self.cp.engine.check(cmd) or [])]
+        return not any(f.startswith("system_evidence_current") for f in failed) and not any(
+            f.startswith(("no project", "P12 is not enabled")) for f in failed)
 
     def blockers(self) -> list[dict]:
         """Why the project does not move: the failed guards of each condition transition from its current state

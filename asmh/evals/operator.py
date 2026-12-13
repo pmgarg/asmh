@@ -98,8 +98,10 @@ class EvaluationOperator:
     """The conductor's HumanPort for evaluation trials. `store`: the control plane's state store (read only);
     `rule_check`: the RuleCheck of the trial's approved protocol."""
 
-    def __init__(self, store: Any, rule_check: RuleCheck):
+    def __init__(self, store: Any, rule_check: RuleCheck,
+                 test_facts: Callable[[str, str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         self.store, self.rule_check = store, rule_check
+        self.test_facts = test_facts     # (project, test handle, approval) -> D's read-only facts of the admitted test
         self.rule = rule_check.rule
         self.digest = rule_digest(self.rule)
         self.pairs = allowed_pairs(self.rule)
@@ -155,6 +157,33 @@ class EvaluationOperator:
                 "no_quality_defects": f"quality defects: {d['quality_defects']}" if d.get("quality_defects") else "",
                 "every_criterion_given_when_then": ("no acceptance criteria" if not crits else
                                                     f"criteria without given/when/then: {bad}" if bad else "")}
+
+    def _test_review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
+        """Amendment 2: a protected test of a critical requirement, as D's store admitted it."""
+        from asmh.arch.api import manual_design_reviewed
+        from asmh.core.api import ReadView
+        subj, pid = a.get("subject") or {}, project.get("project_id")
+        facts = None
+        if subj.get("type") == "protected_test" and self.test_facts is not None:
+            facts = self.test_facts(pid, str(subj.get("id")), a)
+        if not facts:
+            return {"test_admitted": "no admitted protected test of this project for the approval's subject"}
+        view = ReadView(u)
+        comp, why = compilation_of(current_design_record(view, pid))
+        ob = next((o for o in (comp or {}).get("test_obligations") or () if o.get("id") == facts.get("obligation_id")),
+                  None)
+        reviewed = manual_design_reviewed(view, pid)
+        return {
+            "test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
+            "test_binds_exact_body_and_current_requirement": "; ".join(facts.get("binding_problems") or ()),
+            "obligation_tier2_of_reviewed_current_design": (
+                why or "" if comp is None else "the current design record has no GRANTED REVIEW" if not reviewed else
+                f"obligation {facts.get('obligation_id')} is not in the current design record" if ob is None else
+                "" if ob.get("tier") == 2 else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not 2"),
+            "criterion_within_obligation": "" if ob is not None and facts.get("criterion") in (ob.get("criteria") or ())
+            else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)",
+            "authored_without_candidate": "" if facts.get("saw_candidate") is False
+            else "the test's author saw the candidate (or did not say)"}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
