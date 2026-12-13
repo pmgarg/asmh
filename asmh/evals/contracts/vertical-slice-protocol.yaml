@@ -4,8 +4,10 @@
 # (asmh.evals.protocol.run_authorised) AND the slice's runtime qualification has passed on real evidence
 # (SliceQualification). Any edit changes the digest and voids the approval. Nothing here has run; every result
 # label starts at PLANNED and no slice is runtime-qualified.
+# Version 3 = version 2 (owner-approved digest sha256:2a6325fa..., 2026-12-12 15:53 UTC) + human_steps (CR-0012, the
+# evaluation operator) and decision OI-5. Version 3 needs its own owner digest approval before any trial (CR-0012 C2).
 id: ASMH-VS-PROTOCOL
-version: 2
+version: 3
 baseline: 1.0.0-draft.6
 status: SUBMITTED_FOR_DIGEST_APPROVAL
 author: builder
@@ -27,6 +29,22 @@ arms:
   - {id: E, name: minimal planner + single developer + independent QA, kind: MINIMAL_HOH}
   - {id: F, name: full ASMH, kind: ASMH}
   # the seventh arm is F-minus: one registered ablation per slice (slices[].ablations), compared against F
+
+human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C6 10:22 UTC)
+  arms: [F, F-minus]                 # the arms whose loop has human steps; no other arm has any
+  operator: {id: asmh-eval-operator, kind: service}   # never a human principal
+  operator_rule: asmh/evals/contracts/eval-operator-rule.yaml
+  operator_rule_digest: sha256:7db365a4db505b18947ca238f3e4ed27b9bcd9a9d4036d4e1c4dd24c5b93c6f5
+  decides: [DISCOVERY/owner, SPEC/owner, REVIEW/reviewer of research plans and design records]
+  other_approvals: left open, expire (expiry counts as deny), recorded as needs-human in the trial record
+  projects: evaluation projects only (created by asmh-trial-runner with evaluation data naming this protocol digest)
+  audit: owner audits a random sample of operator decisions after each run batch (10 percent, at least 3); audit
+    minutes are charged as human_review_minutes of arm F at budget.human_review_rate and reported
+  disagreement: a material disagreement affecting trial validity blocks qualification of the affected trials until
+    it is independently resolved
+  excluded_runs: [R3]                # the functional greenfield run stays human-approved end to end
+  reporting: every report lists the operator's decisions by kind (grants, denials, failed checks, rule digest) and
+    states that arm F's human steps were decided by the frozen rule, so results do not measure human review value
 
 budget:
   matched_to: F                      # every arm gets F's pre-declared total budget
@@ -183,5 +201,8 @@ decisions:    # owner decisions (OI-1, OI-2 on 2026-12-11 13:51 UTC, review 03; 
       every ablation preserves every mandatory control (verification, security, scheduling, compatibility, research
       obligations, scientific replay); exact configuration differences registered and mandatory-control
       equivalence verified before execution
+  - id: OI-5
+    decision: arm F's phase 1 human steps in benchmark trials are made by the CR-0012 evaluation operator under the
+      frozen rule (human_steps); R3 stays human; owner sample audit; version 3 digest needs owner approval
 
 open_items: []   # none; the owner still approves the exact digest of this version before any run

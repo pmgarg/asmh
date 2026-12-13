@@ -1,0 +1,220 @@
+"""The evaluation operator of CR-0012 (APPROVED 2026-12-13; owner conditions C1-C6): the owner-delegated principal
+that decides the phase 1 human steps of BENCHMARK trials only, by the frozen rule
+asmh/evals/contracts/eval-operator-rule.yaml. S1.15.1 / S1.15.2.
+
+What it is and is not:
+
+* deterministic code, no model call; it is never a human principal (recorded as {asmh-eval-operator, service});
+* it acts only on evaluation projects (A's engine: `evaluation` data only from the trial runner at creation, never
+  changed after) whose protocol digest is owner-approved and carries the CURRENT rule digest (`RuleCheck`, which is
+  also the port B's approval guards call before accepting the operator);
+* it decides only DISCOVERY (owner), SPEC (owner) and REVIEW (reviewer) of a research plan or design record; every
+  other approval is left open, so it expires (expiry counts as deny) and the trial records that a human was needed;
+* it grants only when every check of its kind passes and denies otherwise, giving the failed checks; it never
+  decides as requester or author (B's separation_of_duties re-checks this in the committing transaction, and B's
+  binds_digest_current refuses a grant on content that changed since it was read);
+* every decision is logged (rule digest, checks, outcome) for the trial record and the owner's sample audit (C3, C4).
+
+It decides nothing a guard decides: the K2 guards of A01/A02 (B), P02/P03/P05/P07 (A, C) still run in the
+committing transactions."""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from importlib import resources
+from typing import Any, Callable, Mapping
+
+import yaml
+
+from asmh.core.api import TRIAL_RUNNER, evaluation_of, record_digest, thaw
+from asmh.evals.conductor import HumanDecision
+from asmh.evals.protocol import ProtocolReview, protocol_digest
+from asmh.schemas.registry import k5
+from asmh.sched.api import RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record, derive_coverage
+
+OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
+DESIGN_RECORD = "design_compilation"
+
+
+def load_rule() -> dict:
+    return yaml.safe_load(resources.files("asmh.evals").joinpath("contracts", "eval-operator-rule.yaml")
+                          .read_text(encoding="utf-8"))
+
+
+def rule_digest(rule: Mapping[str, Any] | None = None) -> str:
+    return record_digest(thaw(rule if rule is not None else load_rule()))
+
+
+def allowed_pairs(rule: Mapping[str, Any] | None = None) -> dict[str, str]:
+    """{approval kind: required role} the operator may decide."""
+    return {d["kind"]: d["role"] for d in (rule or load_rule())["decides"]}
+
+
+# --------------------------------------------------------------------------------------------- the rule port
+@dataclass(frozen=True)
+class RuleCheck:
+    """Is the operator's rule in force for this project? (CR-0012 item 6, owner conditions C1, C2.) True only when the
+    project carries evaluation data, the protocol it names is exactly the owner-APPROVED protocol (review bound to
+    its digest, reviewer not the author) and that protocol carries the current rule digest. B's approval guards take
+    this as their `operator_rule_current` port; the operator checks it again before each decision."""
+    protocol: Mapping[str, Any]
+    review: ProtocolReview | None
+    rule: Mapping[str, Any] = field(default_factory=load_rule)
+
+    def __call__(self, project_data: Mapping[str, Any] | None) -> tuple[bool, str]:
+        ev = evaluation_of(project_data)
+        if ev is None:
+            return False, "not an evaluation project (CR-0012 C1)"
+        want = protocol_digest(self.protocol)
+        if ev.get("protocol_digest") != want:
+            return False, "the project names another protocol digest than the approved protocol"
+        r = self.review
+        if r is None or r.decision != "APPROVED" or r.protocol_digest != want:
+            return False, "the protocol digest is not owner-approved (CR-0012 C2)"
+        if not r.reviewer or r.reviewer == self.protocol.get("author"):
+            return False, "the protocol review is not independent of its author"
+        hs = self.protocol.get("human_steps") or {}
+        if hs.get("operator_rule_digest") != rule_digest(self.rule):
+            return False, "the approved protocol carries another operator rule digest (stale rule)"
+        return True, ""
+
+
+# --------------------------------------------------------------------------------------------- the operator
+@dataclass
+class OperatorDecision:
+    approval_id: str
+    kind: str
+    outcome: str                 # GRANT | DENY | LEFT_OPEN
+    checks: dict[str, str]       # check -> "" (passed) or the reason it failed
+    rule_digest: str
+    reason: str = ""
+
+    def as_dict(self) -> dict:
+        return {"approval_id": self.approval_id, "kind": self.kind, "outcome": self.outcome,
+                "checks": dict(self.checks), "rule_digest": self.rule_digest, "reason": self.reason}
+
+
+class EvaluationOperator:
+    """The conductor's HumanPort for evaluation trials. `store`: the control plane's state store (read only);
+    `rule_check`: the RuleCheck of the trial's approved protocol."""
+
+    def __init__(self, store: Any, rule_check: RuleCheck):
+        self.store, self.rule_check = store, rule_check
+        self.rule = rule_check.rule
+        self.digest = rule_digest(self.rule)
+        self.pairs = allowed_pairs(self.rule)
+        self.log: list[OperatorDecision] = []
+
+    def decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
+        a = thaw(approval)
+        kind, pid = a.get("kind"), a.get("project_id")
+        with self.store.read() as u:
+            project = u.projections.get("project", pid)
+            ok, why = self.rule_check(None if project is None else project.data)
+            if not ok:
+                return self._leave(a, why)
+            if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
+                return self._leave(a, f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)")
+            if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
+                return self._leave(a, "the operator is the requester or an author (separation of duties)")
+            checks = getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data))
+        failed = {k: v for k, v in checks.items() if v}
+        d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
+                             "; ".join(f"{k}: {v}" for k, v in failed.items()))
+        self.log.append(d)
+        return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason)
+
+    def _leave(self, a: Mapping[str, Any], why: str) -> None:
+        self.log.append(OperatorDecision(a.get("id", ""), str(a.get("kind")), "LEFT_OPEN", {}, self.digest, why))
+        return None
+
+    # ---------------------------------------------------------------------------------------- checks per kind
+    def _discovery(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
+        rep = project.get("discovery_report")
+        errs = [] if isinstance(rep, Mapping) else ["no discovery report on the project"]
+        if not errs:
+            errs = sorted(e.message for e in k5().validator("artifacts/discovery-report.schema.json")
+                          .iter_errors(thaw(rep)))[:3]
+        shape = ""
+        if isinstance(rep, Mapping) and not (rep.get("journeys") and rep.get("requirement_seeds")):
+            shape = "the report names no journey or no requirement seed"
+        return {"discovery_report_k5_valid": "; ".join(errs), "discovery_report_has_journeys_and_seeds": shape}
+
+    def _spec(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
+        subj = a.get("subject") or {}
+        req = u.projections.get("requirement", subj.get("id", "")) if subj.get("type") == "requirement" else None
+        if req is None or req.data.get("project_id") != project.get("project_id"):
+            return {"requirement_review_all_pass": "the SPEC approval is not about a requirement of this project"}
+        d = thaw(req.data)
+        rev = d.get("review") or {}
+        not_pass = [k for k in ("unambiguity", "completeness", "consistency", "testability") if rev.get(k) != "PASS"]
+        crits = d.get("acceptance_criteria") or []
+        bad = [n for n, c in enumerate(crits, 1)
+               if not all(isinstance(c.get(k), str) and c.get(k).strip() for k in ("given", "when", "then"))]
+        return {"requirement_review_all_pass": f"review not PASS: {not_pass}" if not_pass else "",
+                "no_quality_defects": f"quality defects: {d['quality_defects']}" if d.get("quality_defects") else "",
+                "every_criterion_given_when_then": ("no acceptance criteria" if not crits else
+                                                    f"criteria without given/when/then: {bad}" if bad else "")}
+
+    def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
+        subj = a.get("subject") or {}
+        sid, pid = subj.get("id", ""), project.get("project_id")
+        plan = u.projections.get(f"record:{RESEARCH_PLAN}", sid) if subj.get("type") == "artifact" else None
+        design = u.projections.get(f"record:{DESIGN_RECORD}", sid) if subj.get("type") == "artifact" else None
+        rec = plan or design
+        if rec is None or rec.data.get("project_id") != pid:
+            return {"subject_record_current": "the REVIEW is not about a research plan or design record of this "
+                                              "project (CR-0012 item 3)"}
+        if plan is not None:
+            errs = sorted(e.message for e in k5().validator("artifacts/research-plan.schema.json")
+                          .iter_errors(thaw(plan.data.get("plan"))))[:3]
+            return {"subject_record_current": "", "research_plan_k5_valid": "; ".join(errs)}
+        from asmh.core.api import ReadView
+        view = ReadView(u)
+        cur = current_design_record(view, pid)
+        if cur is None or cur.entity_id != sid:
+            return {"subject_record_current": "the design record under review is not the project's current one"}
+        comp, why = compilation_of(cur)
+        out = {"subject_record_current": "", "design_compilation_k5_valid": why}
+        if comp is None:
+            return out
+        crit = approved_criteria(view, pid)
+        cov = derive_coverage(comp, crit) if crit else {"verdict": "NO_CRITERIA"}
+        out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
+            "no APPROVED criteria" if not crit else
+            "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
+        return out
+
+
+# --------------------------------------------------------------------------------------------- audit and report
+def audit_sample(log: list[OperatorDecision], *, fraction: float | None = None, minimum: int | None = None,
+                 seed: int | str = 0) -> list[OperatorDecision]:
+    """The random sample of GRANT/DENY decisions the owner audits after a run batch (C3: 10 %, at least 3, or all
+    when fewer). The seed is recorded in the trial report so the sample is reproducible."""
+    audit = load_rule()["audit"]
+    fraction = audit["sample_fraction"] if fraction is None else fraction
+    minimum = audit["sample_minimum"] if minimum is None else minimum
+    decided = [d for d in log if d.outcome in ("GRANT", "DENY")]
+    n = min(len(decided), max(minimum, -(-len(decided) * fraction // 1)))
+    return random.Random(str(seed)).sample(decided, int(n))
+
+
+def operator_report(log: list[OperatorDecision], *, audit_minutes: float, human_review_rate: float,
+                    disagreements: list[Mapping[str, Any]] = ()) -> dict:
+    """C4: the operator's decisions and the owner's audit cost, for the trial report. C3: a material disagreement
+    that affects trial validity blocks qualification of the affected trials until it is independently resolved."""
+    by: dict[str, dict[str, int]] = {}
+    for d in log:
+        by.setdefault(d.kind, {"GRANT": 0, "DENY": 0, "LEFT_OPEN": 0})[d.outcome] += 1
+    blocking = [dict(x) for x in disagreements if x.get("material") and not x.get("resolved_by")]
+    return {"operator": dict(OPERATOR), "rule_digest": rule_digest(), "decisions": by,
+            "denied_checks": [d.as_dict() for d in log if d.outcome == "DENY"],
+            "audit_minutes": audit_minutes, "audit_cost_usd": round(audit_minutes / 60.0 * human_review_rate, 2),
+            "disagreements": [dict(x) for x in disagreements],
+            "qualification_blocked_for": sorted({t for x in blocking for t in x.get("trials", [])}),
+            "statement": "Arm F's human steps in these trials were decided by the frozen CR-0012 rule, not by human "
+                         "judgment: the results do not measure the value of human review."}
+
+
+__all__ = ["DESIGN_RECORD", "EvaluationOperator", "OPERATOR", "OperatorDecision", "RuleCheck", "TRIAL_RUNNER",
+           "allowed_pairs", "audit_sample", "load_rule", "operator_report", "rule_digest"]

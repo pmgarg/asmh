@@ -1,0 +1,27 @@
+# CR-0012 (APPROVED 2026-12-13 10:21 UTC, owner conditions C1-C6 10:22 UTC): the frozen decision rule of the
+# evaluation operator. Deterministic code only (asmh/evals/operator.py), no model call. Its digest is part of the
+# vertical-slice protocol (human_steps.operator_rule_digest), so any change here changes the protocol digest and
+# needs the owner's approval of the new digest before any trial (C2).
+id: ASMH-EVAL-OPERATOR-RULE
+version: 1
+cr: CR-0012
+principal: {id: asmh-eval-operator, kind: service}
+scope: evaluation projects only (project data `evaluation` set by asmh-trial-runner at creation, owner-approved protocol digest carrying this rule's digest)
+decides:
+  - kind: DISCOVERY
+    role: owner
+    grant_when: [discovery_report_k5_valid, discovery_report_has_journeys_and_seeds]
+  - kind: SPEC
+    role: owner
+    grant_when: [requirement_review_all_pass, no_quality_defects, every_criterion_given_when_then]
+  - kind: REVIEW
+    role: reviewer
+    subjects: [research_plan, design_compilation]
+    grant_when: [subject_record_current, research_plan_k5_valid, design_compilation_k5_valid, design_coverage_complete]
+always: [operator_not_requester_or_author]
+otherwise: leave_open      # any other kind or role: the approval stays REQUESTED and expires (expiry counts as deny)
+deny_when_a_check_fails: true
+audit:
+  sample_fraction: 0.10
+  sample_minimum: 3
+  disagreement: blocks_qualification_of_affected_trials_until_independently_resolved
