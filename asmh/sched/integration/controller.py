@@ -18,7 +18,7 @@ and the policy decision and version.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
@@ -58,7 +58,7 @@ class MergeRequest:
     source_branch: str
     target_branch: str
     target_revision_at_request: str
-    status: str = "AWAITING_VERIFICATION"     # AUTHORISED | REFUSED | MERGED | MISMATCH
+    status: str = "AWAITING_VERIFICATION"     # AUTHORISED | REFUSED | MERGED | MISMATCH | EVIDENCE_NOT_CURRENT
     intent: str | None = None
     binding: dict | None = None
     refusal: list = field(default_factory=list)
@@ -76,7 +76,8 @@ class MergeRequest:
                 {"record": self.integration.record, "run_outcome": self.integration.run_outcome},
                 "reconciliation": None if rc is None else {"status": rc.status, "tested_tree": rc.tested_tree,
                                                            "merged_tree": rc.merged_tree,
-                                                           "merge_commit": rc.merge_commit},
+                                                           "merge_commit": rc.merge_commit,
+                                                           "problems": list(rc.problems)},
                 "fetched": self.fetched}
 
     @classmethod
@@ -87,7 +88,8 @@ class MergeRequest:
                    d["target_revision_at_request"], d["status"], d.get("intent"),
                    thaw(d["binding"]) if d.get("binding") else None, list(d.get("refusal") or []),
                    IntegrationVerification(thaw(iv["record"]), iv["run_outcome"]) if iv else None,
-                   Reconciliation(**thaw(rc)) if rc else None, version,
+                   Reconciliation(**dict(thaw(rc), problems=tuple((rc or {}).get("problems") or ())))
+                   if rc else None, version,
                    thaw(d["fetched"]) if d.get("fetched") else None)
 
 
@@ -312,15 +314,44 @@ class IntegrationController:
 
     # ------------------------------------------------------------------ after the call
     def reconcile(self, mr_id: str):
+        """After the MERGE call (checkpoint 12 review D6): the merge commit carries exactly the tested tree and has
+        exactly the authorised parents, and the evidence the authorisation bound is STILL current, signed and PASS
+        (re-read from B's store now, never from the binding). Only then MERGED and a verified baseline; a tree or
+        parent mismatch is MISMATCH, evidence revoked or stale since authorisation is EVIDENCE_NOT_CURRENT; both open
+        an incident (the plane holds the project and escalates) and record no baseline."""
         mr = self._get(mr_id)
-        rc = reconcile(self.host, target_branch=mr.target_branch, tested_tree=mr.binding["tree"],
-                       intent_id=mr.intent, open_incident=self.open_incident)
+        b = mr.binding
+        rc = reconcile(self.host, target_branch=mr.target_branch, tested_tree=b["tree"], intent_id=mr.intent,
+                       open_incident=self.open_incident, parents=(b["target_revision"], b["commit"]))
+        if rc.status == "MATCH":
+            stale = self.evidence_problems(mr)
+            if stale:
+                rc = replace(rc, status="EVIDENCE_NOT_CURRENT", problems=tuple(stale))
+                self.open_incident({"kind": "MERGED_EVIDENCE_NOT_CURRENT", "target_branch": mr.target_branch,
+                                    "intent": mr.intent, "merge_commit": rc.merge_commit, "problems": stale})
         mr.reconciliation = rc
-        mr.status = "MERGED" if rc.status == "MATCH" else "MISMATCH"
+        mr.status = {"MATCH": "MERGED"}.get(rc.status, rc.status)
         self._put(mr, "reconciled")
         if mr.status == "MERGED" and self.baseline is not None and self.engine is not None:
             self.record_baseline(mr)
         return rc
+
+    def evidence_problems(self, mr: MergeRequest) -> list[str]:
+        """Why the evidence bound at authorisation is not current, authenticated PASS evidence of the candidate now."""
+        b = mr.binding or {}
+        rows = {e["id"]: e for e in self.checks.evidence(mr.task)}
+        out = [] if b.get("evidence") else ["the authorisation bound no evidence"]
+        for eid in b.get("evidence") or ():
+            e = rows.get(eid)
+            if e is None:
+                out.append(f"{eid}: no longer among the candidate's evidence")
+            elif not e.get("current"):
+                out.append(f"{eid}: {e.get('status') or e.get('resolution') or 'not current'}")
+            elif e.get("outcome") != "PASS" or e.get("candidate") != b.get("commit"):
+                out.append(f"{eid}: outcome {e.get('outcome')} for {e.get('candidate')}")
+        if not out and record_digest([thaw(rows[i]) for i in sorted(b["evidence"])]) != b.get("evidence_digest"):
+            out.append("the bound evidence changed since authorisation (evidence digest)")
+        return out
 
     def record_intake_baseline(self, approval_id: str, *, approvals: Any, approval_problems: Callable[[Mapping], list],
                                target_branch: str = "main") -> dict:

@@ -282,8 +282,8 @@ class IntegrationWorker:
         st = self._intent_state(ctl.engine, mr.intent)
         if st in INTENT_DONE:
             rc = ctl.reconcile(mr_id)
-            return {"action": "MERGED" if rc.status == "MATCH" else "MISMATCH", "intent": mr.intent,
-                    "merge_commit": rc.merge_commit}
+            return {"action": "MERGED" if rc.status == "MATCH" else rc.status, "intent": mr.intent,
+                    "merge_commit": rc.merge_commit, **({"reasons": list(rc.problems)} if rc.problems else {})}
         if st in INTENT_FAILED:
             return {"action": "INTENT_" + st, "intent": mr.intent,
                     "reason": f"the MERGE intent is {st}: the side-effect executor did not merge"}

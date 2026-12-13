@@ -27,10 +27,13 @@ PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."), "service_
 
 
 class Build:
-    def __init__(self, producer, verifier, tmp_path):  # noqa: F811
+    def __init__(self, producer, verifier, tmp_path, policy_registry=None):  # noqa: F811
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         self.evidence.versions = lambda pid, task_data: self.versions(pid, task_data)   # composed below
-        self.p = IF.Platform(InMemoryStateStore(), evidence=self.evidence)
+        store = InMemoryStateStore()
+        # B's policy engine over the signed base bundle (I01 policy_allow_current) when the test claims intents
+        kw = {"policy_engine": IF._policy_engine(policy_registry, store)} if policy_registry is not None else {}
+        self.p = IF.Platform(store, evidence=self.evidence, **kw)
         self.rid, self.task = IF.to_implementation(self.p)
         self.crit = f"{self.rid}.AC1"
         self.p.tick()
