@@ -679,17 +679,27 @@ class ControlPlane:
                             "risk_class": prj.data.get("risk_class") or "MEDIUM", "lifecycle_state": prj.state},
                 "budget": {"remaining_usd": max(0.0, remaining)}, "context": {"time": self.clock.iso()}}
 
-    def run_permissions(self, *, rejection_limit: int | None = None) -> Any:
+    def run_permissions(self, *, rejection_limit: int | None = None,
+                        confinement_of: Callable[[Any], Mapping[str, str]] | None = None) -> Any:
         """K1 permission requests decided by B's policy engine (the run endpoints' `policy=`): every tool call of
         every run is a logged K6 tool.call decision under the active signed bundle; ASK follows B's PEP (one ASK
         approval per scope, the run is suspended at T07); DENY at the run's rejection limit says so. Needs the
         plane's policy engine (none: refused here, never an allow-all). The context comes from committed state: the
-        run's task (role, K5 task kind) and its project (profile, risk class, lifecycle state, remaining budget)."""
+        run's task (role, K5 task kind) and its project (profile, risk class, lifecycle state, remaining budget).
+        The confinement roots of B's floor (`{"workspace_root", "outputs_root"}`, the paths as the runtime sees them)
+        come from the runtime's `confinement_of(run)`, never from tool params; without one every write is DENY."""
         if self.policy_engine is None:
             raise ValidationError("run_permissions: no policy engine composed (K1 permission requests fail closed)")
         kw = {} if rejection_limit is None else {"rejection_limit": rejection_limit}
-        return run_permission_decider(self.policy_engine, context_of=self._run_permission_context,
-                                      approvals=self.approvals, **kw)
+        def context_of(run):
+            ctx = self._run_permission_context(run)
+            if confinement_of is not None:
+                roots = confinement_of(run)
+                if roots is not None:
+                    ctx["confinement"] = {k: str(v) for k, v in dict(roots).items()
+                                          if k in ("workspace_root", "outputs_root") and v}
+            return ctx
+        return run_permission_decider(self.policy_engine, context_of=context_of, approvals=self.approvals, **kw)
 
     def _run_permission_context(self, run: Any) -> dict[str, Any]:
         with self.store.read() as u:
