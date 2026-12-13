@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, ReadView, new_id, record_digest, thaw
 from asmh.verify.build_jobs import SUITE_ID
+from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
 
@@ -118,6 +119,7 @@ class SystemVerification:
                            "FAIL" if run.outcome == "FAIL" else "UNVERIFIABLE",
                 "verified_at": self.clock()}
         rid = "art_" + request_id.split("_", 1)[-1]
+        record_environment(self.engine, project_id, dict(run.executor))
         self.engine.put_record(SYSTEM_RECORD, rid, data, project_id=project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"system:{request_id}")
         return data | {"id": rid}
