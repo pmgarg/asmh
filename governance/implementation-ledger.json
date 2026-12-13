@@ -9,13 +9,15 @@
   "FR-CP-01": {
    "status": "IN_PROGRESS",
    "code_refs": [
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/proposals.py"
    ],
    "evidence": [
-    "tests/dev/test_transitions.py"
+    "tests/dev/test_transitions.py",
+    "tests/dev/test_proposals.py"
    ],
    "independent_review": null,
-   "note": "transition function is the only writer of projections (S1.1.2); proposal validation pipeline (C02.9) not yet"
+   "note": "transition function is the only writer of projections (S1.1.2); proposal validation pipeline (C02.9) asmh/sched/proposals.py with A's committers; owners' committers composed at the integration checkpoint"
   },
   "FR-CP-02": {
    "status": "IN_PROGRESS",
@@ -2909,30 +2911,35 @@
    ]
   },
   "S1.2.8": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_project_lifecycle.py",
     "tests/dev/test_scheduler.py",
-    "governance/handoffs/phase1-ws-a-batch-06.md"
+    "governance/handoffs/phase1-ws-a-batch-06.md",
+    "tests/dev/test_triggers.py",
+    "governance/handoffs/phase1-ws-a-batch-33.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-06.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-33.md"
    },
    "requirements": [
     "FR-CP-12"
    ],
    "code_refs": [
     "asmh/sched/project.py",
-    "asmh/sched/scheduler.py"
+    "asmh/sched/scheduler.py",
+    "asmh/sched/triggers.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
     "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state",
-    "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing"
+    "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+    "tests/dev/test_triggers.py::test_event_triggers_are_never_polled",
+    "tests/dev/test_triggers.py::test_q03_fires_only_on_a_denied_spec_approval",
+    "tests/dev/test_triggers.py::test_advance_follows_enabled_transitions_until_none_is_enabled",
+    "tests/dev/test_triggers.py::test_states_left_to_acts_or_later_phases_are_never_advanced"
    ]
   },
   "S1.2.9": {
