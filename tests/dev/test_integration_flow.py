@@ -1458,12 +1458,12 @@ def test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run
     assert _b2_call(p, b2, "proposals", run, issue("egress_proxy"), _proposal(impl)).status == 401  # wrong audience
 
 
-def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(store, tmp_path, monkeypatch):
+def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(store, evidence, tmp_path, monkeypatch):
     """CR-0010 (owner card 2026-12-13 07:34 UTC) on the composed plane: D's integration controller records the
     greenfield empty initial commit as sequence-0 baseline from the owner's real DISCOVERY approval, with B's currency
     check composed by A; the warm-start port C calls holds only for that approval and commit while it is usable."""
     import subprocess
-    from asmh.sched.integration.controller import EMPTY_TREE, IntegrationController, MergeChecks
+    from asmh.sched.integration.controller import BaselineSources, EMPTY_TREE, IntegrationController, MergeChecks
     from asmh.sched.integration.githost import GitHost
     orig = discovery_report
 
@@ -1472,8 +1472,8 @@ def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(stor
         r["report"].pop("brownfield_baseline", None)
         return r
     monkeypatch.setattr(sys.modules[__name__], "discovery_report", greenfield)
-    p = Platform(store)
-    to_requirements(p)                                      # owner GRANTED DISCOVERY, P02
+    p = Platform(store, evidence=evidence)
+    elic = to_requirements(p)                               # owner GRANTED DISCOVERY, P02
     repo = tmp_path / "product"
     repo.mkdir()
     git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x", *a],  # noqa: E731
@@ -1485,7 +1485,9 @@ def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(stor
     ctl = IntegrationController(GitHost(repo), MergeChecks(task=n, obligations=n, evidence=n, trajectory_open=n,
                                                            undeclared_dependencies=n, constraint_graph=n,
                                                            product_validation=n, policy_allows=n, policy_version=n),
-                                engine=p.eng, project_id=p.prj, open_incident=n)
+                                engine=p.eng, project_id=p.prj, open_incident=n,
+                                baseline=BaselineSources(lambda pid: "sha256:" + "c" * 64,
+                                                         p.cp.capability_register_digest, lambda t, c: {}))
     (apr,) = [a.entity_id for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
     assert p.cp.approval_problems(p.approvals.record(apr)) == []
     b = p.cp.intake_baseline(ctl, apr)
@@ -1494,6 +1496,11 @@ def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(stor
     assert port(apr, head) is True
     assert port(apr, "0" * 40) is False                     # another commit
     assert port(new_id("apr"), head) is False               # another approval
+    s = p.cp.increment_workspace(elic.entity_id, repo=repo, workspace=tmp_path / "ws-0")   # C warm start, baseline 0
+    assert s.workspace_commit == head and s.evidence == () and s.conversation == ()
     p.clock.advance(days=30)                                # the owner's approval expired
     assert any("expired" in x for x in p.cp.approval_problems(p.approvals.record(apr)))
     assert port(apr, head) is False
+    with pytest.raises(PreconditionFailed):
+        p.cp.increment_workspace(elic.entity_id, repo=repo, workspace=tmp_path / "ws-1")
+    assert not (tmp_path / "ws-1").exists()

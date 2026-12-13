@@ -400,7 +400,8 @@ class ControlPlane:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
         current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
                    else CurrentVersions())
-        return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace)
+        return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
+                               approval_current=self.intake_approval_current(project_id))
 
     def increment_workspace(self, task_id: str, *, repo: Any, workspace: Any) -> IncrementStart:
         """C's RequestBuilder workspace port (S1.17.8): the task's project's latest verified baseline (D's
@@ -423,10 +424,12 @@ class ControlPlane:
         if p.version != 1 or ev.seq != p.last_seq or writer.get("id") != INTEGRATION_CONTROLLER["id"]:
             raise PreconditionFailed(f"verified baseline {rec['id']} was not written once by the integration "
                                      f"controller (writer {writer.get('id')!r}, version {p.version})")
-        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec["config_digest"],
-                                    build_artifacts=dict(rec["build_artifacts"]), evidence=tuple(rec["evidence"]),
-                                    capability_register_digest=rec["capability_register_digest"],
-                                    verified_commit=rec.get("verified_commit"), tree=rec.get("tree"))
+        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec.get("config_digest"),
+                                    build_artifacts=dict(rec.get("build_artifacts") or {}),
+                                    evidence=tuple(rec["evidence"]),
+                                    capability_register_digest=rec.get("capability_register_digest"),
+                                    verified_commit=rec.get("verified_commit"), tree=rec.get("tree"),
+                                    sequence=rec.get("sequence"), basis=rec.get("basis"))   # CR-0010 baseline 0
         return self.start_increment(pid, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
 
     def approval_problems(self, rec: Mapping[str, Any]) -> list[str]:
@@ -454,6 +457,12 @@ class ControlPlane:
         if bad:
             out.append(f"approval {rec.get('id')} binds revoked or unverifiable evidence {sorted(bad)}")
         return out
+
+    def capability_register_digest(self, project_id: str) -> str:
+        """BaselineSources port for D's integration controller: digest of the project's capability register as it
+        is now (the empty register of the project before the planner defined one, e.g. at baseline 0)."""
+        reg = self.capabilities.register(project_id) or {"project_id": project_id, "capabilities": [], "cycles": []}
+        return record_digest({k: v for k, v in reg.items() if not k.startswith("_")})
 
     def intake_baseline(self, controller: Any, approval_id: str, *, target_branch: str = "main") -> dict:
         """CR-0010 (owner card 2026-12-13): baseline 0 of the controller's project is the owner-accepted intake
