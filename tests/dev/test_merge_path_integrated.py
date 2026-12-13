@@ -105,8 +105,13 @@ class Merge:
 
 
 @pytest.fixture
-def m(producer, verifier, tmp_path, base_registry):  # noqa: F811
-    b = Build(producer, verifier, tmp_path, policy_registry=base_registry)
+def m(producer, verifier, tmp_path, base_registry, monkeypatch):  # noqa: F811
+    # D's Build fixture on a plane that also has B's policy engine over the signed base bundle (I01 policy_allow_current)
+    plain = IF.Platform
+    monkeypatch.setattr(IF, "Platform", lambda store, **kw: plain(
+        store, policy_engine=IF._policy_engine(base_registry, store), **kw))
+    b = Build(producer, verifier, tmp_path)
+    monkeypatch.setattr(IF, "Platform", plain)
     try:
         yield Merge(b, tmp_path)
     finally:

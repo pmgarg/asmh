@@ -94,9 +94,13 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         if d is None:
             return {}
         job = d.get("verification_job") or {}
-        mine = job.get("by") == VERIFY_CONTROLLER["id"]
-        return {"state": d["_state"], "candidate": job.get("candidate") if mine else None,
-                "isolation": str(job.get("isolation") or "UNDECLARED") if mine else "UNDECLARED"}
+        cand = job.get("candidate") if job.get("by") == VERIFY_CONTROLLER["id"] else None
+        return {"state": d["_state"], "candidate": cand}
+
+    def isolation(task_id: str) -> str:
+        d = data(task_id) or {}
+        job = d.get("verification_job") or {}
+        return str(job.get("isolation") or "UNDECLARED") if job.get("by") == VERIFY_CONTROLLER["id"] else "UNDECLARED"
 
     def resolved(d: Mapping) -> tuple[dict | None, list[dict], str | None]:
         obs = d.get("obligation_set")
@@ -206,7 +210,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
 
     return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
-                       product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version)
+                       product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
+                       isolation=isolation)
 
 
 class IntegrationWorker:

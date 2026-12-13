@@ -30,7 +30,7 @@ made in a temp directory).
   - `asmh/verify/product_loop.py:92,133` `ProductValidation(qa_signers=...)`, `register_preattested`: the slice and the
     protocol digest are read from the project's evaluation data (fixed at creation by the trial runner, CR-0012 C1),
     the requirements from committed state; the caller's protocol digest must match and cannot rename it.
-- Tests (positive and negative): `tests/dev/test_manifest_preattested.py` (10) and `tests/dev/test_qa_signers.py` (2):
+- Tests (positive and negative): `tests/dev/test_qa_preattestation_signed.py` (10) and `tests/dev/test_qa_signers.py` (3):
   modified body (criterion text, time, protocol, scope, obligation digest) with recomputed digests; template swapped
   under an old signature; unregistered, revoked and impersonated keys; unsigned record; no register; operator, builder
   or service as attester; wrong protocol, slice, non-evaluation project, other project, wrong registrar; template or
@@ -73,13 +73,16 @@ made in a temp directory).
 ## Execution evidence (local, this container)
 
 - `lint-imports`: 1 kept, 0 broken. `tests/dev/test_structural_conformance.py`: 115 passed.
-- D, product, gate and integration suites: all pass except 22 tests in A-owned tests/dev/test_integration_flow.py that import the removed `qa_preattestation` (ImportError; A replaces it, see below). test_merge_path_integrated.py 5/5, test_manifest_preattested.py 10/10, test_qa_signers.py 3/3.
+- D, product, gate and integration suites: all pass except 22 tests in A-owned tests/dev/test_integration_flow.py and the 10 tests of A-owned test_manifest_preattested.py, which import the removed `qa_preattestation` (ImportError; A replaces them, see below). test_merge_path_integrated.py 5/5, test_qa_preattestation_signed.py 10/10, test_qa_signers.py 3/3.
 
 ## For A / EXIT (shared files D cannot edit)
 
-- `tests/dev/test_integration_flow.py` (`slice_preattestation`, and the test at ~line 2857) and
-  `asmh/evals/operator.py:register_manifests` use the removed `qa_preattestation`; see the report to A for the exact
-  replacement.
+- `tests/dev/test_integration_flow.py` (`slice_preattestation`, and the test at ~line 2857),
+  `tests/dev/test_manifest_preattested.py` (now A-owned; superseded by D's new `test_qa_preattestation_signed.py`, so it
+  can be deleted) and `asmh/evals/operator.py:register_manifests` use the removed `qa_preattestation`; see the report
+  to A for the exact replacement.
+- The isolation class reaches the controller through a new OPTIONAL `MergeChecks.isolation(task)` (set by
+  `merge_checks`); `MergeChecks.task()` is unchanged.
 
 ## Limitations
 

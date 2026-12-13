@@ -45,6 +45,8 @@ class MergeChecks:
     product_validation: Callable[[str, str], tuple]       # (task, tree) -> (ok: bool, reason, session ref | None)
     policy_allows: Callable[[str, str], bool]             # (kind, target branch)
     policy_version: Callable[[], str]
+    # the isolation class the task's verification ran under (review D7; recorded, not yet a requirement): optional
+    isolation: Callable[[str], str] | None = None
 
     def missing(self) -> list[str]:
         return [n for n in REQUIRED_CHECKS if not callable(getattr(self, n, None))]
@@ -265,7 +267,7 @@ class IntegrationController:
                "evidence_digest": record_digest([thaw(e) for e in ev]), "target_branch": mr.target_branch,
                "target_revision": head, "policy_version": c.policy_version(), "tree": tree,
                "integration": {"digest": mr.integration.digest} if ok else None, "product_validation": pv_ref,
-               "isolation": t.get("isolation") or "UNDECLARED", "merge_request": mr_id}
+               "isolation": (c.isolation(mr.task) if c.isolation else None) or "UNDECLARED", "merge_request": mr_id}
         return E, ctx
 
     def authorise(self, mr_id: str) -> str:
