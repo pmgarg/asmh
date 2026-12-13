@@ -2598,6 +2598,7 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
         USED_STANDINS.update(earlier)
     assert not rec.errors, rec.errors
     assert rec.outcome == "DONE" and rec.final_state == "VERIFICATION", (rec.outcome, rec.blockers)
+    assert rec.completion and not any(rec.completion.values()), rec.completion       # E10: every fact holds
     # the B2-scripted agents post to the run endpoints without a runtime, so only C's three run guards are stood in
     # here; test_trial_on_the_real_runtime_* runs the same loop on PiTrial with none
     assert used == set(RUNTIME_GUARDS), f"the loop ran on other stand-ins: {sorted(used - set(RUNTIME_GUARDS))}"
@@ -2630,6 +2631,142 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
     (sv,) = p.listing("record:system_verification")
     assert sv.data["outcome"] == "PASS"
     assert p.conductor.verified_increment() is True
+
+
+# ------------------------------------------------------------------ checkpoint 12 review E08-E10: trial lifecycle
+class _Clockwork:
+    """A fake monotonic clock that the conductor's `wait` advances (no sleeping in tests)."""
+    def __init__(self):
+        self.t = 0.0
+
+    def wait(self, s):
+        self.t += s
+
+    def __call__(self):
+        return self.t
+
+
+def test_a_changing_worker_report_is_not_progress_but_a_durable_token_is(store):
+    """E08: a worker whose report differs every round (descriptive chatter) does not keep a stuck trial alive: the
+    conductor still stops after one quiet round and classifies it. A durable progress source whose committed-state
+    token changes is progress, and every change is in the record."""
+    from asmh.evals.conductor import Conductor
+    p, rec, op, _ = trial(store)
+    assert rec.outcome == "STALLED"
+    n = iter(range(10 ** 6))
+    chatter = Conductor(p.cp, p.prj, human=op, workers={"chatter": lambda pid: [f"still waiting {next(n)}"]},
+                        max_rounds=25, wait=lambda s: None)
+    r = chatter.run()
+    assert r.outcome == "STALLED" and r.rounds == 1 and r.progress == [], (r.outcome, r.rounds)
+    assert any(a["actor"] == "chatter" for a in r.actions)                 # recorded, never counted
+    m = iter(range(10 ** 6))
+    moving = Conductor(p.cp, p.prj, human=op, progress_sources={"ledger": lambda pid: next(m)}, max_rounds=5,
+                       wait=lambda s: None)
+    r = moving.run()
+    assert r.outcome == "ROUND_LIMIT" and [x["source"] for x in r.progress] == ["ledger"] * 5
+    assert set(p.cp.progress_sources(p.prj)) == {"protected_store"}         # no evidence store composed here
+
+
+def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):
+    """E09: an open approval only a person can decide (the operator leaves an ESCALATION open) is not a stall: the
+    conductor waits for it within `human_wait_s`, reports AWAITING_HUMAN with what is pending and the time spent;
+    once the owner decides through the approval service a new conductor on the same project resumes from committed
+    state. A declared human dependency (the slice's QA manifest) is pending human work the same way."""
+    from asmh.evals.conductor import Conductor
+    p, rec, op, _ = trial(store)
+    digest = p.proj("project", p.prj).data["discovery_report_digest"]
+    rid = p.approvals.request(project_id=p.prj, kind="ESCALATION", scope={"action": "approve.ESCALATION",
+                              "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
+                              subject=("project", p.prj), requested_by=SVC, required_role="owner")
+    clock = _Clockwork()
+    r = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
+    assert r.outcome == "AWAITING_HUMAN" and r.human_wait_s == 600, (r.outcome, r.human_wait_s)
+    assert [x.get("approval") for x in r.pending_human] == [rid] and r.pending_human[0]["kind"] == "ESCALATION"
+    assert r.completion["no_open_approvals"] and r.completion["project_in_verification"]
+    p.grant(rid, OWNER)                                    # a person answers through B's service, outside the trial
+    r = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
+    assert r.outcome == "STALLED" and not r.pending_human and not r.completion["no_open_approvals"]
+    qa = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=120,
+                   human_dependencies={"qa_manifest": lambda pid: [{"kind": "HUMAN_QA_MANIFEST",
+                                                                    "reason": "no exact criterion match"}]}).run()
+    assert qa.outcome == "AWAITING_HUMAN" and qa.pending_human == [
+        {"dependency": "qa_manifest", "kind": "HUMAN_QA_MANIFEST", "reason": "no exact criterion match"}]
+    assert qa.human_wait_s == 120
+
+
+def test_runtime_unavailable_is_an_infrastructure_failure_and_budget_suspension_a_budget_failure(store):
+    """E09: a launcher that cannot start the runtime ends the trial as INFRASTRUCTURE_FAILURE (not STALLED); a task
+    suspended for budget ends it as BUDGET_EXHAUSTED (at matched budget that is the arm's result)."""
+    from types import SimpleNamespace
+    from asmh.core.interfaces.errors import Unavailable
+    from asmh.evals.conductor import Conductor, TrialRecord
+    p, rec, op, _ = trial(store)
+
+    class Down:
+        def launch_all(self, pid):
+            raise Unavailable("runtime image not available")
+    r = Conductor(p.cp, p.prj, human=op, launcher=Down(), wait=lambda s: None).run()
+    assert r.outcome == "INFRASTRUCTURE_FAILURE" and r.errors[0]["actor"] == "launcher"
+
+    class View:
+        def __init__(self, tasks):
+            self.projections = SimpleNamespace(list=lambda t: tasks if t == "task" else [])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    suspended = SimpleNamespace(state="SUSPENDED", data={"project_id": "prj_x", "suspension_reason": "BUDGET_EXHAUSTED"})
+    cp = SimpleNamespace(store=SimpleNamespace(read=lambda: View([suspended])))
+    c = Conductor(cp, "prj_x", human=op, progress_sources={})
+    assert c.no_progress_reason(TrialRecord("prj_x")) == "BUDGET_EXHAUSTED"
+
+
+def test_runtime_manifest_reader_needs_the_active_manifest_bound_to_the_current_requirements():
+    """E10 / P12 runtime_manifest_current from committed state: none registered, or the ACTIVE (latest) manifest
+    bound to another requirements digest (STALE), is refused; only the latest one counts."""
+    from types import SimpleNamespace
+    from unittest import mock
+    from asmh.sched import composition as C
+
+    def view(*rows):
+        recs = [SimpleNamespace(data={"record": {"project_id": "prj_a", "manifest_version": v, "requirements_digest": d}})
+                for v, d in rows]
+        return SimpleNamespace(projections=lambda t: recs if t == "record:runtime_manifest" else [])
+    with mock.patch.object(C, "requirements_view", lambda v, pid: SimpleNamespace(digest="sha256:cur")):
+        assert C.runtime_manifest_of_records(view(), "prj_a")[0] is False
+        assert C.runtime_manifest_of_records(view((1, "sha256:cur")), "prj_a") == (True, "")
+        assert C.runtime_manifest_of_records(view((1, "sha256:cur"), (2, "sha256:old")), "prj_a")[0] is False
+        assert C.runtime_manifest_of_records(view((1, "sha256:cur")), "prj_b")[0] is False
+
+
+@needs_grader
+def test_done_needs_every_phase1_completion_fact(store, evidence, base_registry, tmp_path):
+    """E10: DONE is the explicit list of phase 1 completion facts on committed state, not the absence of selected P12
+    reasons. After a DONE trial, each later fact that breaks one (an OPEN mandatory defect, a failed system
+    verification, a newer baseline that is not a reconciled merge, an open approval) takes DONE away, named."""
+    from asmh.core.api import new_id
+    p, rec, op, _ = trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
+                          policy_registry=base_registry)
+    assert rec.outcome == "DONE" and not any(rec.completion.values()), rec.completion
+    c = p.conductor
+
+    def put(kind, data):
+        rid = new_id("art")
+        p.eng.put_record(kind, rid, {"project_id": p.prj, **data}, project_id=p.prj, actor=SVC, idempotency_key=rid)
+    put("defect_ticket", {"ticket_id": "dt_1", "record": {"mandatory": True}, "status": "OPEN", "order": 9})
+    assert c.completion()["no_open_mandatory_defects"] == "OPEN mandatory defects ['dt_1']" and not c.verified_increment()
+    put("system_verification", {"outcome": "FAIL", "candidate": "x", "gaps": [], "criteria_without_evidence": [],
+                                "verified_at": "2999-01-01T00:00:00Z"})
+    assert c.completion()["system_verification_of_baseline"].startswith("latest system verification is FAIL")
+    put("verified_baseline", {"sequence": 2, "merge_request": "art_missing", "commit": "y"})
+    assert c.completion()["verified_baseline"] == "baseline 2 is not a MERGED, reconciled merge request"
+    digest = p.proj("project", p.prj).data["discovery_report_digest"]
+    rid = p.approvals.request(project_id=p.prj, kind="ESCALATION", scope={"action": "approve.ESCALATION",
+                              "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
+                              subject=("project", p.prj), requested_by=SVC, required_role="owner")
+    assert c.completion()["no_open_approvals"] == f"open approvals ['{rid}']"
 
 
 def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):

@@ -75,6 +75,7 @@ from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, 
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
+from asmh.verify.api import requirements_view
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
@@ -116,6 +117,22 @@ class _NoReviewJobs:
 
     def order_review(self, subject, *, rubric_family, project_id=None):
         raise Unavailable("no review budget configured: review jobs are not composed; the review cannot be ordered")
+
+
+def runtime_manifest_of_records(view, project_id: str) -> tuple[bool, str]:
+    """P12 runtime_manifest_current from committed state (checkpoint 12 review E10): the project's ACTIVE runtime
+    manifest (record:runtime_manifest of the highest manifest_version, as D's RuntimeManifestRegistry reads it) must
+    be bound to the requirements digest of the CURRENT requirements view (D's requirements_view over the same
+    view). Missing or STALE (a requirement changed after QA registered it) = refused."""
+    rows = [p.data for p in view.projections("record:runtime_manifest")
+            if (p.data.get("record") or {}).get("project_id") == project_id]
+    if not rows:
+        return False, "no runtime manifest registered for the project (QA registers it, FR-VR-36)"
+    active = max(rows, key=lambda r: r["record"]["manifest_version"])
+    current = requirements_view(view, project_id).digest
+    if active["record"].get("requirements_digest") != current:
+        return False, "the ACTIVE runtime manifest is bound to other requirements (STALE after a requirement change)"
+    return True, ""
 
 
 def _first_binds(*providers: Callable) -> Callable:
@@ -235,7 +252,8 @@ class ControlPlane:
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified,
-                                         system_evidence=self.system_evidence, runtime_manifest=self.runtime_manifest,
+                                         system_evidence=self.system_evidence,
+                                         runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
                                          retirement_evidence=self.retirement_evidence).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt,
@@ -900,6 +918,26 @@ class ControlPlane:
         if r is None or r.data.get("project_id") != project_id or r.data.get("version", 1) != (ref or {}).get("version"):
             return True
         return r.data.get("critical") is not False
+
+    def progress_sources(self, project_id: str) -> dict[str, Callable[[str], Any]]:
+        """Durable progress outside the event log (checkpoint 12 review E08), as tokens of committed state for the
+        trial conductor: D's protected test store (suite digest and the critical tests still awaiting their review:
+        a bound review is progress) and B's evidence store (evidence and revocations appended)."""
+        out: dict[str, Callable[[str], Any]] = {}
+        if self.protected_store_of is not None:
+            def protected(pid: str) -> Any:
+                st = self.protected_store_of(pid)
+                if st is None:
+                    return None
+                waiting = st.awaiting_review(PROTECTED_CONTROLLER, purpose="trial progress token (E08)")
+                return st.suite_digest(), tuple(sorted(w["handle"] for w in waiting))
+            out["protected_store"] = protected
+        if self.evidence_store_of is not None:
+            def evidence(pid: str) -> Any:
+                st = self.evidence_store_of(pid)
+                return None if st is None else (len(st.all_evidence()), len(st.revoked_ids()))
+            out["evidence_store"] = evidence
+        return out
 
     def operator_allowed(self, project_id: str) -> bool:
         """CR-0012: the evaluation operator may act on this project: it is an evaluation project and the composed rule
