@@ -129,3 +129,18 @@ Workstream A composes both in ControlPlane (checkpoint 8).
 - Amendment 2 (owner card 2026-12-13 10:53 UTC): the operator may also decide TEST_REVIEW as reviewer on evaluation
   projects (same project and rule-port checks). Packaged overlay re-copied (sha256 9413ea68..., governance 2924faa).
   Production-project TEST_REVIEW and TEST_REVIEW/owner by the operator stay refused (tests).
+
+## Batch 10f (trace maintenance for P10)
+
+- `asmh.thread.api.TraceMaintainer(engine, *, current_of, evidence_store_of, current_versions, design_of, clock)`;
+  `.step(project_id) -> [actions]`, one call per conductor round, idempotent. realises from the current design record
+  (`interfaces[].realises`, origin COMPILER_DERIVED); verifies EVIDENCE -> CRITERION per signed CURRENT PASS evidence
+  record naming `subject.requirement.criterion_id` (behavioural PASS, TEST_RESULT ref); implements COMMIT -> INTERFACE
+  for the interfaces of the evidence's `obligation_id` when a verified baseline names the commit; builder-proposed
+  implements links validated structurally. Proposer `asmh-trace-deriver`, validator `asmh-verification-controller`.
+- `evidence_node_versions(store, current_versions)` is the `extra` resolver for EVIDENCE nodes (record digest while
+  CURRENT and PASS, else None). Compose the SAME `current_of` for the P10 guard, the committers and the maintainer.
+- TraceGraph(phase=): before phase 2 (STRUCTURAL_ONLY fallback) a `realises` link validates without semantic
+  assurance; an explicitly assessed FAIL/ABSTAIN still decides. `EvidenceStore.all_evidence()`.
+- Fix: proposal committers pass a ReadView (not the raw unit of work) to `current_of`.
+- Tests: tests/dev/test_trace_maintainer.py, test_trace_graph phase test. S1.12.1 IMPLEMENTED until CI.

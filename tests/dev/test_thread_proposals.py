@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from asmh.core.api import ReadView
 from asmh.core.interfaces import AsmhError, Conflict, PolicyDenied, ValidationError, is_id, new_id
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import TransitionEngine
@@ -21,7 +22,7 @@ SEEN_VIEWS: list = []
 
 
 def current_of(view, pid):
-    SEEN_VIEWS.append((view is not None, pid))
+    SEEN_VIEWS.append((isinstance(view, ReadView), pid))
     return lambda t, i: VERSIONS.get((t, i)) if pid == PRJ else None
 
 
@@ -89,7 +90,7 @@ def test_trace_link_commits_as_proposed_and_replays(w):
     out = w.c["trace_link.propose"](ctx({"link": lk}))
     assert out == {"entity": "record:trace_link", "id": lk["link_id"], "version": 1}
     assert rec(w, "trace_link", lk["link_id"]).data["validation"]["status"] == "PROPOSED"
-    assert SEEN_VIEWS and all(v and pid == PRJ for v, pid in SEEN_VIEWS)   # resolved over a real view
+    assert SEEN_VIEWS and all(v and pid == PRJ for v, pid in SEEN_VIEWS)   # resolved over a ReadView, as in the guard
     assert w.c["trace_link.propose"](ctx({"link": lk})) == out             # retry replays
     with pytest.raises(Conflict):                                           # another proposal reusing the link id
         w.c["trace_link.propose"](ctx({"link": lk}, key="k2"))
