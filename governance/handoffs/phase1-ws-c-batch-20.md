@@ -361,3 +361,11 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
   49134611325 (2 failed / 8,173 passed); the 2 failures in both are the cross-owner gaps above. Per plan rule 7 the
   exact-commit evidence for cross-owner tests is A's checkpoint 13 branch; C stories stay IMPLEMENTED in the ledger
   until A records that run.
+
+## cp14l: pi-smoke-4 diagnosis
+- Run 49136692675 (cp14j 5138a7e, KVM runner): no model call, USD 0 spent; the run stayed STARTING and the task
+  LEASED, provenance UNRECORDED, wall 0.0 s. Root cause of the empty report: tools/pi_smoke.py stopped waiting at once
+  when the run was not yet RUNNING (`state != RUNNING or not alive` is true while STARTING), so a start still in
+  flight looked like an ended run and nothing said why. Fix: wait (draining the outbox) until the run leaves STARTING
+  (up to 5 min), and report the adapter's K1 start acks and every outbox error. Locally (fake key, proxy) the same
+  script starts the real container, records provenance PROVIDER and reaches the provider (401 for the fake key).
