@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, PreconditionFailed, new_id, record_digest, thaw
+from asmh.core.api import InMemoryStateStore, PreconditionFailed, ValidationError, new_id, record_digest, thaw
 from asmh.thread.api import CurrentVersions
 from asmh.verify.api import EvidencePublisher
 from asmh.verify.service import DockerExecutor, VerifierService
@@ -76,6 +76,7 @@ def test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence(
     assert {o["channel"] for o in obs["observed"]} == {"CONTROLLER_OBSERVED"}
     store = c.evidence.store(c.p.prj)
     assert all(store.get(o["evidence_id"])["created_by"]["id"] == IF.VERIFIER["id"] for o in obs["observed"])
+    assert c.vc.pending(c.p.prj) == []                      # this run has its obligation set: no open request
     c.p.fire("task", c.task, "T12", IF.VERIFIER)
     assert c.p.state("task", c.task) == "SUCCEEDED"
 
@@ -116,3 +117,51 @@ def test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results(c):
         c.verify()                                           # the stopped job's run never records a result
     c.p.fire("task", c.task, "T19", IF.SVC)
     assert c.p.state("task", c.task) == "CANCELLED"
+
+
+def requests(c):
+    with c.p.store.read() as u:
+        return [thaw(r.data) for r in u.projections.list("record:verification_request")]
+
+
+def test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once(c):
+    """K2 outbox effect verification.enqueue (owner C13.controller) from T06: drained on A's dispatcher, it records one
+    request for the task's current run as the controller; redelivery changes nothing; pending() is the work queue."""
+    from types import SimpleNamespace
+    from asmh.core.api import Conflict
+    from asmh.verify.api import ENQUEUE_EFFECT
+    assert ENQUEUE_EFFECT == "verification.enqueue"
+    d = c.p.cp.dispatcher
+    if ENQUEUE_EFFECT not in d.owners():                     # main before checkpoint 8: A composes it there
+        c.vc.register(d)
+    assert d.owners()[ENQUEUE_EFFECT] == "C13.controller"
+    with pytest.raises(Conflict):
+        c.vc.register(d)                                     # one owner per effect
+    c.p.clock.advance(days=30)                               # outbox rows are stamped with wall time
+    c.p.cp.dispatcher.drain()
+    run = c.p.proj("task", c.task).data["current_run_id"]
+    (req,) = requests(c)
+    assert req["subject"] == {"machine": "task", "id": c.task} and req["transition_id"] == "T06"
+    assert req["run_id"] == run and req["by"] == IF.VERIFIER["id"]
+    (open_,) = c.vc.pending(c.p.prj)
+    assert open_["run_id"] == run and c.vc.pending("prj_01J00000000000000000000009") == []
+    again = c.vc.enqueue(SimpleNamespace(event_id=req["event_id"], args={"machine": "task", "entity_id": c.task,
+                                                                          "transition_id": "T06", "arg": None}))
+    assert again["enqueued_at"] == req["enqueued_at"] and len(requests(c)) == 1     # redelivery: same request
+    with c.p.store.read() as u:
+        ev = [e for e in u.events.since(0) if e.envelope["subject"]["type"] == "record:verification_request"]
+    assert len(ev) == 1 and dict(ev[0].envelope["actor"]) == IF.VERIFIER
+    with pytest.raises(ValidationError):
+        c.vc.enqueue(SimpleNamespace(event_id="evt_01J00000000000000000000009", args={"machine": "task"}))
+    c.vc.stop(c.task)
+    assert c.vc.pending(c.p.prj) == []                       # a stopped run is no longer open work
+
+
+def test_verification_enqueue_for_a_subject_that_already_left_verification_queues_nothing(c):
+    from types import SimpleNamespace
+    c.vc.stop(c.task)
+    c.p.fire("task", c.task, "T19", IF.SVC)                  # CANCELLED before the effect was delivered
+    assert c.vc.enqueue(SimpleNamespace(event_id="evt_01J00000000000000000000008",
+                                        args={"machine": "task", "entity_id": c.task, "transition_id": "T06",
+                                              "arg": None})) is None
+    assert requests(c) == []

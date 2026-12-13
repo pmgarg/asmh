@@ -26,7 +26,8 @@ from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.api.telemetry import Collector, completeness
 from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
-from asmh.security.api import RunRequirements
+from asmh.adapters.container.sandbox import ContainerSandboxBackend
+from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
 from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
@@ -38,11 +39,14 @@ OBJECTIVE = b'{"manifest": {}, "contents": {"objective": "Fix calc.py so add() a
 
 
 class PiPlatform(RunPlatform):
-    def __init__(self, store, clock, root, script):
+    """`script` drives the scripted model double. tools/pi_smoke.py passes script=None with a real route instead
+    (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
+
+    def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN):
         self.root = root
         (root / "model").mkdir()
         (root / "model").chmod(0o777)
-        self.model = ScriptedModel(root / "model" / "model.sock", script)
+        self.model = ScriptedModel(root / "model" / "model.sock", script) if script is not None else None
         self.collector = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25))
         self.wt = root / "piws" / "wt" / "1"
         self.wt.mkdir(parents=True)
@@ -56,21 +60,30 @@ class PiPlatform(RunPlatform):
                        bundle_resolver=lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
                        manifest_resolver=lambda ref: MANIFEST if ref == MREF else None,
                        model_gateway_for=lambda req: self.gateway_for(req), clock=lambda: clock.at,
-                       run_timeout_s=240)
+                       run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id))
         decl = pi.declare()
         super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
                          tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,
-                         context=lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)})
+                         context=lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)},
+                         sandbox=self._sandbox_manager)
+        for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
+            self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
+        transports = {route.name: unix_transport(root / "model" / "model.sock")} if self.model is not None else {}
         self.gateway_for = self.cp.model_gateway_for(
-            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-            transports={"public": unix_transport(root / "model" / "model.sock")},
+            ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+
+    @staticmethod
+    def _sandbox_manager(plat):
+        """B's SandboxManager with C's container backend: the adapter manager's SandboxPort and the C19 handler."""
+        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=lambda run: "wt/1"))
 
     def close(self):
         for rid in list(self.adapter._runs):
             self.adapter.destroy(rid, reason="test cleanup")
-        self.model.close()
+        if self.model is not None:
+            self.model.close()
         self.b2.close()
 
 
@@ -127,6 +140,9 @@ def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_contro
     # the edit was made by Pi's harness tools, in the task's workspace, under permission decisions
     assert (p.wt / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
     assert len(p.model.requests) == 3
+    sb = sandbox_plan(p.eng, run)                                            # B's C19 plan, created by the outbox
+    assert sb["status"] == "ACTIVE" and sb["profile"] == "builder" and sb["stores"] == {
+        "workspace": "rw", "context_bundle": "ro"} and sb["backend"]["paths"]["workspace"] == str(p.wt.resolve())
     # every model call was reserved and settled on the run's budget account (A's ledger, via B's gateway)
     with p.store.read() as u:
         acc = budget_account(ReadView(u), "run", run)
