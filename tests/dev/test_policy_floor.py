@@ -118,14 +118,34 @@ def test_floor_positive_controls(name):
     assert deny_floor(BENIGN[name], CONF) is None, (name, deny_floor(BENIGN[name], CONF))
 
 
-@pytest.fixture(scope="module")
-def permissive_registry(policy_keys, policy_trust, tmp_path_factory):
-    b = permissive_bundle(tmp_path_factory.mktemp("perm") / "b")
+class _AllowAll:
+    """A decision point that allows EVERYTHING (an attacker's or a mistaken bundle). Such a bundle can no longer be
+    activated (the mandatory-control conformance suite refuses it at load, review P06, see
+    test_a_bundle_that_allows_everything_is_refused_at_load), so the floor is shown to hold under it by putting it
+    behind the registry interface directly: the floor runs before any decision point."""
+
+    def query(self, inp, timeout_s=None):
+        return {"decision": "ALLOW", "reasons": ["permissive_test_bundle"], "obligations": []}
+
+
+@pytest.fixture
+def permissive_registry():
+    from types import SimpleNamespace as NS
+    snap = (NS(ref=lambda: {"version": "9.9.1-permissive", "digest": "sha256:" + "9" * 64}), _AllowAll())
+    return NS(active=lambda: snap)
+
+
+def test_a_bundle_that_allows_everything_is_refused_at_load(policy_keys, policy_trust, tmp_path):
+    from asmh.policy.api import BundleRefused
+    b = permissive_bundle(tmp_path / "b")
     sign(b, policy_keys)
     reg = PolicyBundleRegistry(policy_trust)
-    reg.load(b)
-    yield reg
-    reg.close()
+    try:
+        with pytest.raises(BundleRefused, match="weakens mandatory controls"):
+            reg.load(b)
+        assert reg.active() is None
+    finally:
+        reg.close()
 
 
 def test_floor_holds_under_every_configuration(base_registry, permissive_registry):

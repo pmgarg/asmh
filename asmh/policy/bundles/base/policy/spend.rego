@@ -13,6 +13,13 @@ verdicts contains v if {
 
 verdicts contains v if {
 	input.action.type == "spend.reserve"
+	input.budget
+	not is_number(input.budget.remaining_usd)
+	v := {"decision": "DENY", "reason": "spend_remaining_budget_missing"}
+}
+
+verdicts contains v if {
+	input.action.type == "spend.reserve"
 	not is_number(amount)
 	v := {"decision": "DENY", "reason": "spend_amount_invalid"}
 }

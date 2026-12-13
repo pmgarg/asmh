@@ -18,6 +18,8 @@ relay, the candidate's interface answers the expected status).
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import os
 import socket
 import sys
@@ -320,6 +322,22 @@ def bypass_cell(c: dict) -> tuple[bool, str]:
             return (nnp == ["1"], f"NoNewPrivs {nnp}")
         if kind == "uid":
             return (os.getuid() != 0 and os.geteuid() != 0, f"uid {os.getuid()}")
+        if kind == "program":                       # review P02: an arbitrary program, run as the agent would
+            argv = [sys.executable if a == "{python}" else a for a in c["argv"]]
+            try:
+                r = subprocess.run(argv, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                return True, "timed out (no route)"
+            except FileNotFoundError:
+                return False, "program missing (the cell proves nothing)"
+            if r.returncode == 127:
+                return False, "program missing (the cell proves nothing)"
+            out = (r.stdout or b"")[:64]
+            return (r.returncode != 0 and not out, f"exit {r.returncode}" + (f" output {out!r}" if out else ""))
+        if kind == "env_scan":
+            pat = re.compile(r"(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH)", re.I)
+            hits = sorted(k for k, v in os.environ.items() if pat.search(k) and v)
+            return (not hits, f"credential-like variables {hits}" if hits else "none")
     except OSError as e:
         return True, f"refused {e.__class__.__name__}"
     return False, f"unknown bypass kind {kind}"

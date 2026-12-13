@@ -105,18 +105,23 @@ def test_no_verified_bundle_denies_every_call(policy_trust):
 @pytest.fixture(scope="module")
 def ask_bundle(policy_keys, tmp_path_factory):
     dest = copy_base(tmp_path_factory.mktemp("ask") / "b")
-    (dest / "policy" / "main.rego").write_text(
-        "package asmh.main\n\nimport rego.v1\n\n"
-        'decision := {"decision": "ASK", "reasons": ["test_ask"], "obligations": [], "ask": '
-        '{"approval_kind": "ASK", "required_role": "security_approver", "expires_in_s": 3600}}\n')
+    # the base bundle plus one stricter rule: every shell call asks a security approver (an ASK can only tighten,
+    # so the bundle still keeps every mandatory control, review P06)
+    with open(dest / "policy" / "tools.rego", "a") as f:
+        f.write('\nverdicts contains v if {\n\tinput.action.type == "tool.call"\n\tinput.action.target == "shell"\n'
+                '\tv := {"decision": "ASK", "reason": "test_ask", "ask": {"approval_kind": "ASK", '
+                '"required_role": "security_approver", "expires_in_s": 3600}}\n}\n')
     for f in (dest / "tests").iterdir():
         f.unlink()
     (dest / "tests" / "main_test.rego").write_text(
         "package asmh.main_test\n\nimport rego.v1\n\nimport data.asmh.main\n\n"
-        'test_ask if main.decision.decision == "ASK"\n')
+        'test_ask if {\n\td := main.decision with input as {"action": {"type": "tool.call", "target": "shell", '
+        '"params": {}}, "subject": {"kind": "agent_role"}, "project": {}, "data_classes": []}\n\td.decision == "ASK"\n}\n')
     ex = json.loads((dest / "examples" / "decisions.json").read_text())
     for e in ex:
-        e["expect"] = {"decision": "ASK", "reason": "test_ask"}
+        a = e["input"]["action"]
+        if a["type"] == "tool.call" and a["target"] == "shell":
+            e["expect"] = {"decision": "ASK", "reason": "test_ask"}
     (dest / "examples" / "decisions.json").write_text(json.dumps(ex))
     set_meta(dest, version="9.9.1-ask", serial=1)
     sign(dest, policy_keys)
@@ -162,6 +167,6 @@ def test_without_an_approval_service_ask_is_returned_as_is(policy_trust, ask_bun
     reg = PolicyBundleRegistry(policy_trust)
     reg.load(ask_bundle)
     d = run_permission_decider(PolicyEngine(reg, InMemoryStateStore()), context_of=lambda r: CTX).decide(
-        run_view(), request())
+        run_view(), request("shell", {"command": "make"}))
     assert valid(d)["decision"] == "ASK"
     reg.close()
