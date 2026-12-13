@@ -28,7 +28,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import EventDraft, StateStore, Unavailable, ValidationError, new_id, record_digest
 from asmh.policy.bundle import PolicyBundleRegistry
-from asmh.policy.floor import deny_floor
+from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
 from asmh.security.api import telemetry_redact
 
@@ -83,25 +83,27 @@ class PolicyEngine:
         return sum(n for (r, _, _), n in self._denied.items() if r == run_id)
 
     # ------------------------------------------------------------------ decide
-    def decide(self, raw_input: Mapping[str, Any]) -> dict[str, Any]:
+    def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
+        """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params)."""
         start = time.perf_counter()
-        inp, out = self._evaluate(raw_input)
+        inp, out = self._evaluate(raw_input, confinement)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
-        self._log(inp, out, latency_ms)
+        self._log(inp, out, latency_ms, confinement)
         return out
 
-    def recheck(self, raw_input: Mapping[str, Any]) -> dict[str, Any]:
+    def recheck(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
         """The same pipeline WITHOUT its own log write, for guards that re-decide inside a committing transaction
         (INV-16: `policy_allow_current` at I01), where the store refuses a nested transaction. The caller's
         transition records the outcome (its event on success, a `request.rejected` event with the reasons on
         failure), so the result is still in the hash-chained log. Never use it to authorise anything else."""
-        return self._evaluate(raw_input)[1]
+        return self._evaluate(raw_input, confinement)[1]
 
-    def _evaluate(self, raw_input: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _evaluate(self, raw_input: Mapping[str, Any],
+                  confinement: Confinement | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
         decision_id = new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
-        d, stage = self._decide(inp)
+        d, stage = self._decide(inp, confinement)
         active = self.registry.active()
         if active is not None and stage not in ("invalid_input",):
             bundle_ref = active[0].ref()
@@ -129,7 +131,7 @@ class PolicyEngine:
         pd = a.get("params_digest")
         return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
 
-    def _decide(self, inp: dict[str, Any]) -> tuple[Mapping[str, Any], str]:
+    def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None) -> tuple[Mapping[str, Any], str]:
         def deny(*reasons: str) -> dict[str, Any]:
             return {"decision": "DENY", "reasons": list(reasons), "obligations": []}
 
@@ -145,7 +147,7 @@ class PolicyEngine:
         prior = self.prior_denials(run_id, action["type"], action["params_digest"])
         inp["history"] = {"prior_denials_same_params": prior}
         try:
-            floor = deny_floor(inp)
+            floor = deny_floor(inp, confinement)
         except Exception:  # noqa: BLE001 - the floor itself failed: fail closed
             return deny("fail_closed", "deny_floor_error"), "floor"
         if floor:
@@ -173,7 +175,8 @@ class PolicyEngine:
         return d, "pdp"
 
     # ------------------------------------------------------------------ decision log (K6 section 5)
-    def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float) -> None:
+    def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float,
+             confinement: Confinement | None = None) -> None:
         subj = inp.get("subject") if isinstance(inp.get("subject"), Mapping) else {}
         proj = inp.get("project") if isinstance(inp.get("project"), Mapping) else {}
         action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
@@ -188,6 +191,9 @@ class PolicyEngine:
                    "ts": _ts(self.clock()), "action_type": str(action.get("type", "")),
                    "params_digest": out["params_digest"], "run_id": subj.get("run_id"),
                    "input_redacted": redact(inp) if out["reasons"][-1:] != ["invalid_input"] else {"invalid": True}}
+        if confinement is not None:                    # the trusted roots the floor used, so the decision is auditable
+            payload["confinement"] = {"workspace_root": confinement.workspace_root,
+                                      "outputs_root": confinement.outputs_root}
         if project_id is None or not re.match(r"^prj_", project_id):
             raise Unavailable("decision has no valid project id: refused without logging (nothing may execute)",
                               decision=out["decision"])
