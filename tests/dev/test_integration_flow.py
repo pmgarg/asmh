@@ -2139,17 +2139,40 @@ def _protected_test(p, t):
     return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
 
 
+def _product_repo(root):
+    """The evaluation project's repository: `main` holds the control plane's empty initial commit (CR-0010 greenfield
+    intake); every build commits on its own task branch and merges only through D's integration controller."""
+    from tests.dev import test_verify_service as TVS
+    repo = root / "product"
+    repo.mkdir(parents=True, exist_ok=True)
+    TVS.git(repo.parent, "init", "-q", "-b", "main", str(repo))
+    TVS.git(repo, "-c", "user.name=c", "-c", "user.email=c@x", "commit", "-q", "--allow-empty", "-m", "intake")
+    return repo
+
+
 def _build(p, t):
-    """The builder's run: the product (an add service over HTTP) committed in the task's workspace repository; the
-    result names its commit and claims the one criterion it implements."""
+    """The builder's run: the product (an add service over HTTP) committed on the task's branch of the project
+    repository; the result names its commit and claims the one criterion it implements; the run proposes the merge
+    of that branch into main (D's merge.request, decided later by the integration controller)."""
     from tests.dev import test_verify_isolation as TVI
     from tests.dev import test_verify_service as TVS
-    root = p.work / t.entity_id
-    root.mkdir(parents=True, exist_ok=True)
-    repo, sha = TVS.make_repo(root, TVS.GOOD, {"server.py": TVI.SERVER % {"probes": [], "skew": 0}})
+    repo, branch = p.product_repo, f"task/{t.entity_id}"
+    files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE,
+             "server.py": TVI.SERVER % {"probes": [], "skew": 0}}
+    TVS.git(repo, "checkout", "-q", "-B", branch, "main")
+    for k, v in files.items():
+        (repo / k).parent.mkdir(parents=True, exist_ok=True)
+        (repo / k).write_text(v)
+    TVS.git(repo, "add", "-A")
+    TVS.git(repo, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", f"build {t.entity_id}")
+    sha = TVS.git(repo, "rev-parse", "HEAD")
+    TVS.git(repo, "checkout", "-q", "main")
     p.repos[t.data["current_run_id"]] = repo
     crit = thaw(t.data["acceptance_criteria_refs"])[0]
-    return [("result", None, {"commit": sha, "claims": [f"{crit}: a manager can approve a pending expense"]})]
+    out = [("result", None, {"commit": sha, "claims": [f"{crit}: a manager can approve a pending expense"]})]
+    if getattr(p, "merges", False):
+        out.insert(0, ("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}))
+    return out
 
 
 TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
@@ -2171,6 +2194,16 @@ TRIAL_SCRIPT = {
 }
 
 
+def _latest_build_repo(p, pid):
+    """The work tree of the project's latest verified build (the integrated candidate until a merge exists)."""
+    builds = [t for t in p.tasks() if t.data.get("project_id") == pid and t.state == "SUCCEEDED"
+              and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
+    if not builds:
+        return None
+    last = max(builds, key=lambda t: str((t.data.get("verification_job") or {}).get("verified_at") or ""))
+    return p.repos.get(last.data.get("current_run_id"))
+
+
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None, run_result_of=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
@@ -2181,13 +2214,20 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     proto, review = _eval_protocol()
     rule = RuleCheck(proto, review)
     versions: list = []                      # D's committed-state provider, bound once the engine exists
+    sysev: list = []                         # D's P12 reader, bound once the plane exists
     p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
-                 current_versions_of=lambda pid, d: versions[0](pid, d))
+                 current_versions_of=lambda pid, d: versions[0](pid, d),
+                 system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [])
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = new_id("prj")
     from asmh.evals.api import protocol_digest
     from asmh.verify.api import verification_versions
     versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL))
+    if evidence is not None:
+        from asmh.thread.api import evidence_status
+        from asmh.verify.api import system_evidence
+        sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
+                                     evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET,
@@ -2201,6 +2241,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     agents.append(ScriptedAgents(p, b2, ids, script))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts)
     p.work, p.repos = (work or Path(tempfile.mkdtemp())), {}
+    p.product_repo = _product_repo(p.work)
     build_job = None
     if evidence is not None:
         from asmh.verify.api import EvidencePublisher, build_jobs
@@ -2224,6 +2265,15 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     workers = {"protected_tests": lambda pid: said(jobs.order_missing(pid)),
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
                "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
+    if evidence is not None:
+        from asmh.verify.api import SystemVerification, system_jobs
+        tm = p.cp.trace_maintainer()
+        system = SystemVerification(p.eng, verifier, pub, p.clock.iso)
+        system_job = system_jobs(p.eng, repo_of=lambda pid: _latest_build_repo(p, pid),
+                                 product_of=lambda pid: TRIAL_PRODUCT, protected_store_of=p.cp.protected_store_of)
+        workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
+        workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
+                                         for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
                             max_rounds=rounds, wait=lambda s: None)
     rec = p.conductor.run()

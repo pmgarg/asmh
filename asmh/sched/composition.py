@@ -48,7 +48,8 @@ from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
 from asmh.req.api import proposal_committers as req_committers
-from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
+from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
+                                               IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
@@ -69,7 +70,8 @@ from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
                                api_token_verifier, broker_effects, sandbox_effects)
-from asmh.thread.api import (CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_guards,
+from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
+                             thread_effects, trace_guards,
                              trace_impact)
 from asmh.verify.api import CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
@@ -258,6 +260,7 @@ class ControlPlane:
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
+        self._integration: dict[str, IntegrationController] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
 
@@ -317,9 +320,54 @@ class ControlPlane:
                                            evidence_status=evidence_status)}
 
     def _trace_versions(self, view, project_id: str):
-        """B's P10 trace report reads node versions from the guard's own view (A's resolver)."""
-        extra = (lambda t, i: self.trace_extra(project_id, t, i)) if self.trace_extra else None
+        """B's P10 trace report, committers and trace maintainer read node versions from the caller's view (A's
+        resolver); EVIDENCE nodes resolve through B's evidence_node_versions over the project's signed store and the
+        versions in force for the project (one current_of for all three, B 10f)."""
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        evidence = evidence_node_versions(store, self._project_versions(view, project_id))
+
+        def extra(t: str, i: str):
+            if t == "EVIDENCE":
+                return evidence(t, i)
+            return self.trace_extra(project_id, t, i) if self.trace_extra else None
         return trace_node_versions(view, project_id, extra=extra)
+
+    @staticmethod
+    def _verified_builds(view, project_id: str) -> dict[str, tuple[str, dict]]:
+        """Per criterion: (verified_at, data) of the latest SUCCEEDED IMPLEMENTATION/REPAIR task naming it."""
+        builds: dict[str, tuple[str, dict]] = {}
+        for t in view.projections("task"):
+            d = t.data
+            if (d.get("project_id") != project_id or t.state != "SUCCEEDED"
+                    or d.get("kind") not in ("IMPLEMENTATION", "REPAIR")):
+                continue
+            at = str((d.get("verification_job") or {}).get("verified_at") or "")
+            for crit in d.get("acceptance_criteria_refs") or ():
+                if crit not in builds or at > builds[crit][0]:
+                    builds[crit] = (at, thaw(d))
+        return builds
+
+    def _project_versions(self, view, project_id: str) -> CurrentVersions | None:
+        """The versions in force for the project's increment: those of its latest verified build task (D's
+        verification_versions over that task's verification job). No build verified yet, or no provider: None."""
+        if self.current_versions_of is None:
+            return None
+        builds = self._verified_builds(view, project_id)
+        if not builds:
+            return None
+        _, data = max(builds.values(), key=lambda b: b[0])
+        return self.current_versions_of(project_id, data)
+
+    def trace_maintainer(self) -> Any:
+        """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
+        from the current design record, verifies links from CURRENT PASS evidence and implements links once a
+        verified baseline names the commit; the deriver proposes, the verification controller validates."""
+        def design_of(view, pid):
+            content, _ = compilation_of(current_design_record(view, pid))
+            return content
+        return TraceMaintainer(self.engine, current_of=self._trace_versions,
+                               evidence_store_of=self.evidence_store_of or (lambda _pid: None),
+                               current_versions=self._project_versions, design_of=design_of, clock=self.clock.iso)
 
     def _protected_readiness(self, project_id: str, obligation_ids):
         """D's obligation_readiness for P07 protected_suite_ready; no store composed = None (the guard refuses)."""
@@ -344,16 +392,7 @@ class ControlPlane:
         # The versions in force for a criterion are those of the build task that verifies it now: the latest
         # SUCCEEDED IMPLEMENTATION/REPAIR task naming the criterion (its verification job binds candidate, suite,
         # environment). No such task: the project's versions with no candidate (nothing is CURRENT, fail closed).
-        builds: dict[str, Any] = {}
-        for t in view.projections("task"):
-            d = t.data
-            if (d.get("project_id") != project_id or t.state != "SUCCEEDED"
-                    or d.get("kind") not in ("IMPLEMENTATION", "REPAIR")):
-                continue
-            at = str((d.get("verification_job") or {}).get("verified_at") or "")
-            for crit in d.get("acceptance_criteria_refs") or ():
-                if crit not in builds or at > builds[crit][0]:
-                    builds[crit] = (at, thaw(d))
+        builds = self._verified_builds(view, project_id)
         out: dict[str, tuple[str | None, list[str]]] = {}
         for crit in criteria:
             task_data = builds.get(crit, (None, {}))[1]
@@ -553,6 +592,43 @@ class ControlPlane:
         reg = self.capabilities.register(project_id) or {"project_id": project_id, "capabilities": [], "cycles": []}
         return record_digest({k: v for k, v in reg.items() if not k.startswith("_")})
 
+    def config_digest(self, project_id: str) -> str:
+        """BaselineSources port: digest of the project's configuration as committed now (risk class, budget, owner,
+        evaluation metadata; the state machine's bookkeeping excluded)."""
+        with self.store.read() as u:
+            p = u.projections.get("project", project_id)
+        if p is None:
+            raise NotFound(f"project {project_id}")
+        d = thaw(p.data)
+        return record_digest({k: d.get(k) for k in ("project_id", "owner", "risk_class", "budget", "evaluation",
+                                                       "request_accepted")})
+
+    def build_artifacts(self, task_id: str, commit: str) -> dict[str, str]:
+        """BaselineSources port: the verified candidate's build artifacts {ref: digest}, from the verification job the
+        controller recorded on the task (the frozen candidate archive), only for the commit that job verified."""
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+        job = thaw((t.data if t else {}).get("verification_job") or {})
+        if job.get("candidate") != commit or not job.get("candidate_digest"):
+            return {}
+        return {f"candidate:{commit}": job["candidate_digest"]}
+
+    def integration_controller(self, host: Any, checks: Any, *, project_id: str) -> IntegrationController:
+        """D's integration controller of the project (S1.17.1), once per project: merge requests (D's merge.request
+        committer reaches it through this plane), the MERGE authorisation, reconciliation and the verified baseline.
+        A merged tree that differs from the tested one holds the project and escalates to the owner."""
+        if project_id in self._integration:
+            raise Conflict(f"project {project_id} already has an integration controller")
+
+        def incident(inc: Mapping[str, Any]) -> None:
+            self._hold(project_id, f"{inc.get('kind')}: {inc.get('target_branch')}")
+            self._escalate(project_id, {"incident": dict(inc)})
+        ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,
+                                    baseline=BaselineSources(self.config_digest, self.capability_register_digest,
+                                                             self.build_artifacts))
+        self._integration[project_id] = ctl
+        return ctl
+
     def intake_baseline(self, controller: Any, approval_id: str, *, target_branch: str = "main") -> dict:
         """CR-0010 (owner card 2026-12-13): baseline 0 of the controller's project is the owner-accepted intake
         commit, recorded by D's integration controller from the project's DISCOVERY approval, judged current by B."""
@@ -668,6 +744,7 @@ class ControlPlane:
         offers stays refused at run time (fail closed). `owners` adds test-only parts."""
         ports = {"protected_store_of": self.protected_store_of, "obligation_of": self._obligation,
                  "approved_criteria_of": self._approved_criteria, "critical_of": self._critical,
+                 "integration_of": self._integration.get,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  **dict(verify_ports or {})}
