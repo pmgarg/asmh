@@ -57,3 +57,31 @@ These stories are now exercised on the composed ControlPlane (tests/dev/test_int
 - S1.5.4: RoutedGateway on A's budget, through C's Pi model port;
 - S1.10.1 and S1.10.2: signed evidence produced by SigningService and verified on every read; unsigned and STALE records refused at T12;
 - S1.12.2: evidence_guards at T12, the fail-closed path without a store, and mark_stale in the same transaction as T20.
+
+## Batch 10b (base: main 3f78622, checkpoint 8): candidate eb6e8dd4ae7ce522e66e9df746599d8a5099afcb
+
+CI: https://github.com/pmgarg/asmh/actions/runs/49082553161. KVM: https://github.com/pmgarg/asmh/actions/runs/49082553179 (10/10 roles PASS, 0 failed cells).
+
+**S1.4.4: the judge path goes through workstream D's TestInterfaceGateway** (ws-d-batch-19, now in main). The path is:
+
+judge → gateway on the judge's tap (the sample product manifest's declared routes) → controller forwarder → the candidate VM's vsock interface.
+
+- The guest runs D's interface_cells: 9 test_interface:* cells, all as expected.
+- On the host, cell_problems(cells, results, gateway audit) is empty, and 3 connections were forwarded.
+- The raw relay and the judge's vsock device are removed.
+- This exercises D's S1.18.2 integration item.
+
+**S1.5.1 / S1.5.2: run-lifecycle outbox effects** (asmh/security/run_effects.py).
+
+SandboxManager serves sandbox.create and sandbox.destroy (owner C19.sandbox_manager):
+- plan_vm runs per run;
+- each run gets a record:sandbox, read through sandbox_plan;
+- it also acts as C's SandboxPort.
+
+RunCredentials serves credentials.revoke (owner C19.broker):
+- it refuses with Conflict while the run's lease is still live;
+- it calls broker.revoke_run;
+- it writes record:credential_revocation;
+- restore() re-applies recorded revocations after a restart.
+
+Workstream A composes both in ControlPlane (checkpoint 8).
