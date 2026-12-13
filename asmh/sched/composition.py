@@ -45,7 +45,7 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
-                             make_effects)
+                             make_effects, run_permission_decider)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
@@ -477,15 +477,20 @@ class ControlPlane:
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
 
-    def sandboxes(self, backend: Any, *, state_dirs: tuple[str, ...], mount_plan_check: Callable | None = None
+    def sandboxes(self, backend: Any, *, state_dirs: tuple[str, ...], mount_plan_check: Callable | None = None,
+                  workspace_of: Callable[[str], Any] | None = None, candidate_roots: tuple[str, ...] = ()
                   ) -> SandboxManager:
         """K2 sandbox.create / sandbox.destroy (owner C19.sandbox_manager = B): B's SandboxManager over a runtime's
         backend (C's ContainerSandboxBackend, Firecracker on the KVM runner), registered on the dispatcher. The
-        control plane's own state directories are passed so no sandbox plan can mount them (S1.1.4). The same
+        control plane's own state directories are passed so no sandbox plan can mount them (S1.1.4). CR-0014: the
+        runtime's `workspace_of(run_id)` (the {ref, mode} its K1 start request names) and the host roots holding
+        candidate code (`candidate_roots`) are passed through, so B's manager checks the profile's store reference
+        and read-only mode independently of the runtime adapter. The same
         manager is the SandboxPort for C's AdapterManager (runtime_path(sandbox=...)). Composed once per plane."""
         if not state_dirs:
             raise ValidationError("sandboxes: the control plane's state directories are required (S1.1.4)")
-        manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check)
+        manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
+                                 workspace_of=workspace_of, candidate_roots=tuple(candidate_roots))
         for effect, (owner, handler) in sandbox_effects(manager).items():
             self.dispatcher.register(effect, owner, handler)
         return manager
@@ -632,17 +637,46 @@ class ControlPlane:
             mr = ctx.view.projection("record:merge_request", origin.split(":", 1)[1])
             if mr is not None and mr.data.get("intent") == ctx.entity.entity_id and mr.data.get("status") == "AUTHORISED":
                 subject = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "role": "integration_controller"}
-        prj = ctx.view.projection("project", pid) if isinstance(pid, str) else None
-        if subject is None or prj is None:
+        part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
+        if subject is None or part is None:
             return None
-        acc = budget_account(ctx.view, "project", pid) or {}
+        return {"subject": subject, **part, "data_classes": [], "history": {"prior_denials_same_params": 0}}
+
+    def _project_decision_part(self, view: Any, pid: str) -> dict[str, Any] | None:
+        """The K6 input parts the plane knows about a project (project, budget, context.time), from committed state."""
+        prj = view.projection("project", pid)
+        if prj is None:
+            return None
+        acc = budget_account(view, "project", pid) or {}
         lim, spent = acc.get("limits") or {}, acc.get("spent") or {}
         remaining = float(lim.get("cost_usd", 0)) - float(spent.get("cost_usd", 0)) if "cost_usd" in lim else 0.0
-        return {"subject": subject,
-                "project": {"id": pid, "profile": list(self.profiles_of(pid) or ()),
+        return {"project": {"id": pid, "profile": list(self.profiles_of(pid) or ()),
                             "risk_class": prj.data.get("risk_class") or "MEDIUM", "lifecycle_state": prj.state},
-                "data_classes": [], "budget": {"remaining_usd": max(0.0, remaining)},
-                "context": {"time": self.clock.iso()}, "history": {"prior_denials_same_params": 0}}
+                "budget": {"remaining_usd": max(0.0, remaining)}, "context": {"time": self.clock.iso()}}
+
+    def run_permissions(self, *, rejection_limit: int | None = None) -> Any:
+        """K1 permission requests decided by B's policy engine (the run endpoints' `policy=`): every tool call of
+        every run is a logged K6 tool.call decision under the active signed bundle; ASK follows B's PEP (one ASK
+        approval per scope, the run is suspended at T07); DENY at the run's rejection limit says so. Needs the
+        plane's policy engine (none: refused here, never an allow-all). The context comes from committed state: the
+        run's task (role, K5 task kind) and its project (profile, risk class, lifecycle state, remaining budget)."""
+        if self.policy_engine is None:
+            raise ValidationError("run_permissions: no policy engine composed (K1 permission requests fail closed)")
+        kw = {} if rejection_limit is None else {"rejection_limit": rejection_limit}
+        return run_permission_decider(self.policy_engine, context_of=self._run_permission_context,
+                                      approvals=self.approvals, **kw)
+
+    def _run_permission_context(self, run: Any) -> dict[str, Any]:
+        with self.store.read() as u:
+            view = ReadView(u)
+            task = view.projection("task", run.task_id)
+            if task is None or task.data.get("project_id") != run.project_id:
+                raise PolicyDenied(f"run {run.run_id} has no task {run.task_id} in project {run.project_id}")
+            part = self._project_decision_part(view, run.project_id)
+        if part is None:
+            raise PolicyDenied(f"run {run.run_id}: no project {run.project_id}")
+        return {"role": task.data.get("role"), "task_kind": task.data.get("kind"), **part,
+                "data_classes": list(task.data.get("data_classes") or ())}
 
     def _merge_binding_current(self, ctx: Any):
         """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""
