@@ -6,7 +6,8 @@ forge or change:
 
 * it may only be present when the project is CREATED, and only when the creating actor is the trial runner service
   identity (`TRIAL_RUNNER`); any other creator (a human over the API, another service) is refused;
-* its shape is fixed: protocol_digest (sha256:<64 hex>), trial_id, arm (non-empty strings), nothing else;
+* its shape is fixed: protocol_digest (sha256:<64 hex>), trial_id, arm (non-empty strings), optionally slice (the
+  protocol slice id, e.g. SLICE-1: CR-0012 amendment 3 binds a slice's QA pre-attested manifest), nothing else;
 * after creation no write may add, change or remove it (record_data, an effect's patch, a transition);
 * the check runs at every project write in the engine (`TransitionEngine._write_entity` and `transition`), in the
   committing transaction, so there is no write path around it.
@@ -21,6 +22,7 @@ from typing import Any, Mapping
 
 TRIAL_RUNNER = {"id": "asmh-trial-runner", "kind": "service"}
 EVALUATION_KEYS = frozenset({"protocol_digest", "trial_id", "arm"})
+OPTIONAL_EVALUATION_KEYS = frozenset({"slice"})    # CR-0012 amendment 3: the protocol slice of the trial
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _MISSING = object()
 
@@ -29,11 +31,12 @@ def evaluation_shape_problems(value: Any) -> list[str]:
     if not isinstance(value, Mapping):
         return ["evaluation data must be a mapping"]
     out = []
-    if set(value) != EVALUATION_KEYS:
-        out.append(f"evaluation data has exactly the keys {sorted(EVALUATION_KEYS)}")
+    if not EVALUATION_KEYS <= set(value) <= EVALUATION_KEYS | OPTIONAL_EVALUATION_KEYS:
+        out.append(f"evaluation data has exactly the keys {sorted(EVALUATION_KEYS)} (and optionally "
+                   f"{sorted(OPTIONAL_EVALUATION_KEYS)})")
     if not isinstance(value.get("protocol_digest"), str) or not _DIGEST.match(value.get("protocol_digest", "")):
         out.append("evaluation.protocol_digest is sha256:<64 hex>")
-    for k in ("trial_id", "arm"):
+    for k in ("trial_id", "arm") + (("slice",) if "slice" in value else ()):
         if not isinstance(value.get(k), str) or not value.get(k, "").strip():
             out.append(f"evaluation.{k} is a non-empty string")
     return out
