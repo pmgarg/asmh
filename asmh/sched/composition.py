@@ -37,7 +37,7 @@ from typing import Any, Callable, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
@@ -146,6 +146,7 @@ class ControlPlane:
 
     def __post_init__(self):
         self.subject_binds = {"project": project_binds, "artifact": design_binds, "task": task_binds,
+                              "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
                               "requirement": compose_binds(requirement_binds,
                                                            threat_model.spec_binds_provider(self.profiles_of)),
                               **dict(self.binds)}
@@ -175,6 +176,7 @@ class ControlPlane:
                                          brownfield_verified=self.brownfield_verified,
                                          system_evidence=self.system_evidence, runtime_manifest=self.runtime_manifest,
                                          retirement_evidence=self.retirement_evidence).predicates()),
+                 ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
@@ -215,6 +217,7 @@ class ControlPlane:
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
+        self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
@@ -561,11 +564,25 @@ class ControlPlane:
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts)
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
+            jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
         return jobs
+
+    def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:
+        """S1.16.2: the side-effect executor (only caller of external targets) and the reconciler on this control
+        plane's dispatcher, one target adapter per intent kind (e.g. MERGE -> merge_adapter(...)). Both use the
+        control-plane clock, which measures the settle windows of external-operations.yaml. Composed once."""
+        if self._reconciler is not None:
+            raise Conflict("external operations are already composed on this control plane")
+        self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
+                                 SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)
+        self._reconciler = Reconciler(self.engine, adapters, clock=self.clock.ts)
+        self.dispatcher.register("reconciler.enqueue", Reconciler.owner, self._reconciler.handle)
+        return self._reconciler
 
     def merge_adapter(self, host: Any, *, project_id: str, repo: str, protected: Any) -> MergeAdapter:
         """MERGE target of the side-effect executor: every protected-branch move goes through B's source provenance

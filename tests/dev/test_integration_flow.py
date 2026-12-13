@@ -1555,10 +1555,6 @@ NOT_YET_IMPLEMENTED = {
                      "product_validation_pass", "release_admissible", "release_authorization_stale",
                      "release_digests_unchanged", "release_requirements_current", "staging_authorization_current",
                      "staging_evidence_current"), "RELEASE_PHASE_4"),
-    # side-effect intent machine (K2 I01-I09): S1.16.2 (A), external-operation intents
-    **dict.fromkeys(("fencing_current", "no_conflicting_intent", "executor_response_recorded", "confirmed_absent",
-                     "observed_present", "observed_different", "reconcile_indeterminate",
-                     "mismatch_resolution_recorded"), "S1.16.2_INTENTS"),
     # research and design stage (P05, P07): S1.16.1 part 2 (A), on the phase 1 fallbacks (EXPERT_REVIEW_ROUTE,
     # MANUAL_DESIGN_RECORD); P10 trace report (SR-11, trace validation report)
     **dict.fromkeys(("research_resolved", "adrs_accepted", "interface_reviews_resolved", "architecture_selected",
@@ -1582,7 +1578,7 @@ def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
         f"implemented but still listed: {sorted(set(NOT_YET_IMPLEMENTED) - unowned)}; "
         f"unowned and unlisted: {sorted(unowned - set(NOT_YET_IMPLEMENTED))}")
     implemented = used - unowned
-    assert len(implemented) == 65 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
+    assert len(implemented) == 73 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
 
 
 def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
@@ -1601,3 +1597,42 @@ def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
     p.eng.transition(Command("requirement", rid, "Q05", p.proj("requirement", rid).version, OWNER, "q05", p.prj,
                              guard_inputs={"session": True}))
     assert p.state("requirement", rid) == "WITHDRAWN"
+
+
+def test_external_operations_are_composed_once_with_the_control_plane_clock(store):
+    """S1.16.2 on the production plane: the executor and reconciler serve intent.execute / reconciler.enqueue, the
+    maintenance slot re-observes UNKNOWN intents, and the I07 resolution needs B's ESCALATION bound to the intent
+    (intent_binds). Claiming an intent (I01) also needs B's policy engine with an owner-signed bundle, which the
+    production plane does not have until the policy key ceremony: I01 refuses (fail closed)."""
+    from asmh.core.api import intent_binds, submit_intent
+    clock = Clock()
+    cp = ControlPlane(store, DIRECTORY, clock)
+    assert "intent_reconcile" not in cp.maintenance(new_id("prj")).jobs
+    seen = []
+
+    class Ticket:
+        def perform(self, intent, *, idempotency_key):
+            seen.append(idempotency_key)
+            return {"id": "T-1"}
+
+        def observe(self, intent):
+            return "PRESENT", {}
+    rec = cp.external_operations({"TICKET": Ticket()})
+    with pytest.raises(Conflict):
+        cp.external_operations({"TICKET": Ticket()})
+    prj = new_id("prj")
+    assert "intent_reconcile" in cp.maintenance(prj).jobs and rec.reconcile_pending() == {}
+    iid = submit_intent(cp.engine, "TICKET", "tracker:ops", {"title": "x"}, project_id=prj, actor=SVC,
+                        origin="ops:1", idempotency_key="t1")
+    clock.advance(days=30)                                      # the outbox row carries the store's wall time
+    cp.dispatcher.drain()
+    with store.read() as u:
+        it = u.projections.get("side_effect_intent", iid)
+        assert intent_binds(ReadViewOf(u), iid)["fingerprint"] == it.data["fingerprint"]
+    assert it.state == "ABORTED" and seen == []                # I01 refused (no policy engine) -> I08, no call
+    assert cp.owners["mismatch_resolution_recorded"] == "A" and cp.owners["policy_allow_current"] == "B"
+
+
+def ReadViewOf(u):
+    from asmh.core.api import ReadView
+    return ReadView(u)
