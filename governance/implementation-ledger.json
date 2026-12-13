@@ -2858,7 +2858,8 @@
    "integrated_tests": [
     "tests/dev/test_integration_flow.py::test_cancel_of_a_silent_run_revokes_authority_at_the_timeout_then_cancels",
     "tests/dev/test_integration_flow.py::test_cancel_with_an_unreachable_sandbox_manager_keeps_the_run_cancelling",
-    "tests/dev/test_integration_flow.py::test_cancel_of_a_verifying_task_stops_d_verification_first"
+    "tests/dev/test_integration_flow.py::test_cancel_of_a_verifying_task_stops_d_verification_first",
+    "tests/dev/test_integration_flow.py::test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled"
    ]
   },
   "S1.2.7": {
@@ -3055,8 +3056,15 @@
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
     "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)",
-    "B (C19 per K2 effects): outbox handlers for sandbox.create, sandbox.destroy, credentials.revoke (unowned in the composed plane; pinned in the drill)",
-    "D (C13): outbox handler for verification.enqueue (unowned; pinned in the drill)",
+    {
+     "item": "B (C19.broker per K2 effects): outbox handler for credentials.revoke, composed by ControlPlane.credentials(broker); every EXPIRED run in the drill has record:credential_revocation",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
+    "B (C19.sandbox_manager per K2 effects): outbox handlers for sandbox.create, sandbox.destroy (B's SandboxManager needs C's SandboxBackend; pinned unowned in the drill)",
+    {
+     "item": "D (C13.controller): outbox handler for verification.enqueue, registered by ControlPlane.verification()",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
     "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)"
    ]
   },
