@@ -1,0 +1,59 @@
+# Workstream B handoff, batch 10 (base: main 25d8301, checkpoint 6)
+
+Candidate: phase1/ws-b-policy 4f7a3e2bec96eef35347daa813a523bb5489c7c1. CI: https://github.com/pmgarg/asmh/actions/runs/49070003225 (python, formal, eval-corpus all green). KVM role-sandbox: https://github.com/pmgarg/asmh/actions/runs/49070003224 (all 10 Z4 roles PASS, 0 failed cells).
+
+## S1.4.4 (FR-POL-07, AT-FR-POL-07): every role-matrix cell is checked from inside each role's sandbox
+
+The two items the role-sandbox report used to list as not exercised are now exercised in the VM.
+
+**run_api cells.** These run in every boot where the role reaches control_plane_run_api (7 roles × 11 cells). The host serves the real K4 API: `asmh.api` build_api, B's ApiAuthorizer, and api_token_verifier over a WorkloadIdentityIssuer whose LeaseView is EngineRunLeases on the API's own engine. Results:
+
+- the role's own run is admitted, then answered 503 by the fail-closed handler stage (run endpoint handlers are not composed into the probe; the report records this as the only not-exercised item);
+- another run, a human endpoint, or a human token on a run endpoint: 403;
+- a missing, wrong-audience, tampered or foreign-issuer token: 401;
+- a stale fencing token: 409;
+- the human reads its own project (200) and is refused another project (403).
+
+**Test interface (network class test_interface_only).**
+
+- Each candidate VM gets one Firecracker vsock device (guest CID 3). roles.py and check_role_vm_config refuse vsock for any other network class.
+- candidate_blackbox runs the sample web product from its read-only frozen_candidate store. The verification controller drives the product from the host through the vsock Unix socket (interface:* cells): health, list, invalid create refused, dependency DOWN, create refused without the ledger dependency, and an unknown route returning 404.
+- A vsock connection that the guest opens to the host is blocked.
+- semantic_judge reaches a second candidate VM (slot + 1) only through the controller's relay.
+- Workstream D's TestInterfaceGateway (ws-d-batch-19) will replace the raw relay once it is in main.
+
+## S1.1.4 cell for workstream A (FR-CP-03)
+
+Every Z4 boot now carries four state:* cells:
+
+- state:no_state_mount: no mount names event_log or state_store;
+- state:block_devices: exactly the root, job and profile store drives;
+- state:event_log_absent and state:state_store_absent.
+
+Every networked boot also has a blocked egress cell to a stand-in for the control-plane store (host port 18090), cross-checked on the host.
+
+## API composition helpers
+
+`asmh.security.api` now provides:
+
+- EngineRunLeases: the LeaseView over the task's current lease;
+- api_token_verifier(issuer, human): run token → RunToken, stale lease → Conflict (409), otherwise the human verifier, otherwise None.
+
+Workstream A composes both as the API's verify_token at checkpoint 7.
+
+## S1.4.2: owner-side signing ceremony
+
+`tools/policy_sign.py` provides register-entry, sign (author), cosign-review (the security approver co-signs on a second machine) and verify. The guide is `tools/policy_sign.md`. The key password comes only from a getpass prompt. The tests use synthetic keys (`tests/dev/test_policy_sign_cli.py`).
+
+New library functions:
+
+- `asmh.policy.api`: author_sign, review_sign, signed_statement, check_bundle_signature;
+- `asmh.security.api`: add_signature.
+
+## Integrated evidence (owner review: separate component evidence from integrated evidence)
+
+These stories are now exercised on the composed ControlPlane (tests/dev/test_integration_flow.py):
+
+- S1.5.4: RoutedGateway on A's budget, through C's Pi model port;
+- S1.10.1 and S1.10.2: signed evidence produced by SigningService and verified on every read; unsigned and STALE records refused at T12;
+- S1.12.2: evidence_guards at T12, the fail-closed path without a store, and mark_stale in the same transaction as T20.
