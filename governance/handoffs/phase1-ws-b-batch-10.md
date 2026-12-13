@@ -217,3 +217,38 @@ carry the keys yet. `test_register_well_formedness_check_catches_bad_registers` 
 registers: a service signer, an owner role, a missing approver, and one principal holding both roles. I checked it
 locally against a register with two distinct human keys (passes, together with test_approvals' waiver tests). The
 base bundle stays unsigned.
+
+## 10l. Deny floor on real runs (S1.4.1; CR-0014): trusted roots, compound commands, run outputs
+
+Integration (WS-A, 2026-12-13 ~14:00 UTC) found three floor rules that blocked real Pi runs on the signed base bundle.
+
+- **(a) Trusted write roots.** `asmh.policy.api.Confinement(workspace_root, outputs_root)` holds the run's trusted
+  write roots. They come from control-plane data (the run's sandbox plan, as the runtime sees the paths) and never
+  from tool params. `PolicyEngine.decide/recheck(inp, confinement=)` hand them to `deny_floor(inp, confinement)`
+  beside the K6 input. The frozen K5 decision-input `context` is closed (additionalProperties false), so they cannot
+  go there without a CR. The `policy.decided` event records them (`payload.confinement`), which keeps the decision
+  auditable. `run_permission_decider` reads them from `context_of(run)["confinement"]`; A composes that key in
+  `ControlPlane._run_permission_context`. A `workspace_root` in the tool params is now DENY
+  `untrusted_workspace_root` for any tool call, and params stay on the registry's input_schema. Without a
+  confinement, every write is DENY `write_outside_workspace`. A root must be absolute and normalised, and `/` is
+  refused.
+- **(b) Quote-aware compounds.** `_segments` tokenises with `shlex` punctuation_chars. `;`, `&&`, `||`, `|`, `&`,
+  newlines and parentheses separate commands only outside quotes. Redirection operators are dropped; their targets
+  stay as words. Leading shell keywords (if/then/do/...) are stripped, so a loop or if body is checked. A compound is
+  allowed only if every simple command is. Bodies of `$(..)`, backticks, `<(..)` and `>(..)` are taken from the raw
+  text regardless of quoting and checked as commands; this is conservative, because a substitution inside double
+  quotes still runs. `sh -c PAYLOAD` is followed recursively up to depth 8, and anything deeper is DENY. Unbalanced
+  quotes or substitutions stay DENY `unparseable_command`.
+- **(c) Run outputs for no-effect kinds.** For DISCOVERY, ELICITATION, RESEARCH, PLANNING and VERIFICATION_JOB,
+  only `write_file` (not append) of a relative `outputs/<name>` is allowed, resolved under the trusted
+  `outputs_root`. Absolute paths, `..`, `.`, empty components, backslashes and NUL are refused, and so is a missing
+  outputs root (`no_trusted_outputs_root`). edit/delete/move/apply_patch stay DENY `task_kind_forbids:<kind>:workspace_write`.
+  For other kinds, `outputs/x` is just a workspace path. The floor is lexical and cannot see the runtime's file
+  system. Symlink escapes are refused where the files live: the sandbox and adapter (CR-0014 `host_path_problems`,
+  read-only stores).
+- Tests: `tests/dev/test_policy_floor_runs.py` (37: allowed and denied compounds, trusted roots, outputs-only
+  writes, and the real decider on the base bundle for builder and test_author with the logged confinement).
+  `test_policy_floor.py` now passes the confinement instead of params. I ran C's
+  `tests/dev/test_pi_tool_permissions.py` (cp14f 97bf806) against this floor: 18 pass, and the one real-decider test
+  fails only because C still puts `workspace_root` in the write params. With that key dropped and the confinement in
+  the context, every Pi mapping (view/write/edit/search/shell) is ALLOW.

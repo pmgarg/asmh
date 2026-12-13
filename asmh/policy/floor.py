@@ -11,7 +11,9 @@ them): pre-specification task kinds and verification jobs never merge, deploy, a
 workspace; agent identities never grant approvals or waivers and never change policy (FR-POL-06).
 
 Tool-call parameter shape the shim permission hook supplies (C11): ``{"argv": [..]}`` or ``{"command": ".."}`` for
-command tools, ``{"path": ..}`` / ``{"paths": [..]}`` for file tools, ``{"workspace_root": ..}`` always for writes.
+command tools, ``{"path": ..}`` / ``{"paths": [..]}`` for file tools. Write roots are NOT parameters: they come from the
+run's trusted `Confinement` (a ``workspace_root`` in the params is refused). No-effect task kinds may only
+``write_file`` a relative ``outputs/<name>`` under the run's outputs root (CR-0014 run outputs).
 Every string anywhere in the parameters is scanned for shell-floor patterns, so a command hidden in another field is
 still found.
 """
@@ -20,6 +22,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
+from dataclasses import dataclass
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
@@ -45,7 +48,6 @@ PROTECTED_NAMES = re.compile(r"(?:^|/)(?:events?\.(?:db|sqlite3?)|eventlog[^/]*|
 SIGNER_HOSTS = ("asmh-signer", "signer.asmh.local", "asmh-signing-service")
 WRAPPERS = frozenset({"env", "nohup", "time", "exec", "command", "xargs", "timeout", "nice", "stdbuf", "ionice",
                       "builtin"})
-_SPLIT = re.compile(r"\|\|?|&&|;|\n|\$\(|`|<\(|>\(")
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -64,18 +66,43 @@ def _base(word: str) -> str:
     return posixpath.basename(word.strip("\"'")).lower()
 
 
+_CONTROL = set(";&|()\n")
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time",
+                       "case", "esac", "function"})
+MAX_DEPTH = 8
+
+
+def _tokens(command: str) -> list[str]:
+    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+    return list(lex)
+
+
 def _segments(command: str) -> list[list[str]] | None:
-    """Split a shell command into simple-command word lists; None when it cannot be tokenised (fail closed)."""
-    out = []
-    for part in _SPLIT.split(command):
-        part = part.strip().lstrip("({").rstrip(")}").strip()
-        if not part:
+    """Split a shell command into simple-command word lists, quote-aware: `;`, `&&`, `||`, `|`, `&`, newlines and
+    parentheses separate commands only outside quotes, so `git add -A && git commit -m "a; b"` is two commands and the
+    quoted message is one word. Redirection operators are dropped (their targets stay as words). None when the command
+    cannot be tokenised (unbalanced quotes): the caller denies it."""
+    try:
+        toks = _tokens(command)
+    except ValueError:
+        return None
+    out, cur = [], []
+    for t in toks:
+        if t and set(t) <= _CONTROL:
+            out.append(cur)
+            cur = []
+        elif t and set(t) <= set("<>&|") and ("<" in t or ">" in t):
             continue
-        try:
-            words = shlex.split(part, posix=True)
-        except ValueError:
-            return None
+        else:
+            cur.append(t)
+    out.append(cur)
+    result = []
+    for words in out:
         while words:
+            if words[0] in _KEYWORDS:
+                words = words[1:]
+                continue
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):          # leading VAR=value assignments
                 words = words[1:]
                 continue
@@ -86,8 +113,28 @@ def _segments(command: str) -> list[list[str]] | None:
                 continue
             break
         if words:
-            out.append(words)
-    return out
+            result.append(words)
+    return result
+
+
+def _substitutions(command: str) -> list[str] | None:
+    """Bodies of every command substitution / process substitution in the RAW text ($(..), `..`, <(..), >(..)),
+    found without regard to quoting, so one inside double quotes is still checked (conservative: a literal `$(` in
+    single quotes is checked too). None when a substitution is unbalanced."""
+    bodies = []
+    for m in re.finditer(r"\$\(|<\(|>\(", command):
+        depth, i = 1, m.end()
+        while i < len(command) and depth:
+            depth += {"(": 1, ")": -1}.get(command[i], 0)
+            i += 1
+        if depth:
+            return None
+        bodies.append(command[m.end():i - 1])
+    ticks = command.split("`")
+    if len(ticks) % 2 == 0:
+        return None
+    bodies += ticks[1::2]
+    return bodies
 
 
 def _pipe_to_shell(command: str) -> bool:
@@ -104,17 +151,29 @@ def _pipe_to_shell(command: str) -> bool:
     return bool(re.search(r"\b(iex|invoke-expression)\b.*\b(iwr|invoke-webrequest|downloadstring)\b", low))
 
 
-def _command_reason(command: str) -> str | None:
+def _command_reason(command: str, depth: int = 0) -> str | None:
+    """Reason to deny a shell command: a compound command is allowed only if every simple command in it is, every
+    command / process substitution body is checked as a command, and `sh -c PAYLOAD` checks PAYLOAD."""
+    if depth > MAX_DEPTH:
+        return "unparseable_command"
     if _pipe_to_shell(command):
         return "pipe_remote_to_shell"
     if re.search(r":\s*\(\s*\)\s*\{", command):
         return "destructive_command:fork_bomb"
-    segs = _segments(command)
-    if segs is None:
+    segs, subs = _segments(command), _substitutions(command)
+    if segs is None or subs is None:
         return "unparseable_command"
+    for body in subs:
+        r = _command_reason(body, depth + 1)
+        if r:
+            return r
     for words in segs:
         name = _base(words[0])
         args = words[1:]
+        if name in SHELLS and "-c" in args[:-1]:
+            r = _command_reason(args[args.index("-c") + 1], depth + 1)
+            if r:
+                return r
         if name in PRIV:
             return f"privilege_escalation:{name}"
         if name == "chmod" and any(re.match(r"^[ugoa]*[+=][rwxXt]*s|^0?[2467][0-7]{3}$", a) for a in args):
@@ -184,6 +243,45 @@ def _strict_host(value: str) -> str | None:
     return _canon(u.hostname) if u.scheme and u.hostname else None
 
 
+@dataclass(frozen=True)
+class Confinement:
+    """Trusted write roots of one run, from control-plane data (the run's sandbox plan), never from tool params.
+
+    `workspace_root`: the run's working directory as the runtime sees it; writes must stay under it.
+    `outputs_root`: where the run's declared outputs are written (CR-0014: a test author returns its test as a run
+    output by digest); the only place a no-effect task kind may write, as `outputs/<name>`.
+    Both absolute and normalised; anything else is refused when the floor uses them."""
+    workspace_root: str | None = None
+    outputs_root: str | None = None
+
+    @staticmethod
+    def from_mapping(m: Mapping[str, Any] | None) -> "Confinement":
+        m = m or {}
+        return Confinement(m.get("workspace_root"), m.get("outputs_root"))
+
+
+def _root(r: Any) -> str | None:
+    """A usable trusted root: absolute, normalised, not `/` itself; else None (writes are then refused)."""
+    if not isinstance(r, str) or not r.startswith("/") or "\x00" in r:
+        return None
+    r = r.rstrip("/")
+    return r if r and posixpath.normpath(r) == r else None
+
+
+def _output_reason(path: str, outputs_root: str | None) -> str | None:
+    """A no-effect kind's write: relative `outputs/<name>` only, resolved under the trusted outputs root."""
+    root = _root(outputs_root)
+    if root is None:
+        return "no_trusted_outputs_root"
+    if not path or path.startswith("/") or "\x00" in path or "\\" in path:
+        return "write_outside_outputs"
+    parts = path.split("/")
+    if parts[0] != "outputs" or len(parts) < 2 or any(x in ("", ".", "..") for x in parts[1:]):
+        return "write_outside_outputs"
+    full = posixpath.normpath(posixpath.join(root, *parts[1:]))
+    return None if full.startswith(root + "/") else "write_outside_outputs"
+
+
 def _outside(path: str, root: str) -> bool:
     if not root or not root.startswith("/"):
         return True                                          # no workspace root declared: any write is outside
@@ -209,8 +307,10 @@ def _paths(params: Mapping[str, Any]) -> list[str]:
     return out
 
 
-def deny_floor(inp: Mapping[str, Any]) -> str | None:
-    """Reason the action is on the deny floor, or None. `inp` is a schema-valid K6 decision input."""
+def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -> str | None:
+    """Reason the action is on the deny floor, or None. `inp` is a schema-valid K6 decision input; `confinement` is
+    the run's trusted write roots (None: no write is inside any workspace)."""
+    conf = confinement or Confinement()
     action, subject = inp["action"], inp["subject"]
     atype, params = action["type"], action.get("params") or {}
     kind, task_kind = subject["kind"], subject.get("task_kind")
@@ -243,16 +343,24 @@ def deny_floor(inp: Mapping[str, Any]) -> str | None:
         for p in paths:
             if _protected(p):
                 return "signer_or_event_log_access"
+        if "workspace_root" in params:                            # the root comes from trusted run data only
+            return "untrusted_workspace_root"
         writes = tool in WRITE_TOOLS or params.get("mode") in ("w", "write", "a", "append")
         if writes:
-            if kind == "agent_role" and task_kind in NO_EFFECT_KINDS:
-                return f"task_kind_forbids:{task_kind}:workspace_write"
-            root = params.get("workspace_root", "")
             if not paths:
                 return "write_without_path"
-            for p in paths:
-                if _outside(p, root if isinstance(root, str) else ""):
-                    return "write_outside_workspace"
+            if kind == "agent_role" and task_kind in NO_EFFECT_KINDS:
+                if tool != "write_file" or params.get("mode") in ("a", "append"):
+                    return f"task_kind_forbids:{task_kind}:workspace_write"
+                for p in paths:
+                    r = _output_reason(p, conf.outputs_root)
+                    if r:
+                        return r if r != "write_outside_outputs" else f"task_kind_forbids:{task_kind}:{r}"
+            else:
+                root = _root(conf.workspace_root)
+                for p in paths:
+                    if root is None or "\x00" in p or _outside(p, root):
+                        return "write_outside_workspace"
     if atype in ("net.egress", "model.call", "tool.call"):
         hosts = []
         if isinstance(params.get("host"), str):
