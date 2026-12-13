@@ -221,9 +221,15 @@ TOKENS = {"bool": lambda t: True, "float": lambda t: float(t), "string": lambda 
           "stale": lambda t: t - 1, "future": lambda t: t + 1}
 
 
-C_FLOAT_TOKEN = pytest.mark.xfail(strict=True, reason=(
-    "WS-C defect reported 2026-12-13 05:45 UTC: RunEndpoints compares fencing_token with ==, so 1.0 passes for "
-    "token 1 (JSON Schema counts 1.0 as an integer); remove this marker when C's fix lands"))
+def _c_compares_tokens_exactly() -> bool:
+    import asmh.adapters.sdk as sdk
+    return hasattr(sdk, "same_token")       # C's fix (ws-c-flow c1546d2): type-exact token comparison at every gate
+
+
+# Strict xfail only on a tree WITHOUT C's fix (a branch that has not merged it yet); with it the cases must pass.
+C_FLOAT_TOKEN = pytest.mark.xfail(not _c_compares_tokens_exactly(), strict=True, reason=(
+    "WS-C defect reported 2026-12-13 05:45 UTC: RunEndpoints compared fencing_token with ==, so 1.0 passed for "
+    "token 1 (JSON Schema counts 1.0 as an integer); fixed by C's same_token (c1546d2)"))
 
 
 @pytest.mark.parametrize("label", [pytest.param(k, marks=C_FLOAT_TOKEN) if k == "float" else k for k in TOKENS])
