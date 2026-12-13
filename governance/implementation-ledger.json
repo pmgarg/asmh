@@ -5896,7 +5896,8 @@
     "tests/dev/test_design_stage.py",
     "governance/handoffs/phase1-ws-a-batch-28.md",
     "governance/handoffs/phase1-ws-a-batch-30.md",
-    "tests/dev/test_trace_nodes.py"
+    "tests/dev/test_trace_nodes.py",
+    "governance/handoffs/phase1-ws-a-batch-34.md"
    ],
    "independent_review": null,
    "requirements": [
