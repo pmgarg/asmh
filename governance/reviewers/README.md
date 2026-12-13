@@ -12,6 +12,7 @@ Roles (separate credentials, never the same identity):
 | HELDOUT_TASK_AUTHOR | held-out task package manifests | `Z6Ingestor` (`ReviewerTrust.author_keys()`) |
 | EVALUATION_SERVICE | SR-23 evaluation evidence (report digest, candidate, config digests) | `promotion.sr23_promotion` (review 05 IR20) |
 | INDEPENDENT_VERIFIER | owner-confirmed phase exit evidence bound to `git:<commit>:<tree>` | `SignedEvidenceResolver` / `phase_exit_decision` (review 05 IR21) |
+| OWNER_APPROVER | the owner's benchmark decisions: protocol approvals (`asmh-protocol-review/2`) and audit-disagreement resolutions (`asmh-audit-resolution/1`) | `verify_protocol_review` / `run_authorised`, `audit_clearance` (checkpoint 12 review E07, E04) |
 
 Separation enforced by `ReviewerRegister`: an identity may not hold RELEVANCE_REVIEWER and HELDOUT_TASK_AUTHOR, nor
 INDEPENDENT_VERIFIER together with HELDOUT_TASK_AUTHOR or EVALUATION_SERVICE; the builder identities listed in `BUILDER_IDENTITIES`
@@ -68,3 +69,16 @@ Run on the owner's evaluation account after the owner merges the candidate PR, a
    never counts. The result is an input to the owner's acceptance, not the acceptance.
 6. `python3 -I tools/z6_demonstration.py` reproduces the Z6 ingestion controls with synthetic fixtures and fresh
    random keys (exit 0 only if every control holds); CI runs it on every push.
+
+## Owner approver and QA signers (checkpoint 12 review E04, E07, D1-D4)
+
+* OWNER_APPROVER: on the owner's machine, `python3 tools/reviewer_cli.py provision --role OWNER_APPROVER
+  --identity <owner id> --algorithm SSH-ED25519 --credential-file ~/.config/asmh/owner-approver.cred`; paste only the
+  printed public entry into `register.json` through a PR. Then `reviewer_cli.py protocol-review --decision APPROVED
+  --decision-ref <ref> --out review.json` signs exactly the protocol digest it shows (typed phrase), and
+  `reviewer_cli.py audit-resolution ...` signs one audit-disagreement resolution. The evaluation operator and service
+  identities can never hold this role.
+* QA signers: `qa-signers.json` (format `asmh-qa-signer-register/1`, asmh.verify.qa_signers) lists the public
+  SSH-Ed25519 keys of human QA attesters. It is empty: no slice manifest can be pre-attested, so every slice stays
+  `AWAITING_QA_ATTESTATION` until the QA key ceremony (the QA human makes the key on their own machine; the owner adds
+  the public entry through a PR).

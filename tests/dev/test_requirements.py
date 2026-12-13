@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (Command, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
+from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
                            TransitionEngine, ValidationError, new_id, thaw)
 from asmh.req.api import (CHARACTERISTICS_29148, REQUIREMENT_GUARDS, RequirementsService, STAKEHOLDER_CLASSES,
                           adds_behaviour, answer_consultation, check_set, consultation_record, discovery_problems,
@@ -206,6 +206,59 @@ def test_draft_submit_and_approve_binds_the_version(env):
     assert _state(svc, "requirement", rid) == "APPROVED"
 
 
+def test_q01_takes_only_the_service_review_of_the_exact_current_version(env):
+    """C5 (checkpoint 12): Q01 records the automated review (FR-RQ-07) this service produced for the requirement's
+    current content and version; a caller-supplied review that differs (a fabricated PASS, another set's review) and
+    a submit naming another version are refused; the recorded review carries the content binding it was made for,
+    which is what the SPEC approval binds (requirement_binds: version + spec_binding)."""
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d1")
+    own = svc.current_review(rid)
+    with pytest.raises(ValidationError, match="not the automated review of its current version 1"):
+        svc.submit_spec(rid, review={**own, "rounds": 3}, elicitation_report=None, idempotency_key="s0")
+    with pytest.raises(ValidationError, match="not the automated review"):
+        svc.submit_spec(rid, review={**own, "findings": [{"check": "x", "detail": "y"}]}, elicitation_report=None,
+                        idempotency_key="s0b")
+    with pytest.raises(Conflict, match="at version 1, not 2"):
+        svc.submit_spec(rid, review=own, elicitation_report=None, idempotency_key="s1", version=2)
+    assert _state(svc, "requirement", rid) == "DRAFT"
+    assert svc.submit_spec(rid, review=own, elicitation_report=None, idempotency_key="s2", version=1) == "PROPOSED"
+    d = svc.get("requirement", rid).data
+    assert thaw(d["review"]) == own and d["review_binding"] == spec_binding(d)
+    assert requirement_binds_of(svc, rid) == {"requirement_versions": [{"id": rid, "version": 1}],
+                                              "artifact_digests": [spec_binding(d)]}
+
+
+def test_a_review_of_earlier_content_is_refused_after_the_content_changes(env):
+    """The review attached before a clarification changed the DRAFT's content binds the old content: refused."""
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    svc.attach_review(PRJ)
+    old = svc.attached_review(rid)
+    assert old is not None
+    task = {"id": new_id("tsk"), "kind": "ELICITATION", "role": "planner", "project_id": PRJ}
+    _running_task(svc, task)
+    cid = svc.consult(task, None, {"requirement_ref": {"id": rid, "version": 1}, "question": "Currency?",
+                                   "options": ["EUR", "any"], "blocking": False}, idempotency_key="x")
+    svc.answer(task["id"], cid, choice="EUR", principal=OWNER)
+    svc.clarify(task, {"requirement_ref": {"id": rid, "version": 1}, "consultation_id": cid, "clarification": "EUR"})
+    assert svc.attached_review(rid) is None                     # the attached review is of the old content
+    stale = {**old, "findings": old["findings"] + [{"check": "stale", "detail": "of the old content"}]}
+    with pytest.raises(ValidationError, match="not the automated review"):
+        svc.submit_spec(rid, review=stale, elicitation_report=None, idempotency_key="s1")
+    now = svc.current_review(rid)                                # re-reviewed for the current content
+    assert svc.submit_spec(rid, review=now, elicitation_report=None, idempotency_key="s2") == "PROPOSED"
+    d = svc.get("requirement", rid).data
+    assert d["review_binding"] == spec_binding(d) and d["clarifications"]
+
+
+def requirement_binds_of(svc, rid):
+    from asmh.core.api import ReadView
+    from asmh.req.api import requirement_binds
+    with svc.engine.store.read() as u:
+        return thaw(requirement_binds(ReadView(u), rid))
+
+
 def test_blocking_ambiguity_blocks_submit(env):
     svc, *_ = env
     amb = {"id": "AMB-1", "text": "approve or auto-approve?", "severity": "BLOCKING", "affects": [], "status": "OPEN"}
@@ -273,7 +326,7 @@ def _approved_parent(svc):
     rid = svc.draft(ELICIT, body(acceptance_criteria=[crit(), crit(when="the manager rejects it",
                                                                    then="the expense status is REJECTED")]),
                     idempotency_key="p")
-    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="ps")
+    svc.submit_spec(rid, review=svc.current_review(rid), elicitation_report=None, idempotency_key="ps")
     _approve(svc, rid)
     return rid, svc.get("requirement", rid).data
 

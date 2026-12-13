@@ -12,7 +12,7 @@ BudgetControl, settlement from the provider's usage), and the task must end VERI
 Before dispatch the run must have an OPEN entry in governance/budget/model-spend.json (reserved_usd >= budget),
 added by workstream A on a governance branch; the gateway refuses to start otherwise (aggregate_cover), and
 tools/model_budget.py check --usd <budget> is the workflow's own first step. Prints one JSON report; exit 0 only
-when the task reached VERIFYING within budget.
+when the task reached VERIFYING within budget and the run's recorded model provenance is PROVIDER (real model).
 """
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ def main(argv=None) -> int:
                                                                  os.environ.get("GITHUB_RUN_ID", ""))
     ledger = json.loads(Path(a.ledger_file).read_text())
 
+    from asmh.adapters.api import model_provenance_of
     from asmh.core.api import InMemoryStateStore, ReadView, budget_account, thaw
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
@@ -83,8 +84,9 @@ def main(argv=None) -> int:
             T.wait_for(lambda: p.state("task", impl) != "RUNNING", timeout=20)
             with p.store.read() as u:
                 acc = budget_account(ReadView(u), "run", run)
+                provenance = model_provenance_of(ReadView(u), run)    # C6: must be PROVIDER for a real-model run
             recs = [r for g in gateways for r in g.gateway.records]
-            report.update(task_state=p.state("task", impl), run_state=p.state("execution_run", run),
+            report.update(model_provenance=provenance, task_state=p.state("task", impl), run_state=p.state("execution_run", run),
                           wall_s=round(time.monotonic() - t0, 1),
                           calc_fixed=(p.wt / "calc.py").read_text() == "def add(a, b):\n    return a + b\n",
                           model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
@@ -98,31 +100,41 @@ def main(argv=None) -> int:
             p.close()
             store.close()
     print(json.dumps(report, indent=1, default=str))
-    ok = report.get("task_state") == "VERIFYING" and report.get("charged_usd", 1e9) <= a.budget_usd
+    ok = (report.get("task_state") == "VERIFYING" and report.get("charged_usd", 1e9) <= a.budget_usd
+          and (report.get("model_provenance") or {}).get("model_source") == "PROVIDER")
     return 0 if ok else 1
 
 
 def _tap(routed, errors: list, key_file: Path):
     """Keep the provider's answer to any failed call (status >= 400): its error type and message, cut to 1,000
     characters, with the credential redacted if it ever appeared. Request bodies are never printed."""
+    from asmh.security.api import PinnedHTTPS
     gw = routed.gateway
     inner = gw.transport
+    if not isinstance(inner, PinnedHTTPS):           # never tap (or relabel) anything but the provider transport
+        raise SystemExit("smoke: the composed gateway does not forward to the provider (no PinnedHTTPS transport)")
 
-    def transport(path, headers, body):
-        status, ctype, rbody = inner(path, headers, body)
-        if status >= 400:
-            text = rbody[:4000].decode("utf-8", errors="replace")
-            try:
-                err = json.loads(text).get("error") or {}
-                text = json.dumps({"type": err.get("type"), "message": err.get("message")})
-            except (ValueError, AttributeError):
-                pass
-            key = key_file.read_text().strip()
-            if key:
-                text = text.replace(key, "[REDACTED]")
-            errors.append({"status": status, "path": path, "error": text[:1000]})
-        return status, ctype, rbody
-    gw.transport = transport
+    class Tapped(PinnedHTTPS):
+        """The same pinned provider transport (same host, port, egress policy, TLS context), so the run's recorded
+        model provenance stays PROVIDER; it only also keeps failed calls' provider errors."""
+        def __call__(self, path, headers, body):
+            status, ctype, rbody = super().__call__(path, headers, body)
+            if status >= 400:
+                text = rbody[:4000].decode("utf-8", errors="replace")
+                try:
+                    err = json.loads(text).get("error") or {}
+                    text = json.dumps({"type": err.get("type"), "message": err.get("message")})
+                except (ValueError, AttributeError):
+                    pass
+                key = key_file.read_text().strip()
+                if key:
+                    text = text.replace(key, "[REDACTED]")
+                errors.append({"status": status, "path": path, "error": text[:1000]})
+            return status, ctype, rbody
+
+    tapped = Tapped.__new__(Tapped)
+    tapped.__dict__.update(inner.__dict__)
+    gw.transport = tapped
     return routed
 
 

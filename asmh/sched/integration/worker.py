@@ -97,6 +97,11 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         cand = job.get("candidate") if job.get("by") == VERIFY_CONTROLLER["id"] else None
         return {"state": d["_state"], "candidate": cand}
 
+    def isolation(task_id: str) -> str:
+        d = data(task_id) or {}
+        job = d.get("verification_job") or {}
+        return str(job.get("isolation") or "UNDECLARED") if job.get("by") == VERIFY_CONTROLLER["id"] else "UNDECLARED"
+
     def resolved(d: Mapping) -> tuple[dict | None, list[dict], str | None]:
         obs = d.get("obligation_set")
         if not isinstance(obs, Mapping) or obs.get("by") != VERIFY_CONTROLLER["id"]:
@@ -205,7 +210,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
 
     return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
-                       product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version)
+                       product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
+                       isolation=isolation)
 
 
 class IntegrationWorker:
@@ -282,8 +288,8 @@ class IntegrationWorker:
         st = self._intent_state(ctl.engine, mr.intent)
         if st in INTENT_DONE:
             rc = ctl.reconcile(mr_id)
-            return {"action": "MERGED" if rc.status == "MATCH" else "MISMATCH", "intent": mr.intent,
-                    "merge_commit": rc.merge_commit}
+            return {"action": "MERGED" if rc.status == "MATCH" else rc.status, "intent": mr.intent,
+                    "merge_commit": rc.merge_commit, **({"reasons": list(rc.problems)} if rc.problems else {})}
         if st in INTENT_FAILED:
             return {"action": "INTENT_" + st, "intent": mr.intent,
                     "reason": f"the MERGE intent is {st}: the side-effect executor did not merge"}

@@ -80,20 +80,32 @@ def integration_current(iv: IntegrationVerification | None, host, *, candidate: 
 
 @dataclass(frozen=True)
 class Reconciliation:
-    status: str                  # MATCH | MISMATCH
+    status: str                  # MATCH | MISMATCH | EVIDENCE_NOT_CURRENT (set by the integration controller)
     tested_tree: str
     merged_tree: str | None
     merge_commit: str | None
+    problems: tuple = ()         # why it is not MATCH (empty for MATCH)
 
 
 def reconcile(host, *, target_branch: str, tested_tree: str, intent_id: str,
-              open_incident: Callable[[dict], None]) -> Reconciliation:
-    """After the MERGE: the merge commit named by the intent trailer must carry exactly the tested tree."""
+              open_incident: Callable[[dict], None], parents: tuple[str, str] | None = None) -> Reconciliation:
+    """After the MERGE: the merge commit named by the intent trailer must carry exactly the tested tree and, when
+    ``parents`` (authorised target revision, verified candidate) is given, exactly those two parents in that order, so
+    the protected branch holds the merge of the bound commits and nothing else (checkpoint 12 review D6)."""
     mc = host.merge_commit_for(target_branch, intent_id)
     merged = host.tree_of(mc) if mc else None
-    st = "MATCH" if merged == tested_tree else "MISMATCH"
-    rec = Reconciliation(st, tested_tree, merged, mc)
+    problems = []
+    if mc is None:
+        problems.append(f"no merge commit on {target_branch} names intent {intent_id}")
+    elif merged != tested_tree:
+        problems.append(f"merged tree {merged} is not the tested tree {tested_tree}")
+    if mc is not None and parents is not None and host.parents_of(mc) != list(parents):
+        problems.append(f"merge commit parents {host.parents_of(mc)} are not the authorised target revision and "
+                        f"verified candidate {list(parents)}")
+    st = "MISMATCH" if problems else "MATCH"
+    rec = Reconciliation(st, tested_tree, merged, mc, tuple(problems))
     if st == "MISMATCH":
         open_incident({"kind": "MERGE_TREE_MISMATCH", "target_branch": target_branch, "intent": intent_id,
-                       "tested_tree": tested_tree, "merged_tree": merged, "merge_commit": mc})
+                       "tested_tree": tested_tree, "merged_tree": merged, "merge_commit": mc,
+                       "problems": list(problems)})
     return rec

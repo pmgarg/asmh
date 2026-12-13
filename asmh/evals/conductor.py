@@ -18,9 +18,24 @@ order, and records what each one did:
 
 Agent work enters only through the runs the launcher starts: the agent's proposals go through C's run sink and A's
 proposal pipeline (C02.9), K6 policy decides each commit. While a run is live the conductor waits on the `wait`
-port (wall clock on the runner, a fake in tests) instead of stopping. It stops when the project reaches a terminal
-or exit state, when nothing moved and no run is live (STALLED: the report names the project's state and the failed
-guards of each transition the router could take from it), or when the round or wall budget is spent.
+port (wall clock on the runner, a fake in tests) instead of stopping.
+
+Progress (checkpoint 12 review E08) is only what is durable and authoritative: committed events, outbox items
+handled, runs launched, approvals answered, and a change of an owner's durable state that lives outside the event
+log, read through the `progress_sources` port (each source returns a token of committed state, e.g. D's protected
+test store: suite digest and the tests still awaiting review). What a worker says it did is recorded, never counted.
+
+When nothing moved and no run is live the conductor classifies why (E09), in this order:
+BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result), INFRASTRUCTURE_FAILURE
+(the launcher raised, or a task failed for an infrastructure class), AWAITING_HUMAN (an open approval of the project
+or a declared human dependency such as the slice's QA manifest: the conductor keeps waiting, within `human_wait_s`
+and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
+items, the trial is resumable by a new conductor on the same project, and the human waiting time is reported), else
+STALLED (the report names the project's state and the failed guards of each transition the router could take).
+It also stops when the project reaches a terminal or exit state, or when the round or wall budget is spent.
+
+DONE (E10) is an explicit list of phase 1 completion facts, each checked on committed state (`completion()`); the
+phase-enablement refusal of P12 (release, phase 4) is the only P12 failure that is allowed.
 
 The report is a fact sheet for the trial record (which actor did what, in which round), not a verdict: trial outcomes
 are graded only on admitted hidden tests by the trial runner (runner.py) and exit verdicts come from signed
@@ -35,6 +50,13 @@ from asmh.core.api import AsmhError, Command, thaw
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
+TASK_DONE = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
+BUDGET_REASONS = frozenset({"BUDGET_EXHAUSTED", "budget.exhausted"})
+INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE"})
+PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusal text: release stays off in phase 1
+# The phase 1 completion facts (E10), in the order they are reported.
+COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
+                    "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
                 "IMPLEMENTATION": ("P10",)}
@@ -61,17 +83,26 @@ class HumanPort(Protocol):
 @dataclass
 class TrialRecord:
     project_id: str
-    outcome: str = "RUNNING"            # DONE | EXIT_STATE | STALLED | ROUND_LIMIT | WALL_LIMIT | ERROR
+    outcome: str = "RUNNING"            # DONE | EXIT_STATE | STALLED | AWAITING_HUMAN | BUDGET_EXHAUSTED |
+    #                                     INFRASTRUCTURE_FAILURE | ROUND_LIMIT | WALL_LIMIT
     final_state: str | None = None
     rounds: int = 0
     actions: list[dict] = field(default_factory=list)       # {"round", "actor", "action"}
     blockers: list[dict] = field(default_factory=list)      # at a stall: {"transition", "failed"}
     errors: list[dict] = field(default_factory=list)        # {"round", "actor", "error"} (an actor raised)
+    pending_human: list[dict] = field(default_factory=list) # what a person still has to do (E09)
+    human_wait_s: float = 0.0                                # time spent waiting for people (cost accounting)
+    human_decisions: int = 0                                 # approvals answered through the human port
+    completion: dict = field(default_factory=dict)          # phase 1 completion facts at the end: fact -> problem
+    progress: list[dict] = field(default_factory=list)      # {"round", "source", "token"}: durable changes seen
+    labels: dict = field(default_factory=dict)              # how it ran (isolation, model provenance; E11/C6)
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
                 "rounds": self.rounds, "actions": list(self.actions), "blockers": list(self.blockers),
-                "errors": list(self.errors)}
+                "errors": list(self.errors), "pending_human": list(self.pending_human),
+                "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
+                "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels)}
 
 
 class Conductor:
@@ -88,55 +119,105 @@ class Conductor:
                  stop_states: frozenset[str] = frozenset({"RETIRED", "CANCELLED"}),
                  max_rounds: int = 500, wall_limit_s: float = 4 * 3600.0, poll_s: float = 5.0,
                  wait: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
-                 workers: Mapping[str, Callable[[str], list[str]]] | None = None):
+                 workers: Mapping[str, Callable[[str], list[str]]] | None = None,
+                 progress_sources: Mapping[str, Callable[[str], Any]] | None = None,
+                 human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
+                 human_wait_s: float | None = None,
+                 provenance: Callable[[str], Mapping[str, str]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
-        #                                         worker): name -> fn(project_id) -> actions taken
+        #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
+        if progress_sources is None and hasattr(cp, "progress_sources"):
+            progress_sources = cp.progress_sources(project_id)
+        self.progress_sources = dict(progress_sources or {})     # name -> fn(project_id) -> token of committed state
+        self.human_dependencies = dict(human_dependencies or {})  # name -> fn(project_id) -> [what a person must do]
+        self.human_wait_s = wall_limit_s if human_wait_s is None else human_wait_s
+        self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
         self._answered: set[str] = set()
+        self._tokens: dict[str, Any] = {}
 
     # ------------------------------------------------------------------------------------------------ the loop
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
+        self._tokens = self._read_tokens(rec)
+        rec.progress.clear()
         while True:
             state = self._project_state()
             rec.final_state = state
             if state in self.stop_states:
                 rec.outcome = "EXIT_STATE"
-                return rec
+                return self._end(rec)
             if self.verified_increment():
                 rec.outcome = "DONE"
-                return rec
+                return self._end(rec)
             if rec.rounds >= self.max_rounds:
                 rec.outcome = "ROUND_LIMIT"
-                return rec
+                return self._end(rec)
             if self.monotonic() - started > self.wall_limit_s:
                 rec.outcome = "WALL_LIMIT"
-                return rec
+                return self._end(rec)
             rec.rounds += 1
             moved = self.round(rec)
             if moved:
+                rec.pending_human = []
                 continue
             if self.live_runs():
                 self.wait(self.poll_s)
                 continue
             rec.final_state = self._project_state()
-            rec.outcome = "STALLED"
-            rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
-                                              if a["round"] == rec.rounds and a["actor"] in self.workers]
-            return rec
+            why = self.no_progress_reason(rec)
+            if why == "AWAITING_HUMAN":
+                rec.pending_human = self.pending_human()
+                if rec.human_wait_s < self.human_wait_s:
+                    t0 = self.monotonic()
+                    self.wait(self.poll_s)
+                    rec.human_wait_s += max(self.monotonic() - t0, 0.0)
+                    continue
+            rec.outcome = why
+            if why == "STALLED":
+                rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
+                                                  if a["round"] == rec.rounds and a["actor"] in self.workers]
+            return self._end(rec)
+
+    def _end(self, rec: TrialRecord) -> TrialRecord:
+        rec.completion = self.completion()
+        rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED",
+                      **(dict(self.provenance(self.project_id)) if self.provenance else {})}
+        return rec
+
+    def no_progress_reason(self, rec: TrialRecord) -> str:
+        """Why nothing moved (E09): BUDGET_EXHAUSTED | INFRASTRUCTURE_FAILURE | AWAITING_HUMAN | STALLED."""
+        with self.cp.store.read() as u:
+            tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
+        if any(t.state == "SUSPENDED" and t.data.get("suspension_reason") in BUDGET_REASONS for t in tasks):
+            return "BUDGET_EXHAUSTED"
+        if any(e["actor"] == "launcher" and e["round"] == rec.rounds for e in rec.errors) or any(
+                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks):
+            return "INFRASTRUCTURE_FAILURE"
+        if self.pending_human():
+            return "AWAITING_HUMAN"
+        return "STALLED"
+
+    def pending_human(self) -> list[dict]:
+        """What only a person can do now: the project's open approvals and each declared human dependency."""
+        out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
+                "expires_at": a.get("expires_at")} for a in self.open_approvals()]
+        for name, fn in self.human_dependencies.items():
+            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+        return out
 
     def _seq(self) -> int:
         with self.cp.store.read() as u:
             return u.events.last_seq()
 
     def round(self, rec: TrialRecord) -> int:
-        """One turn for every actor, in the fixed order. Returns the progress made: committed events plus effects
-        dispatched, runs launched and approvals answered. A worker that only reports the same wait again (a refused
-        T12, a request it cannot serve yet) is not progress, so a stuck trial STALLS with its blockers instead of
-        running into the round limit."""
+        """One turn for every actor, in the fixed order. Returns the progress made: committed events, effects
+        dispatched, runs launched, approvals answered and changed tokens of the durable progress sources (E08). A
+        worker's report is never progress by itself, so a stuck trial is classified instead of running into the
+        round limit."""
         n0, seq0 = len(rec.actions), self._seq()
         pid = self.project_id
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
@@ -154,11 +235,22 @@ class Conductor:
                                             if v not in ("not_due", "NOT_DUE")])
         moved = self._seq() - seq0
         now = rec.actions[n0:]
-        # a worker's report that differs from its report of the previous round is progress too: an owner's store
-        # outside the event log (D's protected test store binding a review) changed, so the guards may now pass
-        before = {(a["actor"], a["action"]) for a in rec.actions if a["round"] == rec.rounds - 1}
-        fresh = sum(1 for a in now if a["actor"] in self.workers and (a["actor"], a["action"]) not in before)
-        return moved + fresh + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher", "human"))
+        tokens = self._read_tokens(rec)
+        changed = sorted(k for k in tokens if tokens[k] != self._tokens.get(k))
+        rec.progress += [{"round": rec.rounds, "source": k, "token": tokens[k]} for k in changed]
+        self._tokens = tokens
+        rec.human_decisions += sum(1 for a in now if a["actor"] == "human" and a["action"].startswith(("granted", "denied")))
+        return moved + len(changed) + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher", "human"))
+
+    def _read_tokens(self, rec: TrialRecord) -> dict[str, Any]:
+        out = {}
+        for name, fn in self.progress_sources.items():
+            try:
+                out[name] = fn(self.project_id)
+            except AsmhError as exc:         # a source that cannot be read reports no progress (never a false one)
+                rec.errors.append({"round": rec.rounds, "actor": f"progress:{name}", "error": f"{type(exc).__name__}: {exc}"})
+                out[name] = self._tokens.get(name)
+        return out
 
     def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
         try:
@@ -208,16 +300,74 @@ class Conductor:
         return None if p is None else p.state
 
     def verified_increment(self) -> bool:
-        """Phase 1's end of the loop: VERIFICATION with CURRENT, all-PASS system-level evidence (P12 dry run: no
-        ``system_evidence_current`` failure). The dry run writes nothing."""
+        """Phase 1's end of the loop: every completion fact holds (E10)."""
+        return not any(self.completion().values())
+
+    def completion(self) -> dict[str, str]:
+        """The phase 1 completion facts, each read from committed state: fact -> problem ("" = holds).
+
+        * project_in_verification: the project is in VERIFICATION (P10 fired: the increment's tasks succeeded, the
+          capability register is verified and the trace report is complete);
+        * p12_guards_pass: an engine dry run of P12 (nothing written) fails on no guard (system_evidence_current,
+          runtime_manifest_current and the rest); only the phase-enablement refusal of the release is allowed;
+        * verified_baseline: a verified baseline of sequence >= 1 whose merge request is MERGED and reconciled (MATCH);
+        * system_verification_of_baseline: the latest system verification PASSED on exactly that baseline's commit,
+          with no gaps and no criterion without evidence;
+        * no_open_mandatory_defects: no OPEN mandatory defect ticket;
+        * all_tasks_done: every task SUCCEEDED (or CANCELLED/INVALIDATED), at least one IMPLEMENTATION SUCCEEDED;
+        * no_live_runs; no_open_approvals."""
+        pid = self.project_id
         with self.cp.store.read() as u:
-            p = u.projections.get("project", self.project_id)
-        if p is None or p.state != "VERIFICATION":
-            return False
-        cmd = Command("project", self.project_id, "P12", p.version, CONDUCTOR, f"probe:P12:{p.version}", self.project_id)
+            p = u.projections.get("project", pid)
+            mine = lambda t: [x for x in u.projections.list(t) if x.data.get("project_id") == pid]  # noqa: E731
+            tasks, runs, approvals = mine("task"), mine("execution_run"), mine("approval")
+            baselines = [thaw(x.data) for x in mine("record:verified_baseline")]
+            mrs = {x.entity_id: thaw(x.data) for x in mine("record:merge_request")}
+            systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
+                             key=lambda d: str(d.get("verified_at")))
+            tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
+        out = dict.fromkeys(COMPLETION_FACTS, "")
+        if p is None:
+            return {k: "no such project" for k in COMPLETION_FACTS}
+        if p.state != "VERIFICATION":
+            out["project_in_verification"] = f"project is {p.state}"
+        cmd = Command("project", pid, "P12", p.version, CONDUCTOR, f"probe:P12:{p.version}", pid)
         failed = [str(f) for f in (self.cp.engine.check(cmd) or [])]
-        return not any(f.startswith("system_evidence_current") for f in failed) and not any(
-            f.startswith(("no project", "P12 is not enabled")) for f in failed)
+        bad = [f for f in failed if PHASE_REFUSAL not in f]
+        if p.state == "VERIFICATION" and bad:
+            out["p12_guards_pass"] = "; ".join(bad)
+        elif p.state != "VERIFICATION":
+            out["p12_guards_pass"] = "P12 is not reachable from " + str(p.state)
+        base = max(baselines, key=lambda d: d.get("sequence", -1), default=None)
+        mr = None if base is None else mrs.get(base.get("merge_request"))
+        if base is None or int(base.get("sequence") or 0) < 1:
+            out["verified_baseline"] = "no verified baseline of an increment (sequence >= 1)"
+        elif mr is None or mr.get("status") != "MERGED" or (mr.get("reconciliation") or {}).get("status") != "MATCH":
+            out["verified_baseline"] = f"baseline {base.get('sequence')} is not a MERGED, reconciled merge request"
+        sv = systems[-1] if systems else None
+        if sv is None:
+            out["system_verification_of_baseline"] = "no system verification"
+        elif sv.get("outcome") != "PASS" or sv.get("gaps") or sv.get("criteria_without_evidence"):
+            out["system_verification_of_baseline"] = f"latest system verification is {sv.get('outcome')} " \
+                                                     f"(gaps {sv.get('gaps')}, without evidence {sv.get('criteria_without_evidence')})"
+        elif base is None or sv.get("candidate") != base.get("commit"):
+            out["system_verification_of_baseline"] = "the system verification is not of the verified baseline commit"
+        open_defects = [t.get("ticket_id") for t in tickets if t.get("status") == "OPEN"
+                        and (t.get("record") or {}).get("mandatory", True)]
+        if open_defects:
+            out["no_open_mandatory_defects"] = f"OPEN mandatory defects {sorted(open_defects)}"
+        not_done = sorted(f"{t.data.get('kind')}:{t.state}" for t in tasks if t.state not in TASK_DONE)
+        if not_done:
+            out["all_tasks_done"] = f"tasks not done {not_done}"
+        elif not any(t.data.get("kind") == "IMPLEMENTATION" and t.state == "SUCCEEDED" for t in tasks):
+            out["all_tasks_done"] = "no IMPLEMENTATION task SUCCEEDED"
+        live = sorted(r.entity_id for r in runs if r.state in LIVE_RUN_STATES)
+        if live:
+            out["no_live_runs"] = f"live runs {live}"
+        waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED")
+        if waiting:
+            out["no_open_approvals"] = f"open approvals {waiting}"
+        return out
 
     def blockers(self) -> list[dict]:
         """Why the project does not move: the failed guards of each condition transition from its current state
@@ -254,4 +404,4 @@ def _dispatched(n: Any) -> list[str]:
     return [f"outbox items handled {n}"] if n else []
 
 
-__all__ = ["CONDUCTOR", "Conductor", "HumanDecision", "HumanPort", "TrialRecord"]
+__all__ = ["COMPLETION_FACTS", "CONDUCTOR", "Conductor", "HumanDecision", "HumanPort", "TrialRecord"]

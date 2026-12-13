@@ -5,7 +5,7 @@ from asmh.context.bundle import (BUILDER_ROLES, KIND_ORDER, Bundle, BundleStore,
 from asmh.context.strategy import (STRATEGIES, Compaction, ContextGuard, Message, compact, estimate_tokens,
                                    handoff_summary, select_strategy)
 from asmh.context.loop import LoopDetector, LoopVerdict, RunLoopMonitor, fingerprint
-from asmh.context.task_context import CONSUMES, DELIVERABLES, TaskContext, objective_text
+from asmh.context.task_context import CONSUMES, DELIVERABLES, PROTECTED_SOURCES, TaskContext, objective_text, protected_leaks
 from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, checkout_baseline,
                                    start_increment, verify_baseline_evidence)
 
@@ -13,4 +13,4 @@ __all__ = ["BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateIte
            "SECRET_PATTERNS", "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
            "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "RunLoopMonitor", "fingerprint", "IncrementStart",
            "VerifiedBaseline", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS",
-           "CONSUMES", "DELIVERABLES", "TaskContext", "objective_text"]
+           "CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
