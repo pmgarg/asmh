@@ -160,6 +160,7 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/gates/approvals.py::stale_on_change": (
         "NON_AUTHORITY", "marks GRANTED or REQUESTED approvals STALE when a bound version changes (only invalidates)"),
     "asmh/verify/protected_store.py::record_review": (
-        "OPEN", "binds a GRANTED TEST_REVIEW approval to a critical test and checks kind, human approver and subject, "
-        "but relies on its caller for currency (binding vs current digest); D to compare the binding here"),
+        "AUTHORITY", "binds a GRANTED TEST_REVIEW approval to a critical test: kind, human approver, subject, and "
+        "review_binding_problems (the approval binds this exact test body digest and its requirement at the version "
+        "in force now, intact binds_digest; D 48b00ab)"),
 }
