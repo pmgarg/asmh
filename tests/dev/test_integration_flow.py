@@ -347,7 +347,9 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     crits = p.criteria()
     iface, ob = base["interfaces"][0], base["test_obligations"][0]
-    iface = dict(iface, kind=kind) if kind else iface
+    if kind:                                 # a read-only operation of the given kind (GET: no durable state)
+        iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="GET /add"),
+                     signature={"operation": "GET /add"})
     base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits) for i in interfaces],
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
@@ -2052,7 +2054,8 @@ def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store)
 # answers the CR-0012 approvals by its frozen rule; agent work enters only as proposals through the composed
 # pipeline. The runtime transitions R01/R03/T04 are the declared FLOW_STANDINS (the Pi path is C's composed test).
 OPERATOR_DIRECTORY = Directory({**{k: dict(v) for k, v in DIRECTORY.principals.items()},
-                                "asmh-eval-operator": {"kind": "evaluation_operator", "roles": []}})
+                                "asmh-eval-operator": {"kind": "evaluation_operator", "roles": []},
+                                "quinn": {"kind": "human", "roles": ["qa"]}})
 
 
 def _eval_protocol():
@@ -2159,13 +2162,11 @@ def _build(p, t):
     """The builder's run: the product (an add service over HTTP) committed on the task's branch in its own clone of
     the project repository and pushed; the result names its commit and claims the one criterion it implements; with
     merges composed the run also proposes the merge of that branch into main (D's merge.request)."""
-    from tests.dev import test_verify_isolation as TVI
     from tests.dev import test_verify_service as TVS
     ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
     TVS.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
     TVS.git(ws, "checkout", "-q", "-B", branch, "origin/main")
-    files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE,
-             "server.py": TVI.SERVER % {"probes": [], "skew": 0}}
+    files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE, **TRIAL_FILES}
     for k, v in files.items():
         (ws / k).parent.mkdir(parents=True, exist_ok=True)
         (ws / k).write_text(v)
@@ -2179,6 +2180,60 @@ def _build(p, t):
     if getattr(p, "merges", False):
         out.insert(0, ("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}))
     return out
+
+
+TRIAL_SERVER = '''
+import http.server, json, os, sys, urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from calc import add
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path in ("/ready", "/health"):
+            return self._send(200, {"status": "UP"})
+        if u.path == "/dependencies":
+            return self._send(200, {"dependencies": {}})
+        if u.path == "/add":
+            q = urllib.parse.parse_qs(u.query)
+            try:
+                return self._send(200, {"result": add(int(q["a"][0]), int(q["b"][0]))})
+            except (KeyError, ValueError):
+                return self._send(400, {"error": "a and b are integers"})
+        return self._send(404, {"error": "not found"})
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+'''
+TRIAL_FILES = {
+    "server.py": TRIAL_SERVER,
+    "build.sh": "#!/bin/sh\nset -eu\nrm -rf dist && mkdir -p dist\ntar -czf dist/product.tar.gz server.py calc\n",
+    "install.sh": ("#!/bin/sh\n# install.sh ARTIFACT TARGET\nset -eu\nmkdir -p \"$2\"\n"
+                   "if [ -d \"$1\" ]; then cp -R \"$1/server.py\" \"$1/calc\" \"$2/\"; else tar -xzf \"$1\" -C \"$2\"; fi\n"),
+}
+QA_HUMAN = {"kind": "human", "id": "quinn"}
+
+
+def trial_manifest(criteria):
+    """The application runtime manifest of the trial product (FR-VR-36), written and attested by QA: an API-only
+    service; one mandatory API check per criterion (GET /add answers the sum)."""
+    def check(i, c):
+        return {"id": f"add-{i}", "criteria": [c], "channel": "API", "mandatory": True,
+                "actions": [{"op": "api", "method": "GET", "path": "/add?a=2&b=3"}],
+                "oracle": {"type": "EXPECTED_OUTPUT", "field": "body.result", "expected": 5}}
+    return {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
+            "startup": {"command": ["python", "-I", "server.py"], "env": {"PORT": "8080"}},
+            "dependencies": [],
+            "readiness": {"port": 8080, "ready_path": "/ready", "health_path": "/health",
+                          "dependencies_path": "/dependencies", "timeout_s": 20},
+            "interfaces": {"api": [{"name": "add", "kind": "calculate"}], "pages": {}, "page_views": {},
+                           "cli": [], "devices": []},
+            "journeys": [], "checks": [check(i, c) for i, c in enumerate(sorted(criteria), 1)],
+            "resource_budgets": {}, "monitoring": {}, "cleanup": {}, "environment": {"network": "DENY_EXCEPT_DECLARED"},
+            "profile": {"category": "SERVICE", "adapters": ["API"], "oracles": ["EXPECTED_OUTPUT"]}}
 
 
 TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
@@ -2211,6 +2266,13 @@ def _latest_build_repo(p, pid):
     return p.repos.get(last.data.get("current_run_id"))
 
 
+def _policy_engine(registry, store):
+    """B's PolicyEngine over the signed base bundle (synthetic test keys, as every policy test): I01 re-decides
+    each intent's K6 action, e.g. git.merge is ALLOW only for the integration controller (asmh.merge)."""
+    from asmh.policy.api import PolicyEngine
+    return PolicyEngine(registry, store)
+
+
 class MergePolicy:                      # B's policy engine port for git.merge: the base bundle's asmh.merge rule
     """Only the integration controller merges (it is the only caller); protected `main` is the only target."""
     def __call__(self, kind, branch):
@@ -2218,7 +2280,7 @@ class MergePolicy:                      # B's policy engine port for git.merge: 
 
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None, run_result_of=None,
-          merges=False, merge_ports=None):
+          merges=False, merge_ports=None, policy_registry=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
     from asmh.core.api import TRIAL_RUNNER
@@ -2231,7 +2293,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
-                 system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [])
+                 system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
+                 **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = new_id("prj")
     from asmh.evals.api import protocol_digest
@@ -2283,23 +2346,39 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         from asmh.verify.api import SystemVerification, system_jobs
         tm = p.cp.trace_maintainer()
         system = SystemVerification(p.eng, verifier, pub, p.clock.iso)
-        system_job = system_jobs(p.eng, repo_of=lambda pid: _latest_build_repo(p, pid),
+        system_job = system_jobs(p.eng, repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
                                  product_of=lambda pid: TRIAL_PRODUCT, protected_store_of=p.cp.protected_store_of)
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
         if merges:
             from asmh.sched.integration.githost import GitHost
             from asmh.sched.integration.worker import IntegrationWorker, merge_checks
             from asmh.thread.api import evidence_status
+            from asmh.verify.api import ProductValidation
             host = GitHost(p.product_repo)
+            (p.work / "product").mkdir(parents=True, exist_ok=True)
+            pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
+                                   human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product")
+            p.pv = pv
             checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
                                   current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
                                   policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
-                                  host_of=lambda pid: host, **(merge_ports or {}))
+                                  host_of=lambda pid: host, product_validation_of=pv.merge_check,
+                                  **(merge_ports or {}))
             ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
             p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
                                                                   protected={"main"})})
             integ = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, verifier,
-                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso)
+                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso, product=pv)
+
+            def qa(pid):                    # the QA human's act (not the operator's): manifest attested and registered
+                if pv.manifest_ready(pid)[0] or not pv.requirements(pid).mandatory_criteria:
+                    return []
+                m = trial_manifest(pv.requirements(pid).mandatory_criteria)
+                reg = pv.registry(pid)
+                reg.attest_obligations(m["journeys"] + m["checks"], QA_HUMAN)
+                reg.register(m, pv.requirements(pid), produced_by=QA_HUMAN)
+                return ["registered the runtime manifest"]
+            workers["qa (human)"] = qa
             p.merges = True
             workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
                                                   + (f" {a['reasons']}" if a.get("reasons") else "")

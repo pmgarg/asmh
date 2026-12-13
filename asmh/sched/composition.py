@@ -175,6 +175,9 @@ class ControlPlane:
     # CR-0012: the evaluation operator's rule port (asmh.evals RuleCheck of the owner-approved protocol). None (every
     # production composition) = the operator is refused everywhere; only the trial conductor's composition sets it.
     operator_rule_current: Callable[[Mapping[str, Any]], tuple[bool, str]] | None = None
+    # B's PolicyEngine over the active signed bundle: I01 policy_allow_current re-decides every intent's K6 action
+    # (None = every intent is refused at I01, fail closed)
+    policy_engine: Any = None
 
     def __post_init__(self):
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
@@ -196,7 +199,9 @@ class ControlPlane:
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
                                               operator_rule_current=self.operator_rule_current,
-                                              merge_binding_current=self._merge_binding_current)
+                                              merge_binding_current=self._merge_binding_current,
+                                              policy_engine=self.policy_engine,
+                                              decision_context=self._intent_decision_context)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
@@ -613,6 +618,30 @@ class ControlPlane:
         if job.get("candidate") != commit or not job.get("candidate_digest"):
             return {}
         return {f"candidate:{commit}": job["candidate_digest"]}
+
+    def _intent_decision_context(self, ctx: Any) -> dict[str, Any] | None:
+        """K6 input (all but the action) for B's I01 re-decision of an intent, from committed state only. The subject
+        is the principal that authorised the intent, established from the record that names it: a MERGE intent is the
+        integration controller's when the AUTHORISED merge request it originates from names exactly this intent (only
+        the controller writes record:merge_request). Any other origin has no subject here: None (refused)."""
+        data = thaw(ctx.entity.data)
+        pid, origin = data.get("project_id"), str(data.get("origin") or "")
+        subject = None
+        if data.get("kind") == "MERGE" and origin.startswith("merge-request:"):
+            mr = ctx.view.projection("record:merge_request", origin.split(":", 1)[1])
+            if mr is not None and mr.data.get("intent") == ctx.entity.entity_id and mr.data.get("status") == "AUTHORISED":
+                subject = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "role": "integration_controller"}
+        prj = ctx.view.projection("project", pid) if isinstance(pid, str) else None
+        if subject is None or prj is None:
+            return None
+        acc = budget_account(ctx.view, "project", pid) or {}
+        lim, spent = acc.get("limits") or {}, acc.get("spent") or {}
+        remaining = float(lim.get("cost_usd", 0)) - float(spent.get("cost_usd", 0)) if "cost_usd" in lim else 0.0
+        return {"subject": subject,
+                "project": {"id": pid, "profile": list(self.profiles_of(pid) or ()),
+                            "risk_class": prj.data.get("risk_class") or "MEDIUM", "lifecycle_state": prj.state},
+                "data_classes": [], "budget": {"remaining_usd": max(0.0, remaining)},
+                "context": {"time": self.clock.iso()}, "history": {"prior_denials_same_params": 0}}
 
     def _merge_binding_current(self, ctx: Any):
         """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""
