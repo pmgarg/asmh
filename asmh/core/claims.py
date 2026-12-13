@@ -152,6 +152,12 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "binds_digest == the entity's CURRENT binds digest, no revoked bound evidence"),
     "asmh/policy/approvals.py::find_grant": (
         "AUTHORITY", "PEP ASK grant: scope exactly (action, target, params_digest) and binds_digest == current"),
+    "asmh/sched/composition.py::approval_problems": (
+        "AUTHORITY", "A's CR-0010 intake check (composed B currency): the stored record, GRANTED, unexpired, "
+        "binds_digest == the subject's CURRENT binds digest, no revoked bound evidence"),
+    "asmh/sched/integration/controller.py::record_intake_baseline": (
+        "AUTHORITY", "D's CR-0010 baseline 0: GRANTED DISCOVERY of this project by a human, binds hold the CURRENT "
+        "discovery report digest, binds_digest == digest(binds), and approval_problems (A/B currency) empty"),
     "asmh/gates/approvals.py::approval_current": (
         "AUTHORITY", "D's release-gate readiness: GRANTED, kind, target release, binding_problems(record, current)"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (

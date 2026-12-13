@@ -37,12 +37,12 @@ from typing import Any, Callable, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
-from asmh.adapters.api import (AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
+from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
@@ -400,7 +400,8 @@ class ControlPlane:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
         current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
                    else CurrentVersions())
-        return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace)
+        return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
+                               approval_current=self.intake_approval_current(project_id))
 
     def increment_workspace(self, task_id: str, *, repo: Any, workspace: Any) -> IncrementStart:
         """C's RequestBuilder workspace port (S1.17.8): the task's project's latest verified baseline (D's
@@ -423,11 +424,74 @@ class ControlPlane:
         if p.version != 1 or ev.seq != p.last_seq or writer.get("id") != INTEGRATION_CONTROLLER["id"]:
             raise PreconditionFailed(f"verified baseline {rec['id']} was not written once by the integration "
                                      f"controller (writer {writer.get('id')!r}, version {p.version})")
-        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec["config_digest"],
-                                    build_artifacts=dict(rec["build_artifacts"]), evidence=tuple(rec["evidence"]),
-                                    capability_register_digest=rec["capability_register_digest"],
-                                    verified_commit=rec.get("verified_commit"), tree=rec.get("tree"))
+        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec.get("config_digest"),
+                                    build_artifacts=dict(rec.get("build_artifacts") or {}),
+                                    evidence=tuple(rec["evidence"]),
+                                    capability_register_digest=rec.get("capability_register_digest"),
+                                    verified_commit=rec.get("verified_commit"), tree=rec.get("tree"),
+                                    sequence=rec.get("sequence"), basis=rec.get("basis"))   # CR-0010 baseline 0
         return self.start_increment(pid, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
+
+    def approval_problems(self, rec: Mapping[str, Any]) -> list[str]:
+        """B's currency check of one approval record at use time (CR-0010 intake): GRANTED, unexpired, its binds
+        digest equal to the subject's CURRENT binds digest, and no revoked evidence bound. [] = usable."""
+        rec = thaw(rec)
+        out = []
+        if rec.get("state") != "GRANTED":
+            out.append(f"approval {rec.get('id')} is {rec.get('state')}, not GRANTED")
+        try:
+            expires = datetime.fromisoformat(str(rec.get("expires_at")).replace("Z", "+00:00"))
+            if expires <= self.clock.dt():
+                out.append(f"approval {rec.get('id')} expired at {rec.get('expires_at')}")
+        except ValueError:
+            out.append(f"approval {rec.get('id')} has no valid expiry (fail closed)")
+        with self.store.read() as u:
+            raw = u.projections.get("approval", str(rec.get("id")))          # the K5 view omits the subject
+            subj = (thaw(raw.data).get("subject") if raw is not None else None) or {}
+            current = self.approval_guards.current_digest(ReadView(u), (subj.get("type"), subj.get("id")))
+        if raw is None or raw.state != rec.get("state") or raw.data.get("binds_digest") != rec.get("binds_digest"):
+            out.append(f"approval {rec.get('id')} is not the stored approval record (fail closed)")
+        if current is None or rec.get("binds_digest") != current:
+            out.append(f"approval {rec.get('id')} binds a superseded digest of {subj.get('type')}/{subj.get('id')}")
+        bad = self.approval_guards.revoked_bound_evidence(rec)
+        if bad:
+            out.append(f"approval {rec.get('id')} binds revoked or unverifiable evidence {sorted(bad)}")
+        return out
+
+    def capability_register_digest(self, project_id: str) -> str:
+        """BaselineSources port for D's integration controller: digest of the project's capability register as it
+        is now (the empty register of the project before the planner defined one, e.g. at baseline 0)."""
+        reg = self.capabilities.register(project_id) or {"project_id": project_id, "capabilities": [], "cycles": []}
+        return record_digest({k: v for k, v in reg.items() if not k.startswith("_")})
+
+    def intake_baseline(self, controller: Any, approval_id: str, *, target_branch: str = "main") -> dict:
+        """CR-0010 (owner card 2026-12-13): baseline 0 of the controller's project is the owner-accepted intake
+        commit, recorded by D's integration controller from the project's DISCOVERY approval, judged current by B."""
+        return controller.record_intake_baseline(approval_id, approvals=self.approvals,
+                                                 approval_problems=self.approval_problems,
+                                                 target_branch=target_branch)
+
+    def intake_approval_current(self, project_id: str) -> Callable[[str, str], bool]:
+        """C's warm-start port for baseline 0 (CR-0010 item 3): approval_current(approval_id, commit) holds only if the
+        project's sequence-0 baseline, written by the integration controller, names that approval and commit, and the
+        approval is still usable (approval_problems == [])."""
+        def port(approval_id: str, commit: str) -> bool:
+            rec = latest_verified_baseline(self.engine, project_id)
+            if (rec is None or rec.get("sequence") != 0 or rec.get("commit") != commit
+                    or (rec.get("basis") or {}).get("kind") != "OWNER_ACCEPTED_INTAKE"
+                    or (rec.get("basis") or {}).get("approval_id") != approval_id):
+                return False
+            try:
+                apr = thaw(self.approvals.record(approval_id))
+            except AsmhError:
+                return False
+            return apr.get("kind") == "DISCOVERY" and apr.get("project_id") == project_id \
+                and not self.approval_problems(apr)
+        return port
+
+    def increment_workspaces(self, *, repo: Any, root: Any) -> IncrementWorkspaces:
+        """C's RequestBuilder workspace (S1.17.8): one increment workspace per task, from increment_workspace."""
+        return IncrementWorkspaces(self.engine, self.increment_workspace, repo=repo, root=root)
 
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the

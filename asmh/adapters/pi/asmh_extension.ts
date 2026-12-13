@@ -37,7 +37,10 @@ const TOOLS = [
       "a list of [start_line, end_line, replacement] applied in order as one batch. An edit that introduces a syntax " +
       "or lint error is refused and the file is left unchanged.",
     parameters: Type.Object({ path: Type.String(), old: Type.Optional(Type.String()), new: Type.Optional(Type.String()),
-      edits: Type.Optional(Type.Array(Type.Tuple([Type.Integer(), Type.Integer(), Type.String()]))) }) },
+      // Not Type.Tuple: TypeBox emits the draft-07 array form of `items`, which the provider's JSON Schema
+      // draft 2020-12 check rejects (HTTP 400 on every request). Entry shapes are checked by the harness tool.
+      edits: Type.Optional(Type.Array(Type.Array(Type.Union([Type.Integer(), Type.String()]),
+                                                 { minItems: 3, maxItems: 3 }))) }) },
   { name: "write", description: "Create or overwrite a file with `content`. Content that introduces a syntax or lint " +
       "error is refused.",
     parameters: Type.Object({ path: Type.String(), content: Type.String() }) },

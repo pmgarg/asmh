@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from asmh.adapters import middleware
 from asmh.adapters.endpoints import RunEndpoints
@@ -164,6 +165,8 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert ("result", env.view.run_id, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         req = env.model.requests[0]
         assert sorted(t["name"] for t in req["tools"]) == ["edit", "search", "shell", "view", "write"]
+        for t in req["tools"]:              # the provider checks every tool schema against draft 2020-12 (HTTP 400)
+            Draft202012Validator.check_schema(t["input_schema"])
         # every model call was reserved for this run before it reached the model, and settled from the usage
         b = env.budget
         assert len(b.reserved) == len(env.model.requests) == 6 and not b.released
@@ -172,6 +175,30 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert all(b.settled[f"rsv-{i}"]["tokens"] == 15 for i in range(1, 7))
         assert all(b.settled[f"rsv-{i}"]["cost_usd"] == pytest.approx((10 * 1.0 + 5 * 5.0) / 1e6) for i in range(1, 7))
         assert all(r[1]["cost_usd"] > b.settled["rsv-1"]["cost_usd"] for r in b.reserved)   # worst case reserved
+    finally:
+        env.close()
+
+
+def test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused(pi_image, tmp_path):
+    """The `edits` schema Pi sends is a draft 2020-12 schema (TypeBox's tuple form is draft-07 and the real provider
+    answered every request with 400: Pi smoke run 49082411502); the entry shape is checked by the harness tool."""
+    script = [
+        {"tools": [{"name": "edit", "input": {"path": "calc.py", "edits": [[2, "x", "    return a + b"]]}}]},
+        {"tools": [{"name": "edit", "input": {"path": "calc.py", "edits": [[2, 2, "    return a + b"]]}}]},
+        {"text": "Fixed add()."},
+    ]
+    env = Env(tmp_path, script)
+    try:
+        env.seed({"calc.py": "def add(a, b):\n    return a - b\n"})
+        assert env.start()["status"] == "STARTED"
+        logs = env.wait()
+        results = env.model.tool_results()
+        assert len(results) == 2, (results, logs)
+        assert "NOT been changed" in results[0] and '"applied": true' in results[1], results
+        assert (env.ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
+        (edit,) = [t for t in env.model.requests[0]["tools"] if t["name"] == "edit"]
+        Draft202012Validator.check_schema(edit["input_schema"])
+        assert "prefixItems" not in json.dumps(edit) and '"items": [' not in json.dumps(edit)
     finally:
         env.close()
 
