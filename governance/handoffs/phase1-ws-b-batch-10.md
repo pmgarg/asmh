@@ -148,3 +148,16 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   evidence -> obligation mapping from the controller's committed observation (`observed_obligations(view, pid)`:
   task.data.obligation_set with by == asmh-verification-controller, CONTROLLER_OBSERVED entries whose candidate is
   the evidence's source_commit).
+
+## Batch 10g (CR-0014, owner-approved 2026-12-13 11:56 UTC with conditions: sandbox enforces independently)
+
+- `SandboxManager(..., workspace_of=run_id -> K1 workspace {ref, mode} | None, candidate_roots=(...))`.
+  `workspace_problems(role, ws)`: a profile with a `workspace` mount needs ref = a plain relative name (no absolute
+  path, no '..', no empty part) at the profile's workspace mode; research / semantic_judge must name `context_bundle`,
+  test_author / trace_discovery `assurance_inputs`, always `ro`; every other profile has no K1 workspace (refused if
+  one is given). Without `workspace_of` composed, research / test_author / trace_discovery / semantic_judge runs are
+  refused (fail closed). `host_path_problems`: every host path absolute, no '..', no symlinked component; for
+  test_author, research, semantic_judge (and trace_discovery's assurance_inputs) no host path may be, contain or sit
+  inside a candidate root (frozen candidates, increment workspaces, protected suites; SR-15). The record:sandbox
+  carries the checked workspace. Trust-zone mounts and modes are unchanged (plan_vm).
+- Tests: tests/dev/test_run_effects.py (CR-0014 section). S1.5.1 IMPLEMENTED until CI.

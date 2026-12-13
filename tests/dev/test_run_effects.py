@@ -3,6 +3,8 @@ credentials.revoke (C19.broker, S1.5.2). The backend here is a recording test do
 engine, plans, broker and dispatcher registration are the real ones."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from asmh.core.api import (Conflict, InMemoryStateStore, OutboxDispatcher, PolicyDenied, TransitionEngine, freeze,
@@ -151,3 +153,96 @@ def test_revocations_survive_a_restart(tmp_path):
     assert RunCredentials(eng2, fresh).restored == 1
     with pytest.raises(PolicyDenied, match="revoked"):
         fresh.inject(run_id=rid, project_id=PRJ, role="builder", handle="cred:api", host="api.example.com", port=443)
+
+
+# ------------------------------------------------------------------ CR-0014: the K1 workspace, enforced by the sandbox
+class PathBackend(Backend):
+    def __init__(self, paths=None):
+        super().__init__()
+        self.paths = paths or {}
+
+    def host_paths(self, run_id, profile):
+        return {**super().host_paths(run_id, profile), **self.paths}
+
+
+@pytest.mark.parametrize("role, ws", [("research", {"ref": "context_bundle", "mode": "ro"}),
+                                      ("semantic_judge", {"ref": "context_bundle", "mode": "ro"}),
+                                      ("test_author", {"ref": "assurance_inputs", "mode": "ro"}),
+                                      ("trace_discovery", {"ref": "assurance_inputs", "mode": "ro"}),
+                                      ("builder", {"ref": "piws/tsk_1", "mode": "rw"}),
+                                      ("planner", {"ref": "piws/tsk_1", "mode": "ro"})])
+def test_profiles_start_with_their_own_workspace_reference(role, ws):
+    eng, rid = world(role)
+    be = Backend()
+    SandboxManager(eng, be, workspace_of=lambda r: ws, mount_plan_check=lambda *a: None).create(rid)
+    assert be.created and thaw(rec(eng, "sandbox", rid).data["workspace"]) == ws
+    stores = thaw(rec(eng, "sandbox", rid).data["stores"])
+    assert "workspace" not in stores or role in ("builder", "planner")       # trust-zone mounts unchanged
+
+
+@pytest.mark.parametrize("role, ws, why", [
+    ("research", {"ref": "workspace", "mode": "ro"}, "own input store"),
+    ("research", {"ref": "assurance_inputs", "mode": "ro"}, "own input store"),
+    ("test_author", {"ref": "context_bundle", "mode": "ro"}, "own input store"),
+    ("test_author", {"ref": "frozen_candidate", "mode": "ro"}, "own input store"),
+    ("test_author", {"ref": "assurance_inputs", "mode": "rw"}, "allows only 'ro'"),
+    ("research", {"ref": "context_bundle", "mode": "rw"}, "allows only 'ro'"),
+    ("planner", {"ref": "piws/tsk_1", "mode": "rw"}, "allows only 'ro'"),
+    ("builder", {"ref": "../tsk_2", "mode": "rw"}, "plain relative name"),
+    ("builder", {"ref": "piws/../../etc", "mode": "rw"}, "plain relative name"),
+    ("builder", {"ref": "/srv/other", "mode": "rw"}, "plain relative name"),
+    ("test_author", {"ref": "assurance_inputs/../frozen_candidate", "mode": "ro"}, "plain relative name"),
+    ("test_author", None, "needs a K1 workspace"),
+    ("test_author", {"ref": "assurance_inputs", "mode": "ro", "extra": 1}, "needs a K1 workspace"),
+    ("candidate_blackbox", {"ref": "frozen_candidate", "mode": "ro"}, "has no K1 workspace"),
+])
+def test_unauthorized_workspace_references_and_modes_are_refused(role, ws, why):
+    eng, rid = world(role)
+    be = Backend()
+    with pytest.raises(PolicyDenied, match=re.escape(why)):
+        SandboxManager(eng, be, workspace_of=lambda r: ws, mount_plan_check=lambda *a: None).create(rid)
+    assert be.created == [] and rec(eng, "sandbox", rid) is None
+
+
+@pytest.mark.parametrize("role", ["research", "test_author", "trace_discovery", "semantic_judge"])
+def test_input_store_profiles_need_the_composed_workspace_check(role):
+    eng, rid = world(role)
+    with pytest.raises(PolicyDenied, match="no workspace check is composed"):
+        SandboxManager(eng, Backend(), mount_plan_check=lambda *a: None).create(rid)
+
+
+def test_host_path_traversal_and_symlink_escapes_are_refused(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    for bad, why in ((str(tmp_path / "link" / "assurance_inputs.ext4"), "symlink"),
+                     ("/srv/asmh/runs/x/../../../etc/passwd", "absolute without '..'"),
+                     ("relative/assurance_inputs.ext4", "absolute without '..'")):
+        eng, rid = world("test_author")
+        be = PathBackend({"assurance_inputs": bad})
+        with pytest.raises(PolicyDenied, match=why):
+            SandboxManager(eng, be, workspace_of=lambda r: {"ref": "assurance_inputs", "mode": "ro"},
+                           mount_plan_check=lambda *a: None).create(rid)
+        assert be.created == []
+
+
+def test_test_author_never_reaches_candidate_code_or_builder_output(tmp_path):
+    cand, ws_root = tmp_path / "frozen", tmp_path / "piws"
+    for d in (cand, ws_root):
+        d.mkdir()
+    roots = (str(cand), str(ws_root))
+    good = {"ref": "assurance_inputs", "mode": "ro"}
+    for path in (str(cand / "c1" / "assurance_inputs.ext4"), str(ws_root / "tsk_1"), str(tmp_path)):
+        eng, rid = world("test_author")
+        with pytest.raises(PolicyDenied, match="SR-15"):
+            SandboxManager(eng, PathBackend({"assurance_inputs": path}), workspace_of=lambda r: good,
+                           candidate_roots=roots, mount_plan_check=lambda *a: None).create(rid)
+    eng, rid = world("test_author")                                           # its own inputs elsewhere: fine
+    SandboxManager(eng, PathBackend({"assurance_inputs": str(tmp_path.parent / "inputs.ext4")}),
+                   workspace_of=lambda r: good, candidate_roots=roots, mount_plan_check=lambda *a: None).create(rid)
+    eng, rid = world("trace_discovery")                                       # product snapshot is its own input
+    SandboxManager(eng, PathBackend({"product_snapshot": str(cand / "snap.ext4")}), workspace_of=lambda r: good,
+                   candidate_roots=roots, mount_plan_check=lambda *a: None).create(rid)
+    eng, rid = world("builder")                                               # the builder is not candidate-isolated
+    SandboxManager(eng, PathBackend({"workspace": str(ws_root / "tsk_1")}),
+                   workspace_of=lambda r: {"ref": "piws/tsk_1", "mode": "rw"}, candidate_roots=roots).create(rid)
