@@ -3731,7 +3731,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
@@ -3744,10 +3744,8 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
-    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
+    "branch": "phase1/ws-c-batch-16",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-16.md"
    },
    "requirements": [
     "FR-RT-01",
@@ -3792,7 +3790,9 @@
     "tests/dev/test_runflow.py::test_reported_recovery_class_routes_the_task",
     "tests/dev/test_runflow.py::test_budget_exhausted_result_is_not_routed_on_r13",
     "tests/dev/test_runflow.py::test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint",
-    "tests/dev/test_runflow.py::test_an_effect_for_an_ended_run_is_dropped_not_retried"
+    "tests/dev/test_runflow.py::test_an_effect_for_an_ended_run_is_dropped_not_retried",
+    "tests/dev/test_runflow.py::test_all_runtimes_rejected_only_when_every_registered_runtime_was_rejected",
+    "tests/dev/test_runflow.py::test_t21_is_refused_on_the_composed_plane_while_a_runtime_remains"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -3842,7 +3842,8 @@
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md",
-    "governance/handoffs/phase1-ws-c-batch-11.md"
+    "governance/handoffs/phase1-ws-c-batch-11.md",
+    "https://github.com/pmgarg/asmh/actions/runs/49085437127"
    ],
    "independent_review": null,
    "candidate": {
@@ -5644,7 +5645,7 @@
    }
   },
   "S1.14.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "tests/dev/test_telemetry.py",
@@ -5653,7 +5654,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-14.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-14.md",
+    "commit": "70f24c001ec10329ae3eb55a6335753ef8bbce49",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49081602179"
    },
    "requirements": [
     "FR-RT-09",

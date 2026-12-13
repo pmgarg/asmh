@@ -71,3 +71,10 @@ Fix on C's side, monitor unchanged: the bundle is mounted at `/task/context-bund
 passes D's scan, and reads of `/asmh/run/config.json` and `/asmh/src` are still flagged.
 
 Rerun: a third smoke reservation (A).
+
+## Real-model Pi smoke run 3 (S1.6.2 execution evidence)
+
+https://github.com/pmgarg/asmh/actions/runs/49085437127 on `phase1/ws-c-flow` 9e46716 (self-hosted runner,
+claude-haiku-5-5 via B's gateway on the composed control plane, reservation:s1.6.2-pi-smoke-3, cap USD 0.05):
+6 model calls, all 200; calc.py fixed; run COMPLETED; task VERIFYING; D's monitor PASS; USD 0.001006 (recorded by
+A on governance/phase1-controls 3b44b79). Total smoke spend across runs 1-3: USD 0.006533.
