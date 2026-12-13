@@ -457,33 +457,57 @@ class RuntimeManifestRegistry:
 
 
 # ------------------------------------------------------------------ CR-0012 amendment 3: per-slice human QA pre-attestation
+# characters that mark a span whose whitespace may carry meaning (code, quoted strings, JSON, tables): a criterion part
+# containing any of them, or a tab or line break, is never matched automatically (review E06 item 2): it goes to a
+# human QA. Apostrophes are ordinary text and are not in the set.
+STRUCTURED_MARKS = frozenset('`"\u201c\u201d{}[]|\t\n\r')
+
+
+def structured_criterion(c: Mapping) -> bool:
+    """True when whitespace collapse could change the meaning of a part of ``c`` (see STRUCTURED_MARKS)."""
+    return any(ch in STRUCTURED_MARKS for k in ("given", "when", "then")
+               for ch in unicodedata.normalize("NFC", str((c or {}).get(k) or "")).strip())
+
+
 def normalised_criterion(c: Mapping) -> tuple[str, str, str]:
     """(given, when, then) under the conservative normalisation of CR-0012 amendment 3 item 3: Unicode NFC, runs of
     whitespace collapsed to one space, leading/trailing space removed. No case folding and no punctuation, number,
-    unit or negation change (so "512 MB" and "512 mb", or "is" and "is not", never match)."""
+    unit or negation change (so "512 MB" and "512 mb", or "is" and "is not", never match). Only applied to criteria
+    that are not structured_criterion (those are never matched automatically)."""
     return tuple(" ".join(unicodedata.normalize("NFC", str((c or {}).get(k) or "")).split())
                  for k in ("given", "when", "then"))
 
 
 def criteria_coverage(mandatory: Iterable[str], texts: Mapping[str, Mapping], reference: Mapping[str, Mapping]
                       ) -> tuple[dict[str, str], list[str], list[str]]:
-    """Bidirectional exact coverage: (trial criterion -> reference criterion, unmatched trial criteria, reference criteria
-    no trial criterion matched). A trial criterion whose text is unknown or has an empty part, or whose text equals
-    two reference criteria, is unmatched."""
-    by_text: dict[tuple, list[str]] = {}
+    """Bidirectional exact ONE-TO-ONE coverage (CR-0012 amendment 3, review E06): (trial criterion -> reference
+    criterion, unmatched trial criteria, reference criteria no trial criterion matched). A pair matches only when the
+    normalised texts are equal AND that text occurs exactly once among the trial's mandatory criteria and exactly once
+    among the reference criteria. Unmatched (left for a human QA): unknown text or an empty part; a structured
+    criterion (whitespace-meaningful, see STRUCTURED_MARKS) on either side; a text repeated on either side (every
+    trial criterion and every reference criterion with that text stays unmatched)."""
+    by_ref: dict[tuple, list[str]] = {}
     for rid, c in sorted(dict(reference or {}).items()):
-        by_text.setdefault(normalised_criterion(c), []).append(rid)
-    mapping, unmatched = {}, []
-    for c in sorted(mandatory):
+        if isinstance(c, Mapping) and not structured_criterion(c):
+            by_ref.setdefault(normalised_criterion(c), []).append(rid)
+    by_trial: dict[tuple, list[str]] = {}
+    unmatched = []
+    for c in sorted(set(mandatory)):
         t = texts.get(c)
-        key = normalised_criterion(t) if isinstance(t, Mapping) else None
-        refs = by_text.get(key, []) if key and all(key) else []
-        if len(refs) == 1:
-            mapping[c] = refs[0]
+        key = normalised_criterion(t) if isinstance(t, Mapping) and not structured_criterion(t) else None
+        if key and all(key):
+            by_trial.setdefault(key, []).append(c)
         else:
             unmatched.append(c)
+    mapping = {}
+    for key, cs in by_trial.items():
+        refs = by_ref.get(key, [])
+        if len(cs) == 1 and len(refs) == 1:
+            mapping[cs[0]] = refs[0]
+        else:
+            unmatched.extend(cs)
     missing = sorted(set(dict(reference or {})) - set(mapping.values()))
-    return mapping, unmatched, missing
+    return dict(sorted(mapping.items())), sorted(unmatched), missing
 
 
 def preattestation_problems(template: Mapping, att: Mapping, *, registrar: Mapping, project_id: str,

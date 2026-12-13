@@ -7121,7 +7121,8 @@
     "tests/dev/test_product_runtime.py",
     "governance/handoffs/phase1-ws-d-batch-19.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
-    "governance/handoffs/phase1-ws-d-batch-28.md"
+    "governance/handoffs/phase1-ws-d-batch-28.md",
+    "governance/handoffs/phase1-ws-d-batch-32.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -7137,38 +7138,44 @@
     "asmh/verify/qa_signers.py"
    ],
    "acceptance_tests": [
+    "tests/dev/test_criteria_coverage.py::test_duplicate_reference_texts_leave_both_unmatched",
+    "tests/dev/test_criteria_coverage.py::test_duplicate_trial_texts_leave_both_unmatched",
+    "tests/dev/test_criteria_coverage.py::test_one_to_one_match_with_whitespace_and_nfc_normalisation",
+    "tests/dev/test_criteria_coverage.py::test_plain_text_with_apostrophes_is_not_structured",
+    "tests/dev/test_criteria_coverage.py::test_registration_refuses_duplicate_trial_texts_end_to_end",
+    "tests/dev/test_criteria_coverage.py::test_whitespace_meaningful_criteria_go_to_a_human_qa",
     "tests/dev/test_product_runtime.py::test_apv01_cannot_start_caught",
     "tests/dev/test_product_runtime.py::test_apv07_mock_hides_integration_failure_caught",
     "tests/dev/test_product_runtime.py::test_apv08_packaged_release_differs_caught",
     "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
-    "tests/dev/test_product_runtime.py::test_unit_tests_pass_on_every_variant",
     "tests/dev/test_product_runtime.py::test_apv16_no_manifest_no_validation_and_stale_after_requirement_change",
     "tests/dev/test_product_runtime.py::test_apv17_mandatory_criterion_without_obligation_refused",
     "tests/dev/test_product_runtime.py::test_apv18_incomplete_manifest_refused",
-    "tests/dev/test_product_runtime.py::test_k08_new_version_never_narrows_silently",
-    "tests/dev/test_product_runtime.py::test_k07_unattested_or_candidate_suite_obligation_never_covers",
-    "tests/dev/test_product_runtime.py::test_oracle_evaluate_matches_reference",
     "tests/dev/test_product_runtime.py::test_durable_state_rules_match_reference",
-    "tests/dev/test_qa_preattestation_signed.py::test_the_operator_registers_the_signed_template_for_this_project_and_its_current_requirements",
+    "tests/dev/test_product_runtime.py::test_k07_unattested_or_candidate_suite_obligation_never_covers",
+    "tests/dev/test_product_runtime.py::test_k08_new_version_never_narrows_silently",
+    "tests/dev/test_product_runtime.py::test_oracle_evaluate_matches_reference",
+    "tests/dev/test_product_runtime.py::test_unit_tests_pass_on_every_variant",
     "tests/dev/test_qa_preattestation_signed.py::test_a_modified_body_with_recomputed_digests_is_refused",
+    "tests/dev/test_qa_preattestation_signed.py::test_a_reference_criterion_no_trial_criterion_matches_is_named",
+    "tests/dev/test_qa_preattestation_signed.py::test_coverage_is_exact_in_both_directions_else_a_human_qa",
     "tests/dev/test_qa_preattestation_signed.py::test_fabricated_unregistered_and_revoked_signers_are_refused",
     "tests/dev/test_qa_preattestation_signed.py::test_only_a_human_qa_attests_never_the_operator",
-    "tests/dev/test_qa_preattestation_signed.py::test_wrong_protocol_scope_or_project_is_refused",
-    "tests/dev/test_qa_preattestation_signed.py::test_template_and_obligations_must_be_the_attested_and_approved_ones",
     "tests/dev/test_qa_preattestation_signed.py::test_stale_requirements_are_refused_and_a_change_needs_coverage_again",
-    "tests/dev/test_qa_preattestation_signed.py::test_coverage_is_exact_in_both_directions_else_a_human_qa",
-    "tests/dev/test_qa_preattestation_signed.py::test_a_reference_criterion_no_trial_criterion_matches_is_named",
+    "tests/dev/test_qa_preattestation_signed.py::test_template_and_obligations_must_be_the_attested_and_approved_ones",
     "tests/dev/test_qa_preattestation_signed.py::test_the_body_must_carry_every_reference_criterion",
-    "tests/dev/test_qa_signers.py::test_register_entries_are_checked",
+    "tests/dev/test_qa_preattestation_signed.py::test_the_operator_registers_the_signed_template_for_this_project_and_its_current_requirements",
+    "tests/dev/test_qa_preattestation_signed.py::test_wrong_protocol_scope_or_project_is_refused",
     "tests/dev/test_qa_signers.py::test_cli_prepare_sign_verify",
+    "tests/dev/test_qa_signers.py::test_register_entries_are_checked",
     "tests/dev/test_qa_signers.py::test_template_digests_are_what_the_body_names"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-28",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
+    "branch": "phase1/ws-d-batch-32",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-32.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 28: checkpoint 12 review D1-D4 (signed human QA pre-attestation; self-digested path removed); IMPLEMENTED until CI of the exact commit",
+   "note": "batch 32: review E06 one-to-one coverage + structured (whitespace-meaningful) criteria to human QA; IMPLEMENTED until CI of the exact commit",
    "integration_pending": [
     {
      "with": "A+EXIT+owner",
