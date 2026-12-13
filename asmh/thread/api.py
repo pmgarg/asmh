@@ -31,3 +31,6 @@ from asmh.thread.trace_report import (approved_criteria, project_trace_report, t
                                       trace_report)
 
 __all__ += ["approved_criteria", "project_trace_report", "trace_guards", "trace_report"]
+from asmh.thread.proposals import derived_id, proposal_committers, run_principal  # noqa: F401,E402
+
+__all__ += ["derived_id", "proposal_committers", "run_principal"]

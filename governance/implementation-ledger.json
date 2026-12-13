@@ -5354,7 +5354,7 @@
    ]
   },
   "S1.12.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_trace_graph.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -5390,13 +5390,17 @@
     "tests/dev/test_trace_report.py::test_each_gap_blocks",
     "tests/dev/test_trace_report.py::test_stale_endpoint_never_counts",
     "tests/dev/test_trace_report.py::test_discovered_only_links_are_reported_not_blocking",
-    "tests/dev/test_trace_report.py::test_guard_reads_approved_criteria_from_the_view_and_fails_closed"
+    "tests/dev/test_trace_report.py::test_guard_reads_approved_criteria_from_the_view_and_fails_closed",
+    "tests/dev/test_thread_proposals.py::test_trace_link_commits_as_proposed_and_replays",
+    "tests/dev/test_thread_proposals.py::test_trace_link_refusals",
+    "tests/dev/test_thread_proposals.py::test_trace_link_unknown_endpoint_and_bad_body"
    ],
    "code_refs": [
     "asmh/thread/trace.py",
     "asmh/thread/contracts/trace-edge-rules.yaml",
     "asmh/thread/invalidation.py",
-    "asmh/thread/trace_report.py"
+    "asmh/thread/trace_report.py",
+    "asmh/thread/proposals.py"
    ],
    "evidence_scope": "COMPONENT",
    "limitations": [
@@ -5452,7 +5456,7 @@
    ]
   },
   "S1.12.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_project_memory.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -5472,10 +5476,14 @@
     "tests/dev/test_project_memory.py::test_writes_only_through_validated_proposals",
     "tests/dev/test_project_memory.py::test_poisoned_corpus_is_rejected_and_audited",
     "tests/dev/test_project_memory.py::test_refused_data_classes",
-    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen"
+    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen",
+    "tests/dev/test_thread_proposals.py::test_derived_ids_are_well_formed_and_deterministic",
+    "tests/dev/test_thread_proposals.py::test_memory_commit_and_retry_return_the_same_record",
+    "tests/dev/test_thread_proposals.py::test_memory_refusals_are_recorded_and_stay_refused_on_retry"
    ],
    "code_refs": [
-    "asmh/thread/memory.py"
+    "asmh/thread/memory.py",
+    "asmh/thread/proposals.py"
    ],
    "evidence_scope": "COMPONENT"
   },

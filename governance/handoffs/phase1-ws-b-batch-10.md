@@ -96,3 +96,16 @@ Workstream A composes both in ControlPlane (checkpoint 8).
 - S1.4.3: `escalation.create` on a `side_effect_intent` subject (I06/I09) needs only `subject_binds["side_effect_intent"]`
   returning BIND_KEYS (WS-A `intent_binds`, ws-a-core 3926868). Test:
   `tests/dev/test_approvals.py::test_escalation_on_an_indeterminate_side_effect_intent`.
+
+## Batch 10d (proposal committers for WS-A's C02.9 pipeline)
+
+- `asmh.thread.api.proposal_committers(engine, *, current_of, clock)` -> {"memory.propose", "trace_link.propose"}.
+  Committer contract (WS-A asmh/sched/proposals.py): `committer(ctx) -> {"entity", "id", "version"}`; ctx has `.run`
+  (RunView), `.task` (data + "id"), `.body`, `.idempotency_key`; any AsmhError = REJECTED ack.
+- memory.propose: ProjectMemory.propose with the run identity; entry id derived from (run, idempotency key) so a retry
+  returns the same record (a screened refusal stays refused, recorded with reason only). `ProjectMemory.propose` gained
+  an optional `entry_id`.
+- trace_link.propose: PROPOSED only, origin AGENT_PROPOSED, produced_by = {principal {id: run_id, kind: agent_role},
+  run_id, task_id of the proposing task}, the run's project; endpoints resolved through `current_of(view, project_id)`
+  (WS-A trace_node_versions); retry replays, another proposal reusing a link id is refused (Conflict).
+- Tests: tests/dev/test_thread_proposals.py. S1.12.1 and S1.12.3 IMPLEMENTED until CI on this commit is recorded.
