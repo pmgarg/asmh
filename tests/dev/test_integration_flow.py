@@ -98,7 +98,8 @@ class CheckpointControlPlane(ControlPlane):
         self._standin_guards = dict(standin_guards or {})
         self._standin_effects = dict(standin_effects or {})
         self.protected_stores: dict[str, ProtectedTestStore] = {}
-        kw.setdefault("protected_store_of", self._protected_store)   # D's real store, one per project (not a stand-in)
+        if kw.get("protected_root") is None:                         # D's real store, one per project (not a stand-in)
+            kw.setdefault("protected_store_of", self._protected_store)
         super().__init__(store, directory, clock, **kw)
 
     def _protected_store(self, project_id):
@@ -2450,7 +2451,7 @@ def _replace_value(v, old, new):
 
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
-          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None):
+          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2458,10 +2459,10 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sandbox manager, B's K6 permission decisions for every tool call, the budgeted model gateway) with C's
     ScriptedAgent as the model behind the gateway: the model is the only double. Needs `policy_registry`.
 
-    `resume` (A4 restart drill): {"project": id, "clock": the world's clock, "agents": the model double's state,
-    "protected": D's protected stores}: compose a FRESH plane on the same store files and work directory and drive
-    the existing project on from committed state (no create, no P01, the product repository already exists). Only
-    the model double's memory and, until D's persistent protected store exists, the protected stores are carried.
+    `persistent`: D's persistent protected store under a controller-only root next to the work tree (review A4/RC3).
+    `resume` (A4 restart drill): {"project": id, "clock": the world's clock, "agents": the model double's state}:
+    compose a FRESH plane on the same store files and work directory and drive the existing project on from committed
+    state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
@@ -2478,10 +2479,12 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
-                 **(runtime.trial.control_plane_kwargs() if runtime else {}))
+                 **(runtime.trial.control_plane_kwargs() if runtime else {}),
+                 **({"protected_root": work.parent / f"{work.name}-protected", "sandbox_roots": (work,)}
+                    if persistent else {}))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = resume["project"] if resume else new_id("prj")
-    if resume and resume.get("protected") is not None:   # carried objects get the NEW plane's ports (no old handle)
+    if resume and resume.get("protected"):              # carried objects get the NEW plane's ports (no old handle)
         for st in resume["protected"].values():
             st.operator_allowed = p.cp.operator_allowed
         p.cp.protected_stores.update(resume["protected"])
@@ -2616,12 +2619,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
 
 
 def carried(p, agents):
-    """What a restart drill carries across processes: the world's clock, the model double's memory and (until D's
-    persistent protected store, review A4/RC3) the protected stores. Nothing of the control plane."""
+    """What a restart drill carries across processes: the world's clock and the model double's memory. Nothing of the
+    control plane (with `persistent`, the protected stores are D's files and "protected" stays empty)."""
     return {"project": p.prj, "clock": p.clock,
             "agents": {"repos": dict(p.repos), "done": set(agents.done), "outputs": dict(agents.outputs),
                        "results": dict(agents.results)},
-            "protected": dict(p.cp.protected_stores)}
+            "protected": dict(getattr(p.cp, "protected_stores", {}))}
 
 
 def test_trial_without_verification_composed_fails_closed_at_the_increment(store):
@@ -2845,15 +2848,17 @@ def test_the_composed_trial_survives_a_restart_and_resumes_to_done(evidence, bas
     `stop_at` conductor rounds; every in-process object of the control plane is dropped and the store closed. A fresh
     plane is composed on the same files (event log, B's evidence store, the product repository, the work tree), C02.7
     recovery runs, and a new conductor drives the same project from committed state to DONE with every completion
-    fact. The chain verifies and the live projections equal the rebuild from the log after the restart."""
+    fact. The chain verifies and the live projections equal the rebuild from the log after the restart. D's protected
+    test store is the persistent one (SQLite, sealed): its admitted test and bound review survive with the rest."""
     from asmh.core.api import SqliteStateStore
     from asmh.core.transitions import rebuild
     db, work = tmp_path / "trial.db", tmp_path / "w"
     s1 = SqliteStateStore(db)
     p, rec, op, agents = trial(s1, evidence=evidence, rounds=stop_at, work=work, merges=True,
-                               policy_registry=base_registry)
+                               policy_registry=base_registry, persistent=True)
     assert rec.outcome == "ROUND_LIMIT" and not rec.errors, (rec.outcome, rec.errors)
     carry = carried(p, agents)
+    assert carry["protected"] == {}                        # D's persistent store: nothing of the plane is carried
     evidence.close()
     s1.close()
     del p, op, agents
@@ -2861,7 +2866,7 @@ def test_the_composed_trial_survives_a_restart_and_resumes_to_done(evidence, bas
     ev2 = Evidence(producer, verifier, evidence.root)
     try:
         p, rec, op, agents = trial(s2, evidence=ev2, rounds=60, work=work, merges=True, policy_registry=base_registry,
-                                   resume=carry)
+                                   resume=carry, persistent=True)
         assert p.recovery.chain_ok and not p.recovery.read_only
         assert not rec.errors, rec.errors
         assert rec.outcome == "DONE" and not any(rec.completion.values()), (rec.outcome, rec.completion, rec.blockers)

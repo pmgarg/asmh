@@ -75,7 +75,7 @@ from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, 
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import requirements_view
+from asmh.verify.api import persistent_protected_store, requirements_view
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
@@ -207,6 +207,12 @@ class ControlPlane:
     runtime_manifest: Callable[[Any, str], Any] | None = None       # P12: D RuntimeManifestRegistry.active(...)
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
     protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
+    # D's persistent tier-2 store (review A4/RC3): with `protected_root` and no explicit protected_store_of, every
+    # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
+    # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
+    protected_root: Any = None
+    sandbox_roots: tuple = ()
+    protected_seal_key: bytes | None = None
     trace_extra: Callable[[str, str, str], Any] | None = None       # (project, node type, id) -> version: TEST, EVIDENCE
     # CR-0012: the evaluation operator's rule port (asmh.evals RuleCheck of the owner-approved protocol). None (every
     # production composition) = the operator is refused everywhere; only the trial conductor's composition sets it.
@@ -216,6 +222,9 @@ class ControlPlane:
     policy_engine: Any = None
 
     def __post_init__(self):
+        if self.protected_store_of is None and self.protected_root is not None:
+            self._persistent_stores: dict[str, Any] = {}
+            self.protected_store_of = self._persistent_store
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
                               "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
@@ -918,6 +927,15 @@ class ControlPlane:
         if r is None or r.data.get("project_id") != project_id or r.data.get("version", 1) != (ref or {}).get("version"):
             return True
         return r.data.get("critical") is not False
+
+    def _persistent_store(self, project_id: str) -> Any:
+        """One loaded store per project and process (D's store refuses a second writer on the same file)."""
+        if project_id not in self._persistent_stores:
+            self._persistent_stores[project_id] = persistent_protected_store(
+                self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
+                operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
+                seal_key=self.protected_seal_key)
+        return self._persistent_stores[project_id]
 
     def progress_sources(self, project_id: str) -> dict[str, Callable[[str], Any]]:
         """Durable progress outside the event log (checkpoint 12 review E08), as tokens of committed state for the
