@@ -39,3 +39,19 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
 * `tests/dev/test_product_browser.py` 7 passed; `test_product_validation.py`, `test_product_runtime.py`, `test_product_journeys.py`
   89 passed (real Docker sessions with the browser); `test_registers.py` + `test_structural_conformance.py` 167 passed;
   pyflakes, lint-imports, `check_gate_state_writers.py` PASS.
+
+## Verification worker turn (S1.9.1, asked by A for the trial conductor)
+
+* `VerificationController.work(project_id, *, build_job=None, expected_of=None) -> [actions]`: one turn over `pending()`.
+  Non-build kinds (DISCOVERY, ELICITATION, RESEARCH, DESIGN, PLANNING ...): `settle_non_build` records the task's EMPTY
+  expected obligation set for the current run as the controller (C13.2: no test obligation covers it), then `complete` fires
+  K2 T12 as the controller; the composed guards decide and a refusal is reported (`T12_REFUSED` with the failed guards).
+  Build kinds: `build_job(request)` returns `verify_task` keyword arguments, or None (action `WAITING`, nothing recorded).
+* Fail closed: IMPLEMENTATION/REPAIR are never settled empty (INV-14); a non-build task with `acceptance_criteria_refs` needs
+  `expected_of` (else `WAITING`, Unavailable), and a non-empty expected set is refused (it needs signed evidence); a stopped
+  or finished run is not settled. Idempotent per run.
+* Fix: `asmh.verify.obligations.verification_outcome` returned obligations_complete False for an EMPTY set of a non-build
+  kind; the reference kernel's `obligations_complete` / `mandatory_obligations_pass` return True there (only build kinds
+  need a non-empty set). It now follows the reference.
+* Tests: `tests/dev/test_verify_worker.py` (6) on A's composed plane (to_requirements -> ELICITATION -> VERIFYING ->
+  verification.enqueue drained -> work -> SUCCEEDED).

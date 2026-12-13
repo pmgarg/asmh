@@ -179,6 +179,11 @@ def verification_outcome(expected: Iterable[Mapping], observed: Iterable[Mapping
     exp = list(expected)
     d = derive_obligations(exp, observed, current_candidate)
     r = []
+    if not exp and task_kind not in BUILD_TASK_KINDS:
+        # reference kernel obligations_complete / mandatory_obligations_pass: a task kind without build obligations whose
+        # expected set is empty has nothing to be missing or failing (C13.2: no test obligation covers it)
+        return VerificationOutcome("PASS", ("expected obligation set is empty (non-build kind)",) + d.ignored,
+                                   {"obligations_complete": True, "mandatory_obligations_pass": True})
     if not exp:
         r.append("expected obligation set is empty" + (" (design incomplete, INV-14)" if task_kind in BUILD_TASK_KINDS
                                                        else ""))

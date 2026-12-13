@@ -4594,7 +4594,9 @@
     "tests/dev/test_verify_service.py",
     "tests/dev/test_verify_composed.py",
     "governance/handoffs/phase1-ws-d-batch-20.md",
-    "governance/handoffs/phase1-ws-d-batch-24.md"
+    "governance/handoffs/phase1-ws-d-batch-24.md",
+    "governance/handoffs/phase1-ws-d-batch-27.md",
+    "tests/dev/test_verify_worker.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4628,13 +4630,17 @@
     "tests/dev/test_verify_composed.py::test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once",
     "tests/dev/test_verify_composed.py::test_verification_enqueue_for_a_subject_that_already_left_verification_queues_nothing",
     "tests/dev/test_verify_guards.py::test_no_unresolved_gap_reads_the_controllers_obligation_set_and_current_signed_evidence",
-    "tests/dev/test_verify_guards.py::test_candidate_current_for_t22_reads_the_controllers_frozen_candidate"
+    "tests/dev/test_verify_guards.py::test_candidate_current_for_t22_reads_the_controllers_frozen_candidate",
+    "tests/dev/test_verify_worker.py::test_a_planning_kind_task_is_settled_with_its_empty_obligation_set_and_succeeds",
+    "tests/dev/test_verify_worker.py::test_build_tasks_are_never_settled_empty_and_wait_for_a_build_job",
+    "tests/dev/test_verify_worker.py::test_criteria_need_their_obligations_before_an_empty_settlement",
+    "tests/dev/test_verify_worker.py::test_t12_still_needs_the_composed_guards"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-24",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-24.md"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
-   "note": "batch 20: ControlPlane.verification() is the T12 producer end to end (real Docker verifier, black-box CONTROLLER_OBSERVED evidence signed into B's store, composed T12/T13/T19 guards); candidate commit + CI to be recorded",
+   "note": "batch 20: ControlPlane.verification() is the T12 producer end to end (real Docker verifier, black-box CONTROLLER_OBSERVED evidence signed into B's store, composed T12/T13/T19 guards); candidate commit + CI to be recorded | batch 27: VerificationController.work(project_id) worker turn; settle_non_build records the empty C13.2 set of non-build kinds; verification_outcome follows the reference kernel for an empty non-build set",
    "integration_pending": [
     {
      "with": "B",
