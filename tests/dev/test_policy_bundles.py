@@ -9,7 +9,7 @@ import shutil
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore
+from asmh.core.api import InMemoryStateStore, ValidationError
 from asmh.policy.api import (BASE_BUNDLE, REQUIRED_PACKAGES, BundleRefused, PolicyBundleRegistry, PolicyEngine,
                              PolicyTrust, bundle_digest, read_bundle_files)
 from asmh.schemas import k5
@@ -203,3 +203,12 @@ def test_generated_policy_data_in_sync():
     root = Path(__file__).resolve().parents[2]
     r = subprocess.run([sys.executable, str(root / "tools" / "gen_policy_data.py"), "--check"], capture_output=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_one_key_registered_for_two_principals_is_refused(policy_keys):
+    """The register refuses a key pair shared by two people: author and security approver must hold different keys."""
+    k = policy_keys["alice"]
+    recs = [{"keyid": k.keyid, "public_key_pem": k.public_key_pem, "principal": p, "kind": "human", "roles": [r]}
+            for p, r in (("alice", "policy_author"), ("sam", "security_approver"))]
+    with pytest.raises(ValidationError, match="already registered for alice"):
+        PolicyTrust.from_records(recs)

@@ -196,3 +196,11 @@ Problem: `tools/fetch_policy_tools.py` always fetched `cosign-linux-amd64`, so `
   download (file deleted) and at use (a Linux binary where the Mac one should be). The policy, signing and approval
   suites pass (546) with the real linux binaries under the new cache name.
 - S1.4.2 is back to IMPLEMENTED until CI on this commit is green.
+
+## 10j. Register refuses one key for two signers (S1.4.2)
+
+`PolicyTrust.from_records` used to keep the last record when the same keyid appeared twice. A key pair shared by
+the author and the security approver was silently collapsed instead of refused. The register now raises
+`ValidationError` ("already registered for <principal>; every signer needs their own key pair"). Test:
+`test_policy_bundles.py::test_one_key_registered_for_two_principals_is_refused`. This came up during the owner's
+first register records (the same key was submitted for two people; WS-A refused them by hand).

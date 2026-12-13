@@ -3295,7 +3295,8 @@
     "tests/dev/test_policy_toolchain_platforms.py::test_every_platform_pins_the_same_release_with_published_digests",
     "tests/dev/test_policy_toolchain_platforms.py::test_download_with_wrong_digest_is_refused_and_deleted",
     "tests/dev/test_policy_toolchain_platforms.py::test_installed_binary_with_wrong_digest_is_refused_at_use",
-    "tests/dev/test_policy_toolchain_platforms.py::test_matching_digest_installs_for_the_selected_platform"
+    "tests/dev/test_policy_toolchain_platforms.py::test_matching_digest_installs_for_the_selected_platform",
+    "tests/dev/test_policy_bundles.py::test_one_key_registered_for_two_principals_is_refused"
    ],
    "code_refs": [
     "asmh/policy/bundle.py",
