@@ -2524,12 +2524,13 @@
     "tests/dev/test_proposals.py",
     "governance/handoffs/phase1-ws-a-batch-32.md",
     "governance/handoffs/phase1-ws-a-batch-35.md",
-    "governance/handoffs/phase1-ws-a-batch-36.md"
+    "governance/handoffs/phase1-ws-a-batch-36.md",
+    "governance/handoffs/phase1-ws-a-batch-38.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-36.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-38.md"
    },
    "requirements": [
     "FR-CP-01",
@@ -2563,7 +2564,8 @@
     "tests/dev/test_evaluation_projects.py::test_evaluation_data_can_never_be_changed_or_removed_after_creation",
     "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
     "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
-    "tests/dev/test_proposals.py::test_cr_0013_the_planner_sends_its_capabilities_and_candidates_with_the_task_graph"
+    "tests/dev/test_proposals.py::test_cr_0013_the_planner_sends_its_capabilities_and_candidates_with_the_task_graph",
+    "tests/dev/test_evaluation_projects.py::test_the_trial_runner_accepts_the_request_only_of_the_evaluation_project_it_creates"
    ],
    "limitations": [
     "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."

@@ -46,15 +46,19 @@ def evaluation_refusal(entity_type: str, previous: Mapping[str, Any] | None, dat
     if entity_type != "project":
         return None
     new = data.get("evaluation", _MISSING)
+    a = dict(actor or {})
+    runner = a.get("id") == TRIAL_RUNNER["id"] and a.get("kind") == TRIAL_RUNNER["kind"]
     if previous is None:
         if new is _MISSING:
-            return None
-        a = dict(actor or {})
-        if a.get("id") != TRIAL_RUNNER["id"] or a.get("kind") != TRIAL_RUNNER["kind"]:
+            # CR-0012 amendment 1: the trial runner accepts the request only of the evaluation project it creates
+            return ("the trial runner creates only evaluation projects (CR-0012 amendment 1)" if runner else None)
+        if not runner:
             return "evaluation data may only be set by the trial runner when it creates the project (CR-0012 C1)"
         problems = evaluation_shape_problems(new)
         return "; ".join(problems) if problems else None
     old = previous.get("evaluation", _MISSING)
+    if runner and _plain(data.get("request_accepted", _MISSING)) != _plain(previous.get("request_accepted", _MISSING)):
+        return "the trial runner records request acceptance only when it creates the project (CR-0012 amendment 1)"
     if _plain(new) != _plain(old):
         return "evaluation data is fixed when the project is created and can never be added, changed or removed " \
                "(CR-0012 C1)"
