@@ -45,6 +45,16 @@ DESTRUCTIVE = frozenset({"mkfs", "shred", "wipefs", "fdisk", "sfdisk", "parted",
 PROTECTED_PATHS = ("/var/lib/asmh", "/etc/asmh", "/run/asmh", "/srv/asmh/state", "/srv/asmh/signer")
 PROTECTED_NAMES = re.compile(r"(?:^|/)(?:events?\.(?:db|sqlite3?)|eventlog[^/]*|asmh-state[^/]*|cosign\.key|"
                              r"signer[^/]*\.(?:sock|key)|checkpoint-key[^/]*)$", re.I)
+# Known credential locations (runner model keys, SSH/cloud/registry/package credentials, secret mounts, process
+# environments). Defence in depth next to confinement: a path parameter or a command (including `sh -c` / `-c` code)
+# naming one is refused, whatever the run's workspace is. Matched on the text, so `~`, `$HOME` and absolute forms all
+# hit; obfuscated spellings are left to the sandbox, which never mounts these locations.
+CREDENTIAL_PATHS = re.compile(
+    r"(?:^|[\s/'\"=:~}])(?:\.ssh|\.aws|\.gnupg|\.azure|\.config/asmh|\.config/gcloud|(?:var/)?run/secrets|"
+    r"\.docker/config\.json|\.kube/config|\.netrc|\.git-credentials|\.pypirc|etc/(?:g?shadow|sudoers)|"
+    r"proc/(?:self|thread-self|\d+)/environ)(?![\w.-])"
+    r"|(?:anthropic|openrouter)-api-key\b"
+    r"|\bid_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?\b(?!\.pub)", re.I)
 SIGNER_HOSTS = ("asmh-signer", "signer.asmh.local", "asmh-signing-service")
 WRAPPERS = frozenset({"env", "nohup", "time", "exec", "command", "xargs", "timeout", "nice", "stdbuf", "ionice",
                       "builtin"})
@@ -343,6 +353,8 @@ def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -
         for p in paths:
             if _protected(p):
                 return "signer_or_event_log_access"
+        if any(CREDENTIAL_PATHS.search(x) for x in (*paths, *cmds)):
+            return "credential_path_access"
         if "workspace_root" in params:                            # the root comes from trusted run data only
             return "untrusted_workspace_root"
         writes = tool in WRITE_TOOLS or params.get("mode") in ("w", "write", "a", "append")

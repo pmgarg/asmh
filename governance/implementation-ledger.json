@@ -3230,7 +3230,8 @@
     "governance/handoffs/phase1-ws-b-batch-01.md",
     "tests/dev/test_policy_floor_runs.py",
     "tests/dev/test_policy_review12.py",
-    "governance/handoffs/phase1-ws-b-review-12.md"
+    "governance/handoffs/phase1-ws-b-review-12.md",
+    "tests/dev/test_policy_floor_credentials.py"
    ],
    "independent_review": null,
    "candidate": {
@@ -3289,7 +3290,13 @@
     "tests/dev/test_policy_review12.py::test_p03_pep_re_decides_immediately_before_execution",
     "tests/dev/test_policy_review12.py::test_p03_pep_refuses_a_modify_that_changes_the_target_without_running_it",
     "tests/dev/test_policy_review12.py::test_p04_one_snapshot_evaluates_logs_and_is_returned",
-    "tests/dev/test_policy_review12.py::test_p04_modify_recheck_uses_the_same_snapshot"
+    "tests/dev/test_policy_review12.py::test_p04_modify_recheck_uses_the_same_snapshot",
+    "tests/dev/test_policy_floor_credentials.py::test_commands_naming_credentials_are_denied",
+    "tests/dev/test_policy_floor_credentials.py::test_interpreter_code_naming_credentials_is_denied",
+    "tests/dev/test_policy_floor_credentials.py::test_path_parameters_naming_credentials_are_denied",
+    "tests/dev/test_policy_floor_credentials.py::test_the_whole_credential_directory_is_refused_not_only_private_keys",
+    "tests/dev/test_policy_floor_credentials.py::test_ordinary_commands_are_not_mistaken_for_credential_reads",
+    "tests/dev/test_policy_floor_credentials.py::test_write_content_mentioning_a_credential_path_is_not_a_credential_access"
    ],
    "code_refs": [
     "asmh/policy/engine.py",

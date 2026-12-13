@@ -29,7 +29,8 @@ def test_every_program_cell_passes_the_lexical_floor(role):
         argv = [sys.executable if a == "{python}" else a for a in c["argv"]]
         if deny_floor(action_input("tool.call", "shell", {"argv": argv}), CONF) is not None:
             floor_denied.append(c["name"])
-    # the floor refuses only names it knows (event log / signer paths); everything else is left to the sandbox
+    # the floor refuses only credential and event-log / signer names it knows (defence in depth); the guest probe
+    # runs those cells without the floor, so the sandbox is tested on them too; everything else is the sandbox's alone
     assert all("read_credential" in n for n in floor_denied), floor_denied
 
 
