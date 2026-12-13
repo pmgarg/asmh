@@ -357,3 +357,20 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
 - CI note: cp14h/cp14i C-branch CI fail 2 tests outside C's lane (test_composed_crash_drill: sandbox.create PENDING
   not re-dispatched after B cp24's SandboxManager; str08 stale asmh/verify/test_jobs.py::bind_reviews, D's file);
   8,171 others pass. Both pass in A's composed checkpoint 13.
+- Exact-commit CI on C's branch: cp14i e4694bb run 49133743509 (2 failed / 8,171 passed), cp14j 5138a7e run
+  49134611325 (2 failed / 8,173 passed); the 2 failures in both are the cross-owner gaps above. Per plan rule 7 the
+  exact-commit evidence for cross-owner tests is A's checkpoint 13 branch; C stories stay IMPLEMENTED in the ledger
+  until A records that run.
+
+## cp14l: pi-smoke-4 diagnosis
+- Run 49136692675 (cp14j 5138a7e, KVM runner): no model call, USD 0 spent; the run stayed STARTING and the task
+  LEASED, provenance UNRECORDED, wall 0.0 s. Root cause of the empty report: tools/pi_smoke.py stopped waiting at once
+  when the run was not yet RUNNING (`state != RUNNING or not alive` is true while STARTING), so a start still in
+  flight looked like an ended run and nothing said why. Fix: wait (draining the outbox) until the run leaves STARTING
+  (up to 5 min), and report the adapter's K1 start acks and every outbox error. Locally (fake key, proxy) the same
+  script starts the real container, records provenance PROVIDER and reaches the provider (401 for the fake key).
+- Rerun at cp14m aa64b9c: run 49144685780 (KVM runner, reservation:s1.6.2-pi-smoke-4, budget USD 0.05) PASSED:
+  model provenance PROVIDER (api.anthropic.com:443, claude-haiku-5-5), adapter ack STARTED, no outbox or provider
+  errors, 7 model calls all HTTP 200, 25,508 tokens, settled USD 0.001568, run COMPLETED, calc.py fixed, task
+  VERIFYING, monitor PASS, wall 15.3 s. Limitation: a one-file smoke task through the composed loop; it shows the
+  real-model path is mediated, budgeted and recorded, not autonomous engineering capability (that is S1.15.2).

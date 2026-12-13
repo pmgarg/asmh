@@ -77,16 +77,31 @@ def main(argv=None) -> int:
             p.tick()
             run = p.proj("task", impl).data["current_run_id"]
             p.tokens["wl-" + run] = run
+            acks, start = [], p.adapter.start
+
+            def recording_start(*args, **kw):          # the adapter's K1 answer, kept for the report
+                ack = start(*args, **kw)
+                acks.append({k: str(v)[:500] for k, v in dict(ack).items()})
+                return ack
+            p.adapter.start = recording_start
             p.launcher.launch(run)
             p.cp.dispatcher.drain()
             t0 = time.monotonic()
+            # the start may still be in flight (outbox, sandbox, container): wait for the run to leave STARTING first
+            for _ in range(60):
+                if p.state("execution_run", run) != "STARTING":
+                    break
+                p.cp.dispatcher.drain()
+                time.sleep(5)
             T.wait_for(lambda: p.state("task", impl) != "RUNNING" or not p.adapter.alive(run), timeout=600)
             T.wait_for(lambda: p.state("task", impl) != "RUNNING", timeout=20)
             with p.store.read() as u:
                 acc = budget_account(ReadView(u), "run", run)
                 provenance = model_provenance_of(ReadView(u), run)    # C6: must be PROVIDER for a real-model run
+                outbox = [{"effect": i.effect, "status": str(getattr(i, "status", "")),
+                           "error": str(i.last_error)[:1000]} for i in u.outbox.items() if i.last_error]
             recs = [r for g in gateways for r in g.gateway.records]
-            report.update(model_provenance=provenance, task_state=p.state("task", impl), run_state=p.state("execution_run", run),
+            report.update(adapter_acks=acks, outbox_errors=outbox, model_provenance=provenance, task_state=p.state("task", impl), run_state=p.state("execution_run", run),
                           wall_s=round(time.monotonic() - t0, 1),
                           calc_fixed=(p.wt / "calc.py").read_text() == "def add(a, b):\n    return a + b\n",
                           model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
