@@ -11,7 +11,11 @@ The verification controller validates the EXACT subject in a product sandbox of 
   the declared dependencies; no route to the signing service, the control plane or the internet); it runs as an unprivileged user,
   all capabilities dropped, no Docker socket, no mount of any agent workspace;
 * a separate adapter container on the same network drives the product through its public interface (API calls, restart) and only the
-  controller writes observations.
+  controller writes observations;
+* with ``browser_image`` (S1.18.3, FR-VR-35) a browser adapter container (headless Chromium, ``asmh/verify/images/browser``,
+  same hardening, same internal network) loads every page the journeys and the explorer observe and returns a full-page
+  screenshot (digest checked against its bytes), the requests the browser made, console errors and the live DOM. It is evidence:
+  the observation the oracles judge is unchanged.
 
 ``act(action) -> observation`` is the adapter contract the oracles and session logic use (same shape as the reference kernel's
 ``SimProduct.act``). Dependency services come from the controller's environment configuration (:class:`ServiceSpec`), never from
@@ -19,6 +23,7 @@ the manifest, which is untrusted data.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import shutil
@@ -41,6 +46,8 @@ LOG_FILE = "/tmp/product.log"
 PID_FILE = "/tmp/product.pid"
 HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m",
              "--user", PRODUCT_USER)
+BROWSER_IMAGE = "asmh-browser-adapter:dev"   # asmh/verify/images/browser (pinned Playwright + Chromium); build.sh builds it
+BROWSER_LIMITS = ("--memory", "1g", "--shm-size", "256m")
 _ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
 
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
@@ -93,6 +100,33 @@ class ServiceSpec:
     files: Path | None = None            # read-only directory mounted at /svc
 
 
+# Browser driver run inside the browser adapter container: load one page in headless Chromium, return what the browser saw (the
+# requests it made, console errors, forms and displayed record ids of the live DOM) and a full-page PNG screenshot with its digest.
+_SHOT = r"""
+import base64, hashlib, json, sys
+from playwright.sync_api import sync_playwright
+r = json.loads(sys.argv[1]); out = {"requests": [], "console_errors": []}
+try:
+    with sync_playwright() as p:
+        b = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        out["browser"] = "chromium " + b.version
+        pg = b.new_page(viewport={"width": 1280, "height": 800})
+        pg.on("request", lambda q: out["requests"].append({"method": q.method, "url": q.url}))
+        pg.on("console", lambda m: m.type == "error" and out["console_errors"].append(m.text[:300]))
+        resp = pg.goto(r["url"], wait_until="load", timeout=int(r.get("timeout_ms", 10000)))
+        out["code"] = resp.status if resp else None
+        out["dom"] = pg.eval_on_selector_all("form", "fs => fs.map(f => ({id: f.id || null, action: f.getAttribute('action'), "
+                                             "fields: Array.from(f.elements).filter(e => e.name && !['submit','button'].includes(e.type)).map(e => e.name)}))")
+        out["rows"] = pg.eval_on_selector_all("[data-record-id]", "es => es.map(e => e.getAttribute('data-record-id'))")
+        png = pg.screenshot(full_page=True, type="png")
+        out["png"] = base64.b64encode(png).decode(); out["digest"] = "sha256:" + hashlib.sha256(png).hexdigest()
+        b.close()
+except Exception as e:
+    out["error"] = type(e).__name__ + ": " + str(e)[:300]
+print(json.dumps(out))
+"""
+
+
 @dataclass
 class ProductSandbox:
     """One fresh product runtime for one session. Use as a context manager; ``act`` is the adapter."""
@@ -101,11 +135,14 @@ class ProductSandbox:
     services: Mapping[str, ServiceSpec]
     packaged: bool = True
     image: str = RUNNER_IMAGE
+    browser_image: str | None = None        # BROWSER adapter (S1.18.3): every rendered page is also loaded in Chromium and captured
     session: str = field(default_factory=lambda: "pvs-" + uuid.uuid4().hex[:12])
     _work: Path | None = None
     _net: str | None = None
     _product: str | None = None
     _adapter: str | None = None
+    _browser: str | None = None
+    _seen: dict | None = None
     _deps: dict[str, str] = field(default_factory=dict)
     artifact: str | None = None
     artifact_path: Path | None = None
@@ -115,31 +152,36 @@ class ProductSandbox:
     def __enter__(self) -> "ProductSandbox":
         if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
             raise ExecutorUnavailable(f"product runtime image {self.image} unavailable")
+        if self.browser_image and _docker("image", "inspect", self.browser_image, timeout=60).returncode != 0:
+            raise ExecutorUnavailable(f"browser adapter image {self.browser_image} unavailable")
         self._work = Path(tempfile.mkdtemp(prefix="asmh-pv-"))
         self._net = f"asmh-pv-{self.session}"
         _docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", self._net, check=True)
         self._adapter = self._run_idle("adapter", [])
+        if self.browser_image:
+            self._browser = self._run_idle("browser", [], image=self.browser_image, extra=BROWSER_LIMITS)
         return self
 
     def __exit__(self, *exc) -> None:
         self.close()
 
     def close(self) -> None:
-        for c in [self._product, self._adapter, *self._deps.values()]:
+        for c in [self._product, self._adapter, self._browser, *self._deps.values()]:
             if c:
                 _docker("rm", "-f", c, timeout=60)
         if self._net:
             _docker("network", "rm", self._net, timeout=60)
         if self._work:
             shutil.rmtree(self._work, ignore_errors=True)
-        self._product = self._adapter = self._net = None
+        self._product = self._adapter = self._browser = self._net = None
         self._deps = {}
 
     def _run_idle(self, role: str, mounts: list[str], alias: str | None = None, image: str | None = None,
-                  command: tuple[str, ...] = ("sleep", "infinity"), env: Mapping[str, str] | None = None) -> str:
+                  command: tuple[str, ...] = ("sleep", "infinity"), env: Mapping[str, str] | None = None,
+                  extra: tuple[str, ...] = ()) -> str:
         name = f"asmh-pv-{self.session}-{role}"
         args = ["run", "-d", "--name", name, "--network", self._net, "--label", f"asmh.product-session={self.session}",
-                "--label", f"asmh.role={role}", *HARDENING, *mounts]
+                "--label", f"asmh.role={role}", *HARDENING, *extra, *mounts]
         if alias:
             args += ["--network-alias", alias]
         for k, v in (env or {}).items():
@@ -154,11 +196,29 @@ class ProductSandbox:
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
                    "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
                    "db": self._db}.get(op)
+        self._seen = None
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
         if op in ("build", "install", "start"):
             obs.setdefault("t_ms", round((time.monotonic() - t0) * 1000, 3))
-        self.log.append({"action": dict(action), "observation": obs})
+        entry = {"action": dict(action), "observation": obs}
+        if self._seen is not None:
+            entry["browser"] = self._seen          # evidence only: the observation the journeys judge is unchanged
+        self.log.append(entry)
         return obs
+
+    def _shoot(self, route: str) -> dict:
+        """Load ``route`` in the browser adapter: screenshot (PNG, base64, sha256 digest), requests, console errors, live DOM."""
+        r = _docker("exec", self._browser, "python3", "-I", "-c", _SHOT, json.dumps({"url": self._url(route), "timeout_ms": 10000}),
+                    timeout=60)
+        try:
+            seen = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"route": route, "error": "browser adapter produced no observation"}
+        png = seen.get("png")
+        if png:
+            if "sha256:" + hashlib.sha256(base64.b64decode(png)).hexdigest() != seen.get("digest"):
+                return {"route": route, "error": "screenshot digest does not match its bytes"}
+        return {"route": route, **seen}
 
     def _readiness(self) -> Mapping:
         r = self.manifest.get("readiness")
@@ -394,6 +454,8 @@ class ProductSandbox:
         doc, err = self._render(str(a.get("page")))
         if err:
             return err
+        if self._browser:
+            self._seen = self._shoot(self._page_routes()[str(a.get("page"))])
         out = {"status": "PASS", "controls": [{"id": f["id"], "kind": "form", "op": self._op_for(f), "fields": list(f["fields"])}
                                               for f in doc.forms if f.get("id")]}
         if doc.rows:
@@ -484,12 +546,21 @@ class ProductSandbox:
         hc = p.get("HostConfig") or {}
         members = sorted(c.get("Name") for c in (net.get("Containers") or {}).values())
         allowed = sorted([f"asmh-pv-{self.session}-product", f"asmh-pv-{self.session}-adapter"]
+                         + ([f"asmh-pv-{self.session}-browser"] if self._browser else [])
                          + [f"asmh-pv-{self.session}-dep-{n}" for n in self._deps])
+        browser = None
+        if self._browser:
+            b = inspect(self._browser)
+            bh = b.get("HostConfig") or {}
+            browser = {"user": (b.get("Config") or {}).get("User"), "cap_drop": bh.get("CapDrop"), "privileged": bh.get("Privileged"),
+                       "mounts": [m.get("Destination") for m in b.get("Mounts") or []],
+                       "networks": sorted((b.get("NetworkSettings") or {}).get("Networks") or {})}
         return {"network_internal": bool(net.get("Internal")), "network_members": members, "members_expected": members == allowed,
                 "user": (p.get("Config") or {}).get("User"), "cap_drop": hc.get("CapDrop"), "privileged": hc.get("Privileged"),
                 "mounts": mounts, "docker_socket": any("docker.sock" in str(m["dest"]) for m in mounts),
                 "writable_mounts": [m["dest"] for m in mounts if m["rw"]],
-                "networks": sorted((p.get("NetworkSettings") or {}).get("Networks") or {})}
+                "networks": sorted((p.get("NetworkSettings") or {}).get("Networks") or {}),
+                **({"browser": browser} if browser is not None else {})}
 
 
 _DB = r"""
@@ -562,6 +633,12 @@ def sandbox_isolated(sep: Mapping, session: str) -> list[str]:
         p.append("product container keeps capabilities")
     if sep.get("docker_socket") or sep.get("writable_mounts"):
         p.append("product container has a Docker socket or a writable host mount")
+    b = sep.get("browser")
+    if b is not None:
+        if b.get("networks") != [f"asmh-pv-{session}"]:
+            p.append(f"browser adapter joined other networks: {b.get('networks')}")
+        if b.get("cap_drop") != ["ALL"] or b.get("privileged") or b.get("user") != PRODUCT_USER or b.get("mounts"):
+            p.append("browser adapter is not hardened (capabilities, user or mounts)")
     return p
 
 

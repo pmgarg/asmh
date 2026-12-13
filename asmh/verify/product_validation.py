@@ -30,7 +30,7 @@ from asmh.schemas import k5
 from asmh.verify import journeys as J
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
-from asmh.verify.product_runtime import ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
+from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.service import CONTROLLER, FrozenCandidate
 
@@ -80,6 +80,7 @@ class ProductValidationService:
     services: Mapping[str, ServiceSpec]
     human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
     image: str | None = None
+    browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
     sessions: list[Session] = field(default_factory=list)
@@ -91,14 +92,14 @@ class ProductValidationService:
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
         kw = {"image": self.image} if self.image else {}
-        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, **kw) as sb:
+        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             obs = J.validate(manifest, sb.act, self.judge)
             v = J.derive_product_verdict(obs, manifest)
             sep = sb.separation()
-            problems = sandbox_isolated(sep, sb.session)
+            problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
             if problems:
                 v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
-                     "reasons": v["reasons"] + [f"product sandbox separation NOT_RUN: {p}" for p in problems]}
+                     "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
             return obs, v, sep, sb.artifact, list(sb.log)
 
     def _refuse_stage(self, stage: str) -> None:
@@ -296,6 +297,19 @@ class ProductValidationService:
                 return False, f"merge-tree session {s.id} is {s.verdict}; open defects {self.open_mandatory_defects(tree)}", None
             return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
         return check
+
+
+def screenshot_problems(log: Iterable[Mapping], *, browser: bool) -> list[str]:
+    """FR-VR-35: every page the session observed has a screenshot from the browser adapter whose digest matches its bytes. A
+    session that rendered pages without one cannot PASS (the bundle would lack the runtime evidence the requirement names)."""
+    pages = [e for e in log if (e.get("action") or {}).get("op") == "page" and (e.get("observation") or {}).get("status") == "PASS"]
+    if not pages:
+        return []
+    if not browser:
+        return [f"{len(pages)} page observation(s) without a browser adapter (no screenshots)"]
+    bad = sorted({str((e.get("action") or {}).get("page")) for e in pages
+                  if not (e.get("browser") or {}).get("png") or (e.get("browser") or {}).get("error")})
+    return [f"no screenshot for page(s) {bad[:5]}"] if bad else []
 
 
 def assurance_report(*, code_verification: str | None, automated_tests: str | None, product: Mapping[str, dict],
