@@ -4918,7 +4918,7 @@
    ]
   },
   "S1.9.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py",
@@ -4975,10 +4975,12 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-29",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-29.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-29.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); IMPLEMENTED until CI of the exact commit",
+   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
    "integration_pending": [
     {
      "with": "A",
@@ -5194,7 +5196,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-17",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "integration_pending": [
     {
@@ -5297,7 +5301,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-30",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-30.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-30.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "note": "batch 30: qualification bound to computed verifier version (code + executor) and suite digest; public dev suite VALID but DESCRIPTIVE; held-out (Z6) run is an owner step; stays IN_PROGRESS",
    "integration_pending": [
@@ -6539,7 +6545,7 @@
    }
   },
   "S1.17.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -6549,7 +6555,8 @@
     "governance/handoffs/phase1-ws-d-batch-22.md",
     "governance/handoffs/phase1-ws-d-batch-26.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
-    "governance/handoffs/phase1-ws-d-batch-28.md"
+    "governance/handoffs/phase1-ws-d-batch-28.md",
+    "governance/handoffs/phase1-ws-d-batch-31.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6600,7 +6607,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-28",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "integration_pending": [
     {
@@ -6650,7 +6659,7 @@
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 28: checkpoint 12 review D6 (reconciliation on exact parents + re-read signed evidence; integrated merge path on the composed plane) and D7 isolation label; IMPLEMENTED until CI of the exact commit"
+   "note": "batch 28: checkpoint 12 review D6 (reconciliation on exact parents + re-read signed evidence; integrated merge path on the composed plane) and D7 isolation label; candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",
@@ -7095,7 +7104,7 @@
    ]
   },
   "S1.17.12": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -7126,10 +7135,12 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-28",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 28: reconcile() checks merge-commit parents; back to IMPLEMENTED until CI of the exact commit"
+   "note": "batch 28: reconcile() checks merge-commit parents; back to candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green"
   },
   "S1.17.13": {
    "status": "CANDIDATE_READY",
@@ -7201,7 +7212,7 @@
    "note": "batch 27: integration worker sites registered as non-decisions; IMPLEMENTED until CI of the exact commit"
   },
   "S1.18.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-07.md",
     "tests/dev/test_product_runtime.py",
@@ -7258,10 +7269,12 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-32",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-32.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-32.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 32: review E06 one-to-one coverage + structured (whitespace-meaningful) criteria to human QA; IMPLEMENTED until CI of the exact commit",
+   "note": "batch 32: review E06 one-to-one coverage + structured (whitespace-meaningful) criteria to human QA; candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
    "integration_pending": [
     {
      "with": "A+EXIT+owner",
