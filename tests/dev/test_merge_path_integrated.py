@@ -139,6 +139,7 @@ def test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_cur
     assert sorted(bl["evidence"]) == sorted(r.binding["evidence"])
     # review D7: the isolation class is carried, honestly, from the verification job to the binding and the baseline
     assert r.binding["isolation"] == bl["isolation"] == "CONTAINER_NOT_MICROVM"
+    assert r.binding["unreconciled_intents"] == 0                 # B's merge policy input (P01)
     assert m.round() == []
 
 
@@ -193,3 +194,17 @@ def test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch(m):
     assert [i["kind"] for i in m.incidents] == ["MERGE_TREE_MISMATCH"]
     stored = thaw(m.b.p.proj("record:merge_request", m.mr).data)
     assert stored["reconciliation"]["problems"] and stored["status"] == "MISMATCH"
+
+
+@needs_grader
+def test_the_binding_carries_unreconciled_intents_and_an_open_intent_on_the_target_refuses(m):
+    """B's merge policy (P01) reads action.params.unreconciled_intents: the controller binds it from committed state
+    (this merge request's own intent excluded) and refuses while another intent on the target is not reconciled."""
+    from asmh.core.api import submit_intent
+    other = submit_intent(m.b.p.eng, "MERGE", "main", {"merge_request": "art_other"}, project_id=m.b.p.prj,
+                          actor={"id": "asmh-integration-controller", "kind": "service"}, origin="merge-request:other",
+                          idempotency_key="other")
+    assert m.ctl.unreconciled_intents("main", m.mr) == 1
+    (a,) = m.round()
+    assert a["action"] == "REFUSED" and any("not reconciled" in x for x in a["reasons"]), a
+    assert other and m.host.head("main") == m.base
