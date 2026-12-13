@@ -51,8 +51,12 @@ class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
-                 context=None, telemetry=None, sandbox=None):
+                 context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
+        self.evidence = evidence
+        cp_kw = ({} if evidence is None else
+                 {"evidence_store_of": evidence.store, "current_versions_of": evidence.versions,
+                  "revoked_evidence": evidence.revoked})
         self.clock_dt = lambda: self.clock.at
         self.adapter = adapter or ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
                                                  bundles={"bundle/1": BUNDLE})
@@ -64,7 +68,7 @@ class RunPlatform(Platform):
                                          runtime_for=lambda task: self.catalogue.select(task).runtime,
                                          workspace_of=lambda run: workspace,
                                          standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
-                                         standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS})
+                                         standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
@@ -74,7 +78,8 @@ class RunPlatform(Platform):
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
                                  model=lambda t: (MODEL, PROFILE),
-                                 workspace=lambda t: {"ref": "wt/1", "mode": "rw"}, clock=self.clock_dt)
+                                 workspace=(workspace_port(self) if workspace_port is not None
+                                            else lambda t: {"ref": "wt/1", "mode": "rw"}), clock=self.clock_dt)
         self.manager = AdapterManager(adapters=self.catalogue.adapters,
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)

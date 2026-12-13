@@ -3743,7 +3743,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
@@ -3757,7 +3757,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-RT-01",
@@ -3848,7 +3850,7 @@
    ]
   },
   "S1.6.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md",
@@ -3857,7 +3859,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-AD-03",
@@ -3972,7 +3976,7 @@
    ]
   },
   "S1.6.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md"
@@ -3980,7 +3984,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "NFR-PT-01"
@@ -4298,7 +4304,7 @@
    ]
   },
   "S1.7.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
@@ -4306,7 +4312,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-RQ-06"
@@ -5649,7 +5657,7 @@
    }
   },
   "S1.14.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "tests/dev/test_telemetry.py",
@@ -5657,10 +5665,8 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-api",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md",
-    "commit": "995dfe8ba03020d87f4dfc5762b9d8e907d36b55",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48986580659"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-14.md"
    },
    "requirements": [
     "FR-RT-09",
@@ -5680,9 +5686,10 @@
     "tests/dev/test_telemetry.py::test_completeness_finds_every_gap",
     "tests/dev/test_telemetry.py::test_overhead_is_control_plane_time_over_run_wall_time",
     "tests/dev/test_telemetry.py::test_otlp_json_export_shape",
-    "tests/dev/test_telemetry.py::test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes"
+    "tests/dev/test_telemetry.py::test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes",
+    "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "component": [
@@ -5696,17 +5703,23 @@
      ],
      "runtime": [
       "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+      "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)"
+     "item": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)",
+     "exercised": "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api (A composes the collector in checkpoint 8; the Pi trace tree is the integrated test below)"
     }
    ],
    "integrated_tests": [
-    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+    "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
    ]
   },
   "S1.14.3": {
@@ -5916,7 +5929,7 @@
    ]
   },
   "S1.16.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
@@ -5924,7 +5937,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-RT-16"
@@ -6397,41 +6412,72 @@
    "evidence": [
     "tests/dev/test_context_manager.py",
     "governance/handoffs/phase1-ws-c-batch-03.md",
-    "governance/handoffs/phase1-ws-c-batch-09.md"
+    "governance/handoffs/phase1-ws-c-batch-09.md",
+    "tests/dev/test_increment_workspace.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-14.md"
    },
    "requirements": [
     "FR-CX-05"
    ],
    "code_refs": [
-    "asmh/context/warmstart.py"
+    "asmh/context/warmstart.py",
+    "asmh/adapters/workspaces.py",
+    "asmh/adapters/runflow.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
     "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
     "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused",
     "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_checks_evidence_on_the_candidate_and_checks_out_the_verified_tree",
-    "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused"
+    "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused",
+    "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+    "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+    "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+    "tests/dev/test_increment_workspace.py::test_the_task_workspace_is_reused_only_while_it_descends_from_its_baseline",
+    "tests/dev/test_increment_workspace.py::test_the_mount_mode_is_the_trust_zone_profiles",
+    "tests/dev/test_increment_workspace.py::test_crashes_around_the_checkout_are_recovered_and_a_foreign_directory_is_refused",
+    "tests/dev/test_increment_workspace.py::test_the_increment_workspace_is_self_contained",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "evidence": [
       "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
       "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
       "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused"
+     ],
+     "composed": [
+      "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+      "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+      "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+      "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+      "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
+     ],
+     "runtime": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "baseline evidence is signed and verified through B's store and checked out with git; the ControlPlane does not yet call start_increment for a new increment (A's scheduler)"
+     "item": "baseline evidence is signed and verified through B's store and checked out with git; the ControlPlane does not yet call start_increment for a new increment (A's scheduler)",
+     "exercised": "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline (RequestBuilder workspace port = IncrementWorkspaces over ControlPlane.increment_workspace on the real runtime path); A: tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline; real Pi container: tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
     }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+    "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+    "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+    "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+    "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
    ]
   },
   "S1.17.9": {

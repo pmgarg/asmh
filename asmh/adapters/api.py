@@ -13,6 +13,7 @@ from asmh.adapters.runflow import (ACK_RECORD, TRAJECTORY_RECORD, TrajectoryReco
                                    EngineRunDirectory, EngineRunSink, LoopCheckedDecider,
                                    ProposalPipeline, RejectAllProposals, RequestBuilder, RunLauncher,
                                    RuntimeCatalogue, RuntimeGuards, Selection)
+from asmh.adapters.workspaces import IncrementWorkspaces, workspace_mode
 
 __all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
            "LaunchRefused", "ResumeImpossible", "message_issues", "resume_idempotency_key", "start_idempotency_key",
@@ -23,4 +24,4 @@ __all__ = ["K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase"
            "ProbeTarget", "effective_capabilities", "negotiate", "run_suite", "ACK_RECORD", "EngineRunDirectory",
            "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals", "RequestBuilder",
            "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection", "TRAJECTORY_RECORD", "TrajectoryRecorder",
-           "trajectory_event"]
+           "trajectory_event", "IncrementWorkspaces", "workspace_mode"]

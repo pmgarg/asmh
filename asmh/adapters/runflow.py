@@ -451,7 +451,8 @@ class LoopCheckedDecider:
 class RequestBuilder:
     """K1 requests from committed state (C03.2 data, assembled by the adapter side). Ports:
     context(run, task) -> {ref, digest}; credentials(run) -> handle; policy_bundle(run) -> {version, digest};
-    model(task) -> (model, model_profile_ref); workspace(task) -> {ref, mode}; optional middleware(task) ->
+    model(task) -> (model, model_profile_ref); workspace(task) -> {ref, mode} (task data plus its `id`;
+    asmh.adapters.workspaces.IncrementWorkspaces on the composed plane); optional middleware(task) ->
     {artifact_id, digest} of the bound middleware manifest (K1 start `middleware_manifest`; SR-22 is checked by the
     catalogue at selection and again by the adapter at start)."""
 
@@ -489,7 +490,8 @@ class RequestBuilder:
                     "mode": r.get("mode", "START"), "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
                     "context_bundle": dict(self._ctx(r, t)), "credentials_handle": self._cred(r),
                     "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
-                    "model_profile": profile, "budget": dict(t.get("budget") or {}), "workspace": dict(self._ws(t)),
+                    "model_profile": profile, "budget": dict(t.get("budget") or {}),
+                    "workspace": dict(self._ws({**t, "id": task.entity_id})),
                     "limits": dict(self._limits)}
             mw = self._middleware(t) if self._middleware is not None else None
             if mw is not None:
