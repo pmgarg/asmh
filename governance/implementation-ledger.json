@@ -3071,10 +3071,11 @@
    ]
   },
   "S1.3.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_crash_recovery.py",
-    "governance/handoffs/phase1-ws-a-batch-16.md"
+    "governance/handoffs/phase1-ws-a-batch-16.md",
+    "governance/handoffs/phase1-ws-exit-review-13.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -3085,7 +3086,10 @@
     "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
     "tests/dev/test_crash_recovery.py::test_every_kill_point_kind_is_exercised_for_implementation_runs",
     "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",
-    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
+    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
+    "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart",
+    "tests/dev/test_integration_flow.py::test_a_pending_human_approval_survives_a_restart_and_is_answered_once"
    ],
    "code_refs": [
     "asmh/sched/recovery.py",
@@ -3093,13 +3097,12 @@
     "asmh/core/intents.py",
     "asmh/sched/leases.py",
     "tests/dev/test_crash_recovery.py",
-    "tests/dev/test_composed_crash_drill.py"
+    "tests/dev/test_composed_crash_drill.py",
+    "asmh/core/budget.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-16.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3150,10 +3153,11 @@
    ]
   },
   "S1.3.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_budget_ledger.py",
-    "governance/handoffs/phase1-ws-a-batch-14.md"
+    "governance/handoffs/phase1-ws-a-batch-14.md",
+    "governance/handoffs/phase1-ws-exit-review-13.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -3174,7 +3178,9 @@
     "tests/dev/test_budget_ledger.py::test_exhaustion_suspends_with_an_escalation_and_touches_no_gate",
     "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
     "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget",
-    "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget"
+    "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget",
+    "tests/dev/test_budget_ledger.py::test_a_reservation_left_open_by_a_crash_is_charged_at_its_maximum_on_recovery",
+    "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart"
    ],
    "code_refs": [
     "asmh/core/budget.py",
@@ -3183,9 +3189,7 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -6144,7 +6148,8 @@
    "evidence": [
     "governance/handoffs/phase1-ws-exit-batch-01.md",
     "governance/handoffs/phase1-ws-exit-batch-02.md",
-    "governance/handoffs/phase1-ws-exit-review-12.md"
+    "governance/handoffs/phase1-ws-exit-review-12.md",
+    "governance/handoffs/phase1-ws-exit-review-13.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6161,7 +6166,8 @@
     "tools/phase1_exit.py",
     "asmh/evals/trials.py",
     "asmh/evals/reviewers.py",
-    "tools/reviewer_cli.py"
+    "tools/reviewer_cli.py",
+    "asmh/evals/results.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
@@ -6189,14 +6195,28 @@
     "tests/dev/test_vertical_slice_protocol.py::test_container_or_test_double_runs_are_never_the_qualified_configuration",
     "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_the_protocol_approval_and_only_that_record_authorises",
     "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_an_audit_resolution_that_clears_exactly_its_disagreement",
-    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done"
+    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done",
+    "tests/dev/test_trial_results.py::test_acceptance_comes_only_from_a_resolved_batch",
+    "tests/dev/test_trial_results.py::test_the_preregistration_is_owner_signed_and_exactly_the_protocol_inventory",
+    "tests/dev/test_trial_results.py::test_every_trial_is_registered_before_it_runs_and_every_preregistered_trial_runs",
+    "tests/dev/test_trial_results.py::test_caller_values_never_reach_a_qualified_result",
+    "tests/dev/test_trial_results.py::test_the_register_head_is_signed_by_the_service_and_final",
+    "tests/dev/test_trial_results.py::test_every_arm_and_ablation_ran_its_preregistered_configuration",
+    "tests/dev/test_trial_results.py::test_arm_f_results_agree_with_the_committed_state_of_their_project",
+    "tests/dev/test_trial_results.py::test_the_audit_clearance_binds_this_batch_register_protocol_and_population",
+    "tests/dev/test_trial_results.py::test_a_material_disagreement_blocks_the_resolved_batch",
+    "tests/dev/test_trial_results.py::test_costs_are_recomputed_from_the_executions_audit_and_qa_preparation",
+    "tests/dev/test_integration_flow.py::test_a_restart_never_extends_the_trial_deadline",
+    "tests/dev/test_integration_flow.py::test_a_pending_human_approval_survives_a_restart_and_is_answered_once",
+    "tests/dev/test_integration_flow.py::test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_batch",
+    "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_the_audit_completion_and_an_unaudited_sheet_is_never_signed"
    ],
    "candidate": {
     "branch": "phase1/ws-exit-integration",
-    "handoff": "governance/handoffs/phase1-ws-exit-batch-02.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "limitations": [
-    "Trial machinery only: no exit run has happened. Checkpoint 12 review corrections E01-E04, E07-E11 and EXIT 8-9 are in (handoff phase1-ws-exit-review-12.md) but remain open until the independent re-review. Real runs need: an OWNER_APPROVER key and the owner-signed protocol v3 review; a QA key and a signed slice pre-attestation; the owner-signed base bundle 1.0.0-phase1.3; SLICE-1 assets; the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
+    "Trial machinery only: no exit run has happened. Checkpoint 12 and 13 review corrections are in (handoffs phase1-ws-exit-review-12.md, -13.md) but remain open until the independent re-review. A qualified result now needs: an owner-signed trial preregistration, signed per-trial execution records and a signed register head from the evaluation service (separate owner-controlled account), the owner's signed audit completion, the owner-signed protocol v3 review, a QA key and signed slice pre-attestation, the owner-signed base bundle 1.0.0-phase1.3, SLICE-1 assets and the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
    ]
   },
   "S1.15.2": {
