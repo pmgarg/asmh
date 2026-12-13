@@ -4,7 +4,8 @@
  "cap_decision": "owner card 2026-12-12 09:45 UTC: 'USD 75 total' for all phase 1 work across every workstream and runner",
  "scope": "phase 1",
  "entries": [
-  {"run": "reservation:s1.6.2-pi-smoke-1", "purpose": "S1.6.2 real-model Pi smoke (tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": null}
+  {"run": "reservation:s1.6.2-pi-smoke-1", "purpose": "S1.6.2 real-model Pi smoke (tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": 0.005082, "actions_run": "https://github.com/pmgarg/asmh/actions/runs/49082411502", "note": "gateway-settled spend (1 model call, 16,076 tokens); the call returned HTTP 400 and the task ended FAILED_RETRYABLE, calc not fixed: smoke NOT passed, C to diagnose"},
+  {"run": "reservation:s1.6.2-pi-smoke-2", "purpose": "S1.6.2 real-model Pi smoke rerun after the edit-tool schema fix (ws-c-flow 58513ef, tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": null}
  ],
  "before_scope": [
   {"run": "https://github.com/pmgarg/asmh/actions/runs/48859920265", "purpose": "S0.3.7 first real trial", "usd": 0.0047},
