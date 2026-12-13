@@ -10,7 +10,8 @@ order, and records what each one did:
 2. the trigger router (condition-triggered K2 transitions: P02, P03/P04, P05, P07, P10, Q02/Q03, T11/T22);
 3. the design-stage controller (independent reviews of agent design records, ADR acceptance, architecture checks);
 4. the scheduler (T01/T02/T03 leases, retries, cancellation);
-5. the run launcher (R01 for REQUESTED runs: C's RunLauncher, runtime chosen by local negotiation);
+5. the run launcher (R01 for REQUESTED runs: C's RunLauncher, runtime chosen by local negotiation), then any other
+   composed worker (e.g. the verification worker);
 6. the human port (answers open approvals of the project, through B's ApprovalService grant/deny with the binds
    digest it read, so a change between reading and answering is refused, never approved);
 7. the project's maintenance jobs (approval expiry, intent reconcile, restore drill).
@@ -84,8 +85,11 @@ class Conductor:
     def __init__(self, cp: Any, project_id: str, *, human: HumanPort, launcher: Any = None, jobs: Any = None,
                  stop_states: frozenset[str] = frozenset({"VERIFIED_INCREMENT", "RETIRED", "CANCELLED"}),
                  max_rounds: int = 500, wall_limit_s: float = 4 * 3600.0, poll_s: float = 5.0,
-                 wait: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic):
+                 wait: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
+                 workers: Mapping[str, Callable[[str], list[str]]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
+        self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
+        #                                         worker): name -> fn(project_id) -> actions taken
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
         self._answered: set[str] = set()
@@ -129,6 +133,8 @@ class Conductor:
                                               for tid in ids])
         if self.launcher is not None:
             self._turn(rec, "launcher", lambda: [f"R01 {r}" for r in self.launcher.launch_all(pid)])
+        for name, fn in self.workers.items():
+            self._turn(rec, name, lambda fn=fn: fn(pid))
         self._turn(rec, "human", self._answer_approvals)
         if self.jobs is not None:
             self._turn(rec, "jobs", lambda: [f"{k} {v}" for k, v in (self.jobs.run_due() or {}).items()

@@ -168,6 +168,9 @@ class ControlPlane:
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
     protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
     trace_extra: Callable[[str, str, str], Any] | None = None       # (project, node type, id) -> version: TEST, EVIDENCE
+    # CR-0012: the evaluation operator's rule port (asmh.evals RuleCheck of the owner-approved protocol). None (every
+    # production composition) = the operator is refused everywhere; only the trial conductor's composition sets it.
+    operator_rule_current: Callable[[Mapping[str, Any]], tuple[bool, str]] | None = None
 
     def __post_init__(self):
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
@@ -185,7 +188,8 @@ class ControlPlane:
                                                 hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
                                               waiver_authority=self.waiver_authority,
-                                              revoked_evidence=self.revoked_evidence)
+                                              revoked_evidence=self.revoked_evidence,
+                                              operator_rule_current=self.operator_rule_current)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}

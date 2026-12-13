@@ -34,7 +34,7 @@ def all_qualified(p: dict) -> dict:
 def test_registered_protocol_satisfies_rules_and_is_awaiting_digest_approval():
     p = load_protocol()
     assert check_protocol(p) == []
-    assert p["status"] == "SUBMITTED_FOR_DIGEST_APPROVAL" and p["version"] == 2
+    assert p["status"] == "SUBMITTED_FOR_DIGEST_APPROVAL" and p["version"] == 3
     assert protocol_digest(p).startswith("sha256:")
 
 
@@ -340,7 +340,7 @@ def test_owner_rate_decision_recorded_and_sensitivity_reported():
     p = load_protocol()
     b = p["budget"]
     assert b["human_review_rate"] == 75 and b["currency"] == "USD" and list(b["sensitivity_rates"]) == [50, 100]
-    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4"}
+    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4", "OI-5"}   # OI-5: CR-0012
     assert list(p["open_items"]) == []
     q = proto()
     out = analyse(q, _scores(q), _records(q))
@@ -362,15 +362,25 @@ def test_sensitivity_rates_validated_and_part_of_the_digest():
     assert protocol_digest(q) != d                                              # changing the rate changes the digest
 
 
-def test_recorded_owner_approval_is_bound_to_the_current_protocol_and_still_needs_qualification():
+def test_recorded_v2_approval_does_not_authorise_version_3():
+    """Version 3 adds human_steps (CR-0012). The owner's v2 approval is bound to the v2 digest, so it authorises no
+    run of version 3: version 3 needs its own owner digest approval before any trial (CR-0012 C2). When the owner
+    approves, the v3 review record is added under governance/reviews and bound to this exact digest."""
     import json
     from pathlib import Path
     rec = json.loads((Path(__file__).resolve().parents[2] / "governance/reviews/vertical-slice-protocol-v2-review.json")
                      .read_text())
     p = proto()
-    assert rec["protocol_digest"] == protocol_digest(p)        # any protocol edit breaks this test: re-approve
+    assert rec["protocol_digest"] != protocol_digest(p)
     r = ProtocolReview(rec["protocol_digest"], rec["reviewer"], rec["decision"], rec["reviewed_at"],
                        tuple(rec["closed_items"]))
     for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
-        with pytest.raises(PolicyDenied, match="runtime qualification"):
-            run_authorised(p, r, sid)                          # approved, but nothing qualified yet
+        with pytest.raises(PolicyDenied, match="different protocol digest"):
+            run_authorised(p, r, sid)
+
+
+def test_version_3_binds_the_current_operator_rule_digest():
+    from asmh.evals.operator import rule_digest
+    p = proto()
+    assert p["human_steps"]["operator_rule_digest"] == rule_digest()     # any rule edit changes the protocol digest
+    assert p["human_steps"]["excluded_runs"] == ["R3"] and p["human_steps"]["arms"] == ["F", "F-minus"]

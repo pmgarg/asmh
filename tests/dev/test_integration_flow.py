@@ -187,14 +187,14 @@ class Evidence:
 
 
 class Platform:
-    def __init__(self, store, clock=None, evidence=None, **cp_kw):
+    def __init__(self, store, clock=None, evidence=None, directory=None, **cp_kw):
         self.store, self.clock = store, clock or Clock()
         self.jobs = Jobs()
         self.evidence = evidence
         if evidence is not None:
             cp_kw.update(evidence_store_of=evidence.store, current_versions_of=evidence.versions,
                          revoked_evidence=evidence.revoked)
-        self.cp = CheckpointControlPlane(store, DIRECTORY, self.clock, review_jobs=self.jobs,
+        self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
@@ -2040,3 +2040,254 @@ def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store)
     assert lease_of(p.proj("task", impl).data).lease_id is None
     with pytest.raises((PreconditionFailed, Conflict)):
         p.fire("task", impl, "T03")
+
+
+# ------------------------------------------------------------------------------------------------ trial conductor
+# EXIT (S1.15.1, CR-0012): the conductor drives an evaluation project on the composed plane; the evaluation operator
+# answers the CR-0012 approvals by its frozen rule; agent work enters only as proposals through the composed
+# pipeline. The runtime transitions R01/R03/T04 are the declared FLOW_STANDINS (the Pi path is C's composed test).
+OPERATOR_DIRECTORY = Directory({**{k: dict(v) for k, v in DIRECTORY.principals.items()},
+                                "asmh-eval-operator": {"kind": "evaluation_operator", "roles": []}})
+
+
+def _eval_protocol():
+    from asmh.evals.api import load_protocol, protocol_digest, ProtocolReview
+    p = load_protocol()
+    return p, ProtocolReview(protocol_digest(p), "Prateek (owner)", "APPROVED", "2026-12-13T12:00:00Z", ())
+
+
+class ScriptedAgents:
+    """The agent side of a trial with a scripted model: for each LEASED task with a REQUESTED run, the run starts
+    (stand-in R01/R03/T04) and posts the task kind's scripted proposals on its B2 endpoint, once."""
+
+    def __init__(self, p, b2, ids, script):
+        self.p, self.b2, self.ids, self.script, self.done, self.acks = p, b2, ids, script, set(), []
+
+    def launch_all(self, pid):
+        out = []
+        for t in self.p.tasks():
+            run = t.data.get("current_run_id")
+            if t.state != "LEASED" or not run or t.entity_id in self.done:
+                continue
+            if self.p.state("execution_run", run) != "REQUESTED":
+                continue
+            self.done.add(t.entity_id)
+            tok = run_task(self.p, t.entity_id)
+            bearer = self.ids.issue(run_id=run, task_id=t.entity_id, project_id=pid, fencing_token=tok,
+                                    audience="control_plane_run_api").token
+            for kind, target, body in self.script.get(t.data.get("kind"), lambda p: [])(self.p):
+                r = _b2_call(self.p, self.b2, "proposals", run, bearer,
+                             {"task_id": t.entity_id, "proposal_id": new_id("prp"), "kind": kind,
+                              "target": {"entity": target}, "body": body})
+                self.acks.append((t.data.get("kind"), kind, r.body.get("status"), r.body.get("errors")))
+            res = {"task_id": t.entity_id, "status": "COMPLETED", "commit": "0" * 40, "changed_files": [],
+                   "artifacts": [], "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
+                   "usage": {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}}
+            r = _b2_call(self.p, self.b2, "result", run, bearer, res)
+            self.acks.append((t.data.get("kind"), "result", r.body.get("status"), r.body.get("errors")))
+            out.append(run)
+        return out
+
+
+def _research_plan(p):
+    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
+    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
+    return {"plan": plan}
+
+
+TRIAL_SCRIPT = {
+    "DISCOVERY": lambda p: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
+    "ELICITATION": lambda p: [("requirement.draft", "artifact",
+                               {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                                "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                                "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                "assumption_ids": []})],
+    "RESEARCH": lambda p: [("research_plan.update", "artifact", _research_plan(p))],
+    "DESIGN": lambda p: [("design_compilation.submit", "artifact", {"compilation": compilation(p)})],
+}
+
+
+def trial(store, *, script=TRIAL_SCRIPT, rounds=40):
+    from asmh.core.api import TRIAL_RUNNER
+    from asmh.evals.conductor import Conductor
+    from asmh.evals.operator import EvaluationOperator, RuleCheck
+    from tests.dev.k1_support import POLICY_BUNDLE
+    proto, review = _eval_protocol()
+    rule = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule)
+    p.prj = new_id("prj")
+    from asmh.evals.api import protocol_digest
+    p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET,
+                       "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}})
+    fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
+    agents = ScriptedAgents(p, b2, ids, script)
+    op = EvaluationOperator(store, rule)
+    rec = Conductor(p.cp, p.prj, human=op, launcher=agents, max_rounds=rounds, wait=lambda s: None).run()
+    return p, rec, op, agents
+
+
+def test_trial_conductor_drives_an_evaluation_project_with_the_operator_and_scripted_agents(store):
+    """S1.15.1 / CR-0012 on the composed plane: from an accepted request the conductor gives every actor its turn and
+    fires nothing itself. The scripted DISCOVERY agent's report enters as a proposal, the evaluation operator grants
+    the DISCOVERY approval by its rule (all checks recorded), the router fires P02, the ELICITATION agent drafts the
+    requirement. The trial then STALLS at REQUIREMENTS and the record says exactly why (no APPROVED requirement: the
+    automated requirement review and the spec submission are not composed yet), instead of hanging or guessing."""
+    p, rec, op, agents = trial(store)
+    acts = [(a["actor"], a["action"].split()[0]) for a in rec.actions]
+    assert ("human", "granted") in acts and ("triggers", "project") in acts
+    assert [(k, kind, st) for k, kind, st, _ in agents.acks] == [
+        ("DISCOVERY", "discovery_report.submit", "ACCEPTED"), ("DISCOVERY", "result", "ACCEPTED"),
+        ("ELICITATION", "requirement.draft", "ACCEPTED"), ("ELICITATION", "result", "ACCEPTED")]
+    (d,) = op.log
+    assert d.kind == "DISCOVERY" and d.outcome == "GRANT" and not any(d.checks.values())
+    (a,) = [a for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
+    assert a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
+    assert rec.outcome == "STALLED" and rec.final_state == "REQUIREMENTS" and not rec.errors
+    p03 = next(b for b in rec.blockers if b.get("transition") == "P03")
+    assert p03["failed"] == ["requirement_approved: no APPROVED requirement"]
+    assert p.state("requirement", p.listing("requirement")[0].entity_id) == "DRAFT"
+
+
+def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
+    from asmh.core.api import TRIAL_RUNNER
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.operator import EvaluationOperator, RuleCheck
+    proto, review = _eval_protocol()
+    if not review_ok:
+        from asmh.evals.api import ProtocolReview
+        review = ProtocolReview("sha256:" + "0" * 64, "Prateek (owner)", "APPROVED", "t", ())
+    rc = rule or RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    p.prj = new_id("prj")
+    data = {"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+            "budget": PROJECT_BUDGET}
+    if evaluation:
+        data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
+    p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
+                 idempotency_key="c", data=data)
+    return p, EvaluationOperator(store, rc)
+
+
+def _discovery_request(p, report=None, **kw):
+    """The discovery report on the project and a DISCOVERY approval bound to its digest (as C's submit_discovery)."""
+    from asmh.core.api import record_digest
+    rep = report or discovery_report(p.prj)["report"]
+    digest = record_digest(rep)
+    p.eng.record_data("project", p.prj, {"discovery_report": rep, "discovery_report_digest": digest},
+                      expected_version=p.proj("project", p.prj).version, project_id=p.prj, actor=SVC, note="report")
+    return p.approvals.request(project_id=p.prj, kind="DISCOVERY", scope={"action": "approve.DISCOVERY",
+                               "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
+                               subject=("project", p.prj), requested_by=SVC, **kw)
+
+
+def _refused_by_operator_guards(p, rid):
+    """A forced operator grant is refused by B's operator guards (not by anything incidental such as the binds)."""
+    from asmh.evals.operator import OPERATOR
+    with pytest.raises(PreconditionFailed) as exc:
+        p.approvals.grant(rid, OPERATOR, p.proj("approval", rid).data["binds_digest"])
+    failed = exc.value.extensions.get("failed")
+    if failed is None:                     # refused before the transition: the CR-0012 K5 overlay rejects the record
+        assert "cannot be recorded as a K5 approval" in exc.value.detail, exc.value.detail
+    else:
+        assert all(f.split(":")[0] in ("approver_authorised", "separation_of_duties") for f in failed), failed
+    assert p.state("approval", rid) == "REQUESTED"
+
+
+def _open(p, rid):
+    a = p.proj("approval", rid)
+    return {**thaw(a.data), "id": rid, "state": a.state}
+
+
+def test_operator_is_refused_on_a_production_project_and_r3_stays_human(store):
+    """C1/C5: on a project without evaluation data (production, and the R3 functional run) the operator leaves every
+    approval open, and B's guards refuse it even if it is forced to act; the owner can still decide it."""
+    from asmh.evals.operator import OPERATOR
+    p, op = _operator_world(store, evaluation=False)
+    rid = _discovery_request(p)
+    assert op.decide(_open(p, rid)) is None and op.log[-1].outcome == "LEFT_OPEN"
+    assert "not an evaluation project" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+    p.grant(rid, OWNER)
+    assert p.state("approval", rid) == "GRANTED"
+
+
+def test_operator_is_refused_with_an_unapproved_or_stale_protocol_digest(store):
+    """C2 and stale digests: a review bound to another digest, or a protocol carrying another rule digest, means the
+    rule is not in force: the operator leaves the approval open and B's guard refuses a forced grant."""
+    from asmh.evals.operator import OPERATOR, RuleCheck
+    p, op = _operator_world(store, review_ok=False)
+    rid = _discovery_request(p)
+    assert op.decide(_open(p, rid)) is None and "not owner-approved" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+    proto, review = _eval_protocol()
+    stale = RuleCheck(proto, review, rule={**__import__("asmh.evals.operator", fromlist=["x"]).load_rule(),
+                                           "version": 2})
+    assert stale({"evaluation": dict(p.proj("project", p.prj).data["evaluation"])})[1].startswith(
+        "the approved protocol carries another operator rule digest")
+
+
+@pytest.mark.parametrize("kind,role", [("ESCALATION", "owner"), ("TEST_REVIEW", "reviewer"), ("ASK", "owner"),
+                                       ("RISK_ACCEPTANCE", "owner"), ("REVIEW", "owner")])
+def test_operator_leaves_unauthorized_kinds_and_roles_open(store, kind, role):
+    """C6 unauthorized kinds/roles: anything outside DISCOVERY/owner, SPEC/owner, REVIEW/reviewer stays open (it
+    expires, expiry counts as deny) and a forced decision is refused by B."""
+    from asmh.evals.operator import OPERATOR
+    p, op = _operator_world(store)
+    try:
+        rid = p.approvals.request(project_id=p.prj, kind=kind, scope={"action": f"approve.{kind}",
+                                  "target": f"project/{p.prj}"}, binds={}, subject=("project", p.prj),
+                                  requested_by=SVC, required_role=role)
+    except (ValidationError, PolicyDenied):
+        return                                       # the kind/role pair cannot even be requested
+    assert op.decide(_open(p, rid)) is None and "not an operator decision" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+
+
+def test_operator_is_never_requester_or_author_and_never_a_human(store):
+    """C6 separation of duties: as requester or author the operator leaves the approval open and B refuses a forced
+    grant; the directory never reports it as a human principal."""
+    from asmh.evals.operator import OPERATOR
+    p, op = _operator_world(store)
+    rid = _discovery_request(p, authors=["asmh-eval-operator"])
+    assert op.decide(_open(p, rid)) is None and "requester or an author" in op.log[-1].reason
+    _refused_by_operator_guards(p, rid)
+    assert not OPERATOR_DIRECTORY.is_human("asmh-eval-operator")
+
+
+def test_operator_denies_when_a_check_fails_and_records_why(store):
+    """The rule grants only when every check passes: a discovery report with no journey is denied, with the failed
+    check in the decision log and the denial recorded by B as the operator's (CR-0012 overlay)."""
+    p, op = _operator_world(store)
+    rep = discovery_report(p.prj)["report"]
+    rep["journeys"] = []
+    rid = _discovery_request(p, rep)
+    from asmh.evals.conductor import Conductor
+    c = Conductor(p.cp, p.prj, human=op, max_rounds=1, wait=lambda s: None)
+    c.run()
+    assert p.state("approval", rid) == "DENIED"
+    (d,) = op.log
+    assert d.outcome == "DENY" and d.checks["discovery_report_has_journeys_and_seeds"]
+
+
+def test_operator_report_counts_decisions_charges_audit_minutes_and_blocks_on_material_disagreement():
+    """C3/C4: decisions by kind, the audit sample (10 percent, at least 3), audit cost at the protocol rate, and a
+    material unresolved disagreement blocks qualification of the trials it affects."""
+    from asmh.evals.operator import OperatorDecision, audit_sample, operator_report
+    log = [OperatorDecision(f"apr_{i}", "SPEC", "GRANT" if i % 4 else "DENY", {}, "sha256:x") for i in range(40)]
+    log.append(OperatorDecision("apr_x", "ESCALATION", "LEFT_OPEN", {}, "sha256:x", "not an operator decision"))
+    s = audit_sample(log, seed="batch-1")
+    assert len(s) == 4 and all(d.outcome != "LEFT_OPEN" for d in s) and s == audit_sample(log, seed="batch-1")
+    assert len(audit_sample(log[:5], seed=1)) == 3 and len(audit_sample(log[:2], seed=1)) == 2
+    rep = operator_report(log, audit_minutes=24, human_review_rate=75,
+                          disagreements=[{"approval_id": "apr_3", "material": True, "trials": ["t1", "t2"]},
+                                         {"approval_id": "apr_5", "material": False, "trials": ["t3"]},
+                                         {"approval_id": "apr_7", "material": True, "trials": ["t4"],
+                                          "resolved_by": "independent reviewer"}])
+    assert rep["decisions"]["SPEC"] == {"GRANT": 30, "DENY": 10, "LEFT_OPEN": 0}
+    assert rep["decisions"]["ESCALATION"]["LEFT_OPEN"] == 1 and rep["audit_cost_usd"] == 30.0
+    assert rep["qualification_blocked_for"] == ["t1", "t2"] and "not by human" in rep["statement"]
