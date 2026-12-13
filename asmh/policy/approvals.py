@@ -250,6 +250,19 @@ class Directory:
 
 
 # ------------------------------------------------------------------------------------------------ guards
+SOD_UNKNOWN = "the record does not name its requester and authors: separation of duties cannot be checked (fail closed)"
+
+
+def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
+    """Everyone separation of duties excludes: the requester (`created_by.id`) and every listed author. None when the
+    record lacks either (review P01 sweep: a missing authority field is never read as "nobody")."""
+    by, authors = data.get("created_by"), data.get("authors")
+    if not isinstance(by, Mapping) or not isinstance(by.get("id"), str) or not by["id"] \
+            or not isinstance(authors, (list, tuple)) or not all(isinstance(a, str) for a in authors):
+        return None
+    return frozenset({by["id"], *authors})
+
+
 @dataclass
 class ApprovalGuards:
     directory: Directory
@@ -263,6 +276,8 @@ class ApprovalGuards:
     revoked_evidence: Callable[[], "set[str]"] | None = None   # signed revocations (EvidenceStore.revoked_ids)
     # CR-0012 port (asmh.evals.api): operator_rule_current(project_data) -> (ok, reason). None: the operator is refused.
     operator_rule_current: Callable[[Mapping[str, Any]], "tuple[bool, str]"] | None = None
+    # CR-0012 E01 port (asmh.evals.api rule_digest): the digest of the frozen operator rule in force. None: refused.
+    operator_rule_digest: Callable[[], str] | None = None
 
     def __post_init__(self):
         if self.waivers_enabled:
@@ -314,8 +329,42 @@ class ApprovalGuards:
             return False, f"operator rule check failed: {e}"
         if ok is not True:
             return False, why or "the protocol does not include the current operator-rule digest"
-        if ap == (data.get("created_by") or {}).get("id") or ap in data.get("authors", []):
+        if ctx.transition.id == "A01":                    # a grant needs the operator's bound GRANT; a denial does not
+            bound, why = self._operator_decision_bound(ctx, data, pid, ev)
+            if not bound:
+                return False, why
+        sod = _sod_parties(data)
+        if sod is None:
+            return False, SOD_UNKNOWN
+        if ap in sod:
             return False, "approver is the requester or an author of a bound change"
+        return True, ""
+
+    def _operator_decision_bound(self, ctx: GuardContext, data: Mapping[str, Any], pid: str,
+                                 ev: Mapping[str, Any]) -> tuple[bool, str]:
+        """CR-0012 E01: the grant is bound to the operator's frozen-rule GRANT for exactly this approval's content,
+        a `record:operator_decision` keyed by the approval id that the operator wrote before granting."""
+        refused = "no frozen-rule GRANT bound to this approval's content (CR-0012 E01)"
+        if self.operator_rule_digest is None:
+            return False, refused + ": no operator rule digest composed (fail closed)"
+        try:
+            rule = self.operator_rule_digest()
+        except AsmhError as e:
+            return False, f"{refused}: rule digest unavailable: {e}"
+        rec = ctx.view.projection("record:operator_decision", ctx.entity.entity_id)
+        d = thaw(rec.data) if rec is not None else None
+        if not isinstance(d, Mapping):
+            return False, refused + ": no operator decision record"
+        checks = d.get("checks")
+        expected = {"approval_id": ctx.entity.entity_id, "project_id": pid, "kind": data.get("kind"),
+                    "required_role": data.get("required_role"), "binds_digest": data.get("binds_digest"),
+                    "rule_digest": rule, "protocol_digest": ev.get("protocol_digest"), "outcome": "GRANT",
+                    "decided_by": EVAL_OPERATOR_ID}
+        for k, want in expected.items():
+            if not isinstance(want, str) or not want or d.get(k) != want:
+                return False, f"{refused}: {k} differs or is missing"
+        if not isinstance(checks, Mapping) or not checks or any(v != "" for v in checks.values()):
+            return False, f"{refused}: the rule checks are missing or not all passed"
         return True, ""
 
     # -------------------------------------------------------------------------- decisions on a record
@@ -347,9 +396,12 @@ class ApprovalGuards:
             return self.operator_allowed(ctx)
         if not self.directory.is_human(ap) or actor.get("id") != ap or actor.get("kind") != "human":
             return False, "approver is an agent, a service, unknown, or not the authenticated actor"
-        if ap == (data.get("created_by") or {}).get("id") or ap in data.get("authors", []):
+        sod = _sod_parties(data)
+        if sod is None:
+            return False, SOD_UNKNOWN
+        if ap in sod:
             return False, "approver is the requester or an author of a bound change"
-        if data.get("kind") == "RELEASE" and ap in data.get("reviewers", []):
+        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or ap in data["reviewers"]):
             return False, "the release approver reviewed the change"
         return True, ""
 
@@ -641,7 +693,10 @@ class ApprovalService:
             raise Conflict("expected_binds_digest does not match: something bound changed while it was being read",
                            current_binds_digest=p.data["binds_digest"])
         acks = sorted(set(acknowledged_assumptions))
-        missing = sorted(set(p.data.get("required_acknowledgements", [])) - set(acks))
+        required = p.data.get("required_acknowledgements")
+        if machine == "approval" and not isinstance(required, (list, tuple)):
+            raise PreconditionFailed("the approval record has no required_acknowledgements list (fail closed)")
+        missing = sorted(set(required or ()) - set(acks))
         if missing:
             raise ValidationError(f"the grant must acknowledge every UNVALIDATED assumption: missing {missing}")
         tid = "A01" if machine == "approval" else "W01"

@@ -11,20 +11,77 @@ from asmh.evals.api import (ArmRecord, ProtocolReview, SliceQualification, analy
 from asmh.evals.protocol import qualification_items
 
 
+def attested(p: dict) -> dict:
+    """The protocol as it is once every slice's QA pre-attested manifest is bound (synthetic digests)."""
+    for n, s in enumerate(p["slices"], 1):
+        s["qa_manifest"] = {"status": "QA_ATTESTED", "template_digest": "sha256:" + f"{n}" * 64,
+                            "obligation_digests": ["sha256:" + f"{n}a" * 32, "sha256:" + f"{n}b" * 32]}
+    return p
+
+
 def proto() -> dict:
-    return copy.deepcopy(thaw(load_protocol()))
+    return attested(copy.deepcopy(thaw(load_protocol())))
 
 
-def approved(p: dict, reviewer: str = "Prateek") -> ProtocolReview:
-    return ProtocolReview(protocol_digest(p), reviewer, "APPROVED", "2026-12-11T12:00:00Z",
-                          tuple(o["id"] for o in p.get("open_items") or []))
+# ---- the owner's signed records (E07), with synthetic HMAC credentials only
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+from asmh.evals import reviewers as R
+from asmh.evals.protocol import (protocol_review_body, slice_qualification_body, verify_protocol_review,
+                                 verify_slice_qualification)
+
+_DIR = _Path(_tempfile.mkdtemp(prefix="asmh-test-owner-"))
+_CREDS = {}
+
+
+def _cred(identity: str, role: str):
+    k = (identity, role)
+    if k not in _CREDS:
+        path = _DIR / f"{identity}-{role}.json"
+        entry = R.provision(path, identity, role, now="2026-12-13T00:00:00Z")
+        _CREDS[k] = (entry, R.load_credential(path))
+    return _CREDS[k]
+
+
+def trust(*extra) -> "R.ReviewerTrust":
+    pairs = [("Prateek", R.OWNER_APPROVER), ("asmh-evaluation-runner", R.EVALUATION_SERVICE), *extra]
+    got = [_cred(i, r) for i, r in pairs]
+    return R.ReviewerTrust(R.ReviewerRegister([e for e, _ in got]), [c for _, c in got])
+
+
+def signed_review(p: dict, reviewer: str = "Prateek", decision: str = "APPROVED", closed=None, signer=None,
+                  body_over=None) -> dict:
+    closed = [o["id"] for o in p.get("open_items") or []] if closed is None else list(closed)
+    body = protocol_review_body(p, reviewer=reviewer, decision=decision, reviewed_at="2026-12-13T18:00:00Z",
+                                decision_ref="owner card", closed_items=closed)
+    body.update(body_over or {})
+    entry, cred = _cred(signer or reviewer, R.OWNER_APPROVER)
+    return {"format": "asmh-protocol-review/2", "body": body,
+            "signer": {"identity": signer or reviewer, "key_id": entry["key_id"]}, "signature": cred.sign(body)}
+
+
+def approved(p: dict, reviewer: str = "Prateek", decision: str = "APPROVED", closed=None) -> ProtocolReview:
+    return verify_protocol_review(signed_review(p, reviewer, decision, closed), trust())
 
 
 def qualified(p: dict, sid: str, **over) -> SliceQualification:
     s = next(s for s in p["slices"] if s["id"] == sid)
     items = {i: ("PASS", f"https://github.com/pmgarg/asmh/actions/runs/1#{i}") for i in qualification_items(s)}
     items.update(over)
-    return SliceQualification(protocol_digest(p), sid, items)
+    body = slice_qualification_body(p, sid, items, qualified_at="2026-12-13T18:00:00Z")
+    entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
+    rec = {"format": "asmh-slice-qualification/1", "body": body,
+           "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
+    return verify_slice_qualification(rec, trust())
+
+
+def cleared(blocking: bool = False):
+    """The owner audit clearance of a batch (CR-0012 C3): none blocked, or one unresolved material disagreement."""
+    from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample
+    batch = audit_sample([], batch_id="batch-1")
+    dis = [AuditDisagreement("batch-1", "apr_1", ("trial-1",), True)] if blocking else []
+    return audit_clearance(batch, dis, {}, trust())
 
 
 def all_qualified(p: dict) -> dict:
@@ -34,7 +91,7 @@ def all_qualified(p: dict) -> dict:
 def test_registered_protocol_satisfies_rules_and_is_awaiting_digest_approval():
     p = load_protocol()
     assert check_protocol(p) == []
-    assert p["status"] == "SUBMITTED_FOR_DIGEST_APPROVAL" and p["version"] == 2
+    assert p["status"] == "SUBMITTED_FOR_DIGEST_APPROVAL" and p["version"] == 3
     assert protocol_digest(p).startswith("sha256:")
 
 
@@ -95,11 +152,47 @@ def test_review_bound_to_digest_edit_voids_it():
 
 def test_author_cannot_review_and_rejection_blocks():
     p = proto()
-    with pytest.raises(PolicyDenied, match="author"):
-        run_authorised(p, approved(p, reviewer="builder"), "SLICE-1")
-    r = ProtocolReview(protocol_digest(p), "Prateek", "CHANGES_REQUESTED", "t", ())
+    with pytest.raises(PolicyDenied, match="builder identity"):
+        R.provision(_DIR / "builder-owner.json", "builder", R.OWNER_APPROVER)     # the author can never sign it
+    r = approved(p, decision="CHANGES_REQUESTED")
     with pytest.raises(PolicyDenied, match="CHANGES_REQUESTED"):
         run_authorised(p, r, "SLICE-1")
+
+
+def test_only_a_verified_owner_signed_review_authorises_a_run():
+    """Checkpoint 12 E07: a ProtocolReview or SliceQualification built from fields (a populated dataclass, a JSON
+    file) authorises nothing; tampered, unsigned, wrong-role, unregistered and mismatched-signer records are refused."""
+    p = proto()
+    raw = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", tuple(o["id"] for o in p.get("open_items")
+                                                                              or []))
+    with pytest.raises(PolicyDenied, match="not a verified owner-signed record"):
+        run_authorised(p, raw, "SLICE-1", qualified(p, "SLICE-1"))
+    s = next(s for s in p["slices"] if s["id"] == "SLICE-1")
+    raw_q = SliceQualification(protocol_digest(p), "SLICE-1",
+                               {i: ("PASS", "ci#1") for i in qualification_items(s)})
+    with pytest.raises(PolicyDenied, match="runtime qualification incomplete"):
+        run_authorised(p, approved(p), "SLICE-1", raw_q)
+    run_authorised(p, approved(p), "SLICE-1", qualified(p, "SLICE-1"))        # the signed pair authorises
+    rec = signed_review(p)
+    bad = {**rec, "body": {**rec["body"], "decision_ref": "edited"}}            # altered after signing
+    with pytest.raises(PolicyDenied, match="signature invalid"):
+        verify_protocol_review(bad, trust())
+    with pytest.raises(PolicyDenied, match="signer, signature|required"):
+        verify_protocol_review({**rec, "signature": ""}, trust())
+    other = signed_review(p, reviewer="Prateek", signer="mallory")             # signed by someone else
+    with pytest.raises(PolicyDenied, match="not the reviewer"):
+        verify_protocol_review(other, trust(("mallory", R.OWNER_APPROVER)))
+    unreg = signed_review(p, reviewer="mallory")                                # a key the register does not hold
+    with pytest.raises(PolicyDenied, match="not registered"):
+        verify_protocol_review(unreg, trust())
+    svc = R.EVALUATION_SERVICE                                                  # a service key cannot approve
+    entry, cred = _cred("asmh-evaluation-runner", svc)
+    body = rec["body"] | {"reviewer": "asmh-evaluation-runner"}
+    with pytest.raises(PolicyDenied, match="not registered as OWNER_APPROVER"):
+        verify_protocol_review({"format": rec["format"], "body": body, "signature": cred.sign(body),
+                                "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}}, trust())
+    with pytest.raises(PolicyDenied, match="operator or service|never the evaluation"):
+        R.provision(_DIR / "op-owner.json", "asmh-eval-operator", R.OWNER_APPROVER)
 
 
 def test_open_items_and_unselected_slices_block_runs():
@@ -109,7 +202,7 @@ def test_open_items_and_unselected_slices_block_runs():
         run_authorised(p, approved(p), "SLICE-1")
     p["budget"]["human_review_rate"] = 75
     p["open_items"] = [{"id": "OI-9", "question": "x"}]
-    r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ())
+    r = approved(p, closed=[])
     with pytest.raises(PolicyDenied, match="open items"):
         run_authorised(p, r, "SLICE-1", qualified(p, "SLICE-1"))
     p["open_items"] = []
@@ -180,6 +273,22 @@ def test_invalid_protocol_cannot_be_authorised_even_with_review():
 
 
 ENV = "sha256:" + "e" * 64
+HB = {"approval_review": 30.0, "fallback_qa": 0.0, "owner_audit": 0.0, "qa_preparation": 0.0}
+
+
+def _register(scores, batch="batch-1", path=None, labels=None):
+    """The batch's trial register holding exactly `scores` (every trial started, then ended with its outcome)."""
+    from asmh.evals.trials import TrialRegister
+    reg = TrialRegister(batch, path)
+    for arm, ts in scores.items():
+        for task, vals in ts.items():
+            for i, v in enumerate(vals):
+                tid = f"{arm}:{task}:{i}"
+                reg.start(tid, arm=arm, task=task, index=i)
+                reg.finish(tid, outcome="DONE" if v else ("INFRA" if v is None else "STALLED"), score=v,
+                           infrastructure_failure=v is None, human_minutes={"approval_review": 0, "fallback_qa": 0},
+                           labels={"isolation": "MICROVM", "model": "PROVIDER"} if labels is None else labels)
+    return reg
 
 
 def _ready(p):
@@ -190,7 +299,7 @@ def _ready(p):
 
 def _records(p, arms=None, **over):
     arms = arms or ["F", "A", "B", "C", "D", "E", *[ab["id"] for s in p["slices"] for ab in s["ablations"]]]
-    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV) for x in arms}
+    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV, HB) for x in arms}
     for k, v in over.items():
         recs[k] = v
     return recs
@@ -232,17 +341,27 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     p_for_select = dict(p)
     p_for_select["slices"] = [s for s in p["slices"] if s["id"] == "SLICE-1"]
     # no slice is runtime-qualified, so an approved review still cannot authorise them
-    r = analyse(p, sc, _records(p), review=approved(p))
+    r = analyse(p, sc, _records(p), review=approved(p), clearance=cleared())
     assert r["qualification"] == "DESCRIPTIVE" and "runtime qualification" in r["qualification_reason"]
     good = approved(p)
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p))
+    assert r["qualification"] == "DESCRIPTIVE" and "audit clearance" in r["qualification_reason"]     # C3/E04
+    r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared())
+    assert r["qualification"] == "DESCRIPTIVE" and "trial register" in r["qualification_reason"]       # EXIT 9
+    r = analyse(p, None, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared(),
+                register=_register(sc))
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
+    assert r["trials"]["count"] == sum(len(v) for ts in sc.values() for v in ts.values())
+    blocked = cleared(blocking=True)
+    r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=blocked)
+    assert r["qualification"] == "DESCRIPTIVE" and "blocks trials" in r["qualification_reason"]
     assert analyse(p, sc, _records(p), review=None, qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
-    stale = ProtocolReview("sha256:" + "0" * 64, "Prateek", "APPROVED", "t", good.closed_items)
+    stale = verify_protocol_review(signed_review(p, body_over={"protocol_digest": "sha256:" + "0" * 64}), trust())
     assert analyse(p, sc, _records(p), review=stale,
                    qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
-    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, _scores(p, f_score=0.52), _records(p), review=good,
-                                                            qualifications=all_qualified(p))["comparisons"])
+    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, None, _records(p), review=good,
+                                                            qualifications=all_qualified(p), clearance=cleared(),
+                                                            register=_register(_scores(p, f_score=0.52)))["comparisons"])
 
 
 def test_infrastructure_failures_count_as_zero():
@@ -255,10 +374,10 @@ def test_infrastructure_failures_count_as_zero():
 
 
 @pytest.mark.parametrize("over, why", [
-    ({"B": ArmRecord(100.0, 50.0, 30.0, 0.0, "sha256:" + "f" * 64)}, "different environments"),
-    ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV)}, "not matched"),
-    ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV)}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
-    ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV)}, "finite"),
+    ({"B": ArmRecord(100.0, 50.0, 30.0, 0.0, "sha256:" + "f" * 64, HB)}, "different environments"),
+    ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV, HB)}, "not matched"),
+    ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV, {**HB, "approval_review": 60.0})}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
+    ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV, HB)}, "finite"),
 ])
 def test_budget_and_environment_equivalence_enforced(over, why):
     p = _ready(proto())
@@ -340,7 +459,7 @@ def test_owner_rate_decision_recorded_and_sensitivity_reported():
     p = load_protocol()
     b = p["budget"]
     assert b["human_review_rate"] == 75 and b["currency"] == "USD" and list(b["sensitivity_rates"]) == [50, 100]
-    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4"}
+    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4", "OI-5", "OI-6"}  # OI-5/6: CR-0012
     assert list(p["open_items"]) == []
     q = proto()
     out = analyse(q, _scores(q), _records(q))
@@ -362,15 +481,143 @@ def test_sensitivity_rates_validated_and_part_of_the_digest():
     assert protocol_digest(q) != d                                              # changing the rate changes the digest
 
 
-def test_recorded_owner_approval_is_bound_to_the_current_protocol_and_still_needs_qualification():
+def test_recorded_v2_approval_does_not_authorise_version_3():
+    """Version 3 adds human_steps (CR-0012). The owner's v2 approval is bound to the v2 digest, so it authorises no
+    run of version 3: version 3 needs its own owner digest approval before any trial (CR-0012 C2). When the owner
+    approves, the v3 review record is added under governance/reviews and bound to this exact digest."""
     import json
     from pathlib import Path
     rec = json.loads((Path(__file__).resolve().parents[2] / "governance/reviews/vertical-slice-protocol-v2-review.json")
                      .read_text())
     p = proto()
-    assert rec["protocol_digest"] == protocol_digest(p)        # any protocol edit breaks this test: re-approve
+    assert rec["protocol_digest"] != protocol_digest(p)
     r = ProtocolReview(rec["protocol_digest"], rec["reviewer"], rec["decision"], rec["reviewed_at"],
                        tuple(rec["closed_items"]))
     for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
-        with pytest.raises(PolicyDenied, match="runtime qualification"):
-            run_authorised(p, r, sid)                          # approved, but nothing qualified yet
+        with pytest.raises(PolicyDenied, match="not a verified owner-signed record"):
+            run_authorised(p, r, sid)        # an unsigned v2-format record authorises nothing (E07)
+    signed_v2 = verify_protocol_review(signed_review(p, body_over={"protocol_digest": rec["protocol_digest"]}), trust())
+    for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
+        with pytest.raises(PolicyDenied, match="different protocol digest"):
+            run_authorised(p, signed_v2, sid)
+
+
+def test_version_3_binds_the_current_operator_rule_digest():
+    from asmh.evals.operator import rule_digest
+    p = proto()
+    assert p["human_steps"]["operator_rule_digest"] == rule_digest()     # any rule edit changes the protocol digest
+    assert p["human_steps"]["excluded_runs"] == ["R3"] and p["human_steps"]["arms"] == ["F", "F-minus"]
+
+
+def test_no_slice_runs_until_its_qa_preattested_manifest_is_bound_by_a_protocol_revision():
+    """CR-0012 amendment 3 (OI-6): the packaged version 3 binds the rules, and every slice's qa_manifest is still
+    AWAITING_QA_ATTESTATION, so no slice runs under it, whatever else is approved and qualified; binding the digests
+    changes the protocol digest, so the owner approves that revision before any trial."""
+    p = copy.deepcopy(thaw(load_protocol()))
+    assert check_protocol(p) == []
+    assert all(s["qa_manifest"] == {"status": "AWAITING_QA_ATTESTATION", "template_digest": None,
+                                    "obligation_digests": []} for s in p["slices"])
+    hs = p["human_steps"]["qa_manifest"]
+    assert "no case folding" in hs["matching"] and "never discarded" in hs["unmatched_trials"]
+    assert "amortised evenly" in hs["cost"] and hs["r3"].startswith("R3 keeps genuine human QA")
+    for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
+        with pytest.raises(PolicyDenied, match="QA pre-attested"):
+            run_authorised(p, approved(p), sid, qualified(p, sid))
+    q = attested(copy.deepcopy(p))
+    assert protocol_digest(q) != protocol_digest(p)                    # binding is a revision: a new owner approval
+    run_authorised(q, approved(q), "SLICE-1", qualified(q, "SLICE-1"))
+    with pytest.raises(PolicyDenied, match="different protocol digest"):
+        run_authorised(q, approved(p), "SLICE-1", qualified(q, "SLICE-1"))
+
+
+@pytest.mark.parametrize("bad", [None, {"status": "DONE"}, {"status": "AWAITING_QA_ATTESTATION",
+                                 "template_digest": "sha256:" + "1" * 64, "obligation_digests": []},
+                                 {"status": "QA_ATTESTED", "template_digest": None, "obligation_digests": []},
+                                 {"status": "QA_ATTESTED", "template_digest": "sha256:" + "1" * 64,
+                                  "obligation_digests": []},
+                                 {"status": "QA_ATTESTED", "template_digest": "sha256:" + "1" * 64,
+                                  "obligation_digests": ["sha256:x"]},
+                                 {"status": "QA_ATTESTED", "template_digest": "sha256:" + "1" * 64,
+                                  "obligation_digests": ["sha256:" + "2" * 64] * 2}])
+def test_a_slice_qa_manifest_binding_has_a_fixed_shape(bad):
+    p = proto()
+    p["slices"][0]["qa_manifest"] = bad
+    assert any("qa_manifest" in x for x in check_protocol(p))
+
+
+# ------------------------------------------------------------------ checkpoint 12 review EXIT 8-9
+def test_every_started_trial_stays_in_the_statistics(tmp_path):
+    """EXIT 9 / CR-0012 amendment 3: the analysis scores come from the batch's trial register only. A trial started
+    and never ended, a second trial for the same slot (a rerun), scores that differ from the register, or an edited
+    or removed register line refuse it; every outcome is reported by kind."""
+    from asmh.evals.trials import TrialRegister
+    p = _ten(_ready(proto()))
+    sc = _scores(p)
+    sc["F"]["S1-T1"] = [0.0, None, 1.0, 1.0, 1.0]          # a failed and an infrastructure-failed F trial
+    path = tmp_path / "batch.jsonl"
+    reg = _register(sc, path=path)
+    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared())
+    r = analyse(p, None, _records(p), register=reg, **kw)
+    assert r["trials"]["by_outcome"]["F"] == {"DONE": 48, "STALLED": 1, "INFRASTRUCTURE_FAILURE": 1}
+    assert r["trials"]["register_digest"] == TrialRegister.load("batch-1", path).digest
+    with pytest.raises(PolicyDenied, match="differ from the trial register"):
+        cooked = _scores(p)                                        # the failed F trials quietly replaced
+        analyse(p, cooked, _records(p), register=reg, **kw)
+    with pytest.raises(PolicyDenied, match="rerun"):
+        reg.start("again", arm="F", task="S1-T1", index=0)
+    with pytest.raises(PolicyDenied, match="never replaced"):
+        reg.finish("F:S1-T1:0", outcome="DONE", score=1.0, human_minutes={"approval_review": 0, "fallback_qa": 0})
+    reg.start("late", arm="F", task="S1-T1", index=5)
+    with pytest.raises(PolicyDenied, match="never ended"):
+        analyse(p, None, _records(p), register=reg, **kw)
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join(lines[:3] + lines[4:]) + "\n")       # drop one line
+    with pytest.raises(PolicyDenied, match="altered, removed"):
+        TrialRegister.load("batch-1", path)
+
+
+def test_human_cost_is_accounted_by_kind_and_qa_preparation_amortised():
+    """EXIT 8: every arm reports human minutes by kind (approval review, fallback QA, owner audit, QA preparation)
+    adding up to its human_review_minutes; owner audit and QA preparation are charged to arm F, the slice's QA
+    preparation amortised over the F trials of the slice; a missing kind or a wrong total refuses the analysis."""
+    from asmh.evals.trials import TrialRegister
+    reg = TrialRegister("b")
+    for i in range(4):
+        for arm in ("F", "A"):
+            reg.start(f"{arm}{i}", arm=arm, task="S1-T1-build", index=i)
+            reg.finish(f"{arm}{i}", outcome="DONE", score=1.0,
+                       human_minutes={"approval_review": 0 if arm == "F" else 5, "fallback_qa": 10 if i == 0 else 0})
+    s1 = {"S1-T1-build": "SLICE-1"}
+    f = reg.human_minutes("F", audit_minutes=24, qa_preparation_by_slice={"SLICE-1": 120, "SLICE-2": 90},
+                          slice_of_task=s1)
+    assert f == {"approval_review": 0.0, "fallback_qa": 10.0, "owner_audit": 24.0, "qa_preparation": 120.0}
+    a = reg.human_minutes("A", audit_minutes=24, qa_preparation_by_slice={"SLICE-1": 120}, slice_of_task=s1)
+    assert a == {"approval_review": 20.0, "fallback_qa": 10.0, "owner_audit": 0.0, "qa_preparation": 0.0}
+    per = reg.per_trial_qa_preparation(qa_preparation_by_slice={"SLICE-1": 120}, slice_of_task=s1)
+    assert per == {f"F{i}": 30.0 for i in range(4)}
+    with pytest.raises(ValidationError, match="exactly"):
+        reg.start("F9", arm="F", task="S1-T1-build", index=9)
+        reg.finish("F9", outcome="DONE", score=1.0, human_minutes={"approval_review": 0})
+    p = _ready(proto())
+    r = analyse(p, _scores(p), _records(p))
+    assert r["human_cost"]["minutes_by_kind"]["F"] == HB and "amortised" in r["human_cost"]["qa_preparation_method"]
+    assert r["human_cost"]["usd_by_kind"]["F"]["approval_review"] == 37.5
+    for bad, why in [(None, "no human cost breakdown"), ({**HB, "owner_audit": -1}, "finite"),
+                     ({k: v for k, v in HB.items() if k != "fallback_qa"}, "fallback_qa missing"),
+                     ({**HB, "approval_review": 10.0}, "do not add up")]:
+        with pytest.raises(PolicyDenied) as e:
+            analyse(p, _scores(p), _records(p, F=ArmRecord(100.0, 50.0, 30.0, 0.0, ENV, bad)))
+        assert any(why in i for i in e.value.extensions["issues"]), (why, e.value.extensions)
+
+
+@pytest.mark.parametrize("labels, why", [({"isolation": "CONTAINER", "model": "PROVIDER"}, "CONTAINER"),
+                                         ({"isolation": "MICROVM", "model": "TEST_DOUBLE"}, "TEST_DOUBLE"),
+                                         ({}, "UNDECLARED")])
+def test_container_or_test_double_runs_are_never_the_qualified_configuration(labels, why):
+    """E11 / C6: arm F trials that ran in a container (not the microVM the trust zone requires), with a test-double
+    model, or with no declared label are reported as such and keep the result DESCRIPTIVE."""
+    p = _ten(_ready(proto()))
+    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared())
+    r = analyse(p, None, _records(p), register=_register(_scores(p), labels=labels), **kw)
+    assert r["qualification"] == "DESCRIPTIVE" and "E11/C6" in r["qualification_reason"] and why in r["qualification_reason"]
+    assert r["trials"]["label_problems"] and all(a.qualification == "DESCRIPTIVE" for a in r["ablations"])

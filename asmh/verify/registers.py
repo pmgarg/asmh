@@ -155,6 +155,8 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "
+                                  "decision is verify.qualification:qualification_problems over the written result",
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
     "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
     "verify.oracles:_numerical": "as above",
@@ -175,4 +177,8 @@ NOT_DECISIONS = {
     "verify.product_runtime:ProductSandbox._click": "as above",
     "verify.product_runtime:ProductSandbox._db": "as above",
     "verify.product_validation:ProductValidationService.apv_items.item": "inner helper of apv_items (registered)",
+    "sched.integration.worker:merge_checks": "factory of the MergeChecks ports; IntegrationController.merge_decision decides",
+    "sched.integration.worker:monitor_findings": "returns the NON-PASS monitor verdicts (findings), never a pass",
+    "sched.integration.worker:IntegrationWorker._settle": "reports the reconcile outcome (verify.integration:reconcile "
+                                                          "compares the trees); decides nothing itself",
 }

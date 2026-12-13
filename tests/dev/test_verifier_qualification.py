@@ -1,0 +1,129 @@
+"""S1.9.9 / checkpoint 12 review D5: verifier qualification bound to the exact verifier (code + executor) and to the exact
+suite. The real verifier runs from a suite directory (the format the owner or independent verifier uses for the Z6
+held-out suite on their machine); the public development suite here is DESCRIPTIVE and never qualifies a release."""
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+
+from asmh.core.api import ValidationError
+from asmh.verify import qualification as Q
+from tests.dev import test_verifier_validation as TVV
+from tests.dev.test_verify_service import C1, C2, VISIBLE, needs_grader
+
+C3 = TVV.C3
+
+
+def write_suite(root, kind="PUBLIC_DEV"):
+    root.mkdir(parents=True)
+    cands = [("good-0", "KNOWN_GOOD", None, None, TVV.GOOD), ("good-1", "KNOWN_GOOD", None, None, TVV.GOOD2),
+             ("good-2", "KNOWN_GOOD", None, None, TVV.GOOD3)]
+    cands += [(k, "SEEDED", m, lv, src) for k, (m, lv, src) in TVV.SEEDED.items()]
+    out = []
+    for cid, kd, m, lv, src in cands:
+        t = root / "candidates" / cid
+        (t / "calc").mkdir(parents=True)
+        (t / "tests").mkdir()
+        (t / "calc" / "__init__.py").write_text(src)
+        (t / "tests" / "test_calc.py").write_text(VISIBLE)
+        out.append({"id": cid, "kind": kd, "method": m, "level": lv, "tree": f"candidates/{cid}"})
+    tests = []
+    for n, (crit, body) in enumerate(sorted(dict(TVV.STRONG, **TVV.SEC).items())):
+        f = root / "protected" / f"test_{n}.py"
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(body)
+        tests.append({"criterion": crit, "obligation_id": f"TO-{n}", "file": f"protected/test_{n}.py",
+                      "interface": "calc"})
+    (root / "suite.json").write_text(json.dumps({
+        "format": Q.SUITE_FORMAT, "id": "calc-dev-1", "kind": kind,
+        "plan": {"criteria": [C1, C2, C3], "build_command": ["python", "-m", "compileall", "-q", "."],
+                 "timeout_s": 60, "security_relevant": True, "max_mutants": 8},
+        "candidates": out, "protected_tests": tests}, indent=1))
+    return root
+
+
+@pytest.fixture(scope="module")
+def dev_result(tmp_path_factory):
+    root = write_suite(tmp_path_factory.mktemp("suite") / "calc-dev")
+    out = tmp_path_factory.mktemp("out") / "q.json"
+    code = Q._main(["run", "--suite", str(root), "--out", str(out)])
+    return root, code, json.loads(out.read_text())
+
+
+@needs_grader
+def test_the_real_verifier_is_valid_on_the_dev_suite_and_the_result_names_suite_and_version(dev_result):
+    root, code, res = dev_result
+    assert code == 0 and res["report"]["status"] == "VALID", res["detail"]
+    ex = Q.DockerExecutor()
+    assert res["verifier_version"] == res["report"]["verifier_version"] == Q.verifier_version(ex)
+    assert res["suite"] == {"id": "calc-dev-1", "kind": "PUBLIC_DEV", "digest": Q.suite_digest(root)}
+    assert res["isolation"] == "CONTAINER_NOT_MICROVM"
+    rows = {r["level"]: r for r in res["report"]["per_level"]}
+    assert rows[1]["detected"] == 1 and rows[2]["detected"] == 4
+    assert all(r["missed"] == 0 and r["false_alarms"] == 0 for r in rows.values())
+
+
+@needs_grader
+def test_a_public_dev_suite_never_qualifies_a_release_and_a_held_out_one_must_be_approved(dev_result):
+    root, _code, res = dev_result
+    ex = Q.DockerExecutor()
+    probs = Q.qualification_problems(res, ex, approved_suites=[res["suite"]["digest"]])
+    assert probs == ["suite calc-dev-1 is PUBLIC_DEV: only a held-out suite (Z6) qualifies a release"]
+    held = dict(res, suite=dict(res["suite"], kind="HELD_OUT"))
+    assert Q.qualification_problems(held, ex, approved_suites=[res["suite"]["digest"]]) == []
+    assert any("not an owner-approved" in p for p in Q.qualification_problems(held, ex, approved_suites=[]))
+
+
+@needs_grader
+def test_a_changed_verifier_needs_a_new_qualification(dev_result, monkeypatch, tmp_path):
+    _root, _code, res = dev_result
+    ex = Q.DockerExecutor()
+    held = dict(res, suite=dict(res["suite"], kind="HELD_OUT"))
+    fake = tmp_path / "verify"
+    shutil.copytree(Q.VERIFY_ROOT, fake, ignore=shutil.ignore_patterns("__pycache__", "images"))
+    (fake / "service.py").write_text((fake / "service.py").read_text() + "\n# one changed line\n")
+    monkeypatch.setattr(Q, "VERIFY_ROOT", fake)                   # the verifier's code changed
+    assert any("another verifier version" in p for p in Q.qualification_problems(held, ex, [res["suite"]["digest"]]))
+    forged = dict(held, verifier_version=Q.verifier_version(ex))   # relabel the old report as the new version
+    assert any("another verifier version" in p for p in Q.qualification_problems(forged, ex, [res["suite"]["digest"]]))
+    assert any("not VALID" in p for p in Q.qualification_problems(
+        dict(held, report=dict(held["report"], status="INVALID")), ex, [res["suite"]["digest"]]))
+
+
+def test_suite_digest_covers_every_file_and_malformed_suites_are_refused(tmp_path):
+    root = write_suite(tmp_path / "s")
+    d = Q.suite_digest(root)
+    (root / "protected" / "test_0.py").write_text("def test():\n    pass\n")
+    assert Q.suite_digest(root) != d
+    m = json.loads((root / "suite.json").read_text())
+    for bad in (dict(m, format="x"), dict(m, kind="SEALED"), dict(m, plan={}),
+                dict(m, candidates=[dict(m["candidates"][3], method="TYPO")]),
+                dict(m, candidates=[dict(m["candidates"][0], tree="candidates/missing")]),
+                dict(m, protected_tests=[dict(m["protected_tests"][0], criterion="req_x.AC9")])):
+        (root / "suite.json").write_text(json.dumps(bad))
+        with pytest.raises(ValidationError):
+            Q.load_manifest(root)
+
+
+@needs_grader
+def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
+    """CI runs as a non-root uid: what the sandbox uid (10001) writes into a bind-mounted work tree (e.g. a build's
+    __pycache__) must be handed back before removal, never ignored (PR 48 CI, run 49142015108)."""
+    import os
+    ex = Q.DockerExecutor()
+    ws = tmp_path / "work" / "build"
+    (ws / "pkg").mkdir(parents=True)
+    (ws / "pkg" / "__init__.py").write_text("X = 1\n")
+    os.chmod(ws, 0o777)
+    os.chmod(ws / "pkg", 0o777)
+    r = ex.build(ws, ["python", "-m", "compileall", "-q", "."], 60)
+    assert r.exit_code == 0
+    made = [p for p in ws.rglob("*") if p.stat().st_uid == 10001]
+    assert made, "the build wrote nothing as the sandbox uid"
+    os.chmod(tmp_path / "work", 0o700)
+    ex.release(tmp_path / "work")
+    assert all(p.stat().st_mode & 0o002 for p in made)            # the controller's uid can now remove them
+    Q.remove_tree(tmp_path / "work", ex)
+    assert not (tmp_path / "work").exists()

@@ -25,15 +25,17 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, refusal
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
-from asmh.verify.product_runtime import ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
+from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.service import CONTROLLER, FrozenCandidate
 
+SESSION_RECORD = "product_validation_session"
+TICKET_RECORD = "defect_ticket"
 STAGES = ("INCREMENT", "MERGE_CANDIDATE", "RELEASE_CANDIDATE", "STAGING", "PRODUCTION_HEALTH")
 CLOSE_ROLES = frozenset({"qa", "reviewer", "owner"})
 ASSURANCE_KINDS = ("CODE_VERIFICATION", "AUTOMATED_TEST_EXECUTION", "INTERACTIVE_EXPLORATORY_VERIFICATION",
@@ -56,6 +58,8 @@ class Ticket:
     record: dict
     status: str = "OPEN"              # OPEN | CLOSED
     order: int = 0
+    rid: str | None = None            # persisted record id (record:defect_ticket) and its version
+    version: int = 0
 
 
 @dataclass
@@ -80,25 +84,61 @@ class ProductValidationService:
     services: Mapping[str, ServiceSpec]
     human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
     image: str | None = None
+    browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
     _seq: int = 0
+    # A TransitionEngine: sessions and tickets are persisted as record:product_validation_session / record:defect_ticket
+    # by the verification controller and reloaded on construction, so a restarted conductor reads the same currency
+    engine: object | None = None
+
+    def __post_init__(self):
+        if self.engine is None:
+            return
+        with self.engine.store.read() as u:
+            ss = [(p.entity_id, thaw(p.data)) for p in u.projections.list(f"record:{SESSION_RECORD}")
+                  if p.data.get("project_id") == self.project_id]
+            ts = [(p.entity_id, p.version, thaw(p.data)) for p in u.projections.list(f"record:{TICKET_RECORD}")
+                  if p.data.get("project_id") == self.project_id]
+        self.sessions = [Session(d["record"]["session"], d["record"], d["order"], d["manifest_digest"], d["environment"])
+                         for _rid, d in sorted(ss, key=lambda x: x[1]["order"])]
+        self._seq = max((s.order for s in self.sessions), default=0)
+        self.tickets = {d["ticket_id"]: Ticket(d["ticket_id"], d["record"], d["status"], d["order"], rid, v)
+                        for rid, v, d in sorted(ts, key=lambda x: x[2]["order"])}
+
+    def _save_session(self, s: Session) -> None:
+        if self.engine is None:
+            return
+        self.engine.put_record(SESSION_RECORD, new_id("art"),
+                               {"record": s.record, "order": s.order, "manifest_digest": s.manifest_digest,
+                                "environment": s.environment}, project_id=self.project_id, actor=dict(CONTROLLER),
+                               idempotency_key=f"pvs:{self.project_id}:{s.order}")
+
+    def _save_ticket(self, t: Ticket) -> None:
+        if self.engine is None:
+            return
+        rid = t.rid or new_id("art")
+        p = self.engine.put_record(TICKET_RECORD, rid, {"ticket_id": t.id, "record": t.record, "status": t.status,
+                                                        "order": t.order},
+                                   project_id=self.project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"dt:{t.id}:{t.version}", expected_version=t.version)
+        t.rid, t.version = rid, p.version
 
     # ------------------------------------------------------------------ one sandboxed run
     def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
         kw = {"image": self.image} if self.image else {}
-        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, **kw) as sb:
+        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             obs = J.validate(manifest, sb.act, self.judge)
             v = J.derive_product_verdict(obs, manifest)
             sep = sb.separation()
-            problems = sandbox_isolated(sep, sb.session)
+            problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
             if problems:
                 v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
-                     "reasons": v["reasons"] + [f"product sandbox separation NOT_RUN: {p}" for p in problems]}
+                     "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
             return obs, v, sep, sb.artifact, list(sb.log)
 
     def _refuse_stage(self, stage: str) -> None:
@@ -183,6 +223,9 @@ class ProductValidationService:
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
         s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)))
+        self._save_session(s)
+        for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
+            self._save_ticket(self.tickets[tid])
         self.sessions.append(s)
         return s
 
@@ -247,6 +290,7 @@ class ProductValidationService:
                                "reason; a fixed build is a new subject")
         t.status = "CLOSED"
         r.update(closed_by=later[-1].id, closed_by_human={"kind": "human", "id": str(principal["id"])}, close_reason=str(reason))
+        self._save_ticket(t)
         return t
 
     # ------------------------------------------------------------------ gate items and guards (FR-VR-37)
@@ -296,6 +340,19 @@ class ProductValidationService:
                 return False, f"merge-tree session {s.id} is {s.verdict}; open defects {self.open_mandatory_defects(tree)}", None
             return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
         return check
+
+
+def screenshot_problems(log: Iterable[Mapping], *, browser: bool) -> list[str]:
+    """FR-VR-35: every page the session observed has a screenshot from the browser adapter whose digest matches its bytes. A
+    session that rendered pages without one cannot PASS (the bundle would lack the runtime evidence the requirement names)."""
+    pages = [e for e in log if (e.get("action") or {}).get("op") == "page" and (e.get("observation") or {}).get("status") == "PASS"]
+    if not pages:
+        return []
+    if not browser:
+        return [f"{len(pages)} page observation(s) without a browser adapter (no screenshots)"]
+    bad = sorted({str((e.get("action") or {}).get("page")) for e in pages
+                  if not (e.get("browser") or {}).get("png") or (e.get("browser") or {}).get("error")})
+    return [f"no screenshot for page(s) {bad[:5]}"] if bad else []
 
 
 def assurance_report(*, code_verification: str | None, automated_tests: str | None, product: Mapping[str, dict],

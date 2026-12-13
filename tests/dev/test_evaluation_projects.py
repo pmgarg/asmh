@@ -62,10 +62,21 @@ def test_forged_evaluation_data_from_any_other_creator_is_refused(eng, actor):
 
 @pytest.mark.parametrize("bad", [{"protocol_digest": "sha256:abc", "trial_id": "t", "arm": "F"},
                                  {"protocol_digest": "sha256:" + "a" * 64, "trial_id": "", "arm": "F"},
-                                 {**EVAL, "operator": "anyone"}, {"trial_id": "t", "arm": "F"}, "yes", True])
+                                 {**EVAL, "operator": "anyone"}, {"trial_id": "t", "arm": "F"}, "yes", True,
+                                 {**EVAL, "slice": ""}, {**EVAL, "slice": 1}])
 def test_evaluation_data_has_a_fixed_shape(eng, bad):
     with pytest.raises(PolicyDenied):
         create(eng, evaluation=bad)
+
+
+def test_the_trial_runner_may_name_the_protocol_slice_and_it_is_fixed_too(eng):
+    """CR-0012 amendment 3: the trial names its protocol slice (the QA pre-attested manifest it binds)."""
+    pid = create(eng, evaluation={**EVAL, "slice": "SLICE-1"})
+    p = data(eng, pid)
+    assert evaluation_of(p.data)["slice"] == "SLICE-1"
+    with pytest.raises(PolicyDenied, match="fixed when the project is created"):
+        eng.record_data("project", pid, {"evaluation": {**EVAL, "slice": "SLICE-2"}}, expected_version=p.version,
+                        project_id=pid, actor=TRIAL_RUNNER, note="change")
 
 
 def test_a_normal_project_can_never_become_an_evaluation_project(eng):
@@ -80,6 +91,7 @@ def test_a_normal_project_can_never_become_an_evaluation_project(eng):
 
 @pytest.mark.parametrize("patch", [{"evaluation": {**EVAL, "arm": "A"}},
                                    {"evaluation": {**EVAL, "protocol_digest": "sha256:" + "b" * 64}},
+                                   {"evaluation": {**EVAL, "slice": "SLICE-2"}},
                                    {"evaluation": None}])
 def test_evaluation_data_can_never_be_changed_or_removed_after_creation(eng, patch):
     pid = create(eng)

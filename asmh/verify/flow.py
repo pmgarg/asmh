@@ -13,6 +13,14 @@
   record's outcome and the run's candidate, which is what B's T12 guard `evidence_current_signed`
   (asmh.thread.api.evidence_guards, B owns it) re-reads and checks. It records nothing for a task that is no longer
   VERIFYING, whose current run changed, or whose run's verification was stopped (a late result is refused).
+* `VerificationController.settle_non_build` (C13.2, K2 T12 for pre-specification and planning kinds): a task that is not
+  IMPLEMENTATION or REPAIR and whose expected obligation set is EMPTY (no criteria, or no test obligation covers them) is
+  settled by recording that empty set, as the controller, for the current run; the T12 guards then decide as for any other
+  task. A non-build task with criteria needs ``expected_of`` (the obligations covering them); a non-empty expected set is
+  never settled empty (it needs signed evidence: ``verify_task``).
+* `VerificationController.work(project_id, ...)` is the verification worker's turn: every pending request it can serve with
+  the ports it was given (``build_job`` for build kinds), then K2 T12 (trigger verifier.done) as the controller; the
+  composed guards decide, and a refused T12 is reported, never forced.
 * `VerificationController.stop` (review A02): signals the running job, waits until it has ended, then records
   `verification_stop` {by, run_id, stopped_at} as the controller; A's T19 guard `run_cancelled` accepts exactly that.
 """
@@ -22,8 +30,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, NotFound, Unavailable, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, new_id,
+                           record_digest, thaw)
 from asmh.verify.jobs import CONTROLLER, order_verification_job
+from asmh.verify.obligations import BUILD_TASK_KINDS
 
 # rubric family -> assurance type of the job that applies it (C13.14 table)
 REVIEW_FAMILIES = {"derivation_scope": "REQUIREMENT_REVIEW", "requirement_quality": "REQUIREMENT_REVIEW"}
@@ -211,8 +221,17 @@ class VerificationController:
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
                 raise Conflict(f"late verification result refused: {why}")
-            self.engine.record_data("task", task_id, {"obligation_set": obs}, expected_version=p.version,
-                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+            job_rec = dict(thaw(p.data.get("verification_job")) or {})
+            if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
+                # what this run verified against (B's current_versions_of reads it back: verification_versions)
+                job_rec.update(candidate_digest=run.candidate.digest, environment_digest=record_digest(dict(run.executor)),
+                               suite=dict(suite), verified_at=obs["verified_at"],
+                               # checkpoint 12 review D7: the isolation class the evidence was produced under, carried
+                               # into the merge binding and the verified baseline (CONTAINER_NOT_MICROVM until the
+                               # Firecracker executor of S1.9.7 exists; no reader may treat it as NFR-SE-01 met)
+                               isolation=str(dict(run.executor).get("isolation") or "UNDECLARED"))
+            self.engine.record_data("task", task_id, {"obligation_set": obs, "verification_job": job_rec},
+                                    expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
                                     note="verification controller: obligation set")
             return run
         finally:
@@ -292,6 +311,82 @@ class VerificationController:
                     continue
                 out.append({"request_id": r.entity_id, **d})
         return sorted(out, key=lambda x: (x["enqueued_at"], x["request_id"]))
+
+    def settle_non_build(self, task_id: str, *, expected_of: Callable[[str, Mapping], Iterable[Mapping]] | None = None
+                         ) -> dict:
+        """C13.2 for a task kind without build obligations (DISCOVERY, ELICITATION, RESEARCH, DESIGN, PLANNING ...): record the
+        task's EMPTY expected obligation set for its current run, as the controller, so the T12 guards can decide. Refused
+        (nothing recorded) for IMPLEMENTATION and REPAIR (INV-14: their set is never empty), for a task that is not VERIFYING
+        or whose verification was stopped, and when the expected set is, or may be, non-empty: criteria without
+        ``expected_of`` (the obligations covering them; fail closed), or obligations that need evidence. Idempotent per run."""
+        p = self._task(task_id)
+        d = thaw(p.data)
+        kind, run_id = d.get("kind"), d.get("current_run_id")
+        if kind in BUILD_TASK_KINDS:
+            raise ValidationError(f"{kind} tasks are verified on their frozen candidate (verify_task), never settled empty "
+                                  "(INV-14)")
+        why = self._late(p, run_id)
+        if why:
+            raise Conflict(f"settle refused: {why}")
+        prior = d.get("obligation_set")
+        if isinstance(prior, dict) and prior.get("run_id") == run_id and prior.get("by") == CONTROLLER["id"]:
+            return prior
+        criteria = [c for c in d.get("acceptance_criteria_refs") or [] if c]
+        if criteria and expected_of is None:
+            raise Unavailable(f"task {task_id} ({kind}) has criteria {criteria[:3]}: its expected obligations are unknown "
+                              "without expected_of (fail closed)")
+        expected = [dict(e) for e in (expected_of(d["project_id"], d) if expected_of is not None else ())]
+        if expected:
+            raise Conflict(f"task {task_id} ({kind}) has {len(expected)} expected obligation(s): they need signed evidence "
+                           "(verify_task), not an empty settlement")
+        obs = {"by": CONTROLLER["id"], "candidate": None, "expected": [], "observed": [], "gaps": [],
+               "run_outcome": "PASS", "verified_at": self.clock(), "run_id": run_id, "kind": kind,
+               "basis": "C13.2: no test obligation covers this task (non-build kind, empty expected set)"}
+        self.engine.record_data("task", task_id, {"obligation_set": obs}, expected_version=p.version,
+                                project_id=d["project_id"], actor=dict(CONTROLLER),
+                                note="verification controller: empty obligation set (non-build task)")
+        return obs
+
+    def complete(self, task_id: str) -> dict:
+        """K2 T12 (VERIFYING -> SUCCEEDED, trigger verifier.done) as the controller, once an obligation set of the current
+        run is recorded. The composed guards decide; a refusal is returned with its failed guards, never retried around."""
+        p = self._task(task_id)
+        try:
+            self.engine.transition(Command("task", task_id, "T12", p.version, dict(CONTROLLER),
+                                           f"T12:{task_id}:{p.data.get('current_run_id')}", p.data["project_id"]))
+        except PreconditionFailed as e:
+            return {"task": task_id, "action": "T12_REFUSED", "reason": str(e),
+                    "failed": thaw(e.extensions.get("failed"))}
+        return {"task": task_id, "action": "T12"}
+
+    def work(self, project_id: str, *, build_job: Callable[[Mapping], Mapping[str, Any] | None] | None = None,
+             expected_of: Callable[[str, Mapping], Iterable[Mapping]] | None = None) -> list[dict]:
+        """One turn of the verification worker over the project's pending requests, oldest first. Non-build kinds:
+        :meth:`settle_non_build` then :meth:`complete`. Build kinds: ``build_job(request)`` returns the keyword arguments of
+        :meth:`verify_task` (candidate, repo, plan, builder, ...) or None when it cannot serve the request yet; then
+        :meth:`complete`. A request it cannot serve stays pending and is reported (action WAITING), never settled."""
+        out = []
+        for r in self.pending(project_id):
+            tid = r["subject"]["id"]
+            try:
+                kind = self._task(tid).data.get("kind")
+                if kind in BUILD_TASK_KINDS:
+                    kw = build_job(r) if build_job is not None else None
+                    if kw is None:
+                        out.append({"task": tid, "action": "WAITING", "reason": "no build verification job composed for it"})
+                        continue
+                    run = self.verify_task(tid, **kw)
+                    res = self.complete(tid)
+                    res["run_outcome"] = getattr(run, "outcome", None)
+                else:
+                    self.settle_non_build(tid, expected_of=expected_of)
+                    res = self.complete(tid)
+            except (Unavailable, Conflict, ValidationError) as e:
+                res = {"task": tid, "action": "WAITING", "reason": f"{type(e).__name__}: {e}"}
+            except AsmhError as e:
+                res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
+            out.append(res)
+        return out
 
     def register(self, dispatcher: Any) -> None:
         """Own the K2 ``verification.enqueue`` outbox effect (C13.controller) on A's dispatcher."""

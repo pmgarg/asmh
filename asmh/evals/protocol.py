@@ -15,7 +15,8 @@ and false-alarm variants. This module
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources
 from statistics import fmean
@@ -25,6 +26,7 @@ import yaml
 
 from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
+from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
                               compare_paired)
 
@@ -161,6 +163,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         for q in REQUIRED_QUALIFICATION_ITEMS:
             if items and q not in items:
                 out.append(f"{sid}: qualification_required lacks {q}")
+        out += qa_manifest_problems(sid, s.get("qa_manifest"))
         if not s.get("ablations"):
             out.append(f"{sid}: no F- ablation")
         for ab in s.get("ablations") or []:
@@ -181,6 +184,27 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     return out
 
 
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+QA_MANIFEST_STATES = ("AWAITING_QA_ATTESTATION", "QA_ATTESTED")
+
+
+def qa_manifest_problems(sid: str, qa: Any) -> list[str]:
+    """CR-0012 amendment 3: a slice's QA pre-attested runtime manifest binding. AWAITING_QA_ATTESTATION binds nothing
+    (no digests); QA_ATTESTED binds the template digest and at least one obligation digest, all sha256."""
+    if not isinstance(qa, Mapping) or qa.get("status") not in QA_MANIFEST_STATES:
+        return [f"{sid}: qa_manifest needs status in {QA_MANIFEST_STATES} (CR-0012 amendment 3)"]
+    t, obs = qa.get("template_digest"), qa.get("obligation_digests")
+    if not isinstance(obs, (list, tuple)):
+        return [f"{sid}: qa_manifest.obligation_digests must be a list"]
+    if qa["status"] == "AWAITING_QA_ATTESTATION":
+        return [] if t is None and not obs else [f"{sid}: an AWAITING qa_manifest binds no digests"]
+    if not isinstance(t, str) or not _SHA.match(t) or not obs or not all(isinstance(o, str) and _SHA.match(o)
+                                                                       for o in obs) or len(set(obs)) != len(obs):
+        return [f"{sid}: a QA_ATTESTED qa_manifest binds a sha256 template digest and distinct sha256 obligation "
+                f"digests"]
+    return []
+
+
 def qualification_items(s: Mapping[str, Any]) -> list[str]:
     """Ids of a slice's registered runtime-qualification items (each entry is a one-key mapping id: description)."""
     out = []
@@ -193,23 +217,111 @@ def total_tasks(p: Mapping[str, Any]) -> int:
     return sum(len(s.get("tasks") or []) for s in p.get("slices") or [])
 
 
+_VERIFIED = object()          # seal: only the verify_* functions below construct records that authorise anything
+
+
 @dataclass(frozen=True)
 class ProtocolReview:
+    """The owner's decision on one protocol digest. It authorises a run only when it came from
+    `verify_protocol_review` (checkpoint 12 E07): a record signed by an ACTIVE OWNER_APPROVER key of the reviewer
+    register, whose signer is the named reviewer. A ProtocolReview built any other way is data and authorises
+    nothing (run_authorised refuses it)."""
     protocol_digest: str
     reviewer: str
     decision: str            # APPROVED | CHANGES_REQUESTED
     reviewed_at: str
     closed_items: tuple[str, ...] = ()
+    signer_key_id: str = ""
+    _seal: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def verified(self) -> bool:
+        return self._seal is _VERIFIED
 
 
 @dataclass(frozen=True)
 class SliceQualification:
     """Runtime qualification of one slice under one protocol digest: for every registered item, its result
-    (PASS or FAIL) and a reference to the real evidence (CI run, report digest). Built from actual runs only; a
-    slice without one, or with any item missing, failed or without evidence, is not qualified."""
+    (PASS or FAIL) and a reference to the real evidence (CI run, report digest). It counts only when it came from
+    `verify_slice_qualification` (checkpoint 12 E07): a record signed by the EVALUATION_SERVICE key of the reviewer
+    register that ran the qualification; a slice without one, or with any item missing, failed or without
+    evidence, is not qualified."""
     protocol_digest: str
     slice_id: str
     items: Mapping[str, tuple[str, str]]     # item id -> (result, evidence ref)
+    signer_key_id: str = ""
+    _seal: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def verified(self) -> bool:
+        return self._seal is _VERIFIED
+
+
+PROTOCOL_REVIEW_FORMAT = "asmh-protocol-review/2"
+SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/1"
+REVIEW_DECISIONS = ("APPROVED", "CHANGES_REQUESTED")
+
+
+def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
+    r = thaw(record) if isinstance(record, Mapping) else None
+    if not isinstance(r, dict) or r.get("format") != fmt:
+        raise PolicyDenied(f"{what}: not a {fmt} record")
+    body, signer = r.get("body"), r.get("signer")
+    if not isinstance(body, dict) or not isinstance(signer, dict) or not r.get("signature"):
+        raise PolicyDenied(f"{what}: body, signer and signature are required")
+    return body, signer, r["signature"]
+
+
+def protocol_review_body(protocol: Mapping[str, Any], *, reviewer: str, decision: str, reviewed_at: str,
+                         decision_ref: str, closed_items: Sequence[str] = ()) -> dict:
+    """The exact body the owner signs to approve (or reject) one protocol digest."""
+    return {"format_body": PROTOCOL_REVIEW_FORMAT, "protocol_digest": protocol_digest(protocol),
+            "protocol_version": protocol.get("version"), "reviewer": reviewer, "decision": decision,
+            "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items)}
+
+
+def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolReview:
+    """E07: resolve the owner's protocol review from a signed governance record. `trust`: asmh.evals.reviewers
+    ReviewerTrust over governance/reviewers/register.json. Refused unless the body is complete, the signer holds an
+    ACTIVE OWNER_APPROVER key and is the reviewer the body names, and the signature verifies."""
+    from asmh.evals.reviewers import OWNER_APPROVER
+    body, signer, sig = _signed_parts(record, PROTOCOL_REVIEW_FORMAT, "protocol review")
+    if body.get("format_body") != PROTOCOL_REVIEW_FORMAT or body.get("decision") not in REVIEW_DECISIONS:
+        raise PolicyDenied("protocol review: malformed body")
+    if not _SHA.match(str(body.get("protocol_digest"))) or not body.get("reviewed_at") or not body.get("decision_ref"):
+        raise PolicyDenied("protocol review: digest, time and decision reference are required")
+    if not body.get("reviewer") or body.get("reviewer") != signer.get("identity"):
+        raise PolicyDenied("protocol review: the signer is not the reviewer the record names")
+    trust.verify(signer.get("identity"), OWNER_APPROVER, signer.get("key_id"), body, sig, "protocol review")
+    closed = body.get("closed_items") or []
+    if not isinstance(closed, list) or not all(isinstance(x, str) for x in closed):
+        raise PolicyDenied("protocol review: closed_items is a list of item ids")
+    return ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"], body["reviewed_at"],
+                          tuple(closed), signer_key_id=str(signer.get("key_id")), _seal=_VERIFIED)
+
+
+def slice_qualification_body(protocol: Mapping[str, Any], slice_id: str,
+                             items: Mapping[str, tuple[str, str]], *, qualified_at: str) -> dict:
+    return {"format_body": SLICE_QUALIFICATION_FORMAT, "protocol_digest": protocol_digest(protocol),
+            "slice_id": slice_id, "qualified_at": qualified_at,
+            "items": {k: dict(zip(("result", "evidence"), (tuple(v) + (None, None))[:2]))
+                      for k, v in sorted(items.items())}}
+
+
+def verify_slice_qualification(record: Mapping[str, Any], trust: Any) -> SliceQualification:
+    """E07: a slice's runtime qualification from a record signed by the EVALUATION_SERVICE key that ran it."""
+    from asmh.evals.reviewers import EVALUATION_SERVICE
+    body, signer, sig = _signed_parts(record, SLICE_QUALIFICATION_FORMAT, "slice qualification")
+    if body.get("format_body") != SLICE_QUALIFICATION_FORMAT or not isinstance(body.get("items"), dict):
+        raise PolicyDenied("slice qualification: malformed body")
+    trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig, "slice qualification")
+    items = {}
+    for k, v in body["items"].items():
+        if not isinstance(v, dict):
+            raise PolicyDenied(f"slice qualification: item {k} is malformed")
+        items[k] = (v.get("result"), v.get("evidence"))
+    return SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), items,
+                              signer_key_id=str(signer.get("key_id")), _seal=_VERIFIED)
 
 
 def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualification | None) -> list[str]:
@@ -218,6 +330,8 @@ def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualific
         return [f"unknown slice {slice_id}"]
     if q is None:
         return [f"{slice_id}: runtime qualification not done"]
+    if not q.verified:
+        return [f"{slice_id}: qualification is not a signed evaluation-service record (E07)"]
     if q.protocol_digest != protocol_digest(p) or q.slice_id != slice_id:
         return [f"{slice_id}: qualification is bound to another protocol digest or slice"]
     out = []
@@ -236,6 +350,8 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise PolicyDenied("protocol fails its own rules", issues=problems)
     if review is None:
         raise PolicyDenied("protocol not reviewed: no run before the pre-registration review (FR-EV-17)")
+    if not review.verified:
+        raise PolicyDenied("protocol review is not a verified owner-signed record (checkpoint 12 E07)")
     if review.protocol_digest != protocol_digest(p):
         raise PolicyDenied("review is bound to a different protocol digest (protocol changed after review)")
     if review.decision != "APPROVED":
@@ -252,6 +368,9 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise ValidationError(f"unknown slice {slice_id}")
     if (s.get("selection") or {}).get("status") == "OPEN":
         raise PolicyDenied(f"{slice_id}: subject not selected yet")
+    if (s.get("qa_manifest") or {}).get("status") != "QA_ATTESTED":
+        raise PolicyDenied(f"{slice_id}: no QA pre-attested runtime manifest bound in this protocol (CR-0012 "
+                           f"amendment 3: a protocol revision binds its digests, with its own owner approval)")
     problems = qualification_problems(p, slice_id, qualification)
     if problems:
         raise PolicyDenied(f"{slice_id}: runtime qualification incomplete", issues=problems)
@@ -281,12 +400,15 @@ def _task_means(p: Mapping[str, Any], arm: str, trials: Mapping[str, Sequence[fl
 @dataclass(frozen=True)
 class ArmRecord:
     """What actually happened to one arm: matched budget, actual spend (all components, human review minutes at
-    the protocol rate) and the benchmark environment digest every trial ran in."""
+    the protocol rate) and the benchmark environment digest every trial ran in. `human_minutes_by` breaks the human
+    minutes down by kind (asmh.evals.trials HUMAN_COST_PARTS: approval review, fallback QA, owner audit, amortised QA
+    preparation; EXIT 8) and must add up to `human_review_minutes` (TrialRegister.human_minutes builds it)."""
     budget_usd: float
     model_and_infra_usd: float
     human_review_minutes: float
     optimisation_usd: float
     environment_digest: str
+    human_minutes_by: Mapping[str, float] | None = None
 
     def spent(self, rate_per_hour: float) -> float:
         return self.model_and_infra_usd + self.optimisation_usd + self.human_review_minutes / 60.0 * rate_per_hour
@@ -313,6 +435,10 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
                 out.append(f"arm {x}: {f} must be a finite number >= 0")
         if out:
             continue
+        parts = require_parts(r.human_minutes_by, f"arm {x}")
+        if not parts and abs(sum(float(r.human_minutes_by[k]) for k in HUMAN_COST_PARTS) - r.human_review_minutes) > 1e-6:
+            parts.append(f"arm {x}: human minutes by kind do not add up to human_review_minutes {r.human_review_minutes}")
+        out += parts
         if ref is None or abs(r.budget_usd - ref) > b["tolerance"] * ref:
             out.append(f"arm {x}: budget {r.budget_usd} not matched to {b['matched_to']} ({ref})")
         if r.spent(rate) > r.budget_usd * (1 + b["tolerance"]):
@@ -321,9 +447,17 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
 
 
 def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_ids: Sequence[str],
-                   n_tasks: int, qualifications: Mapping[str, SliceQualification]) -> tuple[str, str]:
+                   n_tasks: int, qualifications: Mapping[str, SliceQualification],
+                   clearance: Any = None) -> tuple[str, str]:
     if n_tasks < p["analysis"]["acceptance_min_tasks"]:
         return "DESCRIPTIVE", f"{n_tasks} paired tasks < {p['analysis']['acceptance_min_tasks']}"
+    # CR-0012 C3 / E04: the authoritative result boundary. No owner-audit clearance of the batch (built only by
+    # asmh.evals.operator.audit_clearance from signed resolutions), or any trial it still blocks: not qualified.
+    if clearance is None or not getattr(clearance, "verified", False):
+        return "DESCRIPTIVE", "no owner audit clearance for this batch (CR-0012 C3)"
+    if clearance.blocked_trials:
+        return "DESCRIPTIVE", (f"owner audit disagreement blocks trials {sorted(clearance.blocked_trials)} until "
+                               f"independently resolved (CR-0012 C3)")
     try:
         for sid in slice_ids:
             run_authorised(p, review, sid, qualifications.get(sid))
@@ -332,14 +466,25 @@ def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
     return "ACCEPTANCE", "approved protocol digest and enough paired tasks"
 
 
-def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]],
+def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]] | None,
             records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
             review: ProtocolReview | None = None,
-            qualifications: Mapping[str, SliceQualification] | None = None) -> dict:
+            qualifications: Mapping[str, SliceQualification] | None = None, clearance: Any = None,
+            register: Any = None) -> dict:
     """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
     (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
     authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
-    flag). Every arm's budget, actual spend and environment are checked first; any problem refuses the analysis."""
+    flag). Every arm's budget, actual spend and environment are checked first; any problem refuses the analysis.
+
+    `register` (asmh.evals.trials.TrialRegister of the batch): the scores are derived from it, so no started trial
+    can be left out or rerun (EXIT 9); given scores must equal it. Without a register the result is DESCRIPTIVE."""
+    if register is not None:
+        derived = register.scores()
+        if scores is not None and thaw(scores) != derived:
+            raise PolicyDenied("analysis refused: the scores differ from the trial register (no silent discards)")
+        scores = derived
+    if scores is None:
+        raise ValidationError("no scores and no trial register")
     ids = list(slice_ids or REQUIRED_SLICES)
     sl = [s for s in p["slices"] if s["id"] in ids]
     if len(sl) != len(ids):
@@ -355,20 +500,37 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     if problems:
         raise PolicyDenied("analysis refused: arms not comparable", issues=problems)
     quals = qualifications or {}
-    qual, why = _qualification(p, review, ids, len(tasks), quals)
+    qual, why = _qualification(p, review, ids, len(tasks), quals, clearance)
+    if register is None and qual == "ACCEPTANCE":
+        qual, why = "DESCRIPTIVE", "scores are not derived from the batch's trial register (no silent discards, EXIT 9)"
+    labels = [] if register is None else register.label_problems(a["candidate"], RUN_LABELS)
+    if labels and qual == "ACCEPTANCE":
+        qual, why = "DESCRIPTIVE", (f"{len(labels)} {a['candidate']} trials did not run under {RUN_LABELS} "
+                                    f"(E11/C6), e.g. {labels[0]}")
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
     main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
                           mmi=a["mmi"], qualification=qual)
     ablations = []
     for ab_id, s in abl.items():
         st = list(s["tasks"])
-        q, _ = _qualification(p, review, [s["id"]], len(st), quals)
+        q, _ = _qualification(p, review, [s["id"]], len(st), quals, clearance)
+        q = "DESCRIPTIVE" if register is None or labels else q
         cand = {t: means[a["candidate"]][t] for t in st}
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
-            "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl])}
+            "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl]),
+            "trials": None if register is None else {"register_digest": register.digest,
+                                                     "batch_id": register.batch_id, "count": len(register),
+                                                     "by_outcome": register.outcomes(),
+                                                     "label_problems": labels},
+            "human_cost": {"minutes_by_kind": {x: dict(records[x].human_minutes_by) for x in [*arms, *abl]},
+                           "rate_per_hour": p["budget"]["human_review_rate"],
+                           "usd_by_kind": {x: {k: float(records[x].human_minutes_by[k]) / 60.0
+                                               * p["budget"]["human_review_rate"] for k in HUMAN_COST_PARTS}
+                                           for x in [*arms, *abl]},
+                           "qa_preparation_method": QA_PREPARATION_METHOD}}
 
 
 def rate_sensitivity(p: Mapping[str, Any], records: Mapping[str, ArmRecord], arms: Sequence[str]) -> dict:

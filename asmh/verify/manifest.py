@@ -22,12 +22,15 @@ requirement change makes it STALE and P12 ``runtime_manifest_current`` refuses).
 from __future__ import annotations
 
 import copy
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
+from asmh.verify.qa_signers import (QaSignerRegister, template_digest, template_obligations,
+                                    verify_attestation)
 
 MANIFEST_KEYS = ("build", "install", "startup", "dependencies", "readiness", "interfaces", "journeys", "resource_budgets",
                  "monitoring", "cleanup", "environment", "profile")
@@ -221,8 +224,11 @@ class RuntimeManifestRegistry:
 
     # ------------------------------------------------------------------ registration
     def problems(self, manifest, req: RequirementsView, *, decided_by: Mapping | None = None, reason: str = "",
-                 open_defect_obligations: Iterable[str] = ()) -> tuple[list[str], dict | None]:
-        """All rule violations of registering ``manifest`` now (empty list -> registrable) and the normalised manifest."""
+                 open_defect_obligations: Iterable[str] = (),
+                 attested: Callable[[Mapping], bool] | None = None) -> tuple[list[str], dict | None]:
+        """All rule violations of registering ``manifest`` now (empty list -> registrable) and the normalised manifest.
+        ``attested``: which obligations count as QA-attested (default: this project's human attestations)."""
+        is_attested = attested or self.attested
         if not isinstance(manifest, Mapping):
             return ["FR-VR-36: the runtime manifest must be an object"], None
         m = copy.deepcopy(dict(manifest))
@@ -267,11 +273,11 @@ class RuntimeManifestRegistry:
             E.append("FR-VR-36: every journey and check must be an object")
         if not obl:
             E.append("FR-VR-36: no verification obligation (journey or check)")
-        cov = {c for _, j in obl if j.get("mandatory", True) and self.attested(j) for c in j.get("criteria") or []}
+        cov = {c for _, j in obl if j.get("mandatory", True) and is_attested(j) for c in j.get("criteria") or []}
         miss = [c for c in req.mandatory_criteria if c not in cov]
         if miss:
             E.append(f"FR-VR-33/36: mandatory criteria with no mandatory QA-attested verification obligation: {miss}")
-        crit = {i.get("prohibition") for _, j in obl if j.get("mandatory", True) and self.attested(j)
+        crit = {i.get("prohibition") for _, j in obl if j.get("mandatory", True) and is_attested(j)
                 and (j.get("oracle") or {}).get("type") == "JUDGED"
                 and any(isinstance(a, dict) and a.get("op") == "source" for a in j.get("corroborate") or [])
                 for i in (j.get("oracle") or {}).get("checklist") or [] if isinstance(i, dict) and i.get("critical")}
@@ -356,6 +362,10 @@ class RuntimeManifestRegistry:
         E, m = self.problems(manifest, req, decided_by=decided_by, reason=reason, open_defect_obligations=open_defect_obligations)
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
+        return self._store(m, req, produced_by=produced_by)
+
+    def _store(self, m: dict, req: RequirementsView, *, produced_by: Mapping, extra: Mapping | None = None
+               ) -> RegisteredManifest:
         n = len(self._versions) + 1
         record = {"artifact_type": "ApplicationRuntimeManifest", "schema_version": "1.0.0-draft.3", "project_id": self.project_id,
                   "version": 1, "created_at": self.clock(), "produced_by": {"principal": dict(produced_by)}, "manifest_version": n,
@@ -364,12 +374,73 @@ class RuntimeManifestRegistry:
         d = digest(record)
         aid = new_id("art")
         if self.engine is not None:
-            self.engine.put_record("runtime_manifest", aid, {"id": aid, "record": record, "digest": d}, project_id=self.project_id,
+            self.engine.put_record("runtime_manifest", aid, {"id": aid, "record": record, "digest": d, **thaw(extra or {})},
+                                   project_id=self.project_id,
                                    actor=dict(produced_by), idempotency_key=f"manifest:{self.project_id}:{n}")
         self._versions = [RegisteredManifest(v.id, v.record, v.digest, "SUPERSEDED") for v in self._versions]
         reg = RegisteredManifest(aid, record, d, "ACTIVE")
         self._versions.append(reg)
         return reg
+
+    # ------------------------------------------------------------------ CR-0012 amendment 3: pre-attested per slice
+    def register_preattested(self, template: Mapping, preattested: Mapping, req: RequirementsView, *, registrar: Mapping,
+                             approved_digests: Iterable[str], protocol_digest: str, scope: str | None,
+                             signers: QaSignerRegister | None, operator_allowed: Callable[[str], bool],
+                             criteria_texts: Mapping[str, Mapping]) -> RegisteredManifest:
+        """The evaluation operator REGISTERS a slice's manifest template that a human QA pre-attested (never attests).
+
+        ``req`` is this project's CURRENT requirements view (the caller reads it from committed state). Refused unless: the
+        registrar is the evaluation operator and ``operator_allowed(project)`` is True; ``preattested`` ({body, signature})
+        verifies against the QA signer register ``signers`` (a registered, ACTIVE human QA key signed exactly this body:
+        asmh.verify.qa_signers) and names this ``protocol_digest`` and this project's slice ``scope``; the template and every obligation are byte-identical
+        to what was attested (digests recomputed) and every digest is in the owner-approved protocol's
+        ``approved_digests`` (from the owner-approved protocol ``protocol_digest``); coverage is exact in BOTH directions
+        (``criteria_texts``: id -> given/when/then + requirement {id, version} of THIS project's APPROVED requirements,
+        read by the caller from committed state): every mandatory trial criterion equals one attested reference criterion
+        and every attested reference criterion is matched, and the project has no mandatory prohibition (owner decision
+        12:00 UTC: exact match, else human QA); and every registration rule holds. The manifest records each mapping
+        (trial requirement id + version, criterion, reference criterion, attested obligation digests, protocol digest)
+        and only digests of the protected reference content. The record
+        keeps the human QA as attester and the operator as registrar; no attestation is created here."""
+        E = preattestation_problems(template, preattested, registrar=registrar, project_id=self.project_id,
+                                    operator_allowed=operator_allowed, signers=signers,
+                                    approved_digests=approved_digests, protocol_digest=protocol_digest, scope=scope)
+        if E:
+            raise PolicyDenied("pre-attested manifest refused: " + "; ".join(E), problems=E)
+        body = preattested["body"]
+        cmap, unmatched, missing = criteria_coverage(req.mandatory_criteria, criteria_texts, body["criteria"])
+        why = []
+        if unmatched:
+            why.append(f"trial mandatory criteria {unmatched} equal no QA-attested reference criterion exactly")
+        if missing:
+            why.append(f"attested reference criteria {missing} are matched by no mandatory trial criterion")
+        if req.mandatory_prohibitions:
+            why.append(f"mandatory prohibitions {list(req.mandatory_prohibitions)} have no attested coverage")
+        if why:
+            raise PolicyDenied("CR-0012 A3 item 3: no exact authorised mapping (" + "; ".join(why) +
+                               "): a human QA registration is needed", problems=why)
+        mapped = RequirementsView(digest=req.digest,
+                                  mandatory_criteria=tuple(cmap[c] for c in req.mandatory_criteria),
+                                  known_criteria=frozenset(req.known_criteria) | set(cmap.values()),
+                                  approved_interfaces=req.approved_interfaces)
+        names = {o.get("id"): set(o.get("criteria") or []) for o in template_obligations(template)}
+        mappings = [{"requirement": dict((criteria_texts[c] or {}).get("requirement") or {}), "criterion": c,
+                     "reference_criterion": ref,
+                     "obligations": sorted(body["obligations"][oid] for oid, cs in names.items() if ref in cs),
+                     "protocol_digest": protocol_digest} for c, ref in sorted(cmap.items())]
+        if any(not m["requirement"].get("id") or m["requirement"].get("version") is None for m in mappings):
+            raise PolicyDenied("CR-0012 A3 item 3: a mapped criterion has no requirement id and version")
+        att = set(dict(body["obligations"]).values())
+        E, m = self.problems(template, mapped, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
+                             and obligation_digest(dict(o)) in att)
+        if E:
+            raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
+        attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],
+                       "attested_at": body["attested_at"], "body_digest": record_digest(thaw(dict(body))),
+                       "signature": preattested["signature"], "template_digest": body["template_digest"],
+                       "protocol_digest": body["protocol_digest"], "scope": dict(body["scope"])}
+        return self._store(m, req, produced_by=registrar,
+                           extra={"attestation": attestation, "registrar": dict(registrar), "mappings": mappings})
 
     # ------------------------------------------------------------------ queries
     def versions(self) -> tuple[RegisteredManifest, ...]:
@@ -383,6 +454,98 @@ class RuntimeManifestRegistry:
     def latest_active(self) -> RegisteredManifest | None:
         """The latest ACTIVE manifest even when stale: only for PRODUCTION_HEALTH of a release made under it."""
         return next((v for v in reversed(self._versions) if v.status == "ACTIVE"), None)
+
+
+# ------------------------------------------------------------------ CR-0012 amendment 3: per-slice human QA pre-attestation
+# characters that mark a span whose whitespace may carry meaning (code, quoted strings, JSON, tables): a criterion part
+# containing any of them, or a tab or line break, is never matched automatically (review E06 item 2): it goes to a
+# human QA. Apostrophes are ordinary text and are not in the set.
+STRUCTURED_MARKS = frozenset('`"\u201c\u201d{}[]|\t\n\r')
+
+
+def structured_criterion(c: Mapping) -> bool:
+    """True when whitespace collapse could change the meaning of a part of ``c`` (see STRUCTURED_MARKS)."""
+    return any(ch in STRUCTURED_MARKS for k in ("given", "when", "then")
+               for ch in unicodedata.normalize("NFC", str((c or {}).get(k) or "")).strip())
+
+
+def normalised_criterion(c: Mapping) -> tuple[str, str, str]:
+    """(given, when, then) under the conservative normalisation of CR-0012 amendment 3 item 3: Unicode NFC, runs of
+    whitespace collapsed to one space, leading/trailing space removed. No case folding and no punctuation, number,
+    unit or negation change (so "512 MB" and "512 mb", or "is" and "is not", never match). Only applied to criteria
+    that are not structured_criterion (those are never matched automatically)."""
+    return tuple(" ".join(unicodedata.normalize("NFC", str((c or {}).get(k) or "")).split())
+                 for k in ("given", "when", "then"))
+
+
+def criteria_coverage(mandatory: Iterable[str], texts: Mapping[str, Mapping], reference: Mapping[str, Mapping]
+                      ) -> tuple[dict[str, str], list[str], list[str]]:
+    """Bidirectional exact ONE-TO-ONE coverage (CR-0012 amendment 3, review E06): (trial criterion -> reference
+    criterion, unmatched trial criteria, reference criteria no trial criterion matched). A pair matches only when the
+    normalised texts are equal AND that text occurs exactly once among the trial's mandatory criteria and exactly once
+    among the reference criteria. Unmatched (left for a human QA): unknown text or an empty part; a structured
+    criterion (whitespace-meaningful, see STRUCTURED_MARKS) on either side; a text repeated on either side (every
+    trial criterion and every reference criterion with that text stays unmatched)."""
+    by_ref: dict[tuple, list[str]] = {}
+    for rid, c in sorted(dict(reference or {}).items()):
+        if isinstance(c, Mapping) and not structured_criterion(c):
+            by_ref.setdefault(normalised_criterion(c), []).append(rid)
+    by_trial: dict[tuple, list[str]] = {}
+    unmatched = []
+    for c in sorted(set(mandatory)):
+        t = texts.get(c)
+        key = normalised_criterion(t) if isinstance(t, Mapping) and not structured_criterion(t) else None
+        if key and all(key):
+            by_trial.setdefault(key, []).append(c)
+        else:
+            unmatched.append(c)
+    mapping = {}
+    for key, cs in by_trial.items():
+        refs = by_ref.get(key, [])
+        if len(cs) == 1 and len(refs) == 1:
+            mapping[cs[0]] = refs[0]
+        else:
+            unmatched.extend(cs)
+    missing = sorted(set(dict(reference or {})) - set(mapping.values()))
+    return dict(sorted(mapping.items())), sorted(unmatched), missing
+
+
+def preattestation_problems(template: Mapping, att: Mapping, *, registrar: Mapping, project_id: str,
+                            operator_allowed: Callable[[str], bool], signers: QaSignerRegister | None,
+                            approved_digests: Iterable[str], protocol_digest: str, scope: str | None) -> list[str]:
+    """Why the operator may not register ``template`` under the signed QA attestation ``att`` in ``project_id``
+    (empty: it may). The attestation must verify against the QA signer register (asmh.verify.qa_signers) and bind this
+    template, these obligations, this protocol digest and this slice scope."""
+    from asmh.verify.protected_store import EVAL_OPERATOR
+    E = []
+    if dict(registrar or {}) != EVAL_OPERATOR or operator_allowed(project_id) is not True:
+        E.append("CR-0012 A3 item 2: only the evaluation operator registers pre-attested content, in an evaluation "
+                 "project whose rule check passes")
+    bad = verify_attestation(att, signers)
+    if bad:
+        return E + [f"K07: {b}" for b in bad]
+    body = att["body"]
+    if body.get("protocol_digest") != protocol_digest:
+        E.append("the attestation was made under another protocol than the owner-approved one")
+    sc = body.get("scope") if isinstance(body.get("scope"), Mapping) else {}
+    if not scope or sc.get("slice") != scope or sc.get("projects") != "EVALUATION":
+        E.append(f"the attestation's scope {dict(sc)} does not cover this project's slice {scope!r}")
+    approved = set(approved_digests or ())
+    if template_digest(template) != body.get("template_digest"):
+        E.append("the manifest template differs from the one QA attested (template digest mismatch)")
+    if body.get("template_digest") not in approved:
+        E.append("the template digest is not in the owner-approved protocol (qa_preattested)")
+    obl = template_obligations(template)
+    att_o = dict(body.get("obligations") or {})
+    if sorted(o.get("id") for o in obl) != sorted(att_o):
+        E.append("the template's obligations are not exactly the attested set")
+    for o in obl:
+        d = obligation_digest(dict(o))
+        if att_o.get(o.get("id")) != d:
+            E.append(f"obligation {o.get('id')} differs from its QA attestation (modified obligation)")
+        if d not in approved:
+            E.append(f"obligation {o.get('id')} digest is not in the owner-approved protocol (qa_preattested)")
+    return E
 
 
 def runtime_manifest_current(registry: RuntimeManifestRegistry, requirements_digest: str) -> bool:

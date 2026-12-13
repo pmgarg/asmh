@@ -157,3 +157,41 @@ test_worst_wins_and_autonomy_only_tightens if {
 	e := main.decision with input as with_action("teleport", "x", {}) with data.config.autonomy.rows as allow_rows
 	e.decision == "DENY"
 }
+
+controller_merge(params) := as_service(with_action("git.merge", "repo", params), "asmh-integration-controller")
+
+test_merge_without_reconciliation_state_denied if {
+	d := main.decision with input as controller_merge({"source": "b", "target": "main"})
+	d.decision == "DENY"
+	"merge_reconciliation_state_missing_or_invalid" in d.reasons
+}
+
+test_merge_with_invalid_reconciliation_state_denied if {
+	every n in [null, -1, 0.5, "0", true] {
+		d := main.decision with input as controller_merge({"unreconciled_intents": n})
+		d.decision == "DENY"
+	}
+}
+
+test_egress_target_must_match_params if {
+	d := main.decision with input as with_action("net.egress", "evil.example", {"host": "pypi.org", "port": 443})
+	d.decision == "DENY"
+	"egress_target_params_mismatch" in d.reasons
+}
+
+test_egress_missing_or_invalid_destination_denied if {
+	every p in [{}, {"host": "pypi.org"}, {"host": "pypi.org", "port": 0}, {"host": "pypi.org", "port": "443"}, {"port": 443}] {
+		d := main.decision with input as with_action("net.egress", "pypi.org", p)
+		d.decision == "DENY"
+	}
+}
+
+test_dependency_needs_exact_version_for_its_ecosystem if {
+	every v in ["^1.2.0", "~1.2", "1.2.*", ">=1.0", "latest", "1.2.3+local", "1.2.x", "v1.2.3"] {
+		d := main.decision with input as with_action("dep.add", "x", {"name": "x", "version": v, "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "registry": "npm"})
+		d.decision == "DENY"
+	}
+	d2 := main.decision with input as with_action("dep.add", "x", {"name": "x", "version": "1.2.3", "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "registry": "npm"})
+	d2.decision == "ALLOW"
+	"install_by_recorded_sha256" in d2.obligations
+}

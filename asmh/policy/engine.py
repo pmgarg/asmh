@@ -103,8 +103,8 @@ class PolicyEngine:
         decision_id = new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
-        d, stage = self._decide(inp, confinement)
-        active = self.registry.active()
+        active = self.registry.active()          # ONE snapshot per decision: it evaluates, is logged and is returned
+        d, stage = self._decide(inp, confinement, active)
         if active is not None and stage not in ("invalid_input",):
             bundle_ref = active[0].ref()
         out = {"decision_id": decision_id, "decision": d["decision"], "reasons": list(d["reasons"]),
@@ -131,7 +131,8 @@ class PolicyEngine:
         pd = a.get("params_digest")
         return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
 
-    def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None) -> tuple[Mapping[str, Any], str]:
+    def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None,
+                active: Any = None) -> tuple[Mapping[str, Any], str]:
         def deny(*reasons: str) -> dict[str, Any]:
             return {"decision": "DENY", "reasons": list(reasons), "obligations": []}
 
@@ -152,7 +153,6 @@ class PolicyEngine:
             return deny("fail_closed", "deny_floor_error"), "floor"
         if floor:
             return deny("deny_floor", floor), "floor"
-        active = self.registry.active()
         if active is None:
             return deny("fail_closed", "no_verified_bundle"), "pdp"
         try:
@@ -172,7 +172,48 @@ class PolicyEngine:
                 d = worst_of(d2, d4)
         if prior > 0:
             return deny("retry_after_deny"), "history"
+        if d.get("decision") == "MODIFY":
+            why = self._modified_problem(inp, d.get("modified_action"), confinement, active)
+            if why == "modified_action_malformed":
+                return deny("fail_closed", why), "modify"
+            if why:
+                return deny("modified_action_refused", why), "modify"
         return d, "pdp"
+
+    def _modified_problem(self, inp: Mapping[str, Any], m: Any, confinement: Confinement | None,
+                          active: Any) -> str | None:
+        """Review P03: a MODIFY is returned only if the modified action, as it will execute, passes everything an
+        original request must pass: same action type and target (MODIFY narrows, never redirects), a valid K6 input,
+        the deny floor, and the same bundle snapshot answering ALLOW for it (or MODIFY to these exact params)."""
+        if not isinstance(m, Mapping) or not isinstance(m.get("params"), Mapping):
+            return "modified_action_malformed"
+        action = inp["action"]
+        if m.get("type") != action["type"] or m.get("target") != action["target"]:
+            return "modified_action_changes_type_or_target"
+        try:
+            params = copy.deepcopy(dict(m["params"]))
+            inp2 = {**inp, "action": {"type": action["type"], "target": action["target"], "params": params,
+                                      "params_digest": record_digest(params)}}
+        except Exception:  # noqa: BLE001 - unrepresentable params
+            return "modified_action_malformed"
+        if list(self._input_validator.iter_errors(inp2)):
+            return "modified_action_invalid_input"
+        try:
+            floor = deny_floor(inp2, confinement)
+        except Exception:  # noqa: BLE001
+            return "modified_action_floor_error"
+        if floor:
+            return "deny_floor:" + floor
+        try:
+            again = active[1].query(inp2, timeout_s=self.query_timeout_s)
+        except PdpError:
+            return "modified_action_pdp_error"
+        if again.get("decision") == "ALLOW":
+            return None
+        if again.get("decision") == "MODIFY" and isinstance(again.get("modified_action"), Mapping) \
+                and again["modified_action"].get("params") == params:
+            return None
+        return "modified_action_not_authorized"
 
     # ------------------------------------------------------------------ decision log (K6 section 5)
     def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float,

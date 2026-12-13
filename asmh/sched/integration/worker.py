@@ -1,0 +1,299 @@
+"""Merge path on committed state (S1.17.1 with S1.17.12; LLD C03.10, C03.13, C13.2; K2 I01).
+
+``merge_checks(engine, ...)`` builds the integration controller's ``MergeChecks`` from committed state only, so the
+controller's merge decision (at authorisation and again at the I01 claim) reads the same facts the K2 guards read:
+
+* ``task``: the task's K2 state and the candidate the verification controller froze (``verification_job.candidate``);
+* ``obligations``: ``verification_outcome`` over the task's ``obligation_set`` (recorded by the verification controller),
+  every observation re-resolved in B's signed evidence store against the versions in force (review A08);
+* ``evidence``: the signed records the obligation set cites, as {id, outcome, current, candidate, obligation_id};
+  unreadable records are reported with ``current`` False and their reason;
+* ``trajectory_open``: non-PASS trajectory-monitor verdicts the controller recorded on the task (``monitor_audit``);
+* ``undeclared_dependencies``: the port ``undeclared_dependencies_of(task_id, candidate)`` (C19.5 dependency admission);
+  without it, every dependency manifest the candidate changed against its merge base with the target counts as never
+  admitted (fail closed; nothing changed = nothing undeclared);
+* ``constraint_graph``: the port ``constraint_graph_of(task_id, tree)``; without it, a task whose requirements carry
+  prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None);
+* ``product_validation``: the port ``product_validation_of(project_id)`` (D's ProductValidationService.merge_check);
+  without it the check refuses unless every interface of the CURRENT design is of a kind a running product does not
+  expose (library, numeric routine, data entity, state machine, configuration: nothing runnable to validate); a design
+  that cannot be read refuses too;
+* ``policy_allows`` / ``policy_version``: passed through (B's policy decision and version).
+
+``IntegrationWorker(controller_of, verifier, job_of=..., clock=...).work(project_id)`` drives every merge request of the
+project one step per round and returns one action per request:
+
+* AWAITING_VERIFICATION, task SUCCEEDED: with ``candidate_source_of(task_id) -> workspace repository path`` (a builder in
+  a sandbox without network or repository mount), first fetch exactly the requested commit into the host as the
+  request's source branch (``IntegrationController.bring_candidate``: create-only ref, recorded on the request; a
+  missing commit or a branch at another commit refuses the request); then verify the exact merge tree in the isolated executor (``verify_merge_tree``),
+  record it on the request as the integration controller; with ``product`` (asmh.verify.product_loop.ProductValidation) and a
+  design with runtime interfaces, wait for QA's runtime manifest, then run the MERGE_CANDIDATE product validation session of
+  that merge tree (C13.24, K04); then ``authorise`` (MERGE intent) -> AUTHORISED, or REFUSED with the decision's reasons
+  (a failing session, a CONFLICT merge tree);
+* AUTHORISED: the MERGE intent is executed by A's side-effect executor; once it is CONFIRMED or RECONCILED, ``reconcile``
+  -> MERGED (baseline recorded by the controller) or MISMATCH (incident); an ABORTED or MISMATCH intent is reported;
+* anything else (task not SUCCEEDED, no verification job input yet, intent still in flight): WAITING with the reason;
+  MERGED, MISMATCH and REFUSED requests are settled and produce nothing. Repeating a round changes nothing.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any, Callable, Mapping
+
+from asmh.arch.api import current_design_record
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, new_id, thaw
+from asmh.sched.integration.controller import IntegrationController, MergeChecks
+from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
+from asmh.verify.api import MONITOR_AUDIT as MONITOR
+from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
+                             verify_merge_tree)
+from asmh.verify.api import design_compilation as _compilation
+
+DEPENDENCY_MANIFESTS = ("requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "poetry.lock", "uv.lock",
+                        "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "go.sum",
+                        "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "pom.xml", "build.gradle")
+INTENT_DONE = ("CONFIRMED", "RECONCILED")
+INTENT_FAILED = ("ABORTED", "MISMATCH")
+
+
+def is_dependency_manifest(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return any(name == m or (m == "requirements" and name.startswith("requirements") and name.endswith(".txt"))
+               for m in DEPENDENCY_MANIFESTS)
+
+
+def monitor_findings(task_data: Mapping) -> list[str]:
+    """The non-PASS trajectory-monitor verdicts the verification controller recorded on the task (open findings)."""
+    return [f"{e.get('run_id')}: {e.get('pattern_set')} {e.get('outcome')}" for e in task_data.get(MONITOR) or []
+            if e.get("outcome") != "PASS"]
+
+
+def _task(engine: Any, task_id: str):
+    with engine.store.read() as u:
+        return ReadView(u).projection("task", task_id)
+
+
+def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], evidence_status: Callable[..., str],
+                 current_versions_of: Callable[[str, Mapping], Any], policy_allows: Callable[[str, str], bool],
+                 policy_version: Callable[[], str], protected_store_of: Callable[[str], Any] | None = None,
+                 product_validation_of: Callable[[str], Callable[[str, str], tuple] | None] | None = None,
+                 undeclared_dependencies_of: Callable[[str, str], list] | None = None,
+                 constraint_graph_of: Callable[[str, str], str | None] | None = None,
+                 host_of: Callable[[str], Any] | None = None, target_branch: str = "main") -> MergeChecks:
+    """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
+    is accepted for the composition root's symmetry; the suite in force reaches the checks through
+    ``current_versions_of`` (D's verification_versions reads the same store)."""
+
+    def data(task_id: str) -> dict | None:
+        p = _task(engine, task_id)
+        return None if p is None else dict(thaw(p.data), _state=p.state)
+
+    def task(task_id: str) -> Mapping:
+        d = data(task_id)
+        if d is None:
+            return {}
+        job = d.get("verification_job") or {}
+        cand = job.get("candidate") if job.get("by") == VERIFY_CONTROLLER["id"] else None
+        return {"state": d["_state"], "candidate": cand}
+
+    def isolation(task_id: str) -> str:
+        d = data(task_id) or {}
+        job = d.get("verification_job") or {}
+        return str(job.get("isolation") or "UNDECLARED") if job.get("by") == VERIFY_CONTROLLER["id"] else "UNDECLARED"
+
+    def resolved(d: Mapping) -> tuple[dict | None, list[dict], str | None]:
+        obs = d.get("obligation_set")
+        if not isinstance(obs, Mapping) or obs.get("by") != VERIFY_CONTROLLER["id"]:
+            return None, [], "no obligation set recorded by the verification controller"
+        store = evidence_store_of(d["project_id"])
+        cur = current_versions_of(d["project_id"], d)
+        return obs, resolved_observations(obs.get("observed") or [], store, cur, candidate=obs.get("candidate"),
+                                          evidence_status=evidence_status), None
+
+    def obligations(task_id: str):
+        d = data(task_id)
+        if d is None:
+            return SimpleNamespace(outcome="FAIL", reasons=(f"unknown task {task_id}",))
+        obs, observed, why = resolved(d)
+        if obs is None:
+            return SimpleNamespace(outcome="FAIL", reasons=(why,))
+        return verification_outcome(obs.get("expected") or [], observed, d.get("kind"),
+                                    {"source_commit": obs.get("candidate")})
+
+    def evidence(task_id: str) -> list:
+        d = data(task_id)
+        if d is None:
+            return []
+        obs, _o, _why = resolved(d)
+        if obs is None:
+            return []
+        store = evidence_store_of(d["project_id"])
+        cur = current_versions_of(d["project_id"], d)
+        try:
+            revoked = set(store.revoked_ids()) if store is not None else None
+        except AsmhError:
+            revoked = None
+        out = []
+        for o in obs.get("observed") or []:
+            eid = o.get("evidence_id")
+            if not eid:
+                continue
+            row = {"id": eid, "obligation_id": o.get("obligation_id"), "current": False, "candidate": None,
+                   "outcome": None}
+            if store is None or revoked is None:
+                row["resolution"] = "no readable evidence store (fail closed)"
+            else:
+                try:
+                    rec = store.get(eid)
+                except AsmhError as e:
+                    row["resolution"] = f"not signed evidence in the store ({type(e).__name__})"
+                else:
+                    st = evidence_status(rec, cur, revoked)
+                    row.update(outcome=rec["result"]["outcome"], candidate=rec["subject"]["source_commit"],
+                               current=st == "CURRENT", status=st)
+            out.append(row)
+        return out
+
+    def trajectory_open(task_id: str) -> list:
+        d = data(task_id)
+        if d is None:
+            return [f"unknown task {task_id}"]
+        return monitor_findings(d)
+
+    def undeclared(task_id: str) -> list:
+        t = task(task_id)
+        cand = t.get("candidate")
+        if cand is None:
+            return [f"no frozen candidate for {task_id}: dependencies cannot be checked (fail closed)"]
+        if undeclared_dependencies_of is not None:
+            return list(undeclared_dependencies_of(task_id, cand))
+        d = data(task_id) or {}
+        host = host_of(d.get("project_id")) if host_of else None
+        if host is None:
+            return ["no dependency admission reader and no repository host composed (fail closed)"]
+        try:
+            changed = host.changed_paths(host.head(target_branch), cand)
+        except AsmhError as e:
+            return [f"the candidate's changes cannot be read ({type(e).__name__}): fail closed"]
+        return sorted(p for p in changed if is_dependency_manifest(p))
+
+    def requirements(task_id: str) -> list[dict]:
+        d = data(task_id) or {}
+        with engine.store.read() as u:
+            v = ReadView(u)
+            return [thaw(p.data) for r in d.get("requirement_refs") or []
+                    if (p := v.projection("requirement", r["id"])) is not None]
+
+    def constraint_graph(task_id: str, tree: str) -> str | None:
+        if constraint_graph_of is not None:
+            return constraint_graph_of(task_id, tree)
+        if any(r.get("prohibitions") for r in requirements(task_id)):
+            return "UNEVALUATED (the task's requirements carry prohibitions and no constraint-graph evaluator is composed)"
+        return None
+
+    def product_validation(task_id: str, tree: str) -> tuple:
+        d = data(task_id) or {}
+        pid = d.get("project_id")
+        check = product_validation_of(pid) if product_validation_of and pid else None
+        if check is not None:
+            return check(task_id, tree)
+        with engine.store.read() as u:
+            comp, why = _compilation(current_design_record(ReadView(u), pid)) if pid else (None, "unknown task")
+        if comp is None:
+            return False, f"product validation cannot be decided: {why} (fail closed)", None
+        runtime = sorted({i.get("kind") for i in comp.get("interfaces") or []} & set(RUNTIME_INTERFACE_KINDS))
+        if runtime or not comp.get("interfaces"):
+            return False, (f"the design declares product interfaces {runtime} and no product validation is composed "
+                           "(fail closed)"), None
+        return True, "the current design declares no product interface: nothing runnable to validate", None
+
+    return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
+                       undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
+                       product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
+                       isolation=isolation)
+
+
+class IntegrationWorker:
+    """One round of the integration controller's own work for a project (see the module docstring).
+
+    ``job_of(task_id)`` returns the verification inputs of the task's candidate ({plan, builder, candidate_run}, e.g.
+    D's build_jobs output for {"subject": {"id": task_id}}) or None (WAITING)."""
+
+    def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
+                 job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
+                 product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None):
+        self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
+        self.product, self.candidate_source_of = product, candidate_source_of
+
+    @staticmethod
+    def _intent_state(engine: Any, intent_id: str) -> str | None:
+        with engine.store.read() as u:
+            p = u.projections.get("side_effect_intent", intent_id)
+        return None if p is None else p.state
+
+    def work(self, project_id: str) -> list[dict]:
+        ctl = self.controller_of(project_id)
+        if ctl is None:
+            return [{"action": "WAITING", "reason": "no integration controller composed for the project"}]
+        out = []
+        for mr_id, mr in sorted(ctl.project_requests().items()):
+            a = {"merge_request": mr_id, "task": mr.task}
+            if mr.status == "AWAITING_VERIFICATION":
+                a.update(self._integrate(ctl, project_id, mr_id, mr))
+            elif mr.status == "AUTHORISED":
+                a.update(self._settle(ctl, mr_id, mr))
+            else:
+                continue
+            out.append(a)
+        return out
+
+    def _integrate(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict:
+        t = ctl.checks.task(mr.task) or {}
+        if t.get("state") != "SUCCEEDED":
+            return {"action": "WAITING", "reason": f"task {mr.task} is {t.get('state')}, not SUCCEEDED"}
+        if self.candidate_source_of is not None and mr.fetched is None:
+            src = self.candidate_source_of(mr.task)
+            if src is None:
+                return {"action": "WAITING", "reason": f"no workspace repository for task {mr.task} yet"}
+            try:
+                ctl.bring_candidate(mr_id, src)
+            except PolicyDenied as e:
+                return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)])}
+        cur = mr.integration
+        if cur is None or cur.record["target_revision"] != ctl.host.head(mr.target_branch):
+            job = self.job_of(mr.task)
+            if not job:
+                return {"action": "WAITING", "reason": "no verification inputs for the candidate yet"}
+            iv = verify_merge_tree(ctl.host, self.verifier, project_id=project_id, version=1, created_at=self.clock(),
+                                   merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
+                                   target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
+                                   candidate_run=job.get("candidate_run"), verifying_run=new_id("run"))
+            ctl.record_integration(mr_id, iv)
+            cur = iv
+        if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):
+            ok, why = self.product.manifest_ready(project_id)
+            if not ok:
+                return {"action": "WAITING", "reason": why}
+            # a non-PASS session makes authorise refuse below (merge_check reads the same persisted session)
+            self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
+                                             target_revision=cur.record["target_revision"], candidate=mr.requested_commit)
+        try:
+            iid = ctl.authorise(mr_id)
+        except PolicyDenied as e:
+            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)])}
+        return {"action": "AUTHORISED", "intent": iid}
+
+    def _settle(self, ctl: IntegrationController, mr_id: str, mr) -> dict:
+        st = self._intent_state(ctl.engine, mr.intent)
+        if st in INTENT_DONE:
+            rc = ctl.reconcile(mr_id)
+            return {"action": "MERGED" if rc.status == "MATCH" else rc.status, "intent": mr.intent,
+                    "merge_commit": rc.merge_commit, **({"reasons": list(rc.problems)} if rc.problems else {})}
+        if st in INTENT_FAILED:
+            return {"action": "INTENT_" + st, "intent": mr.intent,
+                    "reason": f"the MERGE intent is {st}: the side-effect executor did not merge"}
+        return {"action": "WAITING", "intent": mr.intent, "reason": f"MERGE intent is {st}"}
+
+
+__all__ = ["DEPENDENCY_MANIFESTS", "IntegrationWorker", "RUNTIME_INTERFACE_KINDS", "is_dependency_manifest", "merge_checks"]

@@ -1,0 +1,235 @@
+"""Persistent tier-2 protected test store (S1.9.2; FR-VR-04/05/06, LLD C13.3; checkpoint 12 review RC3/A4).
+
+``persistent_protected_store(root, project_id, clock, ...)`` returns a ProtectedTestStore whose whole state survives a
+process restart of the composed application, identically: the admitted tests (record, body, critical flag, reviewed_by,
+stale, authoring job), the requirement versions in force, the K5 references handed to the proposal pipeline, and the
+hash-chained access log (``verify_log`` passes after reload).
+
+Storage
+* one SQLite file per project, ``<root>/<project_id>.protected-tests.sqlite``, under a controller-only root: the root
+  is created 0700, and the store refuses to open when the root or the file is readable or writable by group or others,
+  is a symlink, is owned by another uid, or lies inside (or contains) a sandbox or workspace root (B's sandbox manager
+  refuses to mount it through ``is_under_any``; asmh.core storage_guard checks the rest). No run ever mounts it.
+* every public call of the store is ONE SQLite transaction (``BEGIN IMMEDIATE``, ``synchronous=FULL``, WAL): the state
+  change and the access-log entries it produced (an allowed or a denied access) are written together or not at all.
+  A kill between two calls (e.g. between ``admit`` and ``record_review``) leaves the state of the earlier call; a
+  failed write restores the in-memory state from the file, so memory never runs ahead of disk.
+* a seal over the complete state (tests, versions, refs, access-log length and head hash) is written in the same
+  transaction: HMAC-SHA256 under ``seal_key`` when the composition gives one, else SHA-256. On load the log chain is
+  verified and the seal recomputed; a tampered, truncated or reordered file is REFUSED (``PolicyDenied``), never reset.
+  Without ``seal_key`` the seal detects corruption and naive edits; with it, an edit by anyone without the key.
+* a second writer is detected: the persisted log length must equal what this process last wrote (else ``Conflict``).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+import stat
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable
+
+from asmh.core.api import (Conflict, PolicyDenied, ValidationError, audit_store_access, canonical_json,
+                           prepare_state_dir)
+from asmh.verify.protected_store import DEFAULT_REVIEWER_ROLES, AccessRecord, ProtectedTestStore, _Entry
+
+FORMAT = "asmh-protected-test-store/1"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tests (handle TEXT PRIMARY KEY, record TEXT NOT NULL, body BLOB NOT NULL,
+    critical INTEGER NOT NULL, reviewed_by TEXT, stale INTEGER NOT NULL, authored_by TEXT);
+CREATE TABLE IF NOT EXISTS req_versions (requirement TEXT PRIMARY KEY, version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS refs (ref TEXT PRIMARY KEY, handle TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT NOT NULL, action TEXT NOT NULL,
+    purpose TEXT NOT NULL, suite_digest TEXT NOT NULL, target TEXT NOT NULL, allowed INTEGER NOT NULL, at TEXT NOT NULL,
+    prev TEXT NOT NULL, hash TEXT NOT NULL);
+"""
+# calls that change nothing and log nothing: no transaction needed
+_PURE = frozenset({"status", "usable_for_pass", "suite_digest", "access_log", "verify_log", "handle_of",
+                   "current_requirement_version", "review_binding_problems"})
+
+
+def store_path(root: str | os.PathLike, project_id: str) -> Path:
+    if not isinstance(project_id, str) or not project_id.startswith("prj_") or "/" in project_id:
+        raise ValidationError("a protected store belongs to one project (prj_<ULID>)")
+    return Path(root) / f"{project_id}.protected-tests.sqlite"
+
+
+def _private_problems(path: Path, sandbox_roots: Iterable[str | os.PathLike]) -> list[str]:
+    """Tier 2: nobody but the controller's uid may read or write the store (beyond storage_guard's write checks)."""
+    out = [f"{f.path}: {f.problem}" for f in audit_store_access(path, sandbox_roots=sandbox_roots)]
+    for p in [path.parent] + [x for x in (path, *(path.with_name(path.name + s) for s in ("-wal", "-shm")))
+                              if x.exists()]:
+        if p.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            out.append(f"{p}: readable or writable by group or others (tier 2 store, mode "
+                       f"{oct(p.stat().st_mode & 0o777)})")
+    return out
+
+
+@dataclass
+class PersistentProtectedTestStore(ProtectedTestStore):
+    """ProtectedTestStore with write-through SQLite persistence (see the module docstring). Build it with
+    :func:`persistent_protected_store`, which loads (and verifies) the persisted state."""
+    path: Path | None = None
+    seal_key: bytes | None = None
+    _persisted_log: int = 0
+    _depth: int = field(default=0, repr=False)        # nested public calls flush once, at the outermost
+
+    # ------------------------------------------------------------------ the seal
+    def _state(self) -> dict:
+        return {"format": FORMAT, "project_id": self.project_id,
+                "tests": {h: {"record": e.record, "body": base64.b64encode(e.body).decode(), "critical": e.critical,
+                              "reviewed_by": e.reviewed_by, "stale": e.stale, "authored_by": e.authored_by}
+                          for h, e in sorted(self._tests.items())},
+                "req_versions": dict(sorted(self._req_versions.items())), "refs": dict(sorted(self._refs.items())),
+                "log": {"length": len(self._log), "head": self._log[-1].hash if self._log else None}}
+
+    def _seal(self) -> str:
+        data = canonical_json(self._state())
+        if self.seal_key:
+            return "hmac-sha256:" + hmac.new(self.seal_key, data, hashlib.sha256).hexdigest()
+        return "sha256:" + hashlib.sha256(data).hexdigest()
+
+    # ------------------------------------------------------------------ disk
+    def _connect(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=FULL")
+        return c
+
+    def _flush(self) -> None:
+        with closing(self._connect()) as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                n = c.execute("SELECT COUNT(*) FROM access_log").fetchone()[0]
+                if n != self._persisted_log:
+                    raise Conflict(f"protected store {self.path.name} was written by another process "
+                                   f"({n} log entries on disk, {self._persisted_log} expected)")
+                for r in self._log[self._persisted_log:]:
+                    c.execute("INSERT INTO access_log VALUES (?,?,?,?,?,?,?,?,?,?)",
+                              (r.seq, r.principal, r.action, r.purpose, r.suite_digest, r.target, int(r.allowed),
+                               r.at, r.prev, r.hash))
+                for h, e in self._tests.items():
+                    c.execute("INSERT OR REPLACE INTO tests VALUES (?,?,?,?,?,?,?)",
+                              (h, json.dumps(e.record, sort_keys=True), e.body, int(e.critical), e.reviewed_by,
+                               int(e.stale), None if e.authored_by is None else json.dumps(e.authored_by,
+                                                                                            sort_keys=True)))
+                c.executemany("INSERT OR REPLACE INTO req_versions VALUES (?,?)", list(self._req_versions.items()))
+                c.executemany("INSERT OR REPLACE INTO refs VALUES (?,?)", list(self._refs.items()))
+                c.execute("INSERT OR REPLACE INTO meta VALUES ('seal', ?)", (self._seal(),))
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        self._persisted_log = len(self._log)
+
+    def _load(self) -> None:
+        try:
+            with closing(self._connect()) as c:
+                c.executescript(SCHEMA)
+                meta = dict(c.execute("SELECT key, value FROM meta").fetchall())
+                tests = c.execute("SELECT handle, record, body, critical, reviewed_by, stale, authored_by FROM tests"
+                                  ).fetchall()
+                versions = c.execute("SELECT requirement, version FROM req_versions").fetchall()
+                refs = c.execute("SELECT ref, handle FROM refs").fetchall()
+                log = c.execute("SELECT seq, principal, action, purpose, suite_digest, target, allowed, at, prev, hash "
+                                "FROM access_log ORDER BY seq").fetchall()
+                if not meta:                                 # a new store: write its identity and the empty seal
+                    c.execute("BEGIN IMMEDIATE")
+                    c.execute("INSERT INTO meta VALUES ('format', ?), ('project_id', ?), ('seal', ?)",
+                              (FORMAT, self.project_id, self._seal()))
+                    c.execute("COMMIT")
+                    return
+        except sqlite3.DatabaseError as x:
+            raise PolicyDenied(f"protected store {self.path.name} is unreadable or truncated ({x}); refused, "
+                               "not reset") from None
+        if meta.get("format") != FORMAT or meta.get("project_id") != self.project_id:
+            raise PolicyDenied(f"protected store {self.path.name} is not this project's ({meta.get('project_id')})")
+        try:
+            self._tests = {h: _Entry(json.loads(rec), bytes(body), h, critical=bool(crit), reviewed_by=rev,
+                                     stale=bool(st), authored_by=None if auth is None else json.loads(auth))
+                           for h, rec, body, crit, rev, st, auth in tests}
+            self._req_versions = {r: int(v) for r, v in versions}
+            self._refs = dict(refs)
+            self._log = [AccessRecord(seq=s, principal=p, action=a, purpose=pu, suite_digest=sd, target=t,
+                                      allowed=bool(al), at=at, prev=pr, hash=hs)
+                         for s, p, a, pu, sd, t, al, at, pr, hs in log]
+        except (ValueError, TypeError) as x:
+            raise PolicyDenied(f"protected store {self.path.name} has malformed rows ({type(x).__name__}); refused") \
+                from None
+        problems = self.verify_log()
+        if problems or not hmac.compare_digest(self._seal(), str(meta.get("seal"))):
+            raise PolicyDenied(f"protected store {self.path.name} was altered, truncated or reordered since it was "
+                               f"written (refused, not reset): {problems or ['state seal mismatch']}")
+        self._persisted_log = len(self._log)
+
+    def _reload(self) -> None:
+        self._tests, self._req_versions, self._refs, self._log = {}, {}, {}, []
+        self._load()
+
+
+def _transactional(name: str):
+    plain = getattr(ProtectedTestStore, name)
+
+    def call(self, *a, **kw):
+        self._depth += 1
+        try:
+            out = plain(self, *a, **kw)
+        except BaseException:
+            self._depth -= 1
+            if not self._depth:
+                self._flush_or_reload()      # a denied access is logged durably too
+            raise
+        self._depth -= 1
+        if not self._depth:
+            self._flush_or_reload()
+        return out
+    call.__name__, call.__doc__ = name, plain.__doc__
+    return call
+
+
+def _flush_or_reload(self) -> None:
+    try:
+        self._flush()
+    except BaseException:
+        self._reload()                       # memory never runs ahead of disk
+        raise
+
+
+PersistentProtectedTestStore._flush_or_reload = _flush_or_reload
+for _n, _v in list(vars(ProtectedTestStore).items()):
+    if callable(_v) and not _n.startswith("_") and _n not in _PURE:
+        setattr(PersistentProtectedTestStore, _n, _transactional(_n))
+
+
+def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: Callable[[], str], *,
+                               human_roles: Callable[[str], Iterable[str]] = lambda _id: (),
+                               operator_allowed: Callable[[str], bool] = lambda _pid: False,
+                               reviewer_roles: frozenset[str] = DEFAULT_REVIEWER_ROLES,
+                               sandbox_roots: Iterable[str | os.PathLike] = (),
+                               seal_key: bytes | None = None) -> PersistentProtectedTestStore:
+    """The project's tier-2 protected test store under the controller-only ``root``, loaded and verified (see the
+    module docstring). Refused when the location is reachable by anyone but the controller, or the file was altered."""
+    if not os.path.lexists(root):
+        prepare_state_dir(root)              # a new root is created 0700; an existing one is checked, never repaired
+    path = store_path(root, project_id)
+    roots = list(sandbox_roots)
+    bad = _private_problems(path, roots)
+    if bad:
+        raise PolicyDenied("protected store location is reachable by a non-controller identity (tier 2, FR-VR-04)",
+                           findings=bad)
+    existed = path.exists()
+    s = PersistentProtectedTestStore(project_id, clock, human_roles=human_roles, reviewer_roles=reviewer_roles,
+                                     operator_allowed=operator_allowed, path=path, seal_key=seal_key)
+    s._load()
+    if not existed:
+        os.chmod(path, 0o600)
+    return s
+
+
+__all__ = ["FORMAT", "PersistentProtectedTestStore", "persistent_protected_store", "store_path"]

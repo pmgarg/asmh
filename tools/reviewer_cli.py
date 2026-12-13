@@ -18,6 +18,13 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         verify against the current registry and register (HMAC: the verifier needs the key)
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
+  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
+        [--protocol YAML]
+        OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
+        phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
+  reviewer_cli.py audit-resolution --credential-file PATH --batch ID --decision ID --trials T1,T2 --outcome
+        OPERATOR_UPHELD|OPERATOR_OVERRULED [--revalidated T1,..] [--note TEXT] --out FILE
+        OWNER_APPROVER only (CR-0012 C3, review E04): sign the resolution of one material audit disagreement
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -30,8 +37,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
-from asmh.evals.reviewers import (ALGORITHMS, HMAC, ROLES, VERDICTS, ReviewerRegister, ReviewerTrust,  # noqa: E402
-                                  load_credential, prepare_record, provision, sign_record, verify_record)
+from asmh.evals.reviewers import (ALGORITHMS, HMAC, OWNER_APPROVER, ROLES, VERDICTS, ReviewerRegister,  # noqa: E402
+                                  ReviewerTrust, load_credential, prepare_record, provision, sign_record,
+                                  verify_record)
 
 
 def _tty_confirm(summary: str) -> str:
@@ -53,6 +61,46 @@ def _write_new(path: str, body: dict) -> None:
     with open(path, "x", encoding="utf-8") as f:
         json.dump(body, f, indent=1, sort_keys=True)
         f.write("\n")
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _owner_sign(cred, fmt: str, body: dict, summary: str, phrase: str, confirm) -> dict:
+    """Sign `body` with an OWNER_APPROVER credential after the owner types `phrase` on the terminal."""
+    if cred.role != OWNER_APPROVER:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {OWNER_APPROVER}: this record needs the owner's key")
+    typed = confirm(f"{summary}\nType exactly: {phrase}\n")
+    if (typed or "").strip() != phrase:
+        raise PolicyDenied("confirmation phrase not typed: nothing signed")
+    return {"format": fmt, "body": body, "signer": {"identity": cred.identity, "key_id": cred.key_id},
+            "signature": cred.sign(body)}
+
+
+def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm) -> dict:
+    import yaml
+    from asmh.evals.protocol import PROTOCOL_REVIEW_FORMAT, load_protocol, protocol_digest, protocol_review_body
+    proto = yaml.safe_load(Path(protocol_path).read_text(encoding="utf-8")) if protocol_path else load_protocol()
+    closed = [o["id"] for o in proto.get("open_items") or []] if decision == "APPROVED" else []
+    body = protocol_review_body(proto, reviewer=cred.identity, decision=decision, reviewed_at=_now(),
+                                decision_ref=decision_ref, closed_items=closed)
+    d = protocol_digest(proto)
+    summary = (f"Protocol {proto.get('version')} digest {d}\nDecision {decision} by {cred.identity}; "
+               f"closes {closed or 'nothing'}; reference {decision_ref}")
+    return _owner_sign(cred, PROTOCOL_REVIEW_FORMAT, body, summary, f"{decision.lower()} {d[7:19]}", confirm)
+
+
+def audit_resolution(cred, *, batch: str, decision: str, trials: list[str], outcome: str, revalidated: list[str],
+                     note: str, confirm) -> dict:
+    from asmh.evals.operator import RESOLUTION_FORMAT, AuditDisagreement, resolution_body
+    dis = AuditDisagreement(batch, decision, tuple(trials), True, note)
+    body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=cred.identity,
+                           resolved_at=_now())
+    summary = (f"Audit batch {batch}, operator decision {decision}, trials {trials}\nOutcome {outcome}; "
+               f"re-validated trials {revalidated or 'none'}; disagreement {dis.digest}")
+    return _owner_sign(cred, RESOLUTION_FORMAT, body, summary, f"resolve {dis.digest[7:19]}", confirm)
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
@@ -81,6 +129,19 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--register", required=True)
     p.add_argument("--key-id", required=True)
     p.add_argument("--reason", required=True)
+    p = sub.add_parser("protocol-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
+    p.add_argument("--decision-ref", required=True)
+    p.add_argument("--protocol")
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("audit-resolution")
+    p.add_argument("--credential-file")
+    for a in ("--batch", "--decision", "--trials", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--outcome", required=True, choices=("OPERATOR_UPHELD", "OPERATOR_OVERRULED"))
+    p.add_argument("--revalidated", default="")
+    p.add_argument("--note", default="")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "provision":
@@ -106,6 +167,18 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             att = verify_record(json.loads(Path(args.record).read_text(encoding="utf-8")), reg, trust)
             print(f"VERIFIED {att.verdict} task_digest={att.task_digest} tests={len(att.tests)} "
                   f"signer={att.reviewer} author={att.review_author}")
+        elif args.cmd == "protocol-review":
+            rec = protocol_review(load_credential(_cred_path(args)), decision=args.decision,
+                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm)
+            _write_new(args.out, rec)
+            print(f"signed protocol review written to {args.out}")
+        elif args.cmd == "audit-resolution":
+            split = lambda v: [x for x in v.split(",") if x]      # noqa: E731
+            rec = audit_resolution(load_credential(_cred_path(args)), batch=args.batch, decision=args.decision,
+                                   trials=split(args.trials), outcome=args.outcome,
+                                   revalidated=split(args.revalidated), note=args.note, confirm=confirm)
+            _write_new(args.out, rec)
+            print(f"signed audit resolution written to {args.out}")
         elif args.cmd == "revoke":
             path = Path(args.register)
             new = ReviewerRegister.load(path).revoke(args.key_id, args.reason)
