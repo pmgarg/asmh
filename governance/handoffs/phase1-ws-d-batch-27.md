@@ -235,3 +235,16 @@ Spec: governance/change-requests/CR-0012.md amendment 3 (governance/phase1-contr
   `registrar`, and `mappings` [{requirement {id, version}, criterion, reference_criterion, obligations [digests],
   protocol_digest}] (digests and ids only). The operator cannot call `attest_obligations` (K07).
 - Tests: tests/dev/test_manifest_preattested.py (10).
+
+## Candidate commit into the repository host (S1.17.1)
+
+- `GitHost.fetch_commit(source, sha, branch)`: checks on the source itself that it has the commit (an object the host
+  already holds never counts), fetches only that commit (no tags, no other refs, no FETCH_HEAD; source hooks and
+  fsmonitor neutralised for the upload side), creates refs/heads/<branch> create-only at exactly `sha`; a branch already
+  at `sha` is left as it is, at another commit -> Conflict.
+- `IntegrationController.bring_candidate(mr_id, source)`: refuses a source branch equal to the target; a refused fetch
+  refuses the request (reason recorded); success is recorded on the merge request (`fetched` {branch, commit, created,
+  source}).
+- `IntegrationWorker(..., candidate_source_of=task_id -> workspace path)`: before integration verification; no path yet
+  -> WAITING.
+- Tests: tests/dev/test_integration_fetch.py (4).

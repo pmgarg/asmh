@@ -23,7 +23,10 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
 ``IntegrationWorker(controller_of, verifier, job_of=..., clock=...).work(project_id)`` drives every merge request of the
 project one step per round and returns one action per request:
 
-* AWAITING_VERIFICATION, task SUCCEEDED: verify the exact merge tree in the isolated executor (``verify_merge_tree``),
+* AWAITING_VERIFICATION, task SUCCEEDED: with ``candidate_source_of(task_id) -> workspace repository path`` (a builder in
+  a sandbox without network or repository mount), first fetch exactly the requested commit into the host as the
+  request's source branch (``IntegrationController.bring_candidate``: create-only ref, recorded on the request; a
+  missing commit or a branch at another commit refuses the request); then verify the exact merge tree in the isolated executor (``verify_merge_tree``),
   record it on the request as the integration controller; with ``product`` (asmh.verify.product_loop.ProductValidation) and a
   design with runtime interfaces, wait for QA's runtime manifest, then run the MERGE_CANDIDATE product validation session of
   that merge tree (C13.24, K04); then ``authorise`` (MERGE intent) -> AUTHORISED, or REFUSED with the decision's reasons
@@ -214,9 +217,9 @@ class IntegrationWorker:
 
     def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
                  job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
-                 product: ProductValidation | None = None):
+                 product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None):
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
-        self.product = product
+        self.product, self.candidate_source_of = product, candidate_source_of
 
     @staticmethod
     def _intent_state(engine: Any, intent_id: str) -> str | None:
@@ -244,6 +247,14 @@ class IntegrationWorker:
         t = ctl.checks.task(mr.task) or {}
         if t.get("state") != "SUCCEEDED":
             return {"action": "WAITING", "reason": f"task {mr.task} is {t.get('state')}, not SUCCEEDED"}
+        if self.candidate_source_of is not None and mr.fetched is None:
+            src = self.candidate_source_of(mr.task)
+            if src is None:
+                return {"action": "WAITING", "reason": f"no workspace repository for task {mr.task} yet"}
+            try:
+                ctl.bring_candidate(mr_id, src)
+            except PolicyDenied as e:
+                return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)])}
         cur = mr.integration
         if cur is None or cur.record["target_revision"] != ctl.host.head(mr.target_branch):
             job = self.job_of(mr.task)
