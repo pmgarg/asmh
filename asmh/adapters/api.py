@@ -16,9 +16,9 @@ from asmh.adapters.runflow import (ACK_RECORD, RESULT_RECORD, run_result_of, TRA
                                    ProposalPipeline, RejectAllProposals, RequestBuilder, RunLauncher,
                                    RuntimeCatalogue, RuntimeGuards, Selection)
 from asmh.adapters.scripted_agent import ScriptedAgent
-from asmh.adapters.workspaces import IncrementWorkspaces, workspace_mode
+from asmh.adapters.workspaces import IncrementWorkspaces, k1_workspace_of, run_profile, workspace_mode
 
-__all__ = ["ScriptedAgent", "RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
+__all__ = ["k1_workspace_of", "run_profile", "ScriptedAgent", "RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
            "LaunchRefused", "ResumeImpossible", "message_issues", "resume_idempotency_key", "start_idempotency_key",
            "validate_message", "PermissionDecider", "Reply", "RunDirectory", "RunEndpoints", "RunSink", "RunView",
            "DeliveryFailed", "RunRevoked", "Shim", "ShimConfig", "ToolOutcome", "EFFECTS", "STALE_DROP",

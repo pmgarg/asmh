@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from asmh.adapters.api import PiTrial, ScriptedAgent, run_result_of
+from asmh.adapters.api import PiTrial, ScriptedAgent, k1_workspace_of, run_result_of
 from asmh.adapters.scripted_agent import turn_events
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, ReadView, thaw
@@ -113,6 +113,7 @@ def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_
     task = p.proj("task", impl)
     assert task.state == "LEASED"
     run = task.data["current_run_id"]
+    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": f"projects/{p.prj}", "mode": "rw"}
     t.launcher.launch(run)
     p.cp.dispatcher.drain()
     assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \

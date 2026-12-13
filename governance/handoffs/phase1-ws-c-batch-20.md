@@ -114,3 +114,61 @@ submits on an evaluation project and the owner grants -> APPROVED); it fails wit
 * Test tests/dev/test_scripted_agent.py: a builder run on the real path writes a file, commits it, proposes
   merge.request naming {{commit}}; the run reaches COMPLETED and the task VERIFYING with no stand-in among C's guards;
   run_result_of gives the same commit; the bare repository fetches it.
+
+## cp14d: CR-0014 (APPROVED with owner conditions) runtime side; run outputs; claims; research in the greenfield flow
+
+Branch now also merges ws-a-core `1f882ca` and governance/phase1-controls `953f023` (CR-0014 record).
+
+**Working directory per profile** (`asmh/adapters/container/stores.py`): a profile with a `workspace` mount (planner
+ro, builder rw) works in its workspace as before; a profile without one works in its own input store,
+`workspace.ref = store:<store>/<run id>`, mode `ro` (research, semantic_judge -> context_bundle; test_author,
+trace_discovery -> assurance_inputs). The **adapter enforces it on its own** before anything is created
+(`ContainerAdapter._launch` -> `workspace_problems`; the run's profile from the composition's `profile_of(request)`,
+PiTrial derives it from committed state: run.profile, else D's assurance table for a VERIFICATION_JOB, else the
+role; with no composed profile the request's role must name a Z4 profile, so `verifier` is refused). The store
+directory is created by the adapter outside every workspace and repository, holds only the run's input file as one
+reproducible commit (K5 run-result COMPLETED needs `commit`; the result names the commit the run was given), must
+contain no link and lie under the adapter's store root, and is mounted read-only at /task (context_bundle) or
+/assurance (assurance_inputs) as the working directory. Nothing else is mounted for these profiles. Trust-zones,
+K1/K5 unchanged. B's SandboxManager checks independently: PiTrial passes `workspace_of` and `candidate_roots` when
+`cp.sandboxes` takes them, and D's FR-VR-22 `check_mount_plan` through `asmh.adapters.trial.mount_plan_check`
+(D's check returns problems and takes Mount records; B calls with (store, mode) pairs and expects a raise).
+
+**Test-author inputs**: TaskContext for VERIFICATION_JOB gives only the job's requirement versions, passed through
+D's `assurance_inputs_bundle` allow-list (no request, no workspace, no builder output); that bundle is the
+assurance_inputs file.
+
+**Run outputs** (a run without a writable workspace): the file tools write `outputs/<name>` to the sandbox's tmpfs;
+a proposal body names an output as `{{output:<name>}}`, which the runtime replaces by its digest after uploading
+the bytes through the adapter's own channel on the run's control socket (run token checked against B2's run
+directory, live run only, 1 MiB / 64 outputs cap, stored outside every mount). The result's artifacts list them.
+`PiTrial.test_body_of(ctx, digest)` is D's committer port; `PiTrial.output_of(run_id, digest)`.
+
+**Claims**: lines `CLAIM <criterion id>: <statement>` in the final answer become K1 result claims
+"<criterion id>: <statement>" when the task's acceptance_criteria_refs name the criterion (PiTrial `criteria_of`);
+others are dropped and logged. ScriptedAgent actions ("claim", id, text) and ("output", name, content).
+No new harness tool (FR-RT-12 tool budget).
+
+**PiTrial.workspace_of(run_id)** = the {ref, mode} RequestBuilder puts in the start request (for B's manager).
+**design_binds** (asmh/arch) now also provides binds for research plans, interface contracts and architecture
+comparisons (expert-review REVIEW of a research plan, P05).
+
+Tests: tests/dev/test_cr0014_workdir.py (16 start-check negatives incl. traversal and unknown profiles, allowed
+directories, adapter refuses before creating anything, symlink escape in and of the store directory; real Pi
+containers: a TEST_AUTHORING job sees no workspace mount, no context bundle, no candidate file and cannot write its
+store, uploads its test and the committer reads the same bytes by digest; a RESEARCH run completes in /task).
+test_scripted_agent: claims. test_pi_greenfield: DISCOVERY -> ELICITATION -> RESEARCH -> DESIGN -> PLANNING, the
+research plan reviewed by a reviewer, no research stand-in needed.
+
+For A: B's SandboxManager.profile_of reads run.profile or the task role; `verifier` has no profile, so the
+job's run needs `profile` = ASSURANCE[assurance_type][0] when it is leased (the test records it as the controller).
+
+`asmh.adapters.api.k1_workspace_of(store, *, workspace=None) -> (run_id -> {ref, mode})`: runtime-independent, for
+every plane's `cp.sandboxes(workspace_of=...)`; store profiles get their `store:` ref, workspace profiles get the
+plane's RequestBuilder workspace port result (default `projects/<project>` at the profile's mode). `run_profile(task,
+run)` is the profile rule. PiTrial.workspace_of uses it.
+
+Checks (cp14d at a3c9b98 + the k1_workspace_of commit): full regression 7,934 passed, 0 skipped, 1 failed: the known
+`test_str08_every_use_of_granted_is_registered` (A's GRANTED_USES names D's asmh/verify/test_jobs.py, which is not
+on this branch; passes once D is composed). Files touched after the run: 38 passed. lint-imports kept,
+check_phase_plan PASS.

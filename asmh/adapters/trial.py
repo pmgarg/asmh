@@ -35,6 +35,7 @@ from asmh.adapters import middleware
 from asmh.adapters.conformance import ProbeLedger, run_suite
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import expected_workspace
+from asmh.adapters.workspaces import k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
@@ -171,20 +172,13 @@ class PiTrial:
 
     @staticmethod
     def profile_of_task(task: Mapping[str, Any], run: Mapping[str, Any] | None = None) -> str | None:
-        """The run's execution profile from committed state (CR-0014): run.profile, else the VERIFICATION_JOB's
-        assurance profile (D's C13.14 table), else the task's role."""
-        if run is not None and isinstance(run.get("profile"), str):
-            return run["profile"]
-        if task.get("kind") == "VERIFICATION_JOB":
-            from asmh.verify.api import profile_for
-            return profile_for(task.get("assurance_type"))["id"]
-        return task.get("role")
+        """The run's execution profile from committed state (asmh.adapters.api.run_profile)."""
+        return run_profile(task, run)
 
     def workspace_of(self, run_id: str) -> dict[str, str]:
         """The K1 workspace {ref, mode} of a run, the one RequestBuilder puts in its start request (B's
-        SandboxManager workspace_of port takes this too)."""
-        tid, t = self._task_of_run(run_id)
-        return self._workspace({**t, "id": tid, "current_run_id": run_id})
+        SandboxManager workspace_of port): asmh.adapters.api.k1_workspace_of over this trial's workspace port."""
+        return k1_workspace_of(self.cp.store, workspace=self._workspace)(run_id)
 
     def test_body_of(self, ctx: Any, digest: str) -> bytes | None:
         """D's committer port for protected_test.submit: the bytes the proposing run uploaded under `digest`."""

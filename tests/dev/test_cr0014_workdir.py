@@ -17,7 +17,7 @@ import subprocess
 
 import pytest
 
-from asmh.adapters.api import PiTrial, ScriptedAgent
+from asmh.adapters.api import PiTrial, ScriptedAgent, k1_workspace_of
 from asmh.adapters.container.stores import expected_workspace, workspace_problems
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.adapters.sdk import LaunchRefused
@@ -231,7 +231,7 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
                for e in u.events.since(0) if e.subject_id == tid]
     assert task.state == "LEASED", (task.state, why, failed, p.state("project", p.prj))
     run = task.data["current_run_id"]
-    assert t.workspace_of(run) == {"ref": f"store:assurance_inputs/{run}", "mode": "ro"}
+    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": f"store:assurance_inputs/{run}", "mode": "ro"}
     if not p.proj("execution_run", run).data.get("profile"):
         # B's SandboxManager reads the job run's profile (the role "verifier" names none): A records it when the
         # verification controller's job is leased (asked of A); here the controller records it the same way
@@ -268,7 +268,7 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     task = p.task_of("RESEARCH")
     assert task.state == "LEASED", task.state
     run = task.data["current_run_id"]
-    assert t.workspace_of(run) == {"ref": f"store:context_bundle/{run}", "mode": "ro"}
+    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": f"store:context_bundle/{run}", "mode": "ro"}
     t.launcher.launch(run)
     p.cp.dispatcher.drain()
     result = _finish(p, agent, run, task.entity_id)
