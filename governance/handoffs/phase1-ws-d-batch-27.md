@@ -128,3 +128,15 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
 * Missing input (no compilation, no result or commit, no repo, product, build command or store) -> None -> WAITING.
 * Tests: `tests/dev/test_verify_build_jobs.py` (5): one worker turn verifies a real candidate with a protected black-box
   test in Docker, signs evidence, records the obligation set and T12 succeeds on A's composed guards.
+
+## current_versions_of from committed state (S1.9.1; asked by A)
+
+* `verify_task` now also records on `verification_job` (same write as the obligation set, current run only):
+  `candidate_digest`, `environment_digest` (the executor identity digest), `suite` {suite_id, digest}, `verified_at`.
+* `asmh.verify.api.verification_versions(engine, store_of, *, policy_digest_of, environment_digest_of=None)` ->
+  `fn(project_id, task data) -> B's CurrentVersions`: APPROVED non-stale requirement versions of the project; candidate
+  and candidate digest of the CURRENT run's verification job (another run's job counts as none); the protected store's
+  suite digest NOW; environment digest from `environment_digest_of()` if composed, else the job's; policy digest from
+  the port. Unknown parts are left out (B treats them as not current).
+* Tests in `tests/dev/test_verify_build_jobs.py`: the end-to-end test now uses this provider (no hook); a changed
+  protected suite refuses T12; another run's job names no candidate.

@@ -221,8 +221,13 @@ class VerificationController:
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
                 raise Conflict(f"late verification result refused: {why}")
-            self.engine.record_data("task", task_id, {"obligation_set": obs}, expected_version=p.version,
-                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+            job_rec = dict(thaw(p.data.get("verification_job")) or {})
+            if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
+                # what this run verified against (B's current_versions_of reads it back: verification_versions)
+                job_rec.update(candidate_digest=run.candidate.digest, environment_digest=record_digest(dict(run.executor)),
+                               suite=dict(suite), verified_at=obs["verified_at"])
+            self.engine.record_data("task", task_id, {"obligation_set": obs, "verification_job": job_rec},
+                                    expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
                                     note="verification controller: obligation set")
             return run
         finally:

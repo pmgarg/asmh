@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, new_id, record_digest, thaw
-from asmh.thread.api import CurrentVersions
-from asmh.verify.api import EvidencePublisher, ProtectedTestStore, build_jobs
+from asmh.core.api import InMemoryStateStore, new_id, thaw
+from asmh.verify.api import EvidencePublisher, ProtectedTestStore, build_jobs, verification_versions
 from asmh.verify.build_jobs import claims_of
 from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.service import DockerExecutor, VerifierService
@@ -27,19 +26,10 @@ PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."), "service_
            "service_port": 8080, "timeout_s": 60}
 
 
-class Capturing(VerifierService):
-    """The real verifier; the test reads the versions of its run as the scheduler would supply them to B's guard."""
-    def verify(self, **kw):
-        run = super().verify(**kw)
-        self.last = run
-        return run
-
-
 class Build:
     def __init__(self, producer, verifier, tmp_path):  # noqa: F811
-        self.cur = {}
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
-        self.evidence.versions = lambda pid, task_data: self.cur.get(pid) or CurrentVersions()
+        self.evidence.versions = lambda pid, task_data: self.versions(pid, task_data)   # composed below
         self.p = IF.Platform(InMemoryStateStore(), evidence=self.evidence)
         self.rid, self.task = IF.to_implementation(self.p)
         self.crit = f"{self.rid}.AC1"
@@ -52,7 +42,7 @@ class Build:
         self.store.admit(CONTROLLER, rec, TVI.BB_TEST, critical=False, approved_criteria=[self.crit],
                          obligation={"id": "TO-ADD", "criteria": [self.crit], "contract": {"polarity": "POSITIVE"}})
         (tmp_path / "work").mkdir(exist_ok=True)
-        self.verifier = Capturing(DockerExecutor(), self.store, tmp_path / "work")
+        self.verifier = VerifierService(DockerExecutor(), self.store, tmp_path / "work")
         pub = EvidencePublisher(producer, self.evidence.store(self.p.prj), self.p.prj, self.p.clock.iso, POLICY, "0.1.0")
         self.vc = self.p.cp.verification(self.verifier, pub)
         self.p.clock.advance(days=30)                              # outbox rows are stamped with wall time
@@ -60,16 +50,9 @@ class Build:
         self.repo, self.sha = TVS.make_repo(tmp_path, TVS.GOOD, {"server.py": TVI.SERVER % {"probes": [], "skew": 0}})
         self.result = {"commit": self.sha, "claims": [f"{self.crit}: a manager can approve a pending expense"]}
 
-        orig = self.vc.complete
-
-        def complete(task_id):                                    # versions in force = those of the verifier's run
-            run = self.verifier.last
-            self.cur[self.p.prj] = CurrentVersions(
-                requirements={self.rid: 1}, source_commit=run.candidate.commit,
-                artifact_digests=frozenset([run.candidate.digest]), suites={"protected": self.store.suite_digest()},
-                environment_digest=record_digest(dict(run.executor)), policy_bundle_digest=POLICY["digest"])
-            return orig(task_id)
-        self.vc.complete = complete
+        # B's current_versions_of from committed state: what the controller's job recorded + requirements + store now
+        self.versions = verification_versions(self.p.eng, lambda pid: self.store if pid == self.p.prj else None,
+                                              policy_digest_of=lambda pid: POLICY["digest"])
 
     def design(self, obligations=None):
         IF.manual_design(self.p, compilation(self.p.prj, self.rid, obligations or [("TO-ADD", 2, [self.crit])]),
@@ -110,6 +93,32 @@ def test_one_worker_turn_verifies_the_build_task_end_to_end_and_t12_succeeds(b):
     job = thaw(b.p.proj("task", b.task).data["verification_job"])
     assert job["candidate"] == b.sha and job["run_id"] == b.p.proj("task", b.task).data["current_run_id"]
     assert b.vc.pending(b.p.prj) == []
+    cur = b.versions(b.p.prj, b.p.proj("task", b.task).data)
+    assert cur.source_commit == b.sha and job["candidate_digest"] in cur.artifact_digests
+    assert cur.environment_digest == job["environment_digest"] and cur.requirements == {b.rid: 1}
+    assert cur.suites == {"protected": b.store.suite_digest()} == {job["suite"]["suite_id"]: job["suite"]["digest"]}
+
+
+@needs_grader
+def test_a_changed_protected_suite_makes_the_recorded_evidence_stale_for_t12(b):
+    b.design()
+    (req,) = b.vc.pending(b.p.prj)
+    b.vc.verify_task(b.task, **b.jobs()(req))
+    rec = TVS.ptest(b.crit, b"def test_more():\n    assert True\n", "TO-ADD")
+    rec.update(project_id=b.p.prj, requirement={"id": b.rid, "version": 1})
+    b.store.admit(CONTROLLER, rec, b"def test_more():\n    assert True\n", critical=False, approved_criteria=[b.crit],
+                  obligation={"id": "TO-ADD", "criteria": [b.crit], "contract": {"polarity": "POSITIVE"}})
+    act = b.vc.complete(b.task)                                   # the suite in force is not the one the run used
+    assert act["action"] == "T12_REFUSED" and b.p.state("task", b.task) == "VERIFYING"
+
+
+def test_versions_name_no_candidate_for_a_job_of_another_run(b):
+    d = dict(thaw(b.p.proj("task", b.task).data))
+    d["verification_job"] = {"by": "asmh-verification-controller", "run_id": "run_01J00000000000000000000009",
+                             "candidate": "a" * 40, "candidate_digest": "sha256:" + "1" * 64}
+    cur = b.versions(b.p.prj, d)
+    assert cur.source_commit is None and cur.artifact_digests == frozenset() and cur.environment_digest is None
+    assert cur.policy_bundle_digest == POLICY["digest"]
 
 
 @needs_grader
