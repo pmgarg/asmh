@@ -16,6 +16,8 @@ from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_require
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
 from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
+from asmh.sched.design_stage import (RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record,
+                                     derive_coverage)
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
@@ -30,4 +32,5 @@ __all__ = ["CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTB
            "DEPENDENCY_TYPES", "Replanner", "task_dependencies", "BACKOFF_BASE_S", "BACKOFF_CAP_S", "backoff_cap",
            "HOLD_REASON", "ProjectCapabilities", "convergence", "derive_status",
            "BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved",
-           "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome"]
+           "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome",
+           "RESEARCH_PLAN", "approved_criteria", "compilation_of", "current_design_record", "derive_coverage"]
