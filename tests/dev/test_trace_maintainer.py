@@ -22,7 +22,7 @@ CTRL = "asmh-verification-controller"
 
 
 class World:
-    def __init__(self, store, ev_store, criteria=(AC1,)):
+    def __init__(self, store, ev_store, criteria=(AC1,), observe=True):
         self.store, self.ev = store, ev_store
         self.engine = TransitionEngine(store, guards={}, effects={})
         self.engine.create("requirement", REQ, project_id=PRJ, actor=SVC, idempotency_key="c",
@@ -35,10 +35,23 @@ class World:
                                       {"id": "IF-LIST", "kind": "API_OPERATION", "realises": [AC2]}],
                        "test_obligations": [{"id": "TO-1", "interfaces": ["IF-SUBMIT"], "criteria": [AC1], "tier": 2}]}
         self.baselines = {COMMIT}
+        self._tasks: list = []
+        if observe:
+            self.observe(record()["id"], "TO-1")
         self.cv = CURRENT
         self.m = TraceMaintainer(self.engine, current_of=self.current_of, evidence_store_of=lambda pid: self.ev,
                                  current_versions=lambda view, pid: self.cv, design_of=lambda view, pid: self.design,
                                  clock=lambda: AT)
+
+    def observe(self, eid, ob, *, candidate=COMMIT, by=CTRL, channel="CONTROLLER_OBSERVED", task_id=None):
+        """The verification controller's committed observation on the build task (task.data.obligation_set)."""
+        tid = task_id or "tsk_01J0000000000000000000000" + str(len(self._tasks) + 1)
+        self._tasks.append(tid)
+        data = {"project_id": PRJ, "kind": "IMPLEMENTATION",
+                "obligation_set": {"by": by, "candidate": candidate, "expected": [],
+                                   "observed": [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS",
+                                                 "current": True, "channel": channel, "candidate": candidate}]}}
+        self.engine.create("task", tid, project_id=PRJ, actor=SVC, idempotency_key=f"t{tid}", data=data)
 
     def current_of(self, view, pid):
         """Stand-in for WS-A trace_node_versions(view, pid, extra=evidence_node_versions(...))."""
@@ -67,7 +80,7 @@ class World:
 def w(request, tmp_path, producer, verifier):  # noqa: F811
     s = InMemoryStateStore() if request.param == "memory" else SqliteStateStore(tmp_path / "s.db")
     ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
-    ev.append_evidence(producer.produce(record(obligation_id="TO-1")))
+    ev.append_evidence(producer.produce(record()))
     yield World(s, ev)
     ev.close()
     s.close()
@@ -109,7 +122,7 @@ def test_each_missing_source_leaves_the_report_incomplete(w, tmp_path, verifier)
 
 
 def test_fail_or_stale_evidence_never_verifies(w, producer):  # noqa: F811
-    w.ev.append_evidence(producer.produce(record(id="evd_01J00000000000000000000009", obligation_id="TO-1",
+    w.ev.append_evidence(producer.produce(record(id="evd_01J00000000000000000000009",
                                                  subject={**record()["subject"], "requirement": {
                                                      "id": REQ, "version": 2, "criterion_id": AC1}},
                                                  result={"outcome": "FAIL", "details": "0/3",
@@ -134,12 +147,30 @@ def test_revocation_and_node_changes_make_the_report_incomplete_again(w, signer)
 
 def test_other_approved_criteria_stay_uncovered(tmp_path, producer, verifier):  # noqa: F811
     ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
-    ev.append_evidence(producer.produce(record(obligation_id="TO-1")))
+    ev.append_evidence(producer.produce(record()))
     w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2))
     w.m.step(PRJ)
     r = w.report()
     assert r["verdict"] == "INCOMPLETE" and r["criteria_without_behavioural_evidence"] == [AC2]
     assert r["unimplemented_interfaces"] == ["IF-LIST"]
+
+
+@pytest.mark.parametrize("bad", [{"by": "builder-1"}, {"channel": "CANDIDATE_REPORTED"}, {"candidate": "b" * 40},
+                                 None])
+def test_implements_comes_only_from_the_controllers_observation_of_that_candidate(
+        tmp_path, producer, verifier, bad):  # noqa: F811
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    assert "obligation_id" not in ev.all_evidence()[0]                   # D's records do not name the obligation
+    w = World(InMemoryStateStore(), ev, observe=False)
+    if bad is not None:
+        w.observe(record()["id"], "TO-1", **bad)
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["unimplemented_interfaces"] == ["IF-SUBMIT"] and r["criteria_without_behavioural_evidence"] == []
+    w.observe(record()["id"], "TO-1")                                     # the controller's own observation
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "COMPLETE"
 
 
 def test_builder_implements_proposal_is_validated_structurally(w):
