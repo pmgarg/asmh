@@ -497,3 +497,40 @@ def test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verificat
                                                          "stopped_at": "2026-12-12T20:00:00Z"}})
     w.fire("task", t, "T19")
     assert w.get("task", t).state == "CANCELLED" and w.get("execution_run", r).state == "COMPLETED"
+
+
+# ------------------------------------------------------------------- R13 routing of K5 recovery classes (LLD C03.5)
+
+def _k5_failure_classes():
+    import json
+    from pathlib import Path
+    import asmh.schemas
+    doc = json.loads((Path(asmh.schemas.__file__).parent / "k5" / "common.schema.json").read_text())
+    return doc["$defs"]["failureClass"]["enum"]
+
+
+def test_every_k5_recovery_class_has_one_r13_route():
+    """A new K5 failure class fails the build until C03.5 routes it (T09, T10, or a named suspension)."""
+    from asmh.sched.task_effects import K5_RETRYABLE, K5_TERMINAL, NOT_ON_R13
+    enum = set(_k5_failure_classes())
+    routes = [K5_RETRYABLE, K5_TERMINAL, NOT_ON_R13]
+    assert set().union(*routes) == enum
+    assert sum(len(r) for r in routes) == len(enum)                      # disjoint: one route per class
+
+
+@pytest.mark.parametrize("cls", _k5_failure_classes())
+def test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route(store, cls):
+    """Workstream C found that a schema-valid FAILED result (K5 failure.class) coupled neither T09 nor T10."""
+    from asmh.core.api import PreconditionFailed
+    from asmh.sched.task_effects import K5_RETRYABLE, K5_TERMINAL
+    w = World(store)
+    t = w.task("RUNNING", "RUNNING", lease_token=1)
+    run = w.get("task", t).data["current_run_id"]
+    if cls in K5_RETRYABLE | K5_TERMINAL:
+        w.fire("execution_run", run, "R13", guard_inputs={"failure_class": cls})
+        assert w.get("execution_run", run).state == "FAILED"
+        assert w.get("task", t).state == ("FAILED_RETRYABLE" if cls in K5_RETRYABLE else "FAILED_TERMINAL")
+    else:
+        with pytest.raises(PreconditionFailed):                                # C03.5 SUSPEND classes
+            w.fire("execution_run", run, "R13", guard_inputs={"failure_class": cls})
+        assert w.get("task", t).state == "RUNNING" and w.get("execution_run", run).state == "RUNNING"

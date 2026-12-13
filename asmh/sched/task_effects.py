@@ -34,11 +34,26 @@ from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_
 
 VERIFICATION_CONTROLLER = "asmh-verification-controller"   # D's CONTROLLER identity (asmh.verify.jobs)
 
-# Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT; asmh_ref.predicates)
-RETRYABLE = frozenset({"TIMEOUT", "SANDBOX_OR_INFRA", "RUNTIME_EXCEPTION", "TEST_ASSERTION", "COMPILE_ERROR"})
-REPAIRABLE = frozenset({"TEST_ASSERTION", "COMPILE_ERROR", "INTERFACE_MISMATCH", "PASS_TO_PASS_BROKEN",
-                        "PERFORMANCE_TARGET_MISSED"})
-TERMINAL = frozenset({"POLICY_DENIAL", "UNRECOVERABLE", "INFRA_LIMIT"})
+# Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT). Two vocabularies reach these guards:
+# the reference kernel's trigger facts (asmh_ref.predicates; D's verification failure names on T13), and the K5
+# recovery classes (common.schema.json failureClass, LLD C03.5) that a run-result `failure.class` carries on R13.
+# K5 classes are routed per the C03.5 table: retry or repair -> T09 (FAILED_RETRYABLE; the replan classes leave
+# FAILED_RETRYABLE by T16 through D's recovery routing), no retry -> T10. BUDGET_EXHAUSTED and
+# VERIFICATION_LIMITATION SUSPEND (C03.5); R13 couples no suspension, so a FAILED result with those classes couples
+# neither T09 nor T10 and is refused (the run stays until its suspension or lease expiry; see NOT_ON_R13).
+REF_RETRYABLE = frozenset({"TIMEOUT", "SANDBOX_OR_INFRA", "RUNTIME_EXCEPTION", "TEST_ASSERTION", "COMPILE_ERROR"})
+REF_REPAIRABLE = frozenset({"TEST_ASSERTION", "COMPILE_ERROR", "INTERFACE_MISMATCH", "PASS_TO_PASS_BROKEN",
+                            "PERFORMANCE_TARGET_MISSED"})
+REF_TERMINAL = frozenset({"POLICY_DENIAL", "UNRECOVERABLE", "INFRA_LIMIT"})
+K5_RETRYABLE = frozenset({"LOCAL_DEFECT", "REGRESSION", "ENVIRONMENT", "INFRASTRUCTURE", "OUTPUT_INVALID", "UNKNOWN",
+                          "REQUIREMENT_MISUNDERSTANDING", "MISSING_INFORMATION", "INCOMPATIBLE_DEPENDENCY",
+                          "ARCHITECTURAL_LIMIT"})
+K5_REPAIRABLE = frozenset({"LOCAL_DEFECT", "REGRESSION"})
+K5_TERMINAL = frozenset({"POLICY", "REPEATED_FAILURE"})
+NOT_ON_R13 = frozenset({"BUDGET_EXHAUSTED", "VERIFICATION_LIMITATION"})     # C03.5: SUSPENDED, not a failure route
+RETRYABLE = REF_RETRYABLE | K5_RETRYABLE
+REPAIRABLE = REF_REPAIRABLE | K5_REPAIRABLE
+TERMINAL = REF_TERMINAL | K5_TERMINAL
 MAX_ATTEMPTS = 3                       # LLD C03.4 default (TBC); the task's own max_attempts wins
 RUN_TERMINAL = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})
 BLOCKABLE = ("PENDING", "READY")
@@ -248,7 +263,7 @@ class TaskRunEffects:
         return guard
 
 
-__all__ = ["BLOCKABLE", "MAX_ATTEMPTS", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]
+__all__ = ["BLOCKABLE", "K5_REPAIRABLE", "K5_RETRYABLE", "K5_TERMINAL", "MAX_ATTEMPTS", "NOT_ON_R13", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]
 
 
 # --------------------------------------------------------------------------------------------- approval binds (A03)

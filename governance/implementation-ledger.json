@@ -2642,12 +2642,13 @@
    ]
   },
   "S1.2.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-a-batch-10.md",
     "governance/handoffs/phase1-ws-a-batch-11.md",
     "tests/dev/test_retry_backoff.py",
-    "tests/dev/test_task_run_machines.py"
+    "tests/dev/test_task_run_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-21.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -2679,14 +2680,14 @@
     "tests/dev/test_task_run_machines.py::test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verification_job",
     "tests/dev/test_task_binds.py::test_binds_are_fixed_inside_the_escalating_transaction",
     "tests/dev/test_task_binds.py::test_each_escalation_has_its_own_binds_even_when_everything_else_repeats",
-    "tests/dev/test_task_binds.py::test_a_changed_failure_budget_or_basis_makes_the_binds_differ"
+    "tests/dev/test_task_binds.py::test_a_changed_failure_budget_or_basis_makes_the_binds_differ",
+    "tests/dev/test_task_run_machines.py::test_every_k5_recovery_class_has_one_r13_route",
+    "tests/dev/test_task_run_machines.py::test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route"
    ],
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md"
    }
   },
   "S1.2.2": {
@@ -2963,10 +2964,11 @@
    ]
   },
   "S1.3.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_checkpoints.py",
-    "governance/handoffs/phase1-ws-a-batch-15.md"
+    "governance/handoffs/phase1-ws-a-batch-15.md",
+    "governance/handoffs/phase1-ws-a-batch-20.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -2981,16 +2983,16 @@
     "tests/dev/test_checkpoints.py::test_only_the_current_live_run_is_checkpointed_and_a_workspace_is_required",
     "tests/dev/test_checkpoints.py::test_last_good_is_the_verified_runs_latest_checkpoint_and_restores",
     "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
-    "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest"
+    "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest",
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token"
    ],
    "code_refs": [
     "asmh/core/checkpoints.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3105,9 +3107,10 @@
    ]
   },
   "S1.3.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
-    "tests/dev/test_task_run_machines.py"
+    "tests/dev/test_task_run_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-21.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -3126,14 +3129,14 @@
     "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
     "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
     "tests/dev/test_task_run_machines.py::test_nothing_to_restart_from_starts_a_fresh_run",
-    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint"
+    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_every_k5_recovery_class_has_one_r13_route",
+    "tests/dev/test_task_run_machines.py::test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route"
    ],
    "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq comes from the S1.3.1 checkpoints written for the run (0 when none)",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md"
    }
   },
   "S1.4.1": {
