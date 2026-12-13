@@ -6069,7 +6069,8 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "governance/handoffs/phase1-ws-exit-batch-01.md",
-    "governance/handoffs/phase1-ws-exit-batch-02.md"
+    "governance/handoffs/phase1-ws-exit-batch-02.md",
+    "governance/handoffs/phase1-ws-exit-review-12.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6083,7 +6084,10 @@
     "asmh/evals/operator.py",
     "asmh/evals/protocol.py",
     "asmh/sched/composition.py",
-    "tools/phase1_exit.py"
+    "tools/phase1_exit.py",
+    "asmh/evals/trials.py",
+    "asmh/evals/reviewers.py",
+    "tools/reviewer_cli.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
@@ -6097,14 +6101,28 @@
     "tests/dev/test_integration_flow.py::test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests",
     "tests/dev/test_integration_flow.py::test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_human_qa",
     "tests/dev/test_vertical_slice_protocol.py::test_no_slice_runs_until_its_qa_preattested_manifest_is_bound_by_a_protocol_revision",
-    "tests/dev/test_phase1_exit.py::test_one_unready_story_keeps_the_item_pending_and_nothing_is_ever_pass"
+    "tests/dev/test_phase1_exit.py::test_one_unready_story_keeps_the_item_pending_and_nothing_is_ever_pass",
+    "tests/dev/test_integration_flow.py::test_operator_writes_a_durable_decision_record_before_a_grant_and_fails_closed_without_one",
+    "tests/dev/test_integration_flow.py::test_operator_report_counts_every_outcome_and_audits_every_act",
+    "tests/dev/test_integration_flow.py::test_a_material_disagreement_blocks_until_a_signed_resolution_names_it",
+    "tests/dev/test_vertical_slice_protocol.py::test_only_a_verified_owner_signed_review_authorises_a_run",
+    "tests/dev/test_integration_flow.py::test_a_changing_worker_report_is_not_progress_but_a_durable_token_is",
+    "tests/dev/test_integration_flow.py::test_pending_human_work_waits_reports_and_resumes_instead_of_stalling",
+    "tests/dev/test_integration_flow.py::test_runtime_unavailable_is_an_infrastructure_failure_and_budget_suspension_a_budget_failure",
+    "tests/dev/test_integration_flow.py::test_done_needs_every_phase1_completion_fact",
+    "tests/dev/test_vertical_slice_protocol.py::test_every_started_trial_stays_in_the_statistics",
+    "tests/dev/test_vertical_slice_protocol.py::test_human_cost_is_accounted_by_kind_and_qa_preparation_amortised",
+    "tests/dev/test_vertical_slice_protocol.py::test_container_or_test_double_runs_are_never_the_qualified_configuration",
+    "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_the_protocol_approval_and_only_that_record_authorises",
+    "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_an_audit_resolution_that_clears_exactly_its_disagreement",
+    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done"
    ],
    "candidate": {
     "branch": "phase1/ws-exit-integration",
     "handoff": "governance/handoffs/phase1-ws-exit-batch-02.md"
    },
    "limitations": [
-    "Trial machinery only: no exit run has happened. On the composed plane the conductor takes an evaluation project to a verified increment with nothing fired by hand, both over B2-scripted agents and on C's real Pi runtime with no stand-ins (ScriptedAgent is the only double). Real runs need the owner to approve the protocol v3 digest, the SLICE-1 assets with a QA pre-attested template bound by a later protocol revision, and the owner-signed base policy bundle (CR-0012 C2, amendment 3)."
+    "Trial machinery only: no exit run has happened. Checkpoint 12 review corrections E01-E04, E07-E11 and EXIT 8-9 are in (handoff phase1-ws-exit-review-12.md) but remain open until the independent re-review. Real runs need: an OWNER_APPROVER key and the owner-signed protocol v3 review; a QA key and a signed slice pre-attestation; the owner-signed base bundle 1.0.0-phase1.3; SLICE-1 assets; the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
    ]
   },
   "S1.15.2": {
@@ -6113,14 +6131,15 @@
    "independent_review": null
   },
   "S1.16.1": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_control_predicates.py",
     "tests/dev/test_design_stage.py",
     "governance/handoffs/phase1-ws-a-batch-28.md",
     "governance/handoffs/phase1-ws-a-batch-30.md",
     "tests/dev/test_trace_nodes.py",
-    "governance/handoffs/phase1-ws-a-batch-34.md"
+    "governance/handoffs/phase1-ws-a-batch-34.md",
+    "governance/handoffs/phase1-ws-exit-review-12.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6149,7 +6168,10 @@
     "tests/dev/test_design_stage.py::test_an_interface_redefinition_needs_review_unless_identical",
     "tests/dev/test_design_stage.py::test_architecture_selection_is_rederived_for_medium_risk_and_reviewed",
     "tests/dev/test_trace_nodes.py::test_each_node_type_resolves_from_the_transaction_view",
-    "tests/dev/test_trace_nodes.py::test_an_edit_changes_the_version_so_old_links_go_stale"
+    "tests/dev/test_trace_nodes.py::test_an_edit_changes_the_version_so_old_links_go_stale",
+    "tests/dev/test_integration_flow.py::test_every_predicate_has_one_owner_or_is_a_named_standin",
+    "tests/dev/test_integration_flow.py::test_production_composition_takes_no_stand_ins_and_never_enables_waivers",
+    "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
    ],
    "code_refs": [
     "asmh/sched/predicates.py",
@@ -6170,15 +6192,16 @@
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
-    "Parts 1-2 of S1.16.1: 12 control-plane predicates (batch 28) and 7 research/design-stage predicates on the phase 1 fallbacks (batch 30). Batch 31 adds the trace node-version resolver for B's trace_report_complete (P10). Still open: composition of the design-stage predicates on the integration branch; release predicates (phase 4, runtime-disabled); gate machine G01-G06 unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2)."
+    "Control-plane, research and design-stage predicates are composed on the production ControlPlane (no stand-ins; the real Pi loop reaches a verified increment with none). Release predicates stay runtime-disabled until phase 4; gate machine G01-G06 is unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2). Three named stand-ins (C's run guards) remain only in the test-only CheckpointControlPlane for B2-scripted flows."
    ]
   },
   "S1.16.2": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_side_effects.py",
     "tests/dev/test_crash_recovery.py",
-    "governance/handoffs/phase1-ws-a-batch-29.md"
+    "governance/handoffs/phase1-ws-a-batch-29.md",
+    "governance/handoffs/phase1-ws-exit-review-12.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6191,7 +6214,8 @@
     "tests/dev/test_side_effects.py::test_an_unknown_intent_blocks_a_new_claim_on_the_same_target",
     "tests/dev/test_side_effects.py::test_a_mismatch_is_resolved_only_by_an_authenticated_owner_with_a_current_escalation",
     "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated",
-    "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence"
+    "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
+    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done"
    ],
    "code_refs": [
     "asmh/core/intents.py",
@@ -6202,9 +6226,12 @@
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-29.md"
    },
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "limitations": [
-    "The duplicate_effects and interrupted_deployment variants act on release deploy intents, which are runtime-disabled until phase 4; INV-13 after injected crashes is exercised on MERGE intents (test_crash_recovery). Composition (intent guards and the intent binds provider for ESCALATION approvals on the ControlPlane, reconcile_pending in the maintenance slot) lands at checkpoint 10."
+    "The duplicate_effects and interrupted_deployment variants act on release deploy intents, which are runtime-disabled until phase 4; INV-13 after injected crashes is exercised on MERGE intents (component kill -9 test) and on the composed application by the restart drill (stop at rounds 2/5/8/11, fresh plane on the same SQLite, D's persistent tier-2 store and B's evidence store; exactly one merge). The composed drill stops between conductor rounds; in-transaction kills are covered by the component test only."
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done"
    ]
   },
   "S1.16.3": {
