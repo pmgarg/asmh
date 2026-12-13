@@ -273,6 +273,22 @@ def test_invalid_protocol_cannot_be_authorised_even_with_review():
 
 
 ENV = "sha256:" + "e" * 64
+HB = {"approval_review": 30.0, "fallback_qa": 0.0, "owner_audit": 0.0, "qa_preparation": 0.0}
+
+
+def _register(scores, batch="batch-1", path=None, labels=None):
+    """The batch's trial register holding exactly `scores` (every trial started, then ended with its outcome)."""
+    from asmh.evals.trials import TrialRegister
+    reg = TrialRegister(batch, path)
+    for arm, ts in scores.items():
+        for task, vals in ts.items():
+            for i, v in enumerate(vals):
+                tid = f"{arm}:{task}:{i}"
+                reg.start(tid, arm=arm, task=task, index=i)
+                reg.finish(tid, outcome="DONE" if v else ("INFRA" if v is None else "STALLED"), score=v,
+                           infrastructure_failure=v is None, human_minutes={"approval_review": 0, "fallback_qa": 0},
+                           labels={"isolation": "MICROVM", "model": "PROVIDER"} if labels is None else labels)
+    return reg
 
 
 def _ready(p):
@@ -283,7 +299,7 @@ def _ready(p):
 
 def _records(p, arms=None, **over):
     arms = arms or ["F", "A", "B", "C", "D", "E", *[ab["id"] for s in p["slices"] for ab in s["ablations"]]]
-    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV) for x in arms}
+    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV, HB) for x in arms}
     for k, v in over.items():
         recs[k] = v
     return recs
@@ -331,7 +347,11 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p))
     assert r["qualification"] == "DESCRIPTIVE" and "audit clearance" in r["qualification_reason"]     # C3/E04
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared())
+    assert r["qualification"] == "DESCRIPTIVE" and "trial register" in r["qualification_reason"]       # EXIT 9
+    r = analyse(p, None, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared(),
+                register=_register(sc))
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
+    assert r["trials"]["count"] == sum(len(v) for ts in sc.values() for v in ts.values())
     blocked = cleared(blocking=True)
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=blocked)
     assert r["qualification"] == "DESCRIPTIVE" and "blocks trials" in r["qualification_reason"]
@@ -339,9 +359,9 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     stale = verify_protocol_review(signed_review(p, body_over={"protocol_digest": "sha256:" + "0" * 64}), trust())
     assert analyse(p, sc, _records(p), review=stale,
                    qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
-    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, _scores(p, f_score=0.52), _records(p), review=good,
-                                                            qualifications=all_qualified(p),
-                                                            clearance=cleared())["comparisons"])
+    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, None, _records(p), review=good,
+                                                            qualifications=all_qualified(p), clearance=cleared(),
+                                                            register=_register(_scores(p, f_score=0.52)))["comparisons"])
 
 
 def test_infrastructure_failures_count_as_zero():
@@ -354,10 +374,10 @@ def test_infrastructure_failures_count_as_zero():
 
 
 @pytest.mark.parametrize("over, why", [
-    ({"B": ArmRecord(100.0, 50.0, 30.0, 0.0, "sha256:" + "f" * 64)}, "different environments"),
-    ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV)}, "not matched"),
-    ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV)}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
-    ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV)}, "finite"),
+    ({"B": ArmRecord(100.0, 50.0, 30.0, 0.0, "sha256:" + "f" * 64, HB)}, "different environments"),
+    ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV, HB)}, "not matched"),
+    ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV, {**HB, "approval_review": 60.0})}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
+    ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV, HB)}, "finite"),
 ])
 def test_budget_and_environment_equivalence_enforced(over, why):
     p = _ready(proto())
@@ -523,3 +543,81 @@ def test_a_slice_qa_manifest_binding_has_a_fixed_shape(bad):
     p = proto()
     p["slices"][0]["qa_manifest"] = bad
     assert any("qa_manifest" in x for x in check_protocol(p))
+
+
+# ------------------------------------------------------------------ checkpoint 12 review EXIT 8-9
+def test_every_started_trial_stays_in_the_statistics(tmp_path):
+    """EXIT 9 / CR-0012 amendment 3: the analysis scores come from the batch's trial register only. A trial started
+    and never ended, a second trial for the same slot (a rerun), scores that differ from the register, or an edited
+    or removed register line refuse it; every outcome is reported by kind."""
+    from asmh.evals.trials import TrialRegister
+    p = _ten(_ready(proto()))
+    sc = _scores(p)
+    sc["F"]["S1-T1"] = [0.0, None, 1.0, 1.0, 1.0]          # a failed and an infrastructure-failed F trial
+    path = tmp_path / "batch.jsonl"
+    reg = _register(sc, path=path)
+    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared())
+    r = analyse(p, None, _records(p), register=reg, **kw)
+    assert r["trials"]["by_outcome"]["F"] == {"DONE": 48, "STALLED": 1, "INFRASTRUCTURE_FAILURE": 1}
+    assert r["trials"]["register_digest"] == TrialRegister.load("batch-1", path).digest
+    with pytest.raises(PolicyDenied, match="differ from the trial register"):
+        cooked = _scores(p)                                        # the failed F trials quietly replaced
+        analyse(p, cooked, _records(p), register=reg, **kw)
+    with pytest.raises(PolicyDenied, match="rerun"):
+        reg.start("again", arm="F", task="S1-T1", index=0)
+    with pytest.raises(PolicyDenied, match="never replaced"):
+        reg.finish("F:S1-T1:0", outcome="DONE", score=1.0, human_minutes={"approval_review": 0, "fallback_qa": 0})
+    reg.start("late", arm="F", task="S1-T1", index=5)
+    with pytest.raises(PolicyDenied, match="never ended"):
+        analyse(p, None, _records(p), register=reg, **kw)
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join(lines[:3] + lines[4:]) + "\n")       # drop one line
+    with pytest.raises(PolicyDenied, match="altered, removed"):
+        TrialRegister.load("batch-1", path)
+
+
+def test_human_cost_is_accounted_by_kind_and_qa_preparation_amortised():
+    """EXIT 8: every arm reports human minutes by kind (approval review, fallback QA, owner audit, QA preparation)
+    adding up to its human_review_minutes; owner audit and QA preparation are charged to arm F, the slice's QA
+    preparation amortised over the F trials of the slice; a missing kind or a wrong total refuses the analysis."""
+    from asmh.evals.trials import TrialRegister
+    reg = TrialRegister("b")
+    for i in range(4):
+        for arm in ("F", "A"):
+            reg.start(f"{arm}{i}", arm=arm, task="S1-T1-build", index=i)
+            reg.finish(f"{arm}{i}", outcome="DONE", score=1.0,
+                       human_minutes={"approval_review": 0 if arm == "F" else 5, "fallback_qa": 10 if i == 0 else 0})
+    s1 = {"S1-T1-build": "SLICE-1"}
+    f = reg.human_minutes("F", audit_minutes=24, qa_preparation_by_slice={"SLICE-1": 120, "SLICE-2": 90},
+                          slice_of_task=s1)
+    assert f == {"approval_review": 0.0, "fallback_qa": 10.0, "owner_audit": 24.0, "qa_preparation": 120.0}
+    a = reg.human_minutes("A", audit_minutes=24, qa_preparation_by_slice={"SLICE-1": 120}, slice_of_task=s1)
+    assert a == {"approval_review": 20.0, "fallback_qa": 10.0, "owner_audit": 0.0, "qa_preparation": 0.0}
+    per = reg.per_trial_qa_preparation(qa_preparation_by_slice={"SLICE-1": 120}, slice_of_task=s1)
+    assert per == {f"F{i}": 30.0 for i in range(4)}
+    with pytest.raises(ValidationError, match="exactly"):
+        reg.start("F9", arm="F", task="S1-T1-build", index=9)
+        reg.finish("F9", outcome="DONE", score=1.0, human_minutes={"approval_review": 0})
+    p = _ready(proto())
+    r = analyse(p, _scores(p), _records(p))
+    assert r["human_cost"]["minutes_by_kind"]["F"] == HB and "amortised" in r["human_cost"]["qa_preparation_method"]
+    assert r["human_cost"]["usd_by_kind"]["F"]["approval_review"] == 37.5
+    for bad, why in [(None, "no human cost breakdown"), ({**HB, "owner_audit": -1}, "finite"),
+                     ({k: v for k, v in HB.items() if k != "fallback_qa"}, "fallback_qa missing"),
+                     ({**HB, "approval_review": 10.0}, "do not add up")]:
+        with pytest.raises(PolicyDenied) as e:
+            analyse(p, _scores(p), _records(p, F=ArmRecord(100.0, 50.0, 30.0, 0.0, ENV, bad)))
+        assert any(why in i for i in e.value.extensions["issues"]), (why, e.value.extensions)
+
+
+@pytest.mark.parametrize("labels, why", [({"isolation": "CONTAINER", "model": "PROVIDER"}, "CONTAINER"),
+                                         ({"isolation": "MICROVM", "model": "TEST_DOUBLE"}, "TEST_DOUBLE"),
+                                         ({}, "UNDECLARED")])
+def test_container_or_test_double_runs_are_never_the_qualified_configuration(labels, why):
+    """E11 / C6: arm F trials that ran in a container (not the microVM the trust zone requires), with a test-double
+    model, or with no declared label are reported as such and keep the result DESCRIPTIVE."""
+    p = _ten(_ready(proto()))
+    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared())
+    r = analyse(p, None, _records(p), register=_register(_scores(p), labels=labels), **kw)
+    assert r["qualification"] == "DESCRIPTIVE" and "E11/C6" in r["qualification_reason"] and why in r["qualification_reason"]
+    assert r["trials"]["label_problems"] and all(a.qualification == "DESCRIPTIVE" for a in r["ablations"])

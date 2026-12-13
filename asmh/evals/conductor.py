@@ -95,13 +95,14 @@ class TrialRecord:
     human_decisions: int = 0                                 # approvals answered through the human port
     completion: dict = field(default_factory=dict)          # phase 1 completion facts at the end: fact -> problem
     progress: list[dict] = field(default_factory=list)      # {"round", "source", "token"}: durable changes seen
+    labels: dict = field(default_factory=dict)              # how it ran (isolation, model provenance; E11/C6)
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
                 "rounds": self.rounds, "actions": list(self.actions), "blockers": list(self.blockers),
                 "errors": list(self.errors), "pending_human": list(self.pending_human),
                 "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
-                "completion": dict(self.completion), "progress": list(self.progress)}
+                "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels)}
 
 
 class Conductor:
@@ -121,7 +122,8 @@ class Conductor:
                  workers: Mapping[str, Callable[[str], list[str]]] | None = None,
                  progress_sources: Mapping[str, Callable[[str], Any]] | None = None,
                  human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
-                 human_wait_s: float | None = None):
+                 human_wait_s: float | None = None,
+                 provenance: Callable[[str], Mapping[str, str]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -130,6 +132,7 @@ class Conductor:
         self.progress_sources = dict(progress_sources or {})     # name -> fn(project_id) -> token of committed state
         self.human_dependencies = dict(human_dependencies or {})  # name -> fn(project_id) -> [what a person must do]
         self.human_wait_s = wall_limit_s if human_wait_s is None else human_wait_s
+        self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
         self._answered: set[str] = set()
@@ -181,6 +184,8 @@ class Conductor:
 
     def _end(self, rec: TrialRecord) -> TrialRecord:
         rec.completion = self.completion()
+        rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED",
+                      **(dict(self.provenance(self.project_id)) if self.provenance else {})}
         return rec
 
     def no_progress_reason(self, rec: TrialRecord) -> str:

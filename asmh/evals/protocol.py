@@ -26,6 +26,7 @@ import yaml
 
 from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
+from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
                               compare_paired)
 
@@ -399,12 +400,15 @@ def _task_means(p: Mapping[str, Any], arm: str, trials: Mapping[str, Sequence[fl
 @dataclass(frozen=True)
 class ArmRecord:
     """What actually happened to one arm: matched budget, actual spend (all components, human review minutes at
-    the protocol rate) and the benchmark environment digest every trial ran in."""
+    the protocol rate) and the benchmark environment digest every trial ran in. `human_minutes_by` breaks the human
+    minutes down by kind (asmh.evals.trials HUMAN_COST_PARTS: approval review, fallback QA, owner audit, amortised QA
+    preparation; EXIT 8) and must add up to `human_review_minutes` (TrialRegister.human_minutes builds it)."""
     budget_usd: float
     model_and_infra_usd: float
     human_review_minutes: float
     optimisation_usd: float
     environment_digest: str
+    human_minutes_by: Mapping[str, float] | None = None
 
     def spent(self, rate_per_hour: float) -> float:
         return self.model_and_infra_usd + self.optimisation_usd + self.human_review_minutes / 60.0 * rate_per_hour
@@ -431,6 +435,10 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
                 out.append(f"arm {x}: {f} must be a finite number >= 0")
         if out:
             continue
+        parts = require_parts(r.human_minutes_by, f"arm {x}")
+        if not parts and abs(sum(float(r.human_minutes_by[k]) for k in HUMAN_COST_PARTS) - r.human_review_minutes) > 1e-6:
+            parts.append(f"arm {x}: human minutes by kind do not add up to human_review_minutes {r.human_review_minutes}")
+        out += parts
         if ref is None or abs(r.budget_usd - ref) > b["tolerance"] * ref:
             out.append(f"arm {x}: budget {r.budget_usd} not matched to {b['matched_to']} ({ref})")
         if r.spent(rate) > r.budget_usd * (1 + b["tolerance"]):
@@ -458,14 +466,25 @@ def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
     return "ACCEPTANCE", "approved protocol digest and enough paired tasks"
 
 
-def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]],
+def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]] | None,
             records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
             review: ProtocolReview | None = None,
-            qualifications: Mapping[str, SliceQualification] | None = None, clearance: Any = None) -> dict:
+            qualifications: Mapping[str, SliceQualification] | None = None, clearance: Any = None,
+            register: Any = None) -> dict:
     """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
     (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
     authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
-    flag). Every arm's budget, actual spend and environment are checked first; any problem refuses the analysis."""
+    flag). Every arm's budget, actual spend and environment are checked first; any problem refuses the analysis.
+
+    `register` (asmh.evals.trials.TrialRegister of the batch): the scores are derived from it, so no started trial
+    can be left out or rerun (EXIT 9); given scores must equal it. Without a register the result is DESCRIPTIVE."""
+    if register is not None:
+        derived = register.scores()
+        if scores is not None and thaw(scores) != derived:
+            raise PolicyDenied("analysis refused: the scores differ from the trial register (no silent discards)")
+        scores = derived
+    if scores is None:
+        raise ValidationError("no scores and no trial register")
     ids = list(slice_ids or REQUIRED_SLICES)
     sl = [s for s in p["slices"] if s["id"] in ids]
     if len(sl) != len(ids):
@@ -482,6 +501,12 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         raise PolicyDenied("analysis refused: arms not comparable", issues=problems)
     quals = qualifications or {}
     qual, why = _qualification(p, review, ids, len(tasks), quals, clearance)
+    if register is None and qual == "ACCEPTANCE":
+        qual, why = "DESCRIPTIVE", "scores are not derived from the batch's trial register (no silent discards, EXIT 9)"
+    labels = [] if register is None else register.label_problems(a["candidate"], RUN_LABELS)
+    if labels and qual == "ACCEPTANCE":
+        qual, why = "DESCRIPTIVE", (f"{len(labels)} {a['candidate']} trials did not run under {RUN_LABELS} "
+                                    f"(E11/C6), e.g. {labels[0]}")
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
     main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
                           mmi=a["mmi"], qualification=qual)
@@ -489,12 +514,23 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     for ab_id, s in abl.items():
         st = list(s["tasks"])
         q, _ = _qualification(p, review, [s["id"]], len(st), quals, clearance)
+        q = "DESCRIPTIVE" if register is None or labels else q
         cand = {t: means[a["candidate"]][t] for t in st}
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
-            "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl])}
+            "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl]),
+            "trials": None if register is None else {"register_digest": register.digest,
+                                                     "batch_id": register.batch_id, "count": len(register),
+                                                     "by_outcome": register.outcomes(),
+                                                     "label_problems": labels},
+            "human_cost": {"minutes_by_kind": {x: dict(records[x].human_minutes_by) for x in [*arms, *abl]},
+                           "rate_per_hour": p["budget"]["human_review_rate"],
+                           "usd_by_kind": {x: {k: float(records[x].human_minutes_by[k]) / 60.0
+                                               * p["budget"]["human_review_rate"] for k in HUMAN_COST_PARTS}
+                                           for x in [*arms, *abl]},
+                           "qa_preparation_method": QA_PREPARATION_METHOD}}
 
 
 def rate_sensitivity(p: Mapping[str, Any], records: Mapping[str, ArmRecord], arms: Sequence[str]) -> dict:
