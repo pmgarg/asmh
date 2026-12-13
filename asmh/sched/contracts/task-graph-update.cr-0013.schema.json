@@ -1,0 +1,266 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://schemas.asmh.local/v1/proposals/task-graph-update.cr-0013.schema.json",
+ "title": "Proposal body: task_graph.update (CR-0013 overlay: planner capability list and SR-24 candidates)",
+ "description": "Task entities and dependency edges (DAG checked) CR-0013 overlay: optional `capabilities` (the planner's capability list; statuses other than DESCOPED are derived, SR-17) and `planning_cycle` (SR-24 candidates; the selection is derived, never taken from the planner). Used only when the body carries one of them; every other body is validated against the frozen schema.",
+ "type": "object",
+ "properties": {
+  "objectives": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "maxItems": 3
+  },
+  "add_tasks": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "client_ref": {
+      "type": "string"
+     },
+     "objective": {
+      "type": "string"
+     },
+     "completion_check": {
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "../common.schema.json#/$defs/taskKind"
+     },
+     "role": {
+      "type": "string",
+      "enum": [
+       "planner",
+       "builder",
+       "verifier",
+       "research"
+      ]
+     },
+     "requirement_refs": {
+      "type": "array",
+      "items": {
+       "$ref": "../common.schema.json#/$defs/versionRef"
+      }
+     },
+     "acceptance_criteria_refs": {
+      "type": "array",
+      "items": {
+       "$ref": "../common.schema.json#/$defs/criterionId"
+      }
+     },
+     "depends_on": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "interface_refs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "required_policies": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "egress_control",
+        "secret_isolation",
+        "tool_policy_hook",
+        "fs_confinement",
+        "subprocess_containment",
+        "resume",
+        "cancel",
+        "telemetry",
+        "subagent_inheritance",
+        "private_model_route"
+       ]
+      }
+     },
+     "risk_class": {
+      "$ref": "../common.schema.json#/$defs/riskClass"
+     },
+     "budget": {
+      "$ref": "../common.schema.json#/$defs/budget"
+     },
+     "repairs_incident": {
+      "$ref": "../common.schema.json#/$defs/id",
+      "description": "Round 8 (K10): the open production incident this REPAIR task repairs; accepted only when the proposing task is that incident's own OPERATIONS task"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "client_ref",
+     "objective",
+     "completion_check",
+     "kind",
+     "role",
+     "requirement_refs",
+     "depends_on",
+     "required_policies",
+     "risk_class",
+     "budget"
+    ]
+   }
+  },
+  "remove_task_ids": {
+   "type": "array",
+   "items": {
+    "$ref": "../common.schema.json#/$defs/id"
+   }
+  },
+  "capabilities": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^CAP-[0-9]+$"
+     },
+     "name": {
+      "type": "string"
+     },
+     "requirement_refs": {
+      "type": "array",
+      "items": {
+       "$ref": "../common.schema.json#/$defs/versionRef"
+      },
+      "minItems": 1
+     },
+     "preserve": {
+      "type": "boolean"
+     },
+     "importance": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+     },
+     "depends_on": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^CAP-[0-9]+$"
+      }
+     },
+     "status": {
+      "const": "DESCOPED"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "name",
+     "requirement_refs"
+    ]
+   },
+   "minItems": 1
+  },
+  "planning_cycle": {
+   "type": "object",
+   "properties": {
+    "candidates": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "objective": {
+        "type": "string"
+       },
+       "class": {
+        "type": "string",
+        "enum": [
+         "PRESERVATION",
+         "REPAIR",
+         "GROWTH",
+         "INVESTIGATION"
+        ]
+       },
+       "capability": {
+        "type": "string"
+       },
+       "signals": {
+        "type": "object",
+        "properties": {
+         "importance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "severity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "dependency_criticality": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "repair_cost": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "regression_history": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "budget_fit": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "expected_gain": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         },
+         "evidence_uncertainty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "importance",
+         "severity",
+         "dependency_criticality",
+         "repair_cost",
+         "regression_history",
+         "budget_fit",
+         "expected_gain",
+         "evidence_uncertainty"
+        ]
+       }
+      },
+      "additionalProperties": false,
+      "required": [
+       "objective",
+       "class",
+       "capability",
+       "signals"
+      ]
+     },
+     "minItems": 1
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "candidates"
+   ]
+  }
+ },
+ "additionalProperties": false,
+ "required": [
+  "objectives",
+  "add_tasks",
+  "remove_task_ids"
+ ],
+ "minProperties": 1
+}
