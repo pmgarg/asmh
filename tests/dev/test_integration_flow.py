@@ -2394,26 +2394,24 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     return p, rec, op, agents[0]
 
 
-def test_trial_conductor_drives_an_evaluation_project_with_the_operator_and_scripted_agents(store):
-    """S1.15.1 / CR-0012 on the composed plane: from an accepted request the conductor gives every actor its turn and
-    fires nothing itself. The scripted DISCOVERY agent's report enters as a proposal, the evaluation operator grants
-    the DISCOVERY approval by its rule (all checks recorded), the router fires P02, the ELICITATION agent drafts the
-    requirement. The trial then STALLS at REQUIREMENTS and the record says exactly why (no APPROVED requirement: the
-    automated requirement review and the spec submission are not composed yet), instead of hanging or guessing."""
+def test_trial_without_verification_composed_fails_closed_at_the_increment(store):
+    """S1.15.1 / CR-0012 negative: the same trial with no evidence store, verifier, merge path or system verification
+    composed. The operator still decides exactly its rule's steps (and submits the spec, amendment 1), but no task
+    is ever SUCCEEDED without independent verification, so the conductor STALLS in IMPLEMENTATION and P10 names why:
+    the build task is not SUCCEEDED, the capability register has no evidence store, the trace has no behavioural
+    evidence. Nothing passes for lack of a component."""
     p, rec, op, agents = trial(store)
-    acts = [(a["actor"], a["action"].split()[0]) for a in rec.actions]
-    assert ("human", "granted") in acts and ("triggers", "project") in acts
-    assert [(k, kind, st) for k, kind, st, _ in agents.acks] == [
-        ("DISCOVERY", "discovery_report.submit", "ACCEPTED"), ("DISCOVERY", "result", "ACCEPTED"),
-        ("ELICITATION", "requirement.draft", "ACCEPTED"), ("ELICITATION", "result", "ACCEPTED")]
-    (d,) = op.log
-    assert d.kind == "DISCOVERY" and d.outcome == "GRANT" and not any(d.checks.values())
-    (a,) = [a for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
-    assert a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
-    assert rec.outcome == "STALLED" and rec.final_state == "REQUIREMENTS" and not rec.errors
-    p03 = next(b for b in rec.blockers if b.get("transition") == "P03")
-    assert p03["failed"] == ["requirement_approved: no APPROVED requirement"]
-    assert p.state("requirement", p.listing("requirement")[0].entity_id) == "DRAFT"
+    assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "IMPLEMENTATION"
+    assert [(d.kind, d.outcome) for d in op.log] == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
+                                                    ("REVIEW", "GRANT"), ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")]
+    assert {t.state for t in p.tasks()} == {"VERIFYING"}
+    (spec,) = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
+    assert spec.state == "GRANTED" and spec.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
+    (r,) = p.listing("requirement")
+    assert r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"}
+    p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
+    assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
+                                                       "trace_report_complete"], p10
 
 
 @needs_grader
