@@ -63,7 +63,7 @@ from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
                                api_token_verifier, broker_effects, sandbox_effects)
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
-from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
+from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
                              threat_model, verification_outcome)
 
@@ -267,7 +267,12 @@ class ControlPlane:
             return guard
         return {"obligations_complete": verified("obligations_complete"),
                 "mandatory_obligations_pass": verified("mandatory_obligations_pass"),
-                **{n: recovery(n) for n in RECOVERY_GUARDS}}
+                **{n: recovery(n) for n in RECOVERY_GUARDS},
+                # S1.16.1: no_unresolved_gap (T12), candidate_current (T22) over the same store and versions
+                **task_verification_guards(evidence_store_of=self.evidence_store_of or (lambda _pid: None),
+                                           current_versions_of=self.current_versions_of
+                                           or (lambda _pid, _d: CurrentVersions()),
+                                           evidence_status=evidence_status)}
 
     def _approval_ok(self, ctx: Any, kind: str):
         """B's approval_current(KIND) on the guard's subject (A's predicates: ASK resolves a consultation suspension,
