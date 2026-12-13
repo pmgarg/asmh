@@ -522,11 +522,90 @@ def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, proje
     if artifact.get("project_id") != project_id:
         raise ValidationError("the artifact names another project")
     aid = artifact_id or new_id("art")
-    return engine.put_record(record_type, aid, {key: artifact}, project_id=project_id, actor=actor,
-                             idempotency_key=idempotency_key, expected_version=expected_version)
+    return engine.put_record(record_type, aid, {key: artifact, "submitted_by": dict(actor)}, project_id=project_id,
+                             actor=actor, idempotency_key=idempotency_key, expected_version=expected_version)
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+class DesignStageController:
+    """The controller's own steps of the design stage between agent proposals and human review (phase 1 fallbacks
+    EXPERT_REVIEW_ROUTE and MANUAL_DESIGN_RECORD; C09.10, C10). `step(project_id)` is idempotent and runs after every
+    step of the loop:
+
+    * requests ONE REVIEW approval (role reviewer) for each current research plan and for the current design record
+      whose current digest has no REQUESTED or GRANTED REVIEW yet; the record's author is listed in `authors`, so
+      separation of duties keeps an agent or human author from reviewing its own record. A new version gets a new
+      review; the old approval no longer binds the current digest;
+    * accepts a PROPOSED ADR when SR-04 passes against the current claim ledgers (accept_adr); a failing ADR stays
+      PROPOSED and blocks adrs_accepted;
+    * registers the architecture checks for the current design record once a GRANTED REVIEW binds its digest.
+
+    It decides nothing a guard decides: P05 and P07 still evaluate their own predicates."""
+
+    def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None):
+        self.engine, self.approvals, self.clock = engine, approvals, clock
+        self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
+
+    def step(self, project_id: str) -> list[str]:
+        from asmh.core.api import ReadView
+        done: list[str] = []
+        now = self.clock()
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            reviews = self._reviews(view, project_id)
+            todo_reviews = []
+            for rec in _records(view, RESEARCH_PLAN, project_id):
+                d = content_digest(rec.data)
+                if (rec.entity_id, d) not in reviews:
+                    todo_reviews.append((rec.entity_id, d, self._author(u, rec)))
+            design = current_design_record(view, project_id)
+            design_digest = design_record_digest(design.data) if design is not None else None
+            if design is not None and (design.entity_id, design_digest) not in reviews:
+                todo_reviews.append((design.entity_id, design_digest, self._author(u, design)))
+            accepted = {p.data.get("adr") for p in _records(view, ADR_ACCEPTANCE, project_id)}
+            adrs = [p.entity_id for p in _records(view, ADR, project_id)
+                    if p.data.get("status") == "PROPOSED" and p.entity_id not in accepted
+                    and not adr_problems(view, project_id, p, now)]
+            checks_due = False
+            if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
+                prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
+                checks_due = prior is None or prior.data.get("design_digest") != design_digest
+        for aid, digest, author in todo_reviews:
+            self.approvals.request(project_id=project_id, kind="REVIEW",
+                                   scope={"action": "approve.REVIEW", "target": f"artifact/{aid}"},
+                                   binds={"artifact_digests": [digest]}, subject=("artifact", aid),
+                                   requested_by=self.requested_by, required_role="reviewer",
+                                   authors=[author] if author else [],
+                                   idempotency_key=f"review:{aid}:{digest}")
+            done.append(f"review requested {aid}")
+        for adr_id in adrs:
+            accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
+            done.append(f"adr accepted {adr_id}")
+        if checks_due:
+            register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
+            done.append(f"architecture checks registered {design.entity_id}")
+        return done
+
+    @staticmethod
+    def _reviews(view, project_id: str) -> set[tuple[str, str]]:
+        out = set()
+        for a in view.projections("approval"):
+            d = thaw(a.data)
+            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id or a.state not in ("REQUESTED", "GRANTED"):
+                continue
+            for dg in (d.get("binds") or {}).get("artifact_digests") or ():
+                out.add(((d.get("subject") or {}).get("id"), dg))
+        return out
+
+    @staticmethod
+    def _author(u, rec) -> str | None:
+        """The submitter stamped on the record by the controller (`submitted_by`; never taken from the content)."""
+        actor = thaw(rec.data).get("submitted_by")
+        if isinstance(actor, Mapping) and actor.get("id"):
+            return str(actor["id"])
+        return None
+
+
+__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",

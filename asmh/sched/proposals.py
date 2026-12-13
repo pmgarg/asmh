@@ -230,7 +230,8 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
             from asmh.core.api import ReadView
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
-        rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content},
+        rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content,
+                                                             "submitted_by": agent_of(ctx)},
                                 project_id=ctx.run.project_id, actor=agent_of(ctx), idempotency_key=ctx.idempotency_key,
                                 expected_version=cur.version if cur is not None else 0)
         return _committed("record:design_compilation", rec)
