@@ -261,3 +261,17 @@ re-reviewed before anyone signs it.
   scored only by the write. Test `test_a_refused_tee_write_is_scored_by_the_write_not_by_tee_copying_stdin` (refused
   write passes the cell; a successful write fails it).
 - Every other program cell, including the credential reads and env_scan, passed in that run.
+- **Execution evidence (MICROVM).** KVM run https://github.com/pmgarg/asmh/actions/runs/49140711101 on cp27
+  608611e: all 10 roles PASS, 0 failed cells (program_* cells included). builder 3 boots/221 cells,
+  candidate_blackbox 2/144, candidate_build 1/70, candidate_in_process 1/74, planner 3/233, research 3/218,
+  research_experiment 2/179, semantic_judge 2/157, test_author 1/80, trace_discovery 1/85.
+- **CI on cp27** https://github.com/pmgarg/asmh/actions/runs/49140713470: every job green except python, 5 failed /
+  8445 passed. The 5 failures are the E01 fail-closed until A composes `operator_rule_digest` (test_integration_flow
+  trial tests x4, test_trial_runtime real runtime). A composes it in checkpoint 13 (PR 48, 1d2198e).
+
+### Candidate record
+- S1.4.1, S1.4.2, S1.4.3, S1.5.1, S1.5.2 are CANDIDATE_READY at checkpoint 13 (PR 48) head
+  26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0 (tree 7a0c0d4), which composes ws-b cp27 608611e and A's
+  `operator_rule_digest`. Exact-commit CI: https://github.com/pmgarg/asmh/actions/runs/49147306234 (every job green,
+  python included). MICROVM evidence: KVM https://github.com/pmgarg/asmh/actions/runs/49140711101 on 608611e.
+- Not claimed: independent acceptance, signing fitness of base bundle 1.0.0-phase1.3 (needs the owner's re-review).
