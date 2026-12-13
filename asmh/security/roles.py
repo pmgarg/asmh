@@ -134,6 +134,15 @@ umount /proc
 exec /asmh-init
 """
 DIRECT_INTERNET = "1.1.1.1:443"
+# The declared test interface of network class test_interface_only (trust-zones.yaml candidate_blackbox: "reachable
+# only by the verification controller through the declared test interface"): one Firecracker vsock device, guest CID
+# 3. The candidate serves its interface on vsock port TEST_INTERFACE_PORT; the controller connects through the vsock
+# Unix socket on the host (the guest cannot open a connection to anything the host does not listen on). A judge reaches
+# the candidate only through the controller's relay on that same port. INTERFACE_DONE_PORT ends the candidate's turn.
+TEST_INTERFACE = "test_interface_only"
+GUEST_CID = 3
+TEST_INTERFACE_PORT = 8080
+INTERFACE_DONE_PORT = 8081
 
 
 def bypass_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
@@ -160,7 +169,7 @@ def guest_devices(plan: VmPlan) -> dict[str, str]:
 
 def role_vm_config(plan: VmPlan, *, kernel: str, rootfs: str, job_drive: str, base_boot_args: str,
                    tap: str | None = None, guest_ip: str | None = None, host_ip: str | None = None,
-                   guest_mac: str = "06:00:ac:10:00:02") -> dict[str, Any]:
+                   guest_mac: str = "06:00:ac:10:00:02", vsock_uds: str | None = None) -> dict[str, Any]:
     if len(plan.drives) > 20:
         raise ValidationError("too many store drives for one VM")
     devs = guest_devices(plan)
@@ -183,6 +192,10 @@ def role_vm_config(plan: VmPlan, *, kernel: str, rootfs: str, job_drive: str, ba
     }
     if tap is not None:
         cfg["network-interfaces"] = [{"iface_id": "eth0", "guest_mac": guest_mac, "host_dev_name": tap}]
+    if vsock_uds is not None:
+        if plan.network != TEST_INTERFACE:
+            raise PolicyDenied(f"role {plan.role}: a vsock test interface only for network class {TEST_INTERFACE}")
+        cfg["vsock"] = {"guest_cid": GUEST_CID, "uds_path": vsock_uds}
     return cfg
 
 
@@ -194,7 +207,12 @@ def check_role_vm_config(cfg: Mapping[str, Any], plan: VmPlan, state_dirs: tuple
     if "mmds-config" in cfg:
         out.append("MMDS (metadata service) must not be configured")
     if "vsock" in cfg:
-        out.append("no vsock channel in a role sandbox")
+        v = cfg["vsock"]
+        if plan.network != TEST_INTERFACE:
+            out.append("no vsock channel in a role sandbox (only the test_interface_only test interface)")
+        elif (not isinstance(v, Mapping) or set(v) != {"guest_cid", "uds_path"} or v.get("guest_cid") != GUEST_CID
+              or not isinstance(v.get("uds_path"), str) or not v["uds_path"].startswith("/")):
+            out.append(f"test interface vsock must be exactly guest_cid {GUEST_CID} and an absolute uds_path")
     roots = [d for d in drives if d.get("is_root_device")]
     if len(roots) != 1 or not roots[0].get("is_read_only") or drives[:1] != roots:
         out.append("exactly one read-only root drive, first")
@@ -232,4 +250,13 @@ def probe_boots(role: str, host_ip: str, allowed_port: int, other_ports: Mapping
             listeners[focus] = allowed_port
         boots.append({"focus": focus, "listeners": listeners,
                       "service_addrs": {s: f"{host_ip}:{p}" for s, p in listeners.items()}})
+    if row["network"] == TEST_INTERFACE:
+        # The test interface: the candidate SERVES it to the controller; any other test_interface_only role (the
+        # semantic judge) REACHES a candidate through the controller's relay. One extra boot, every blocked listener
+        # still up.
+        listeners = {s: other_ports[s] for s in blocked}
+        boots.append({"focus": "test_interface", "listeners": listeners,
+                      "service_addrs": {s: f"{host_ip}:{p}" for s, p in listeners.items()},
+                      "interface": ("serve" if row["stores"].get("frozen_candidate") == "ro" and not reachable
+                                    else "reach")})
     return boots

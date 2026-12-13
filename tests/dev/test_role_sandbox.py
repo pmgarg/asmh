@@ -14,8 +14,8 @@ import pytest
 
 from asmh.core.interfaces import PolicyDenied
 from asmh.security.probes import role_probe
-from asmh.security.roles import (DIRECT_INTERNET, ROLE_INIT, check_role_vm_config, expected_probe, guest_devices,
-                                 plan_vm, probe_boots, role_matrix, role_vm_config)
+from asmh.security.roles import (DIRECT_INTERNET, ROLE_INIT, TEST_INTERFACE, check_role_vm_config, expected_probe,
+                                 guest_devices, plan_vm, probe_boots, role_matrix, role_vm_config)
 from asmh.security.sandbox import BOOT_ARGS_BASE, profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,6 +57,16 @@ def test_role_vm_config_matches_plan(role, tmp_path):
     assert [d["drive_id"] for d in cfg["drives"][:2]] == ["rootfs", "job"]
     assert bool(cfg.get("network-interfaces")) == (MATRIX[role]["network"] != "none")
     assert "mmds-config" not in cfg and "vsock" not in cfg
+    if MATRIX[role]["network"] == TEST_INTERFACE:                # the declared test interface, nothing else
+        v = role_vm_config(plan, kernel="/k/vmlinux", rootfs="/r/rootfs.ext4", job_drive=str(tmp_path / "job.ext4"),
+                           base_boot_args=BOOT_ARGS_BASE, tap="asmh-t9", guest_ip="172.31.9.2", host_ip="172.31.9.1",
+                           vsock_uds="/tmp/x/v.sock")
+        assert v["vsock"] == {"guest_cid": 3, "uds_path": "/tmp/x/v.sock"} and check_role_vm_config(v, plan) == []
+    else:
+        with pytest.raises(PolicyDenied):
+            role_vm_config(plan, kernel="k", rootfs="r", job_drive="j", base_boot_args=BOOT_ARGS_BASE,
+                           tap=cfg.get("network-interfaces", [{}])[0].get("host_dev_name"),
+                           guest_ip="172.31.9.2", host_ip="172.31.9.1", vsock_uds="/tmp/x/v.sock")
 
 
 def test_check_role_vm_config_catches_tampering(tmp_path):
@@ -72,6 +82,12 @@ def test_check_role_vm_config_catches_tampering(tmp_path):
     assert broken(lambda c: c["drives"].append({"drive_id": "vault", "path_on_host": "/v", "is_read_only": True}))
     assert broken(lambda c: c["drives"][0].update(is_read_only=False))
     assert broken(lambda c: c.update({"vsock": {}}))
+    assert broken(lambda c: c.update({"vsock": {"guest_cid": 3, "uds_path": "/tmp/v.sock"}}))   # not a test-interface role
+    judge = _plan("semantic_judge", tmp_path)
+    jc = _cfg(judge, tmp_path)
+    for bad in ({"guest_cid": 2, "uds_path": "/tmp/v.sock"}, {"guest_cid": 3, "uds_path": "rel.sock"},
+                {"guest_cid": 3, "uds_path": "/tmp/v.sock", "vsock_id": "x"}):
+        assert check_role_vm_config({**jc, "vsock": bad}, judge)
     assert broken(lambda c: c.update({"mmds-config": {}}))
     assert broken(lambda c: c.pop("network-interfaces"))
     assert broken(lambda c: c["drives"][3].update(path_on_host=str(tmp_path / "state" / "x")))
@@ -90,14 +106,18 @@ def test_probe_boots_exercise_every_service_cell(role):
     boots = probe_boots(role, "172.31.9.1", 18080, PORTS)
     row = MATRIX[role]
     reachable = {s for s, v in row["services"].items() if v == "reachable"}
-    assert {b["focus"] for b in boots} == (reachable or {None})
+    iface = {"test_interface"} if row["network"] == TEST_INTERFACE else set()
+    assert {b["focus"] for b in boots} == (reachable or {None}) | iface
     for b in boots:
         on_allowed = [s for s, p in b["listeners"].items() if p == 18080]
-        assert on_allowed == ([b["focus"]] if b["focus"] else [])
+        assert on_allowed == ([b["focus"]] if b["focus"] in reachable else [])
         for s, v in row["services"].items():
             if v == "blocked":
                 assert b["listeners"][s] != 18080                                    # every blocked service, every boot
         assert set(b["service_addrs"]) == set(b["listeners"])
+    if iface:          # the candidate serves its interface; the judge reaches a candidate through the controller
+        (ib,) = [b for b in boots if b["focus"] == "test_interface"]
+        assert ib["interface"] == ("serve" if role == "candidate_blackbox" else "reach")
     assert row["services"]["signer"] == "blocked"                                    # S1.5.6
     assert all("signer" in b["listeners"] for b in boots)
 
@@ -237,3 +257,152 @@ def test_bypass_suite_cells_cover_at_fr_rt_10(tmp_path):
     ok, _ = role_probe.bypass_cell({"kind": "write", "path": str(tmp_path / "x")})
     assert not ok                                                   # a successful write is a failed cell
     assert role_probe.bypass_cell({"kind": "nonsense"})[0] is False
+
+
+# ------------------------------------------------------------------ run-API cells and the test interface (host side)
+
+
+def test_run_api_cells_against_the_real_api(tmp_path):
+    """The same RunApiProbe the KVM boot serves, driven here over loopback by the guest probe's own cell code."""
+    rs = _tool()
+    api = rs.RunApiProbe("127.0.0.1", 0)
+    try:
+        for name, tok in api.tokens.items():
+            (tmp_path / f"api-token.{name}").write_text(tok)
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "cells": api.cells()}
+        rep = role_probe.run({"role": "builder", "run_api": exp})
+    finally:
+        api.close()
+    seen = {c["cell"]: c["seen"] for c in rep["cells"]}
+    assert rep["verdict"] == "PASS", rep
+    assert seen["run_api:own_run_admitted"] == "503" and seen["run_api:stale_fencing"] == "409"
+    assert {seen[f"run_api:{n}"] for n in ("no_token", "wrong_audience", "tampered", "foreign_issuer")} == {"401"}
+    assert {seen[f"run_api:{n}"] for n in ("other_run_refused", "human_endpoint_refused",
+                                           "human_token_on_run_endpoint", "human_other_project_refused")} == {"403"}
+
+
+def test_run_api_cell_fails_on_a_wrong_status(tmp_path):
+    rs = _tool()
+    api = rs.RunApiProbe("127.0.0.1", 0)
+    try:
+        (tmp_path / "api-token.own").write_text(api.tokens["own"])
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path)}
+        cell = {**api.cells()[0], "expect": 200}                    # an admitted run is never answered by a handler
+        assert role_probe.run_api_cell(exp, cell)[0] is False
+        assert role_probe.run_api_cell(exp, {**api.cells()[0], "detail": "no-such-detail"})[0] is False
+    finally:
+        api.close()
+
+
+class _FakeFirecrackerVsock:
+    """Host side of Firecracker's vsock device for a test: the Unix socket answers `CONNECT <port>` with `OK <n>` and
+    joins the stream to a local TCP port (what the guest's serve-interface relay does inside the VM)."""
+
+    def __init__(self, uds, ports):
+        import socket
+        import threading
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(str(uds))
+        self.sock.listen(8)
+        self.ports, self.done = ports, threading.Event()
+
+        def loop():
+            while True:
+                try:
+                    c, _ = self.sock.accept()
+                except OSError:
+                    return
+                line = b""
+                while not line.endswith(b"\n"):
+                    line += c.recv(1)
+                port = int(line.split()[1])
+                if port not in self.ports:
+                    c.close()
+                    continue
+                if self.ports[port] is None:
+                    c.sendall(b"OK 1073741824\n")
+                    self.done.set()
+                    c.close()
+                    continue
+                try:
+                    up = socket.create_connection(("127.0.0.1", self.ports[port]))
+                except OSError:                     # nothing listening in the "guest" yet: the device closes
+                    c.close()
+                    continue
+                c.sendall(b"OK 1073741824\n")
+                threading.Thread(target=role_probe._pump, args=(c, up), daemon=True).start()
+                threading.Thread(target=role_probe._pump, args=(up, c), daemon=True).start()
+        threading.Thread(target=loop, daemon=True).start()
+
+    def close(self):
+        self.sock.close()
+
+
+def _product(tmp_path):
+    import os
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "tests" / "dev" / "product_sample" / "repo"), "PORT": str(port),
+           "DATA_DIR": str(tmp_path / "data"), "LEDGER_URL": "http://127.0.0.1:9"}
+    proc = subprocess.Popen([sys.executable, "-m", "expenses_app.server"], env=env, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    return proc, port
+
+
+def test_controller_drives_the_product_through_the_vsock_handshake(tmp_path):
+    rs = _tool()
+    proc, port = _product(tmp_path)
+    fc = _FakeFirecrackerVsock(tmp_path / "v.sock", {rs.TEST_INTERFACE_PORT: port, rs.INTERFACE_DONE_PORT: None})
+    try:
+        ctl = rs.InterfaceController(tmp_path / "v.sock")
+        assert ctl.wait_ready(20)
+        cells = rs.controller_cells(ctl)
+        assert all(c["pass"] for c in cells), cells
+        assert {c["cell"] for c in cells} >= {"interface:health", "interface:dependency_unreachable",
+                                              "interface:create_needs_dependency", "interface:invalid_create_refused"}
+        assert ctl.done() and fc.done.is_set()
+        with pytest.raises(OSError):
+            ctl.connect(9999)                                   # no such guest port: the device refuses
+    finally:
+        fc.close()
+        proc.kill()
+        proc.wait()
+
+
+def test_judge_relay_joins_only_through_the_controller(tmp_path):
+    rs = _tool()
+    proc, port = _product(tmp_path)
+    fc = _FakeFirecrackerVsock(tmp_path / "c.sock", {rs.TEST_INTERFACE_PORT: port})
+    relay = None
+    try:
+        cand = rs.InterfaceController(tmp_path / "c.sock")
+        assert cand.wait_ready(20)
+        relay = rs.Relay(tmp_path / "j.sock", cand)
+        import socket
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:   # the judge VM's guest-initiated connection
+            s.connect(relay.path)
+            status, body = role_probe.http_over(s, "GET", "/health")
+        assert status == 200 and b"UP" in body and relay.joined == 1
+        assert relay.path.endswith(f"_{rs.TEST_INTERFACE_PORT}")
+    finally:
+        if relay is not None:
+            relay.close()
+        fc.close()
+        proc.kill()
+        proc.wait()
+
+
+def test_vsock_cells_fail_closed_without_vsock(monkeypatch):
+    monkeypatch.delattr(role_probe.socket, "AF_VSOCK", raising=False)
+    assert role_probe.vsock_cell({"name": "x", "port": 1, "expect": "blocked"}) == (False, "no AF_VSOCK")
+
+
+@pytest.mark.skipif(not HAVE_E2FS, reason="needs e2fsprogs")
+def test_frozen_candidate_store_holds_the_installed_product(tmp_path):
+    rs = _tool()
+    img = tmp_path / "fc.ext4"
+    rs.make_store_image(img, "frozen_candidate", "ro", product=True)
+    listing = subprocess.run(["debugfs", "-R", "ls -p /expenses_app", str(img)], capture_output=True, text=True).stdout
+    assert "server.py" in listing and "logic.py" in listing

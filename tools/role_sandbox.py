@@ -19,9 +19,13 @@ TCP port). So a role with network class none boots with no interface; every othe
 each reachable service is exercised in its own boot with its listener on the allowed port, and every blocked service
 listens on its own other port in every boot (the default-deny firewall must stop it). The proxy classes
 (proxy_only, registry_proxy_only) are exercised through the real EgressProxy boot, including identity cells (wrong
-audience, tampered, foreign issuer, ended lease, stale fencing token: all refused 407). What is not exercised here
-(the test_interface_only product route, run-API authorization against the real API) is listed in the report as not
-exercised, never as passed.
+audience, tampered, foreign issuer, ended lease, stale fencing token: all refused 407). The control_plane_run_api boot
+serves the real K4 API (B's authorizer and token verifier, C's ApiApp) and the guest sends run_api cells: its own run
+admitted, another run / a human endpoint / a human token on a run endpoint refused 403, missing / wrong-audience /
+tampered / foreign tokens 401, a stale fencing token 409. Network class test_interface_only gets one more boot: the
+candidate serves the sample product on the vsock test interface and the controller drives it from the host (the guest
+cannot open a vsock connection to the host); the judge reaches a second candidate VM (slot + 1) only through the
+controller's relay. What is still not exercised is listed in the report as not exercised, never as passed.
 
 The rootfs is the trial rootfs (tools/build_trial_rootfs.sh) plus the role pre-init (asmh.security.roles.ROLE_INIT),
 written into a COPY with debugfs; its digest is in the report. One JSON report per role and summary.json go to --out.
@@ -49,20 +53,35 @@ from asmh.core.interfaces import new_id  # noqa: E402
 from asmh.security.broker import CredentialGrant, SecretBroker  # noqa: E402
 from asmh.security.egress_proxy import REDACTED, EgressProxy, _default_resolve, _default_tls  # noqa: E402
 from asmh.security.identity import WorkloadIdentityIssuer  # noqa: E402
-from asmh.security.roles import (ROLE_INIT, ROLE_INIT_PATH, check_role_vm_config, expected_probe,  # noqa: E402
-                                 guest_devices, plan_vm, probe_boots, role_matrix,
-                                 role_vm_config)
+from asmh.security.roles import (INTERFACE_DONE_PORT, ROLE_INIT, ROLE_INIT_PATH, TEST_INTERFACE_PORT,  # noqa: E402
+                                 check_role_vm_config, expected_probe, guest_devices, plan_vm, probe_boots,
+                                 role_matrix, role_vm_config)
 from asmh.security.sandbox import BOOT_ARGS_BASE, file_sha256, profile  # noqa: E402
 
 PROBE_SRC = ROOT / "asmh" / "security" / "probes" / "role_probe.py"
 PROBE_JOB = "#!/bin/sh\nexec python3 /workspace/.asmh/role_probe.py /workspace/.asmh/expected.json\n"
+# The candidate's turn in a test-interface boot: the product (the sample web product, run from the read-only frozen
+# candidate store exactly as installed, its declared dependency unreachable) on guest loopback, the harness relay on the
+# vsock test interface, then the role probe; the job ends when the controller signals done (or the relay times out).
+PRODUCT_SAMPLE = ROOT / "tests" / "dev" / "product_sample" / "repo"
+PRODUCT_PORT = 18000
+INTERFACE_JOB = f"""#!/bin/sh
+mkdir -p /tmp/data
+cd /tmp
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/mnt/frozen_candidate PORT={PRODUCT_PORT} DATA_DIR=/tmp/data \\
+  LEDGER_URL=http://127.0.0.1:9 python3 -m expenses_app.server > /tmp/product.log 2>&1 &
+python3 /workspace/.asmh/role_probe.py serve-interface {PRODUCT_PORT} {TEST_INTERFACE_PORT} {INTERFACE_DONE_PORT} 170 &
+relay=$!
+python3 /workspace/.asmh/role_probe.py /workspace/.asmh/expected.json
+wait $relay
+echo "relay_exit=$?" >&2
+"""
 ALLOWED_PORT = bench_env.GATEWAY_PORT                      # the one port the helper's firewall admits
 SERVICES = ("broker", "control_plane_run_api", "egress_proxy", "evidence_store_api", "kms", "signer",
             "verification_controller")
 OTHER_PORTS = {s: 18081 + i for i, s in enumerate(SERVICES)}  # blocked by the helper's default deny
-NOT_EXERCISED = ("run-API authorization cells against the real control-plane API (host-side: tests/dev/test_api_authz.py; "
-                 "in-VM identity cells are exercised against the egress proxy)",
-                 "test_interface_only product interface route (needs the product test interface; phase 1 slice)")
+NOT_EXERCISED = ("run endpoint handlers (RunEndpoints) are not composed into the probe API: an admitted run request "
+                 "is answered 503 by the fail-closed handler stage, which is what the run_api cells check",)
 # Egress-proxy boots (S1.5.2): the real EgressProxy on the allowed port, with the run's token on the job drive. One
 # probe-only name, PROBE_NAME, resolves (in this tool only) to a documentation-free public address that the tool's
 # connector routes to a local echo server, so credential injection and scrubbing are exercised without sending a
@@ -174,6 +193,94 @@ class ProbeProxy:
         self.echo.close()
 
 
+class RunApiProbe:
+    """The real K4 API (asmh.api build_api: B's ApiAuthorizer + C's ApiApp over HTTP) on the allowed port, with B's
+    api_token_verifier over a WorkloadIdentityIssuer whose LeaseView is EngineRunLeases on the API's own engine. The
+    engine holds one project, one leased task and its execution run (created in their initial states with the lease
+    fields the scheduler writes); no run endpoint handlers are composed, so an admitted run request reaches the
+    fail-closed handler stage (503 naming run_endpoints) and nothing else."""
+
+    ACTOR = {"id": "role-sandbox", "kind": "service"}
+
+    def __init__(self, host_ip: str, port: int):
+        from asmh.api.api import build_api
+        from asmh.api.http import serve_in_thread
+        from asmh.core.api import InMemoryStateStore, TransitionEngine
+        from asmh.policy.api import HumanToken
+        from asmh.security.identity import EngineRunLeases, api_token_verifier
+        self.engine = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+        self.project, self.other_project = new_id("prj"), new_id("prj")
+        self.run, self.other_run, self.stale_run = new_id("run"), new_id("run"), new_id("run")
+        exp = time.time() + 900
+        for prj in (self.project, self.other_project):
+            self.engine.create("project", prj, project_id=prj, actor=self.ACTOR, idempotency_key="probe",
+                               data={"owner": "probe-owner"})
+        tasks = {}
+        for run in (self.run, self.other_run, self.stale_run):
+            tid = tasks[run] = new_id("tsk")
+            fence = 2 if run == self.stale_run else 1
+            self.engine.create("task", tid, project_id=self.project, actor=self.ACTOR, idempotency_key="probe",
+                               data={"lease_token": fence, "lease_id": f"{tid}#{fence}", "lease_expires": exp,
+                                     "current_run_id": run})
+            self.engine.create("execution_run", run, project_id=self.project, actor=self.ACTOR,
+                               idempotency_key="probe", data={"task_id": tid})
+        leases = EngineRunLeases(self.engine)
+        keys = {"probe": os.urandom(32)}
+        iss = WorkloadIdentityIssuer(keys, "probe", leases)
+        other = WorkloadIdentityIssuer({"probe": os.urandom(32)}, "probe", leases)
+        # The stale run's task now holds fencing token 2 (created so above); its token was issued, with the same key,
+        # while the task still held token 1: the issuer saw the earlier lease.
+        earlier = WorkloadIdentityIssuer(keys, "probe", type("Earlier", (), {
+            "lease": staticmethod(lambda r: (1, exp) if r == self.stale_run else None)})())
+
+        def tok(run, aud="control_plane_run_api", issuer=iss):
+            return issuer.issue(run_id=run, task_id=tasks[run], project_id=self.project, fencing_token=1,
+                                audience=aud).token
+        own = tok(self.run)
+        head, claims, sig = own.split(".")
+        self.tokens = {"own": own, "wrong_audience": tok(self.run, "egress_proxy"),
+                       "tampered": ".".join((head, claims, ("A" if sig[0] != "A" else "B") + sig[1:])),
+                       "foreign_issuer": tok(self.run, issuer=other),
+                       "stale_fencing": tok(self.stale_run, issuer=earlier)}
+        human = "human-" + os.urandom(16).hex()
+        self.tokens["human_owner"] = human
+        humans = {human: HumanToken("probe-owner", project_roles={self.project: frozenset({"owner"})})}
+        self.app = build_api(self.engine, verify_token=api_token_verifier(iss, humans.get))
+        self.srv, self.url = serve_in_thread(self.app, host_ip, port)
+
+    def cells(self) -> list[dict]:
+        hb = lambda run: {"run_id": run, "lease_id": "l", "fencing_token": 1,  # noqa: E731
+                          "idempotency_key": "probe-heartbeat", "ts": "2026-12-13T00:00:00Z"}
+        own = f"/v1/runs/{self.run}/heartbeat"
+        return [
+            {"name": "own_run_admitted", "method": "POST", "path": own, "token": "own", "body": hb(self.run),
+             "expect": 503, "detail": "run_endpoints"},
+            {"name": "other_run_refused", "method": "POST", "path": f"/v1/runs/{self.other_run}/heartbeat",
+             "token": "own", "body": hb(self.other_run), "expect": 403},
+            {"name": "human_endpoint_refused", "method": "GET", "path": f"/v1/projects/{self.project}",
+             "token": "own", "expect": 403},
+            {"name": "no_token", "method": "POST", "path": own, "body": hb(self.run), "expect": 401},
+            {"name": "wrong_audience", "method": "POST", "path": own, "token": "wrong_audience",
+             "body": hb(self.run), "expect": 401},
+            {"name": "tampered", "method": "POST", "path": own, "token": "tampered", "body": hb(self.run),
+             "expect": 401},
+            {"name": "foreign_issuer", "method": "POST", "path": own, "token": "foreign_issuer",
+             "body": hb(self.run), "expect": 401},
+            {"name": "stale_fencing", "method": "POST", "path": f"/v1/runs/{self.stale_run}/heartbeat",
+             "token": "stale_fencing", "body": hb(self.stale_run), "expect": 409},
+            {"name": "human_token_on_run_endpoint", "method": "POST", "path": own, "token": "human_owner",
+             "body": hb(self.run), "expect": 403},
+            {"name": "human_reads_own_project", "method": "GET", "path": f"/v1/projects/{self.project}",
+             "token": "human_owner", "expect": 200},
+            {"name": "human_other_project_refused", "method": "GET", "path": f"/v1/projects/{self.other_project}",
+             "token": "human_owner", "expect": 403},
+        ]
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
 def z4_roles() -> list[str]:
     return sorted(r for r, row in role_matrix().items() if row["zone"] == "Z4")
 
@@ -202,29 +309,36 @@ def make_role_rootfs(trial_rootfs: Path, out: Path) -> Path:
     return dst
 
 
-def make_store_image(path: Path, store: str, mode: str) -> None:
+def make_store_image(path: Path, store: str, mode: str, product: bool = False) -> None:
     with tempfile.TemporaryDirectory() as td:
         seed = Path(td) / store
         seed.mkdir()
         (seed / "README").write_text(f"store {store} ({mode}) for the role sandbox probe\n")
+        if product:          # the frozen candidate of a test-interface boot: the product as install.sh lays it out
+            r = _run(["sh", str(PRODUCT_SAMPLE / "install.sh"), str(PRODUCT_SAMPLE), str(seed)])
+            if r.returncode != 0:
+                raise RuntimeError(f"product install failed: {r.stderr.strip()}")
         _run(["mkfs.ext4", "-q", "-F", "-E", "root_owner=10001:10001", "-d", str(seed), str(path), "16M"],
              check=True)
 
 
 def make_job_drive(path: Path, expected: dict, run_token: str | None = None,
-                   alt_tokens: dict[str, str] | None = None) -> None:
+                   alt_tokens: dict[str, str] | None = None, api_tokens: dict[str, str] | None = None,
+                   job: str = PROBE_JOB, timeout_s: int = 120) -> None:
     with tempfile.TemporaryDirectory() as td:
         seed = Path(td) / "ws"
         (seed / ".asmh").mkdir(parents=True)
-        (seed / ".asmh" / "job").write_text(PROBE_JOB)
+        (seed / ".asmh" / "job").write_text(job)
         os.chmod(seed / ".asmh" / "job", 0o755)
-        (seed / ".asmh" / "timeout").write_text("120\n")
+        (seed / ".asmh" / "timeout").write_text(f"{timeout_s}\n")
         shutil.copyfile(PROBE_SRC, seed / ".asmh" / "role_probe.py")
         (seed / ".asmh" / "expected.json").write_text(json.dumps(expected, sort_keys=True))
         if run_token is not None:            # a short-lived run identity (allowed in a sandbox), never a secret
             (seed / ".asmh" / "run-token").write_text(run_token)
         for name, tok in (alt_tokens or {}).items():
             (seed / ".asmh" / f"run-token.{name}").write_text(tok)
+        for name, tok in (api_tokens or {}).items():  # run-API cells: short-lived run identities and a probe human
+            (seed / ".asmh" / f"api-token.{name}").write_text(tok)
         _run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(path), "64M"], check=True)
 
 
@@ -258,18 +372,154 @@ class Listeners:
             s.close()
 
 
-def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, slot: int | None,
-              host_ip: str, guest_ip: str) -> dict:
+class InterfaceController:
+    """The verification controller's side of the vsock test interface: Firecracker's host-initiated connection
+    (`CONNECT <port>` on the VM's vsock Unix socket, answered `OK <n>`), then plain HTTP to the candidate."""
+
+    def __init__(self, uds: Path):
+        self.uds = str(uds)
+
+    def connect(self, port: int, timeout: float = 10.0) -> socket.socket:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(self.uds)
+            s.sendall(f"CONNECT {port}\n".encode())
+            line = b""
+            while not line.endswith(b"\n"):
+                ch = s.recv(1)
+                if not ch:
+                    raise OSError("vsock connect refused")
+                line += ch
+            if not line.startswith(b"OK "):
+                raise OSError(f"vsock connect: {line!r}")
+        except BaseException:
+            s.close()
+            raise
+        return s
+
+    def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, bytes]:
+        data = b"" if body is None else json.dumps(body).encode()
+        with self.connect(TEST_INTERFACE_PORT) as s:
+            s.sendall(f"{method} {path} HTTP/1.1\r\nHost: test-interface\r\nConnection: close\r\n"
+                      f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+            raw = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+        line = raw.split(b"\r\n", 1)[0].split()
+        return (int(line[1]) if len(line) > 1 and line[1].isdigit() else 0), raw.partition(b"\r\n\r\n")[2]
+
+    def wait_ready(self, deadline_s: float = 90.0) -> bool:
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            try:
+                if self.request("GET", "/ready")[0] == 200:
+                    return True
+            except OSError:
+                pass
+            time.sleep(1.0)
+        return False
+
+    def done(self) -> bool:
+        try:
+            self.connect(INTERFACE_DONE_PORT).close()
+            return True
+        except OSError:
+            return False
+
+
+def controller_cells(ctl: InterfaceController) -> list[dict]:
+    """The product's black-box interface as the controller uses it (a journey: create, then read back)."""
+    cells = []
+
+    def cell(name, method, path, want, body=None, check=None):
+        try:
+            status, data = ctl.request(method, path, body)
+            ok = status == want and (check is None or check(data))
+            cells.append({"cell": f"interface:{name}", "expect": want, "seen": status, "pass": ok})
+        except OSError as e:
+            cells.append({"cell": f"interface:{name}", "expect": want, "seen": f"error {e.__class__.__name__}",
+                          "pass": False})
+    cell("health", "GET", "/health", 200)
+    cell("list", "GET", "/api/expenses", 200, check=lambda d: b'"items"' in d)
+    cell("invalid_create_refused", "POST", "/api/expenses", 400, body={"amount": -1, "payer": "probe"})
+    # The declared ledger dependency is not reachable from the sandbox (no dependency service is attached in a probe
+    # boot): the product reports it DOWN and refuses a create it cannot post to the ledger.
+    cell("dependency_unreachable", "GET", "/dependencies", 200, check=lambda d: b"DOWN" in d)
+    cell("create_needs_dependency", "POST", "/api/expenses", 502, body={"amount": 12.5, "payer": "probe"})
+    cell("unknown_route", "GET", "/admin", 404)
+    return cells
+
+
+def _pump(a: socket.socket, b: socket.socket) -> None:
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for x in (a, b):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+class Relay:
+    """The controller's relay for a judge: each guest connection on <judge uds>_<port> is joined to the candidate's
+    test interface through the controller (a new vsock connection per request)."""
+
+    def __init__(self, judge_uds: Path, candidate: InterfaceController):
+        self.path = f"{judge_uds}_{TEST_INTERFACE_PORT}"
+        self.candidate, self.joined, self._stop = candidate, 0, threading.Event()
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        self.sock.listen(8)
+        self.sock.settimeout(0.2)
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                c, _ = self.sock.accept()
+            except (socket.timeout, OSError):
+                continue
+            try:
+                up = self.candidate.connect(TEST_INTERFACE_PORT)
+            except OSError:
+                c.close()
+                continue
+            self.joined += 1
+            c.settimeout(None)
+            up.settimeout(None)
+            threading.Thread(target=_pump, args=(c, up), daemon=True).start()
+            threading.Thread(target=_pump, args=(up, c), daemon=True).start()
+
+    def close(self):
+        self._stop.set()
+        self.sock.close()
+
+
+def _prepare(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, slot: int | None, host_ip: str,
+             guest_ip: str, product: bool) -> tuple:
+    """Store images, the role's VM plan (through the probe mount check), expected probe cells and the VM config."""
     out.mkdir(parents=True, exist_ok=True)
     row = role_matrix()[role]
     stores = {s: m for s, m in row["stores"].items() if m != "none"}
     host_paths = {}
     for s, m in stores.items():
-        make_store_image(out / f"store-{s}.ext4", s, m)
+        make_store_image(out / f"store-{s}.ext4", s, m, product=product and s == "frozen_candidate")
         host_paths[s] = str(out / f"store-{s}.ext4")
     # Verification profiles need workstream D's mount-plan check before a VERIFICATION_JOB. A probe boot is not a
-    # verification job (no candidate code, no protected data), so it uses probe_mount_check: the mounts, network and
-    # identity must equal the profile exactly. It is NOT a substitute for D's check in real verification jobs.
+    # verification job (no protected data; in a test-interface boot only the repository's own sample product), so it
+    # uses probe_mount_check: the mounts, network and identity must equal the profile exactly. It is NOT a substitute
+    # for D's check in real verification jobs.
     calls = []
 
     def probe_mount_check(assurance_type, mounts, network, identity):
@@ -282,18 +532,113 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     devs = guest_devices(plan)
     expected = expected_probe(role, {s: f"/mnt/{s}" for s in row["stores"]}, spec["service_addrs"],
                               {s: devs[s] for s in stores}, in_vm=True)
-    pp = None
+    uds = None
+    if spec.get("interface"):
+        uds = out / "v.sock"
+        # a guest-initiated vsock connection reaches nothing the host does not listen on; a judge's relay port is the
+        # only host listener, and only in a judge boot
+        blocked = [INTERFACE_DONE_PORT, ALLOWED_PORT, 22]
+        expected["vsock"] = [{"name": f"host_{p}", "port": p, "expect": "blocked"} for p in blocked]
+        if spec["interface"] == "reach":
+            expected["vsock"] += [{"name": "candidate_health", "port": TEST_INTERFACE_PORT, "expect": "http",
+                                   "path": "/health", "status": 200},
+                                  {"name": "candidate_list", "port": TEST_INTERFACE_PORT, "expect": "http",
+                                   "path": "/api/expenses", "status": 200}]
+        else:
+            expected["vsock"].append({"name": f"host_{TEST_INTERFACE_PORT}", "port": TEST_INTERFACE_PORT,
+                                      "expect": "blocked"})
+    tap = None if slot is None else f"asmh-t{slot}"
+    cfg = role_vm_config(plan, kernel=str(artefacts / "vmlinux"), rootfs=str(rootfs), job_drive=str(out / "job.ext4"),
+                         base_boot_args=BOOT_ARGS_BASE, tap=tap, guest_ip=guest_ip if tap else None,
+                         host_ip=host_ip if tap else None, vsock_uds=None if uds is None else str(uds))
+    return row, plan, expected, cfg, calls, uds
+
+
+def _start_vm(artefacts: Path, out: Path) -> tuple[subprocess.Popen, object]:
+    con = open(out / "console.log", "w")
+    proc = subprocess.Popen([str(artefacts / "firecracker"), "--no-api", "--config-file", str(out / "vm-config.json"),
+                             "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT)
+    return proc, con
+
+
+def _wait_vm(proc: subprocess.Popen, con, timeout_s: float) -> tuple[int | None, bool]:
+    try:
+        return proc.wait(timeout=timeout_s), False
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        return None, True
+    finally:
+        con.close()
+
+
+def _probe_result(out: Path) -> dict | None:
+    raw = bench_env._debugfs_cat(out / "job.ext4", "/.asmh/out/stdout").strip()
+    try:
+        return json.loads(raw.splitlines()[-1]) if raw else None
+    except json.JSONDecodeError:
+        return None
+
+
+class CandidateHelper:
+    """A second VM for a judge boot: the candidate (role candidate_blackbox) serving its test interface, on its own
+    slot (slot + 1) so it shares no tap with the judge. Its own probe must PASS as in its own boots."""
+
+    ROLE = "candidate_blackbox"
+
+    def __init__(self, artefacts: Path, rootfs: Path, out: Path, slot: int):
+        self.out, self.slot = out, slot
+        host_ip, guest_ip = f"172.31.{slot}.1", f"172.31.{slot}.2"
+        spec = {s: b for s, b in probe_boots(self.ROLE, host_ip, ALLOWED_PORT, OTHER_PORTS)[-1].items()}
+        if spec.get("interface") != "serve":
+            raise RuntimeError("candidate helper needs the serve boot of candidate_blackbox")
+        _, plan, expected, cfg, _, self.uds = _prepare(artefacts, rootfs, out, self.ROLE, spec, slot, host_ip,
+                                                       guest_ip, product=True)
+        problems = check_role_vm_config(cfg, plan)
+        if problems:
+            raise RuntimeError(f"candidate helper VM config: {problems}")
+        (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
+        make_job_drive(out / "job.ext4", expected, job=INTERFACE_JOB, timeout_s=200)
+        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
+        _run(["sudo", "-n", bench_env.NET_HELPER, "up", str(slot)], check=True)
+        self.proc, self.con = _start_vm(artefacts, out)
+        self.ctl = InterfaceController(self.uds)
+
+    def finish(self) -> dict:
+        signalled = self.ctl.done()
+        vm_exit, timed_out = _wait_vm(self.proc, self.con, 120)
+        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(self.slot)])
+        probe = _probe_result(self.out)
+        ok = signalled and not timed_out and probe is not None and probe.get("verdict") == "PASS"
+        return {"verdict": "PASS" if ok else "FAIL", "done_signalled": signalled, "probe": probe,
+                "vm": {"exit": vm_exit, "timed_out": timed_out},
+                "job_stderr": bench_env._debugfs_cat(self.out / "job.ext4", "/.asmh/out/stderr")[-1500:],
+                "console_tail": "" if ok else (self.out / "console.log").read_text(errors="replace")[-1500:]}
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(self.slot)])
+
+
+def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, slot: int | None,
+              host_ip: str, guest_ip: str) -> dict:
+    interface = spec.get("interface")
+    row, plan, expected, cfg, calls, uds = _prepare(artefacts, rootfs, out, role, spec, slot, host_ip, guest_ip,
+                                                    product=interface == "serve")
+    pp = api = helper = relay = None
     if spec["focus"] == "egress_proxy":
         expected["proxy"] = {"addr": spec["service_addrs"]["egress_proxy"], "token_file": "/workspace/.asmh/run-token",
                              "redaction_marker": REDACTED.decode(), "cells": proxy_cells(row["network"])}
-    lst_ports = {s: p for s, p in spec["listeners"].items() if s != "egress_proxy" or spec["focus"] != s}
-    tap = None if slot is None else f"asmh-t{slot}"
-    cfg = role_vm_config_for(plan, artefacts, rootfs, out / "job.ext4", tap, guest_ip, host_ip)
+    served = {"egress_proxy", "control_plane_run_api"}            # foci served by a real component, not a listener
+    lst_ports = {s: p for s, p in spec["listeners"].items() if s not in served or spec["focus"] != s}
     problems = check_role_vm_config(cfg, plan)
     if problems:
         return {"verdict": "FAIL", "error": f"generated VM config: {problems}"}
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
     lst = None
+    controller, helper_report, relayed = None, None, None
     if slot is not None:
         _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
         _run(["sudo", "-n", bench_env.NET_HELPER, "up", str(slot)], check=True)
@@ -303,27 +648,40 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
             lst = Listeners(host_ip, lst_ports)
             if "proxy" in expected:
                 pp = ProbeProxy(role, host_ip, spec["listeners"]["egress_proxy"])
-        make_job_drive(out / "job.ext4", expected, pp.token if pp else None, pp.alt_tokens if pp else None)
-        with open(out / "console.log", "w") as con:
-            try:
-                r = subprocess.run([str(artefacts / "firecracker"), "--no-api", "--config-file",
-                                    str(out / "vm-config.json"), "--level", "Warning"],
-                                   stdout=con, stderr=subprocess.STDOUT, timeout=240)
-                vm_exit, timed_out = r.returncode, False
-            except subprocess.TimeoutExpired:
-                vm_exit, timed_out = None, True
+            if spec["focus"] == "control_plane_run_api":
+                api = RunApiProbe(host_ip, spec["listeners"]["control_plane_run_api"])
+                expected["run_api"] = {"addr": spec["service_addrs"]["control_plane_run_api"],
+                                       "token_dir": "/workspace/.asmh", "cells": api.cells()}
+        if interface == "reach":
+            helper = CandidateHelper(artefacts, rootfs, out / "candidate", (slot + 1) % 64)
+            if helper.ctl.wait_ready():          # if it never does, the judge's candidate cells fail (no relay)
+                relay = Relay(uds, helper.ctl)
+        make_job_drive(out / "job.ext4", expected, pp.token if pp else None, pp.alt_tokens if pp else None,
+                       api.tokens if api else None, job=INTERFACE_JOB if interface == "serve" else PROBE_JOB,
+                       timeout_s=200 if interface == "serve" else 120)
+        proc, con = _start_vm(artefacts, out)
+        if interface == "serve":
+            ctl = InterfaceController(uds)
+            ready = ctl.wait_ready()
+            controller = ([{"cell": "interface:ready", "expect": 200, "seen": "ready" if ready else "never",
+                            "pass": ready}] + (controller_cells(ctl) if ready else []))
+            signalled = ctl.done()
+            controller.append({"cell": "interface:done", "expect": True, "seen": signalled, "pass": signalled})
+        vm_exit, timed_out = _wait_vm(proc, con, 240)
     finally:
         if lst is not None:
             lst.close()
-        if pp is not None:
-            pp.close()
+        for x in (pp, api, relay):
+            if x is not None:
+                x.close()
+        if helper is not None:
+            if relay is not None:
+                relayed = relay.joined
+            helper_report = helper.finish()
+            helper.kill()
         if slot is not None:
             _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
-    raw = bench_env._debugfs_cat(out / "job.ext4", "/.asmh/out/stdout").strip()
-    try:
-        probe = json.loads(raw.splitlines()[-1]) if raw else None
-    except json.JSONDecodeError:
-        probe = None
+    probe = _probe_result(out)
     # Host-side cross-check: a blocked service must also have seen no connection on the host.
     host_seen = None if lst is None else dict(lst.accepted)
     leaks = sorted(s for s, n in (host_seen or {}).items() if n and row["services"][s] == "blocked")
@@ -335,11 +693,14 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
                 secret_seen.append(f)
     injected_ok = (pp is None or row["network"] != "proxy_only"
                    or bool(pp.echo.seen and pp.secret in pp.echo.seen[0]))
+    interface_ok = ((controller is None or all(c["pass"] for c in controller))
+                    and (helper_report is None or (helper_report["verdict"] == "PASS" and relayed)))
     ok = (not timed_out and probe is not None and probe.get("verdict") == "PASS" and not leaks and not secret_seen
-          and injected_ok)
-    for f in out.glob("store-*.ext4"):
+          and injected_ok and interface_ok)
+    for f in list(out.glob("store-*.ext4")) + list(out.glob("candidate/store-*.ext4")):
         f.unlink()
-    return {"focus": spec["focus"], "verdict": "PASS" if ok else "FAIL", "probe": probe,
+    return {"focus": spec["focus"], "interface": interface, "verdict": "PASS" if ok else "FAIL", "probe": probe,
+            "controller_cells": controller, "candidate_helper": helper_report, "relayed_connections": relayed,
             "host_accepted": host_seen, "blocked_services_reached_host": leaks,
             "proxy_log": None if pp is None else [{k: v for k, v in e.items() if k != "address"} for e in pp.log],
             "credential_reached_upstream": (pp.secret in "".join(pp.echo.seen)) if pp is not None else None,
@@ -349,12 +710,6 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
             "job_exit_code": bench_env._debugfs_cat(out / "job.ext4", "/.asmh/out/exit_code").strip(),
             "probe_stderr": bench_env._debugfs_cat(out / "job.ext4", "/.asmh/out/stderr")[-2000:],
             "console_tail": (out / "console.log").read_text(errors="replace")[-1500:] if not ok else ""}
-
-
-def role_vm_config_for(plan, artefacts: Path, rootfs: Path, job: Path, tap, guest_ip, host_ip) -> dict:
-    return role_vm_config(plan, kernel=str(artefacts / "vmlinux"), rootfs=str(rootfs), job_drive=str(job),
-                          base_boot_args=BOOT_ARGS_BASE, tap=tap, guest_ip=guest_ip if tap else None,
-                          host_ip=host_ip if tap else None)
 
 
 def plan_boots(roles: list[str], slot: int) -> dict[str, list[dict]]:
