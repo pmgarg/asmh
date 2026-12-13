@@ -1,0 +1,189 @@
+"""C06 committers for agent proposals (C02.9 owner commits; workstream A's ProposalPipeline composes them).
+
+`proposal_committers(requirements_service)` returns {kind: committer}. A committer is `callable(ctx) -> {"entity",
+"id", "version"}`; ctx carries `.proposal`, `.run` (RunView), `.task` (the proposing task's data plus "id" and
+"state"), `.body` and `.idempotency_key`. A's pipeline has already checked the K5 envelope and body, the run, lease
+and fencing token, proposal-kinds.yaml (role and task kind) and the K6 `proposal.commit` decision; any AsmhError
+raised here becomes the REJECTED ack. The committers re-check what is theirs (the proposer pair, body schema,
+project scoping) and never trust agent-supplied identifiers for what they write:
+
+* requirement.draft    -> Requirement in DRAFT (sourcing against the project's submitted elicitation reports)
+* requirement.derive   -> child Requirement in DRAFT (SR-14; derivation_scope review ordered when within scope)
+* requirement.clarify  -> the requirement updated from an answered, unused consultation of this task
+* discovery_report.submit -> discovery report on the project + DISCOVERY approval request; brownfield is decided
+  from committed project data (kind BROWNFIELD or a repository), never from the report
+* consultation.request -> consultation on the task + ASK approval; a blocking one suspends the run (T07)
+* elicitation_report.submit -> record:elicitation_report (TYPED_RECORD elicitation-report) for the task
+* constraint.add       -> record:constraint (K5 entities/constraint), no K2 lifecycle
+
+Identifiers of what a committer creates are derived from (kind, run, idempotency key), so a redelivered proposal
+commits nothing twice.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from asmh.core.api import (
+    NotFound,
+    PolicyDenied,
+    ValidationError,
+    new_id,
+    record_digest,
+    thaw,
+)
+from asmh.req import records
+from asmh.schemas import k5
+
+ACTOR = {"id": "asmh-requirements-service", "kind": "service"}
+ELICITATION_RECORD = "elicitation_report"
+CONSTRAINT_RECORD = "constraint"
+KINDS = ("requirement.draft", "requirement.derive", "requirement.clarify", "discovery_report.submit",
+         "consultation.request", "elicitation_report.submit", "constraint.add")
+
+
+def stable_id(prefix: str, *parts: str) -> str:
+    """A K5 id that is a function of `parts` (same proposal, same id)."""
+    h = hashlib.sha256("\0".join(parts).encode()).digest()
+    return new_id(prefix, ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def _task(ctx) -> dict[str, Any]:
+    t = dict(thaw(ctx.task))
+    if not t.get("id") or not t.get("project_id"):
+        raise ValidationError("proposal context has no proposing task")
+    return t
+
+
+def _key(ctx, kind: str) -> tuple[str, str]:
+    run_id = getattr(ctx.run, "run_id", None) or ""
+    return f"{kind}:{ctx.idempotency_key}", f"{kind}\0{run_id}\0{ctx.idempotency_key}"
+
+
+def _version(svc, machine: str, entity_id: str) -> int:
+    with svc.engine.store.read() as u:
+        p = u.projections.get(machine, entity_id)
+    if p is None:
+        raise NotFound(f"no {machine} {entity_id}")
+    return p.version
+
+
+def _records(svc, record_type: str, project_id: str) -> list[tuple[str, dict[str, Any]]]:
+    with svc.engine.store.read() as u:
+        ps = u.projections.list(f"record:{record_type}")
+    return sorted(((p.entity_id, thaw(p.data)) for p in ps if p.data.get("project_id") == project_id),
+                  key=lambda x: (x[1].get("submitted_seq", 0), x[0]))
+
+
+def is_brownfield(project: Mapping[str, Any]) -> bool:
+    """From committed project data only. Anything but an explicit GREENFIELD project with no repository is treated as
+    brownfield (the stricter discovery rule: the report must reference the repository baseline index)."""
+    return not (project.get("kind") == "GREENFIELD" and not project.get("repository"))
+
+
+def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
+    """`svc` is asmh.req.service.RequirementsService (engine, approvals, jobs, clock)."""
+
+    def draft(ctx):
+        t = _task(ctx)
+        key, seed = _key(ctx, "requirement.draft")
+        mine = [(i, r) for i, r in _records(svc, ELICITATION_RECORD, t["project_id"]) if r.get("task_id") == t["id"]]
+        others = tuple(r["report"] for i, r in _records(svc, ELICITATION_RECORD, t["project_id"])
+                       if r.get("task_id") != t["id"])
+        latest = mine[-1] if mine else None
+        rid = svc.draft(t, ctx.body, idempotency_key=key, reports=others + tuple(r["report"] for _, r in mine[:-1]),
+                        elicitation_report=latest[1]["report"] if latest else None,
+                        elicitation_ref={"artifact_id": latest[0], "digest": latest[1]["digest"]} if latest else None,
+                        req_id=stable_id("req", seed))
+        return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
+
+    def derive(ctx):
+        t = _task(ctx)
+        key, seed = _key(ctx, "requirement.derive")
+        rid = svc.derive(t, ctx.body, idempotency_key=key, req_id=stable_id("req", seed))
+        return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
+
+    def clarify(ctx):
+        t = _task(ctx)
+        records.check_proposer("requirement.clarify", t.get("role"), t.get("kind"))
+        body = records._body("requirement.clarify", ctx.body)
+        req = svc.get("requirement", body["requirement_ref"]["id"])
+        if req.data.get("project_id") != t["project_id"]:
+            raise PolicyDenied("requirement.clarify names a requirement of another project")
+        con = (thaw(svc.get("task", t["id"]).data).get("consultations") or {}).get(body["consultation_id"])
+        if con is not None and con.get("used"):
+            if con.get("clarified") == ctx.idempotency_key:          # redelivered: already applied
+                return {"entity": "requirement", "id": req.entity_id, "version": req.version}
+            raise ValidationError(f"consultation {body['consultation_id']} was already used")
+        rid = svc.clarify(t, body)
+        tp = svc.get("task", t["id"])
+        cons = thaw(tp.data).get("consultations") or {}
+        cons[body["consultation_id"]] = {**cons[body["consultation_id"]], "clarified": ctx.idempotency_key}
+        svc._put("task", t["id"], {"consultations": cons}, "clarification proposal recorded")
+        return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
+
+    def discovery(ctx):
+        t = _task(ctx)
+        project = svc.get("project", t["project_id"])
+        svc.submit_discovery(t, ctx.body, brownfield=is_brownfield(thaw(project.data)))
+        return {"entity": "project", "id": t["project_id"], "version": _version(svc, "project", t["project_id"])}
+
+    def consultation(ctx):
+        t = _task(ctx)
+        records.check_proposer("consultation.request", t.get("role"), t.get("kind"))
+        body = records._body("consultation.request", ctx.body)
+        key, seed = _key(ctx, "consultation.request")
+        svc.consult(t, getattr(ctx.run, "run_id", None), body, idempotency_key=key,
+                    consultation_id=stable_id("evd", seed))
+        return {"entity": "task", "id": t["id"], "version": _version(svc, "task", t["id"])}
+
+    def elicitation(ctx):
+        t = _task(ctx)
+        records.check_proposer("elicitation_report.submit", t.get("role"), t.get("kind"))
+        body = records._body("elicitation_report.submit", ctx.body)
+        rep = body["report"]
+        if rep.get("project_id") != t["project_id"]:
+            raise PolicyDenied("elicitation report of another project")
+        key, seed = _key(ctx, "elicitation_report.submit")
+        aid = stable_id("art", seed)
+        with svc.engine.store.read() as u:
+            seq = u.events.last_seq()
+            prior = u.projections.get(f"record:{ELICITATION_RECORD}", aid)
+        if prior is not None:                                          # redelivered proposal: already committed
+            return {"entity": f"record:{ELICITATION_RECORD}", "id": aid, "version": prior.version}
+        p = svc.engine.put_record(ELICITATION_RECORD, aid, {
+            "artifact_type": "elicitation-report", "data_class": "SPEC", "report": rep, "digest": record_digest(rep),
+            "task_id": t["id"], "run_id": getattr(ctx.run, "run_id", None), "submitted_seq": seq},
+            project_id=t["project_id"], actor=ACTOR, idempotency_key=key)
+        return {"entity": f"record:{ELICITATION_RECORD}", "id": aid, "version": p.version}
+
+    def constraint(ctx):
+        t = _task(ctx)
+        records.check_proposer("constraint.add", t.get("role"), t.get("kind"))
+        body = records._body("constraint.add", ctx.body)
+        key, seed = _key(ctx, "constraint.add")
+        cid = stable_id("con", seed)
+        with svc.engine.store.read() as u:
+            prior = u.projections.get(f"record:{CONSTRAINT_RECORD}", cid)
+        if prior is not None:                                          # redelivered proposal: already committed
+            return {"entity": f"record:{CONSTRAINT_RECORD}", "id": cid, "version": prior.version}
+        data = {"id": cid, "version": 1, "project_id": t["project_id"], "data_class": "SPEC",
+                "created_at": svc.now(), "created_by": {"id": t["id"], "kind": "agent_role"}, **body}
+        if t.get("requirement_refs") and "applies_to" not in data:
+            data["applies_to"] = [dict(r) for r in t["requirement_refs"]]
+        data["digest"] = record_digest({k: v for k, v in data.items() if k != "digest"})
+        issues = k5().issues("entities/constraint.schema.json", data)
+        if issues:
+            raise ValidationError(f"constraint invalid: {issues[:3]}")
+        p = svc.engine.put_record(CONSTRAINT_RECORD, cid, data, project_id=t["project_id"], actor=ACTOR,
+                                  idempotency_key=key)
+        return {"entity": f"record:{CONSTRAINT_RECORD}", "id": cid, "version": p.version}
+
+    return {"requirement.draft": draft, "requirement.derive": derive, "requirement.clarify": clarify,
+            "discovery_report.submit": discovery, "consultation.request": consultation,
+            "elicitation_report.submit": elicitation, "constraint.add": constraint}
+
+
+__all__ = ["ACTOR", "CONSTRAINT_RECORD", "ELICITATION_RECORD", "KINDS", "is_brownfield", "proposal_committers",
+           "stable_id"]
