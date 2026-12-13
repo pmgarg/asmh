@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import ReadView, thaw
+from asmh.core.api import PolicyDenied, ReadView, thaw
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
 from asmh.verify.product_store import ProductEvidenceStore
@@ -60,6 +60,21 @@ def requirements_view(view: Any, project_id: str) -> RequirementsView:
     return RequirementsView(digest=requirements_digest(view, project_id), mandatory_criteria=tuple(sorted(mand)),
                             known_criteria=frozenset(known), mandatory_prohibitions=tuple(sorted(set(prohib))),
                             approved_interfaces=tuple(thaw(comp["interfaces"])) if comp else None)
+
+
+def criteria_texts(view: Any, project_id: str) -> dict[str, dict]:
+    """given/when/then and requirement {id, version} of every criterion of the project's APPROVED, non-stale
+    requirements (committed records)."""
+    out = {}
+    for p in view.projections("requirement"):
+        d = p.data
+        if d.get("project_id") != project_id or p.state != "APPROVED" or d.get("stale"):
+            continue
+        for c in d.get("acceptance_criteria") or []:
+            if isinstance(c, Mapping) and isinstance(c.get("id"), str):
+                out[c["id"]] = {**{k: c.get(k) for k in ("given", "when", "then")},
+                                "requirement": {"id": p.entity_id, "version": d.get("version")}}
+    return out
 
 
 def _rm(path: Path) -> None:
@@ -111,6 +126,21 @@ class ProductValidation:
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
                                         runner=self.runner, engine=self.engine)
 
+    def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
+                             approved_digests: Iterable[str], protocol_digest: str,
+                             operator_allowed: Callable[[str], bool], requirements_digest: str | None = None):
+        """CR-0012 amendment 3: the evaluation operator registers a QA pre-attested slice template for THIS project and
+        its CURRENT requirements (read here from committed state; a ``requirements_digest`` the caller names must equal
+        it, else the registration is refused as stale). See RuntimeManifestRegistry.register_preattested."""
+        req = self.requirements(project_id)
+        if requirements_digest is not None and requirements_digest != req.digest:
+            raise PolicyDenied("CR-0012 A3 item 4: the requirements digest is not the project's current one (stale)")
+        texts = self._view(lambda v: criteria_texts(v, project_id))
+        return self.registry(project_id).register_preattested(template, preattested, req, registrar=registrar,
+                                                              approved_digests=approved_digests,
+                                                              protocol_digest=protocol_digest,
+                                                              operator_allowed=operator_allowed, criteria_texts=texts)
+
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
         req = self.requirements(project_id)
         if self.registry(project_id).active(req.digest) is None:
@@ -144,4 +174,4 @@ class ProductValidation:
             _rm(work)
 
 
-__all__ = ["ProductValidation", "RUNTIME_INTERFACE_KINDS", "requirements_view"]
+__all__ = ["ProductValidation", "RUNTIME_INTERFACE_KINDS", "criteria_texts", "requirements_view"]

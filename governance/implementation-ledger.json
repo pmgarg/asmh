@@ -6883,11 +6883,12 @@
    "note": "batch 27: integration worker sites registered as non-decisions; IMPLEMENTED until CI of the exact commit"
   },
   "S1.18.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-07.md",
     "tests/dev/test_product_runtime.py",
-    "governance/handoffs/phase1-ws-d-batch-19.md"
+    "governance/handoffs/phase1-ws-d-batch-19.md",
+    "governance/handoffs/phase1-ws-d-batch-27.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6898,7 +6899,8 @@
     "asmh/verify/manifest.py",
     "asmh/verify/product_runtime.py",
     "asmh/verify/oracles.py",
-    "asmh/verify/product_store.py"
+    "asmh/verify/product_store.py",
+    "asmh/verify/product_loop.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_product_runtime.py::test_apv01_cannot_start_caught",
@@ -6912,15 +6914,31 @@
     "tests/dev/test_product_runtime.py::test_k08_new_version_never_narrows_silently",
     "tests/dev/test_product_runtime.py::test_k07_unattested_or_candidate_suite_obligation_never_covers",
     "tests/dev/test_product_runtime.py::test_oracle_evaluate_matches_reference",
-    "tests/dev/test_product_runtime.py::test_durable_state_rules_match_reference"
+    "tests/dev/test_product_runtime.py::test_durable_state_rules_match_reference",
+    "tests/dev/test_manifest_preattested.py::test_the_operator_registers_the_attested_template_for_this_project_and_its_current_requirements",
+    "tests/dev/test_manifest_preattested.py::test_only_a_human_qa_attests_never_the_operator",
+    "tests/dev/test_manifest_preattested.py::test_forged_attestations_are_refused",
+    "tests/dev/test_manifest_preattested.py::test_a_modified_obligation_or_template_is_refused",
+    "tests/dev/test_manifest_preattested.py::test_stale_requirements_other_projects_and_non_evaluation_projects_are_refused",
+    "tests/dev/test_manifest_preattested.py::test_coverage_is_exact_in_both_directions_else_a_human_qa",
+    "tests/dev/test_manifest_preattested.py::test_a_reference_criterion_no_trial_criterion_matches_is_named",
+    "tests/dev/test_manifest_preattested.py::test_a_stale_attestation_is_refused_after_the_protocol_moves_on",
+    "tests/dev/test_manifest_preattested.py::test_reference_texts_are_part_of_the_attestation",
+    "tests/dev/test_manifest_preattested.py::test_a_requirements_change_makes_it_stale_and_re_registration_needs_coverage"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-19",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "note": "batch 27: CR-0012 amendment 3 (QA pre-attestation per slice, operator registration with exact bidirectional coverage); IMPLEMENTED until CI of the exact commit",
+   "integration_pending": [
+    {
+     "with": "A+EXIT",
+     "item": "trial conductor: QA pre-attestation per slice (qa_preattestation by a human qa, kept in the owner's protected store), protocol v3 lists template + obligation digests; per trial pv.register_preattested(pid, template, pre, registrar=EVAL_OPERATOR, approved_digests=<protocol qa_preattested>, protocol_digest=<approved v3>, operator_allowed=<evaluation rule>); refusal -> human QA fallback counted in the trial record",
+     "exercise": "phase 1 exit benchmark trials (after owner approval of protocol v3)"
+    }
+   ]
   },
   "S1.18.2": {
    "status": "IMPLEMENTED",
