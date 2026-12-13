@@ -96,6 +96,7 @@ class MergeRequest:
 
 
 BASELINE_RECORD = "verified_baseline"
+OPEN_INTENT_STATES = frozenset({"INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"})   # not CONFIRMED/RECONCILED/ABORTED
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"           # git's empty tree (sha1)
 
 
@@ -263,12 +264,29 @@ class IntegrationController:
             E.append(f"C13.2/G22: current evidence of the candidate is not PASS: {bad}")
         if not ev:
             E.append("no current evidence for the candidate")
+        unrec = self.unreconciled_intents(mr.target_branch, mr_id)
+        if unrec != 0:
+            E.append(f"{unrec if unrec > 0 else 'an unknown number of'} side-effect intents on {mr.target_branch} are "
+                     "not reconciled (merge policy: reconcile first)")
         ctx = {"task": mr.task, "commit": mr.requested_commit, "evidence": [e["id"] for e in ev],
                "evidence_digest": record_digest([thaw(e) for e in ev]), "target_branch": mr.target_branch,
                "target_revision": head, "policy_version": c.policy_version(), "tree": tree,
                "integration": {"digest": mr.integration.digest} if ok else None, "product_validation": pv_ref,
-               "isolation": (c.isolation(mr.task) if c.isolation else None) or "UNDECLARED", "merge_request": mr_id}
+               "isolation": (c.isolation(mr.task) if c.isolation else None) or "UNDECLARED",
+               "unreconciled_intents": unrec, "merge_request": mr_id}
         return E, ctx
+
+    def unreconciled_intents(self, target: str, mr_id: str) -> int:
+        """B's merge policy input (P01): this project's side-effect intents on ``target`` that are not settled
+        (INTENDED, EXECUTING, UNKNOWN, MISMATCH), from committed state. The intent of this merge request itself is not
+        counted (it is INTENDED between authorisation and its I01 claim). No engine: unknown -> refused by authorise."""
+        if self.engine is None:
+            return -1
+        mine = f"merge-request:{mr_id}"
+        with self.engine.store.read() as u:
+            rows = list(u.projections.list("side_effect_intent"))
+        return sum(1 for p in rows if p.state in OPEN_INTENT_STATES and p.data.get("project_id") == self.project_id
+                   and p.data.get("target") == target and p.data.get("origin") != mine)
 
     def authorise(self, mr_id: str) -> str:
         """The trusted controller's authorisation; returns the MERGE intent id."""
