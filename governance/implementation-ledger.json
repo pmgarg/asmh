@@ -6047,7 +6047,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.16.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_kernel_conformance.py",
     "governance/handoffs/phase1-ws-a-batch-27.md",
@@ -6071,7 +6071,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-27.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-27.md",
+    "commit": "39268680d7d99f70584cc16c94f7ab765d9fa5ba",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49091052855"
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
