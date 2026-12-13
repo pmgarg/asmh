@@ -126,9 +126,9 @@ CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
         "RESTRICTS_ONLY", "PlannerAdmission refuses any task that names an incident (R31: incident repairs are "
         "planned by the incident's OPERATIONS task, phase 6)"),
     "proposals/task-graph-update.add_tasks[].risk_class": (
-        "OPEN", "planner-declared and stored on the task; in phase 1 it is read only as part of task_binds (so an "
-        "approval binds it) and by no guard; the gate inputs provider (S1.11.2/3) must derive applicability from the "
-        "change, not from this field, before it is composed"),
+        "RESTRICTS_ONLY", "PlannerAdmission stores max(declared, the project's owner-assessed risk class): the "
+        "planner can raise a task's risk (deeper verification, stricter gates and routes), never lower it below the "
+        "project; a project with no known class admits no task (sched.admission.effective_risk)"),
 }
 
 _NOT_ADMITTED = ("NOT_ADMITTED", "proposal kind not admitted by the phase-1 run sink (RejectAllProposals; C02.9 "
@@ -160,7 +160,6 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/gates/approvals.py::stale_on_change": (
         "NON_AUTHORITY", "marks GRANTED or REQUESTED approvals STALE when a bound version changes (only invalidates)"),
     "asmh/verify/protected_store.py::record_review": (
-        "AUTHORITY", "binds a GRANTED TEST_REVIEW approval to a critical test: kind, human approver, subject, and "
-        "review_binding_problems (the approval binds this exact test body digest and its requirement at the version "
-        "in force now, intact binds_digest; D 48b00ab)"),
+        "OPEN", "binds a GRANTED TEST_REVIEW approval to a critical test and checks kind, human approver and subject, "
+        "but relies on its caller for currency (binding vs current digest); D to compare the binding here"),
 }
