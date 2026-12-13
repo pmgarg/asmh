@@ -83,6 +83,8 @@ def account(view, kind: str, owner_id: str) -> dict[str, Any] | None:
 def _open(view, kind: str, owner_id: str, limits: Mapping[str, float] | None, project_id: str) -> dict[str, Any]:
     cur = account(view, kind, owner_id)
     if cur is not None:
+        if limits is not None:
+            cur["limits"] = dict(limits)    # the CURRENT budget decides (budget.raised resumes a suspended run, T11)
         return cur
     if limits is None:
         raise BudgetExhausted(f"no budget set for {kind} {owner_id}: nothing may be spent (fail closed)")
@@ -121,6 +123,22 @@ def headroom(view, task: Any, extra: Mapping[str, float] | None = None) -> list[
     else:
         why += [f"run {x}" for x in over({"limits": rlim, "spent": {k: 0 for k in DIMENSIONS},
                                           "reserved": {k: 0 for k in DIMENSIONS}}, need)]
+    return why
+
+
+def resume_headroom(view, task: Any, extra: Mapping[str, float] | None = None) -> list[str]:
+    """Why `task`, suspended for budget, could not take `extra` when it runs again (empty = it can, the budget was
+    raised): the project account as in `headroom`, and the suspended run's own account (spent and reserved so far)
+    under the task's CURRENT budget, since a resumed run (R06) keeps its account. A task with no run yet is judged
+    as a fresh run. Used by the T11/T22 guard `suspension_resolved`."""
+    why = headroom(view, task, extra)
+    d = thaw(task.data)
+    run_id = d.get("current_run_id")
+    racc = account(view, "run", run_id) if isinstance(run_id, str) else None
+    rlim = _limits(d.get("budget"))
+    if racc is not None and rlim is not None:
+        why = [w for w in why if not w.startswith("run ")]
+        why += [f"run {x}" for x in over({**racc, "limits": rlim}, amounts(extra))]
     return why
 
 

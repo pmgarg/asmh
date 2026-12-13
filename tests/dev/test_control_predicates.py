@@ -93,6 +93,22 @@ def test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again():
     assert cp.suspension_resolved(w.ctx("task", _suspended(w, "BUDGET_EXHAUSTED")))[0]
 
 
+def test_a_resumed_run_keeps_its_spend_so_only_a_raised_task_budget_resolves_it():
+    from asmh.core.budget import ACCOUNT, run_account_id
+    w = World()
+    t = _suspended(w, "BUDGET_EXHAUSTED")
+    run = new_id("run")
+    w.patch("task", t, current_run_id=run)
+    w.record(ACCOUNT, run_account_id(run), {"kind": "run", "owner_id": run, "project_id": w.prj, "limits": BUDGET,
+                                            "spent": {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 10},
+                                            "reserved": {"tokens": 0, "cost_usd": 0, "wall_seconds": 0}})
+    cp = ControlPredicates(directory=DIR)
+    ok, why = cp.suspension_resolved(w.ctx("task", t))
+    assert not ok and "run tokens" in why                            # the suspended run's account is spent
+    w.patch("task", t, budget={**BUDGET, "tokens": 5000, "cost_usd": 0.5})    # the owner raised the task budget
+    assert cp.suspension_resolved(w.ctx("task", t))[0]
+
+
 def test_consultation_suspension_needs_a_current_ask_approval():
     w = World()
     t = _suspended(w, "CONSULTATION")

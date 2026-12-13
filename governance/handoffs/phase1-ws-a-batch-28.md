@@ -31,6 +31,10 @@ of them, and only in tests. This batch implements the 12 that read control-plane
 * `ProjectCapabilities.guards()`: capabilities_verified (P10) re-derives every capability by SR-17 from the
   current evidence inside the transaction. It never trusts the stored status alone.
 * `TransitionEngine`: T07 records `suspension_reason` (K5 task field) from the primary command's payload.
+* Budget (follow-up commit): a resumed run (R06) keeps its own account, so a budget suspension is resolved only when
+  the project and that run's account, under the task's current budget, can take a first call
+  (`asmh.core.api.budget_resume_headroom`). An open account's limits now follow the current task or project budget,
+  which is how `budget.raised` takes effect.
 
 ## Results
 
