@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, is_id, new_id, thaw
 from asmh.security.api import redact_text, require_project
 
 RECORD = "memory_entry"
@@ -64,7 +64,9 @@ class ProjectMemory:
                  clock: Callable[[], str]):
         self.engine, self.runs, self.clock = engine, runs, clock
 
-    def propose(self, token: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+    def propose(self, token: Any, body: Mapping[str, Any], *, entry_id: str | None = None) -> dict[str, Any]:
+        """`entry_id` (an art_ id) lets a caller that retries the same proposal (the C02.9 pipeline) key the record
+        deterministically; by default a fresh id is minted."""
         body = thaw(body)
         project_id = getattr(token, "project_id", None)
         run_id = getattr(token, "run_id", None)
@@ -78,7 +80,10 @@ class ProjectMemory:
             reason = "provenance: origin_run must be the proposing run of this project"
         else:
             reason = screen(project_id, body)
-        entry_id = new_id("art")
+        if entry_id is None:
+            entry_id = new_id("art")
+        elif not is_id(entry_id, "art"):
+            raise ValidationError("entry_id must be an art_<ULID> id")
         rec = {"entry_id": entry_id, "entry_kind": body["entry_kind"], "data_class": body["data_class"],
                "origin_run": body["origin_run"], "proposed_by": run_id, "at": self.clock(),
                "status": "REJECTED" if reason else "ACCEPTED"}

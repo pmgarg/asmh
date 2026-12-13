@@ -3308,14 +3308,15 @@
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md",
     "governance/handoffs/phase1-ws-b-batch-08.md",
-    "governance/handoffs/phase1-ws-b-batch-09.md"
+    "governance/handoffs/phase1-ws-b-batch-09.md",
+    "governance/handoffs/phase1-ws-b-batch-10.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md",
-    "commit": "07b5dff9417190fe808e0d4e6e2be07294eddca5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49030008720"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "6abf355d75f103d2c9fa0ff65fed43d3ae05dd5e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49090344702"
    },
    "requirements": [
     "FR-POL-05",
@@ -3362,7 +3363,8 @@
     "tests/dev/test_approvals.py::test_waiver_grant_needs_owner_authorization_in_force_and_trusted_c14_records",
     "tests/dev/test_approvals.py::test_owner_authorization_is_verified",
     "tests/dev/test_approvals.py::test_production_register_has_no_owner_key_so_waivers_stay_off",
-    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use"
+    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use",
+    "tests/dev/test_approvals.py::test_escalation_on_an_indeterminate_side_effect_intent"
    ],
    "code_refs": [
     "asmh/policy/approvals.py",
@@ -5388,19 +5390,21 @@
    ]
   },
   "S1.12.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_trace_graph.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
     "tests/dev/test_thread_invalidation.py",
-    "governance/handoffs/phase1-ws-b-batch-08.md"
+    "governance/handoffs/phase1-ws-b-batch-08.md",
+    "tests/dev/test_trace_report.py",
+    "governance/handoffs/phase1-ws-b-batch-10.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md",
-    "commit": "07b5dff9417190fe808e0d4e6e2be07294eddca5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49030008720"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "6abf355d75f103d2c9fa0ff65fed43d3ae05dd5e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49090344702"
    },
    "requirements": [
     "FR-DT-01",
@@ -5417,14 +5421,27 @@
     "tests/dev/test_trace_graph.py::test_endpoint_version_change_makes_links_stale_and_drops_them_from_queries",
     "tests/dev/test_trace_graph.py::test_every_write_is_an_event_and_rebuilds",
     "tests/dev/test_thread_invalidation.py::test_trace_impact_reads_the_view_and_follows_old_version_links",
-    "tests/dev/test_thread_invalidation.py::test_rejected_links_are_not_followed"
+    "tests/dev/test_thread_invalidation.py::test_rejected_links_are_not_followed",
+    "tests/dev/test_trace_report.py::test_complete_in_phase_1_without_semantic_assurance",
+    "tests/dev/test_trace_report.py::test_each_gap_blocks",
+    "tests/dev/test_trace_report.py::test_stale_endpoint_never_counts",
+    "tests/dev/test_trace_report.py::test_discovered_only_links_are_reported_not_blocking",
+    "tests/dev/test_trace_report.py::test_guard_reads_approved_criteria_from_the_view_and_fails_closed",
+    "tests/dev/test_thread_proposals.py::test_trace_link_commits_as_proposed_and_replays",
+    "tests/dev/test_thread_proposals.py::test_trace_link_refusals",
+    "tests/dev/test_thread_proposals.py::test_trace_link_unknown_endpoint_and_bad_body"
    ],
    "code_refs": [
     "asmh/thread/trace.py",
     "asmh/thread/contracts/trace-edge-rules.yaml",
-    "asmh/thread/invalidation.py"
+    "asmh/thread/invalidation.py",
+    "asmh/thread/trace_report.py",
+    "asmh/thread/proposals.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "trace_report_complete (P10) guard is not composed by the control plane yet (WS-A S1.16.1 part 2 provides the node-version resolver); P10 stays fail-closed until then"
+   ]
   },
   "S1.12.2": {
    "status": "CANDIDATE_READY",
@@ -5475,7 +5492,7 @@
    ]
   },
   "S1.12.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_project_memory.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -5495,10 +5512,14 @@
     "tests/dev/test_project_memory.py::test_writes_only_through_validated_proposals",
     "tests/dev/test_project_memory.py::test_poisoned_corpus_is_rejected_and_audited",
     "tests/dev/test_project_memory.py::test_refused_data_classes",
-    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen"
+    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen",
+    "tests/dev/test_thread_proposals.py::test_derived_ids_are_well_formed_and_deterministic",
+    "tests/dev/test_thread_proposals.py::test_memory_commit_and_retry_return_the_same_record",
+    "tests/dev/test_thread_proposals.py::test_memory_refusals_are_recorded_and_stay_refused_on_retry"
    ],
    "code_refs": [
-    "asmh/thread/memory.py"
+    "asmh/thread/memory.py",
+    "asmh/thread/proposals.py"
    ],
    "evidence_scope": "COMPONENT"
   },

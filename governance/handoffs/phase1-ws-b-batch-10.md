@@ -85,3 +85,27 @@ RunCredentials serves credentials.revoke (owner C19.broker):
 - restore() re-applies recorded revocations after a restart.
 
 Workstream A composes both in ControlPlane (checkpoint 8).
+
+## Batch 10c (6abf355, CI https://github.com/pmgarg/asmh/actions/runs/49090344702 green; frozen ref phase1/ws-b-cp10)
+
+- S1.12.1: `asmh/thread/trace_report.py` — SR-11 trace validation report over the trace graph. `trace_guards(current_of)`
+  gives the P10 `trace_report_complete` guard: COMPLETE only when every APPROVED, non-stale requirement criterion is
+  realised, implemented and backed by current behavioural evidence; stale endpoints never count; semantic assurance
+  starts at phase 2. Fails closed without a version resolver or without approved criteria. Not composed yet: WS-A
+  composes it once S1.16.1 part 2 provides node-version resolution. Tests: `tests/dev/test_trace_report.py`.
+- S1.4.3: `escalation.create` on a `side_effect_intent` subject (I06/I09) needs only `subject_binds["side_effect_intent"]`
+  returning BIND_KEYS (WS-A `intent_binds`, ws-a-core 3926868). Test:
+  `tests/dev/test_approvals.py::test_escalation_on_an_indeterminate_side_effect_intent`.
+
+## Batch 10d (proposal committers for WS-A's C02.9 pipeline)
+
+- `asmh.thread.api.proposal_committers(engine, *, current_of, clock)` -> {"memory.propose", "trace_link.propose"}.
+  Committer contract (WS-A asmh/sched/proposals.py): `committer(ctx) -> {"entity", "id", "version"}`; ctx has `.run`
+  (RunView), `.task` (data + "id"), `.body`, `.idempotency_key`; any AsmhError = REJECTED ack.
+- memory.propose: ProjectMemory.propose with the run identity; entry id derived from (run, idempotency key) so a retry
+  returns the same record (a screened refusal stays refused, recorded with reason only). `ProjectMemory.propose` gained
+  an optional `entry_id`.
+- trace_link.propose: PROPOSED only, origin AGENT_PROPOSED, produced_by = {principal {id: run_id, kind: agent_role},
+  run_id, task_id of the proposing task}, the run's project; endpoints resolved through `current_of(view, project_id)`
+  (WS-A trace_node_versions); retry replays, another proposal reusing a link id is refused (Conflict).
+- Tests: tests/dev/test_thread_proposals.py. S1.12.1 and S1.12.3 IMPLEMENTED until CI on this commit is recorded.
