@@ -3188,7 +3188,7 @@
    }
   },
   "S1.4.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3198,9 +3198,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-01.md",
-    "commit": "2f1f15f037adb13e4daac9c0bb5b1e55b1bd7390",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958147552"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "e1466108b5404e93198c61d0fa0379f93e8e5392",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49108236207"
    },
    "requirements": [
     "FR-POL-01",
@@ -3309,7 +3309,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.4.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md",
@@ -3321,8 +3321,8 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "6abf355d75f103d2c9fa0ff65fed43d3ae05dd5e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49090344702"
+    "commit": "e1466108b5404e93198c61d0fa0379f93e8e5392",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49108236207"
    },
    "requirements": [
     "FR-POL-05",
@@ -3518,7 +3518,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3530,10 +3530,10 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
+    "commit": "e1466108b5404e93198c61d0fa0379f93e8e5392",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49108236207",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
+     "https://github.com/pmgarg/asmh/actions/runs/49107051588"
     ]
    },
    "requirements": [
@@ -5391,7 +5391,7 @@
    ]
   },
   "S1.12.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_trace_graph.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -5404,8 +5404,8 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "6abf355d75f103d2c9fa0ff65fed43d3ae05dd5e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49090344702"
+    "commit": "e1466108b5404e93198c61d0fa0379f93e8e5392",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49108236207"
    },
    "requirements": [
     "FR-DT-01",
@@ -5503,7 +5503,7 @@
    ]
   },
   "S1.12.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_project_memory.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -5511,9 +5511,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "506f94e0d1029151cfe4e9802a394d191cdf0a52",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49095255453"
    },
    "requirements": [
     "FR-KN-01"
