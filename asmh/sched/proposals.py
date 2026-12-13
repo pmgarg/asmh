@@ -17,7 +17,9 @@ reasons (fail closed); nothing is retried here:
 6. the owner's committer validates the body semantically and commits through the transition engine; its refusal
    (validation, guard, conflict, policy) becomes the REJECTED ack.
 
-Committers are owner code: this module only routes. `ProposalContext.task` is the proposing task's projection data
+Committers are owner code: this module only routes. A committer takes the ProposalContext (duck-typed: `proposal`,
+`run`, `task`, `body`, `idempotency_key`) and returns a `Committed` or a mapping {entity, id, version}, so owners
+need not import this module. `ProposalContext.task` is the proposing task's projection data
 with its id, so a committer never re-derives who proposed. The composition root binds each kind to its owner's
 service (C requirements, A planner admission and design-stage records, D protected tests and merge requests, B
 memory and trace links)."""
@@ -91,6 +93,8 @@ class ProposalPipeline:
         except AsmhError as e:
             failed = [str(f) for f in ((getattr(e, "extensions", None) or {}).get("failed") or ())]
             return _rejected(pid, [f"{type(e).__name__}: {e}", *failed])
+        if isinstance(committed, Mapping) and {"entity", "id", "version"} <= set(committed):
+            committed = Committed(str(committed["entity"]), str(committed["id"]), int(committed["version"]))
         if not isinstance(committed, Committed):
             return _rejected(pid, ["committer returned no committed reference (fail closed)"])
         return {"proposal_id": pid, "status": "ACCEPTED",

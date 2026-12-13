@@ -198,6 +198,13 @@ def test_a_committer_that_returns_no_reference_is_refused(w):
     assert "no committed reference" in errors(ack)
 
 
+def test_an_owner_committer_may_answer_with_a_plain_reference(w):
+    run = live_run(w)
+    ack = pipeline(w, **{"task_graph.update": lambda ctx: {"entity": "task", "id": ctx.run.task_id, "version": 3}}
+                   ).accept(run, proposal(run, "task_graph.update", graph(w)))
+    assert ack["status"] == "ACCEPTED" and ack["committed"] == {"entity": "task", "id": run.task_id, "version": 3}
+
+
 def test_committers_only_for_kinds_the_contract_lists():
     with pytest.raises(ValueError, match="does not list"):
         ProposalPipeline(InMemoryStateStore(), committers={"task.delete": lambda c: Committed("task", "x", 1)},
