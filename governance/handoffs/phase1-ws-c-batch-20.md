@@ -207,3 +207,13 @@ test_container_sandbox, test_increment_workspace: 56 passed.
   test_pi_greenfield and test_pi_composed 188 passed before this change, 2 CR-0014 runs then fixed by the port.
 - cp14f merges origin/phase1/ws-b-cp23 (5c95271: run_permission_decider, the composed sandbox ports). With it:
   Pi suites + test_run_permissions + test_pi_tool_permissions 190 passed, lint-imports kept, check_phase_plan PASS.
+
+## cp14g: greenfield DESIGN meets the real P07 (A, 14:00 UTC)
+
+The integration composition now implements the design-stage predicates (FLOW_STANDINS = C's three run guards only).
+tests/dev/greenfield.py: `design_compilation(p)` = a full K5 compilation over the APPROVED criteria (interface
+API_OPERATION realising every criterion, its tier-2 obligation, implementation order), which test_pi_greenfield's
+DESIGN run proposes; `after_design` runs A's DesignStageController (cp.design_stage where composed, else the same
+class): step() asks for the REVIEW of the run's design record, the reviewer grants it, D's protected tests are
+admitted where the plane has a protected store, step() registers the architecture checks, then P07. Checked against
+phase1/ws-exit-cp13a 8037a4c merged locally (not pushed) and on this branch: test_pi_greenfield 2 passed each.
