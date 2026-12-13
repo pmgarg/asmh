@@ -173,3 +173,26 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   returned), GRANTED -> ALLOW (reason ask_approval_granted), DENIED/EXPIRED -> DENY; DENY at the rejection limit
   carries `rejection_limit_reached`. No verified bundle: DENY.
 - Tests: tests/dev/test_run_permissions.py (real OPA, signed test bundles incl. an ASK bundle). S1.4.1 IMPLEMENTED.
+
+## 10i. Per-platform pins for the owner's key ceremony on macOS (S1.4.2)
+
+Problem: `tools/fetch_policy_tools.py` always fetched `cosign-linux-amd64`, so `generate-key-pair` failed with
+"exec format error" on the owner's Mac.
+
+- `asmh/security/toolchain.py`: `PLATFORM_PINS` for linux-amd64, darwin-arm64 and darwin-amd64; `host_platform()`
+  picks the table from `platform.system()`/`machine()`. Every other platform (Windows, Linux arm64, ...) raises
+  `Unavailable`, so the callers fail closed. `tool_path` and `cached_path` work per platform. The cache name is now
+  `<tool>-<version>-<platform>`, so a Linux binary left at the old path is never used on a Mac.
+- These are the **same releases the owner already approved** (OPA v1.4.2, cosign v2.5.0), only built for each
+  platform. No version changed and no new tool was added. The digests come from the projects' published checksums
+  (`cosign_checksums.txt` v2.5.0, `opa_*.sha256` v1.4.2). Each binary was downloaded and re-hashed, and the hashes
+  match. The cosign darwin digests equal the ones WS-A gave the owner.
+- `tools/fetch_policy_tools.py`: fetches this platform's pins and refuses unknown platforms (exit 2). A download
+  with the wrong digest is deleted and refused. New option `--path NAME` prints the verified path.
+- `tools/policy_sign.md`: setup uses `COSIGN=$(python3 tools/fetch_policy_tools.py --path cosign)` and lists the
+  supported machines.
+- Tests: `tests/dev/test_policy_toolchain_platforms.py` (17) covers platform selection, refusal of unknown
+  platforms (pins, tool_path, fetch), pins equal to the published digests, and refusal of a wrong digest both at
+  download (file deleted) and at use (a Linux binary where the Mac one should be). The policy, signing and approval
+  suites pass (546) with the real linux binaries under the new cache name.
+- S1.4.2 is back to IMPLEMENTED until CI on this commit is green.
