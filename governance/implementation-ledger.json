@@ -2523,12 +2523,13 @@
     "governance/handoffs/phase1-ws-a-batch-02.md",
     "tests/dev/test_proposals.py",
     "governance/handoffs/phase1-ws-a-batch-32.md",
-    "governance/handoffs/phase1-ws-a-batch-35.md"
+    "governance/handoffs/phase1-ws-a-batch-35.md",
+    "governance/handoffs/phase1-ws-a-batch-36.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-35.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-36.md"
    },
    "requirements": [
     "FR-CP-01",
@@ -2539,7 +2540,8 @@
    "code_refs": [
     "asmh/core/transitions.py",
     "asmh/sched/proposals.py",
-    "asmh/core/evaluation.py"
+    "asmh/core/evaluation.py",
+    "asmh/sched/contracts/task-graph-update.cr-0013.schema.json"
    ],
    "acceptance_tests": [
     "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically",
@@ -2560,7 +2562,8 @@
     "tests/dev/test_evaluation_projects.py::test_forged_evaluation_data_from_any_other_creator_is_refused",
     "tests/dev/test_evaluation_projects.py::test_evaluation_data_can_never_be_changed_or_removed_after_creation",
     "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
-    "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either"
+    "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
+    "tests/dev/test_proposals.py::test_cr_0013_the_planner_sends_its_capabilities_and_candidates_with_the_task_graph"
    ],
    "limitations": [
     "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."
@@ -2780,15 +2783,16 @@
    "note": "Batch 11 (S1.2.1) adds the FAILED_RETRYABLE recovery pass to tick(); the S1.2.3 acceptance tests still pass on it."
   },
   "S1.2.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_planner_admission.py",
-    "governance/handoffs/phase1-ws-a-batch-07.md"
+    "governance/handoffs/phase1-ws-a-batch-07.md",
+    "governance/handoffs/phase1-ws-a-batch-36.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-36.md",
     "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
@@ -2797,14 +2801,16 @@
     "FR-TG-06"
    ],
    "code_refs": [
-    "asmh/sched/admission.py"
+    "asmh/sched/admission.py",
+    "asmh/sched/contracts/task-graph-update.cr-0013.schema.json"
    ],
    "acceptance_tests": [
     "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
     "tests/dev/test_planner_admission.py::test_dangling_dependencies_are_rejected",
     "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
     "tests/dev/test_planner_admission.py::test_oversized_and_malformed_proposals_are_rejected",
-    "tests/dev/test_planner_admission.py::test_kahn_agrees_with_a_dfs_cycle_check"
+    "tests/dev/test_planner_admission.py::test_kahn_agrees_with_a_dfs_cycle_check",
+    "tests/dev/test_proposals.py::test_cr_0013_the_planner_sends_its_capabilities_and_candidates_with_the_task_graph"
    ]
   },
   "S1.2.5": {
