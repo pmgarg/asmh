@@ -412,8 +412,7 @@ def test_str07_the_field_names_include_the_reference_kernel_oracle():
 
 def test_str07_open_entries_are_the_stated_gaps():
     """OPEN is an honest gap, not a pass: the list is pinned so a new OPEN entry is a visible change."""
-    assert sorted(f for f, (k, _) in CLAIM_CONTROLS.items() if k == "OPEN") == [
-        "proposals/task-graph-update.add_tasks[].risk_class"]
+    assert sorted(f for f, (k, _) in CLAIM_CONTROLS.items() if k == "OPEN") == []
     assert sorted(f for f, (k, _) in GRANTED_USES.items() if k == "OPEN") == [
         "asmh/verify/protected_store.py::record_review"]
 

@@ -2749,7 +2749,7 @@
    "note": "Batch 11 (S1.2.1) adds the FAILED_RETRYABLE recovery pass to tick(); the S1.2.3 acceptance tests still pass on it."
   },
   "S1.2.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_planner_admission.py",
     "governance/handoffs/phase1-ws-a-batch-07.md"
@@ -2846,7 +2846,7 @@
    ]
   },
   "S1.2.7": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_scheduler.py",
     "tests/dev/test_planner_admission.py",
@@ -6138,11 +6138,15 @@
     "tests/dev/test_structural_conformance.py::test_str08_every_use_of_granted_is_registered",
     "tests/dev/test_structural_conformance.py::test_str08_authority_uses_compare_the_binding",
     "tests/dev/test_structural_conformance.py::test_str09_an_approval_bound_to_one_version_does_not_authorise_the_next",
-    "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants"
+    "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants",
+    "tests/dev/test_planner_admission.py::test_a_planner_can_raise_a_task_risk_class_but_never_lower_it_below_the_project",
+    "tests/dev/test_planner_admission.py::test_a_project_without_a_known_risk_class_admits_no_task",
+    "tests/dev/test_planner_admission.py::test_risk_enum_matches_k5"
    ],
    "code_refs": [
     "asmh/core/claims.py",
-    "tests/dev/test_structural_conformance.py"
+    "tests/dev/test_structural_conformance.py",
+    "asmh/sched/admission.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
