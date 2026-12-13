@@ -6,22 +6,24 @@ Exports the egress deny-floor helpers (C19.2), the pinned tool chain (OPA, cosig
 from asmh.security.egress import canonical_host, is_metadata_host  # noqa: F401
 from asmh.security.toolchain import PINS, PinnedTool, tool_path  # noqa: F401
 from asmh.security.dsse import (IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, VerifiedEnvelope, generate_key_pair,  # noqa: F401
-                                key_id, pae, sign_envelope, verify_envelope, verify_signature)
+                                add_signature, key_id, pae, sign_envelope, verify_envelope, verify_signature)
 
 __all__ = ["canonical_host", "is_metadata_host", "PINS", "PinnedTool", "tool_path", "IN_TOTO_PAYLOAD_TYPE",
-           "CosignKeySigner", "VerifiedEnvelope", "generate_key_pair", "key_id", "pae", "sign_envelope",
+           "CosignKeySigner", "VerifiedEnvelope", "add_signature", "generate_key_pair", "key_id", "pae", "sign_envelope",
            "verify_envelope", "verify_signature"]
 from asmh.security.signer import (SignatureLogEntry, SignerKeyRegister, SigningService,  # noqa: F401,E402
                                   accepted_identities)
 
 __all__ += ["SignatureLogEntry", "SignerKeyRegister", "SigningService", "accepted_identities"]
-from asmh.security.identity import ProjectScoped, WorkloadIdentityIssuer, require_project  # noqa: F401,E402
+from asmh.security.identity import (EngineRunLeases, ProjectScoped, WorkloadIdentityIssuer,  # noqa: F401,E402
+                                    api_token_verifier, require_project)
 from asmh.security.model_routes import redact_text  # noqa: F401,E402
 from asmh.security.broker import CredentialGrant, SecretBroker  # noqa: F401,E402
 from asmh.security.egress_proxy import EgressProxy  # noqa: F401,E402
 from asmh.security.roles import plan_vm, role_matrix  # noqa: F401,E402
 
-__all__ += ["ProjectScoped", "WorkloadIdentityIssuer", "require_project", "redact_text", "CredentialGrant",
+__all__ += ["EngineRunLeases", "api_token_verifier", "ProjectScoped", "WorkloadIdentityIssuer", "require_project",
+            "redact_text", "CredentialGrant",
             "SecretBroker", "EgressProxy", "plan_vm", "role_matrix"]
 from asmh.security.telemetry import DEFAULT as TELEMETRY_REDACTOR  # noqa: F401,E402
 from asmh.security.telemetry import Redactor, RedactingSink, canary_hits  # noqa: F401,E402
