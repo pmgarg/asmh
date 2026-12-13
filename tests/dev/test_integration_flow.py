@@ -42,6 +42,7 @@ from asmh.sched.leases import lease_of
 from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_verify_service import needs_grader  # noqa: E402 (the real isolated executor: required in CI)
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -2279,7 +2280,7 @@ class MergePolicy:                      # B's policy engine port for git.merge: 
         return kind == "MERGE" and branch == "main"
 
 
-def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None, run_result_of=None,
+def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
@@ -2321,6 +2322,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.product_repo = _product_repo(p.work)
     build_job = None
     if evidence is not None:
+        from asmh.adapters.api import run_result_of as c_run_result_of       # C: the durable K1 run result
         from asmh.verify.api import EvidencePublisher, build_jobs
         from asmh.verify.service import DockerExecutor, VerifierService
         (p.work / "verify").mkdir(parents=True, exist_ok=True)
@@ -2330,7 +2332,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         vc = p.cp.verification(verifier, pub)
         build_job = build_jobs(p.eng, repo_of=lambda d: p.repos.get(d.get("current_run_id")), product_of=lambda pid: TRIAL_PRODUCT,
                                protected_store_of=p.cp.protected_store_of,
-                               **({"run_result_of": run_result_of(agents)} if run_result_of else {}))
+                               run_result_of=c_run_result_of)
     else:
         vc = p.cp.verification(None, None)
     jobs = p.cp.protected_test_jobs(BUDGET)
@@ -2339,7 +2341,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         return [" ".join(str(x) for x in (a.get("action"), a.get("task") or a.get("obligation"),
                                           a.get("failed") or a.get("reason") or "") if x) for a in acts
                 if a.get("action") not in ("JOB_OPEN",)]
-    workers = {"protected_tests": lambda pid: said(jobs.order_missing(pid)),
+    workers = {"operator": lambda pid: op.submit_specs(pid, p.cp.requirements),     # CR-0012 amendment 1
+               "protected_tests": lambda pid: said(jobs.order_missing(pid)),
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
                "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
     if evidence is not None:
@@ -2413,35 +2416,53 @@ def test_trial_conductor_drives_an_evaluation_project_with_the_operator_and_scri
     assert p.state("requirement", p.listing("requirement")[0].entity_id) == "DRAFT"
 
 
-def test_trial_conductor_reaches_implementation_with_operator_test_reviews(store, evidence):
-    """S1.15.1 / CR-0012 amendments 1-2 on the composed plane, past the design stage. The spec is submitted for the
-    requirement (the automated review attachment and the operator's spec submission are C's next item: here the
-    submission is made once, as the owner would). From there the conductor alone: the operator grants SPEC and the
-    REVIEWs, D's verification worker settles every pre-specification task (T12 by the controller over B's signed
-    evidence), D orders the protected-test authoring job, the scripted verifier submits its test, the operator decides
-    the TEST_REVIEW of the critical requirement's test by its rule, D binds the review, P07 fires, the planner runs, and
-    the project is in IMPLEMENTATION. Nothing is fired by hand after the spec submission."""
-    p, rec, op, agents = trial(store, evidence=evidence, rounds=60)
-    assert rec.outcome == "STALLED" and rec.final_state == "REQUIREMENTS"
-    (r,) = p.listing("requirement")
-    p.req.submit_spec(r.entity_id, review=REVIEW, elicitation_report=None, idempotency_key="spec-1")
-    rec = p.conductor.run()
+@needs_grader
+def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evidence, base_registry, tmp_path):
+    """S1.15.1 (EXIT) / CR-0012 amendments 1-2: the phase 1 loop on the composed plane, from an accepted request to a
+    verified increment, driven only by the conductor: scripted agents (the model is the only double), the evaluation
+    operator by its frozen rule (DISCOVERY, the SPEC submit act, SPEC, the two REVIEWs, TEST_REVIEW), the QA human
+    registering the runtime manifest, and the owners' workers: D verifies every task in the real isolated executor and
+    signs the evidence with B's producer; D orders and binds the protected test; the builder's merge request goes
+    through D's integration verification, the MERGE_CANDIDATE product validation in the real product sandbox, B's I01
+    re-decision on the signed base bundle (only the integration controller may merge) and A's side-effect executor;
+    D records the verified baseline; B's trace maintainer derives realises, verifies and implements; P10 fires; D's
+    system verification of the merged main passes and P12's system_evidence_current holds (DONE). Nothing is fired by
+    hand, nothing is stood in."""
+    earlier = set(USED_STANDINS)
+    USED_STANDINS.clear()
+    try:
+        p, rec, op, agents = trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
+                                   policy_registry=base_registry)
+        used = set(USED_STANDINS)
+    finally:
+        USED_STANDINS.update(earlier)
     assert not rec.errors, rec.errors
-    assert rec.final_state == "IMPLEMENTATION" and rec.outcome == "STALLED"
-    kinds = {k: v for k, v in ((t.data.get("kind"), t.state) for t in p.tasks())}
-    assert all(kinds[k] == "SUCCEEDED" for k in ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB",
-                                                 "PLANNING")), kinds
+    assert rec.outcome == "DONE" and rec.final_state == "VERIFICATION", (rec.outcome, rec.blockers)
+    assert used == set(), f"the loop ran on stand-ins: {sorted(used)}"
+    kinds = {t.data.get("kind"): t.state for t in p.tasks()}
+    assert kinds == dict.fromkeys(("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB", "PLANNING",
+                                   "IMPLEMENTATION"), "SUCCEEDED"), kinds
+    assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), agents.acks
     decided = [(d.kind, d.outcome) for d in op.log]
-    assert ("SPEC", "GRANT") in decided and ("TEST_REVIEW", "GRANT") in decided and decided.count(("REVIEW", "GRANT")) == 2
-    (tr,) = [d for d in op.log if d.kind == "TEST_REVIEW"]
-    assert not any(tr.checks.values()) and set(tr.checks) == {
-        "test_admitted", "test_binds_exact_body_and_current_requirement", "obligation_tier2_of_reviewed_current_design",
-        "criterion_within_obligation", "authored_without_candidate"}
-    (a,) = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
-    assert a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
-    assert [x for x in rec.actions if x["actor"] == "triggers" and x["action"].endswith(" P07")]
-    p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
-    assert any(f.startswith("increment_tasks_succeeded") for f in p10["failed"])
+    assert decided == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"), ("REVIEW", "GRANT"),
+                       ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")], decided
+    assert all(not any(d.checks.values()) for d in op.log)
+    fired = [x["action"].split()[-1] for x in rec.actions if x["actor"] == "triggers" and x["action"].startswith("project")]
+    assert fired == ["P02", "P03", "P05", "P07", "P10"], fired
+    (mr,) = p.listing("record:merge_request")
+    assert mr.data["status"] == "MERGED" and mr.data["reconciliation"]["status"] == "MATCH"
+    (intent,) = p.listing("side_effect_intent")
+    assert intent.data["kind"] == "MERGE" and intent.state in ("CONFIRMED", "RECONCILED")
+    from asmh.sched.integration.controller import latest_verified_baseline
+    base = latest_verified_baseline(p.eng, p.prj)
+    impl = p.task_of("IMPLEMENTATION")
+    assert base["verified_commit"] == impl.data["verification_job"]["candidate"]
+    assert base["commit"] == mr.data["reconciliation"]["merge_commit"]
+    edges = sorted({x.data["edge"] for x in p.listing("record:trace_link") if x.data["validation"]["status"] == "VALIDATED"})
+    assert edges == ["implements", "realises", "verifies"], edges
+    (sv,) = p.listing("record:system_verification")
+    assert sv.data["outcome"] == "PASS"
+    assert p.conductor.verified_increment() is True
 
 
 def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):

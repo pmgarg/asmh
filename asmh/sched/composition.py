@@ -262,7 +262,8 @@ class ControlPlane:
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
-                                                jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso)
+                                                jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
+                                                operator_allowed=self.operator_allowed)   # CR-0012 amendment 1
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}

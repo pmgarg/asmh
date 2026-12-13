@@ -8,8 +8,9 @@ What it is and is not:
 * it acts only on evaluation projects (A's engine: `evaluation` data only from the trial runner at creation, never
   changed after) whose protocol digest is owner-approved and carries the CURRENT rule digest (`RuleCheck`, which is
   also the port B's approval guards call before accepting the operator);
-* it decides only DISCOVERY (owner), SPEC (owner) and REVIEW (reviewer) of a research plan or design record; every
-  other approval is left open, so it expires (expiry counts as deny) and the trial records that a human was needed;
+* it decides only DISCOVERY (owner), SPEC (owner), REVIEW (reviewer) of a research plan or design record and
+  TEST_REVIEW (reviewer) of an admitted protected test (amendment 2), and does one non-approval act, SPEC_SUBMIT
+  (amendment 1: `submit_specs`); every other approval is left open, so it expires (expiry counts as deny) and the trial records that a human was needed;
 * it grants only when every check of its kind passes and denies otherwise, giving the failed checks; it never
   decides as requester or author (B's separation_of_duties re-checks this in the committing transaction, and B's
   binds_digest_current refuses a grant on content that changed since it was read);
@@ -84,7 +85,7 @@ class RuleCheck:
 class OperatorDecision:
     approval_id: str
     kind: str
-    outcome: str                 # GRANT | DENY | LEFT_OPEN
+    outcome: str                 # GRANT | DENY | LEFT_OPEN; SUBMIT for the SPEC_SUBMIT act (approval_id = requirement)
     checks: dict[str, str]       # check -> "" (passed) or the reason it failed
     rule_digest: str
     reason: str = ""
@@ -106,6 +107,7 @@ class EvaluationOperator:
         self.digest = rule_digest(self.rule)
         self.pairs = allowed_pairs(self.rule)
         self.log: list[OperatorDecision] = []
+        self._acted: set[tuple[str, str]] = set()
 
     def decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
         a = thaw(approval)
@@ -125,6 +127,44 @@ class EvaluationOperator:
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason)
+
+    def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
+        """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
+        requirement whose automated review is attached to its CURRENT version and passes the SPEC checks, through C's
+        `requirements.submit_attached_spec` (which accepts a service actor only where the composition's
+        operator_allowed port says so). A requirement whose checks fail is left for a human; each (requirement,
+        reviewed version) is decided and logged once."""
+        with self.store.read() as u:
+            project = u.projections.get("project", project_id)
+            ok, _ = self.rule_check(None if project is None else project.data)
+            drafts = [] if not ok else sorted(
+                (p for p in u.projections.list("requirement") if p.data.get("project_id") == project_id
+                 and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+        out = []
+        for p in drafts:
+            d = thaw(p.data)
+            key = (p.entity_id, record_digest(d.get("review_binding")))
+            if key in self._acted:
+                continue
+            attached = requirements.attached_review(p.entity_id)
+            if attached is None:
+                continue                                 # no review on the current version yet: wait, decide nothing
+            by = d.get("created_by") or {}
+            checks = {"automated_review_attached_to_current_version": "", **self._spec_checks(d),
+                      "operator_not_author": ("the operator authored the requirement"
+                                              if OPERATOR["id"] in ((by.get("id") if isinstance(by, Mapping) else by),
+                                                                    *(d.get("authors") or ())) else "")}
+            failed = {k: v for k, v in checks.items() if v}
+            self._acted.add(key)
+            self.log.append(OperatorDecision(p.entity_id, "SPEC_SUBMIT", "LEFT_OPEN" if failed else "SUBMIT", checks,
+                                             self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items())))
+            if failed:
+                out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
+                continue
+            requirements.submit_attached_spec(p.entity_id, actor=dict(OPERATOR),
+                                              idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
+            out.append(f"submitted SPEC of {p.entity_id}")
+        return out
 
     def _leave(self, a: Mapping[str, Any], why: str) -> None:
         self.log.append(OperatorDecision(a.get("id", ""), str(a.get("kind")), "LEFT_OPEN", {}, self.digest, why))
@@ -147,7 +187,10 @@ class EvaluationOperator:
         req = u.projections.get("requirement", subj.get("id", "")) if subj.get("type") == "requirement" else None
         if req is None or req.data.get("project_id") != project.get("project_id"):
             return {"requirement_review_all_pass": "the SPEC approval is not about a requirement of this project"}
-        d = thaw(req.data)
+        return self._spec_checks(thaw(req.data))
+
+    @staticmethod
+    def _spec_checks(d: Mapping[str, Any]) -> dict[str, str]:
         rev = d.get("review") or {}
         not_pass = [k for k in ("unambiguity", "completeness", "consistency", "testability") if rev.get(k) != "PASS"]
         crits = d.get("acceptance_criteria") or []
