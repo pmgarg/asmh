@@ -5814,7 +5814,9 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "tests/dev/test_control_predicates.py",
-    "governance/handoffs/phase1-ws-a-batch-28.md"
+    "tests/dev/test_design_stage.py",
+    "governance/handoffs/phase1-ws-a-batch-28.md",
+    "governance/handoffs/phase1-ws-a-batch-30.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -5829,22 +5831,38 @@
     "tests/dev/test_control_predicates.py::test_new_version_approved_needs_an_approved_successor",
     "tests/dev/test_control_predicates.py::test_depth_selector_c09_1",
     "tests/dev/test_control_predicates.py::test_trigger_facts_come_only_from_a_service_identity",
-    "tests/dev/test_control_predicates.py::test_capabilities_verified_is_rederived_from_current_evidence_in_the_transaction"
+    "tests/dev/test_control_predicates.py::test_capabilities_verified_is_rederived_from_current_evidence_in_the_transaction",
+    "tests/dev/test_design_stage.py::test_sr01_coverage_matches_the_reference_kernel",
+    "tests/dev/test_design_stage.py::test_schema_comparator_matches_the_reference_kernel",
+    "tests/dev/test_design_stage.py::test_research_is_resolved_only_by_an_expert_review_of_every_current_plan",
+    "tests/dev/test_design_stage.py::test_research_fails_closed_once_the_pipeline_phase_is_reached",
+    "tests/dev/test_design_stage.py::test_artifacts_are_validated_against_k5_and_bound_by_their_content_digest",
+    "tests/dev/test_design_stage.py::test_an_adr_is_accepted_only_by_the_controller_against_reviewed_supported_claims",
+    "tests/dev/test_design_stage.py::test_unresolved_limitations_at_level_2_need_a_risk_acceptance_bound_to_the_adr",
+    "tests/dev/test_design_stage.py::test_design_coverage_is_derived_from_the_current_manual_record_never_claimed",
+    "tests/dev/test_design_stage.py::test_arch_checks_are_registered_for_the_current_design_record_only",
+    "tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation",
+    "tests/dev/test_design_stage.py::test_an_interface_redefinition_needs_review_unless_identical",
+    "tests/dev/test_design_stage.py::test_architecture_selection_is_rederived_for_medium_risk_and_reviewed"
    ],
    "code_refs": [
     "asmh/sched/predicates.py",
     "asmh/sched/convergence.py",
     "asmh/core/transitions.py",
     "tests/dev/test_control_predicates.py",
-    "asmh/core/budget.py"
+    "asmh/core/budget.py",
+    "asmh/sched/design_stage.py",
+    "asmh/sched/schema_compat.py",
+    "tests/dev/test_design_stage.py",
+    "asmh/core/claims.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-28.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-30.md"
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
-    "Part 1 of S1.16.1: 12 control-plane predicates. Still open: composition of these with their ports and a coverage test over guard-predicates.yaml on the integration branch; design-stage predicates (P05, P07); side_effect_intent predicates (S1.16.2); release predicates (phase 4, runtime-disabled); D's no_unresolved_gap, candidate_current and gate guards; stale_approval and expired_lease variants against the composed engine."
+    "Parts 1-2 of S1.16.1: 12 control-plane predicates (batch 28) and 7 research/design-stage predicates on the phase 1 fallbacks (batch 30). Still open: trace node-version resolver so B's trace_report_complete (P10) can be composed; composition of the design-stage predicates on the integration branch; release predicates (phase 4, runtime-disabled); gate machine G01-G06 unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2)."
    ]
   },
   "S1.16.2": {
