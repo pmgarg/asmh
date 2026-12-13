@@ -42,7 +42,7 @@ if str(ROOT) not in sys.path:                                   # the child runs
 
 import pytest  # noqa: E402
 
-from asmh.core.api import (INTENT_GUARDS, Checkpoints, Command, Conflict, PreconditionFailed,  # noqa: E402
+from asmh.core.api import (Checkpoints, intent_guards, Command, Conflict, PreconditionFailed,  # noqa: E402
                            OutboxDispatcher, Reconciler, SideEffectExecutor, SqliteStateStore, TransitionEngine,
                            k2, rebuild, submit_intent, thaw)
 from asmh.sched.api import (LEASE_TTL, RTO_LIMIT_S, BudgetControl, LeaseManager, RecoveryManager,  # noqa: E402
@@ -134,6 +134,7 @@ class Rig:
         self.store = KillStore(db)
         self.store.killer = killer
         self.ws, self.ids, self.now = workspace, ids, now
+        self.intent_now = now        # external time for settle windows (S1.16.2); the lease clock stays put
         clock = lambda: self.now                                       # noqa: E731
         self.leases = LeaseManager(None, clock=clock, ttl=LEASE_TTL)
         self.fx = TaskRunEffects()
@@ -141,7 +142,7 @@ class Rig:
         self.checkpoints = Checkpoints(None, workspace_of=lambda run: workspace, clock=clock)
         guards = {p: (lambda ctx: True) for p in PREDICATES}           # other owners' guards: stand-ins
         for real in (self.leases.guards(), self.fx.guards(), self.budget.guards(), self.checkpoints.guards(),
-                     dict(INTENT_GUARDS)):
+                     intent_guards(clock=lambda: self.intent_now)):
             guards.update(real)
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(self.leases.effects())
@@ -152,8 +153,10 @@ class Rig:
         self.budget.ledger.engine = self.eng
         target = FileTarget(external, killer)
         self.dispatcher = OutboxDispatcher(self.store, rng=random.Random(0))     # outbox times: the store clock
-        real = {"intent.execute": SideEffectExecutor(self.eng, {"MERGE": target}).handle,
-                "reconciler.enqueue": Reconciler(self.eng, {"MERGE": target}).handle,
+        ext_clock = lambda: self.intent_now                             # noqa: E731
+        self.reconciler = Reconciler(self.eng, {"MERGE": target}, clock=ext_clock)
+        real = {"intent.execute": SideEffectExecutor(self.eng, {"MERGE": target}, clock=ext_clock).handle,
+                "reconciler.enqueue": self.reconciler.handle,
                 "checkpoint.tag_last_good": self.checkpoints.handle_tag_last_good}
         for effect, owner in OUTBOX.items():
             self.dispatcher.register(effect, owner, real.get(effect, lambda item: None))
@@ -249,6 +252,9 @@ class Rig:
                                 idempotency_key=f"merge:{aborted + 1}")
             if self.get("side_effect_intent", iid).state != "CONFIRMED":
                 self.dispatcher.drain()
+                if self.get("side_effect_intent", iid).state == "UNKNOWN":
+                    self.intent_now += 121                      # MERGE settle window (KEY_LOOKUP, 120 s)
+                    self.reconciler.reconcile_pending()
                 return
         self.fire("execution_run", run_id, "R12", fencing_token=token)
 

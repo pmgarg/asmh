@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler, SideEffectExecutor,
-                               recover_intents, submit_intent)
+                               intent_binds, intent_guards, recover_intents, resolve_mismatch, submit_intent)
 from asmh.core.interfaces import Conflict, ValidationError, new_id
 from asmh.core.outbox import OutboxDispatcher
 from asmh.core.statemachines import k2
@@ -62,11 +62,26 @@ class CountingTarget:
         return len(open(self.path).read().split()) if os.path.exists(self.path) else 0
 
 
-def setup(store, target, **gover):
-    eng = TransitionEngine(store, guards=guards(**gover), effects=effects())
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def setup(store, target, *, clock=None, kind="MERGE", **gover):
+    clock = clock or Clock()
+    g = guards(**gover)
+    if "confirmed_absent" not in gover:
+        g["confirmed_absent"] = intent_guards(clock=clock)["confirmed_absent"]
+    eng = TransitionEngine(store, guards=g, effects=effects())
     d = OutboxDispatcher(store, clock=lambda: 1e12)
-    d.register("intent.execute", "C02.side_effect_executor", SideEffectExecutor(eng, {"MERGE": target}).handle)
-    d.register("reconciler.enqueue", "C02.reconciler", Reconciler(eng, {"MERGE": target}).handle)
+    d.register("intent.execute", "C02.side_effect_executor",
+               SideEffectExecutor(eng, {kind: target}, clock=clock).handle)
+    d.reconciler = Reconciler(eng, {kind: target}, clock=clock)
+    d.clock = clock
+    d.register("reconciler.enqueue", "C02.reconciler", d.reconciler.handle)
     return eng, d
 
 
@@ -207,14 +222,115 @@ def test_concurrent_dispatchers_in_processes_perform_once(tmp_path):
 
 # ----------------------------------------------------------------------------------- unknown outcomes
 
-@pytest.mark.parametrize("observed, final", [("PRESENT", "CONFIRMED"), ("ABSENT", "ABORTED"),
-                                             ("DIFFERENT", "MISMATCH"), ("INDETERMINATE", "MISMATCH")])
+@pytest.mark.parametrize("observed, final", [("PRESENT", "CONFIRMED"), ("DIFFERENT", "MISMATCH"),
+                                             ("INDETERMINATE", "MISMATCH")])
 def test_timeout_goes_to_unknown_and_the_reconciler_decides_without_performing(store, tmp_path, observed, final):
     target = CountingTarget(tmp_path / "c", timeout=True, observed=observed)
     eng, d = setup(store, target)
     i = submit(eng)
     d.drain()
     assert intent_state(store, i) == final and target.count() == 1
+
+
+def test_absence_is_confirmed_only_after_the_settle_window_and_two_agreeing_lookups(store, tmp_path):
+    """S1.16.2 (external-operations.yaml MERGE: KEY_LOOKUP, settle 120 s): an ABSENT observation inside the window
+    leaves the intent UNKNOWN; after the window it takes two consecutive ABSENT observations to abort (I05)."""
+    target = CountingTarget(tmp_path / "c", timeout=True, observed="ABSENT")
+    eng, d = setup(store, target)
+    i = submit(eng)
+    d.drain()
+    assert intent_state(store, i) == "UNKNOWN"                       # observed ABSENT at once: not settled
+    d.clock.t += 60
+    assert d.reconciler.reconcile_pending() == {i: "UNKNOWN"}
+    d.clock.t += 61                                                  # window elapsed: first settled observation
+    assert d.reconciler.reconcile_pending() == {i: "UNKNOWN"}
+    assert d.reconciler.reconcile_pending() == {i: "ABORTED"}        # second agreeing observation
+    assert target.count() == 1                                       # never performed again
+
+
+def test_a_present_observation_between_absences_resets_nothing_and_confirms(store, tmp_path):
+    target = CountingTarget(tmp_path / "c", timeout=True, observed="ABSENT")
+    eng, d = setup(store, target)
+    i = submit(eng)
+    d.drain()
+    d.clock.t += 500
+    assert d.reconciler.reconcile_pending() == {i: "UNKNOWN"}
+    target.observed = "PRESENT"                                      # the merge landed late
+    assert d.reconciler.reconcile_pending() == {i: "CONFIRMED"}
+
+
+def test_absence_on_a_target_without_lookup_is_never_confirmed(store, tmp_path):
+    """MESSAGE has idempotency NONE: UNKNOWN never becomes ABORTED, it goes to MISMATCH (I09) for a human."""
+    target = CountingTarget(tmp_path / "c", timeout=True, observed="ABSENT")
+    eng, d = setup(store, target, kind="MESSAGE")
+    i = submit_intent(eng, "MESSAGE", "chat:ops", {"text": "hi"}, project_id=PRJ, actor=CTRL, origin="ops:1",
+                      idempotency_key="msg")
+    d.drain()
+    assert intent_state(store, i) == "MISMATCH"
+    with store.read() as u:
+        data = u.projections.get("side_effect_intent", i).data
+    ok, why = intent_guards(clock=lambda: 1e12)["confirmed_absent"](_ctx(store, i, "I05"))
+    last = data["receipts"][-1]
+    assert not ok and "cannot be confirmed" in why
+    assert last["observed"] == "INDETERMINATE" and last["detail"]["observed"] == "ABSENT"    # I09's own guard
+
+
+def test_an_unknown_intent_blocks_a_new_claim_on_the_same_target(store, tmp_path):
+    target = CountingTarget(tmp_path / "c", timeout=True, observed="ABSENT")
+    eng, d = setup(store, target)
+    first = submit(eng)
+    d.drain()
+    assert intent_state(store, first) == "UNKNOWN"
+    second = submit_intent(eng, "MERGE", "repo:main", {"candidate": "c2"}, project_id=PRJ, actor=CTRL,
+                           origin="merge-request:mr2", idempotency_key="m2")
+    ok, why = INTENT_GUARDS["no_conflicting_intent"](_ctx(store, second, "I01"))
+    assert not ok and first in why and "UNKNOWN" in why
+
+
+def _ctx(store, intent_id, tid, actor=CTRL, **inputs):
+    from asmh.core.transitions import GuardContext, ReadView
+    cm = store.read()
+    _OPEN.append(cm)
+    view = ReadView(cm.__enter__())
+    ent = view.projection("side_effect_intent", intent_id)
+    return GuardContext(view, Command("side_effect_intent", intent_id, tid, ent.version, actor, "k", PRJ,
+                                      guard_inputs=inputs), "side_effect_intent", ent, K2.transition(tid), None)
+
+
+_OPEN: list = []
+
+
+def test_a_mismatch_is_resolved_only_by_an_authenticated_owner_with_a_current_escalation(store, tmp_path):
+    from asmh.policy.api import Directory
+    directory = Directory({"olivia": {"kind": "human", "roles": ["owner"]},
+                           "rita": {"kind": "human", "roles": ["reviewer"]}})
+    granted = []
+
+    def approval_ok(ctx, kind):                       # B's approval_current(ESCALATION) over intent_binds
+        cur = intent_binds(ctx.view, ctx.entity.entity_id)
+        return (kind == "ESCALATION" and cur in granted), "no GRANTED ESCALATION bound to the intent"
+    target = CountingTarget(tmp_path / "c", timeout=True, observed="DIFFERENT")
+    eng, d = setup(store, target, mismatch_resolution_recorded=intent_guards(
+        approval_ok=approval_ok, directory=directory)["mismatch_resolution_recorded"])
+    i = submit(eng)
+    d.drain()
+    assert intent_state(store, i) == "MISMATCH"
+    from asmh.core.interfaces import PreconditionFailed
+    with pytest.raises(PreconditionFailed):           # an owner, but no escalation granted yet
+        resolve_mismatch(eng, i, observed="PRESENT", observation_ref="https://host/pr/1", by={"id": "olivia",
+                                                                                             "kind": "human"})
+    with store.read() as u:
+        from asmh.core.transitions import ReadView
+        granted.append(intent_binds(ReadView(u), i))
+    with pytest.raises(PreconditionFailed):           # not an owner
+        resolve_mismatch(eng, i, observed="PRESENT", observation_ref="https://host/pr/1", by={"id": "rita",
+                                                                                             "kind": "human"})
+    with store.read() as u:
+        from asmh.core.transitions import ReadView
+        granted.append(intent_binds(ReadView(u), i))  # the rejected attempt changed nothing the grant binds?
+    resolve_mismatch(eng, i, observed="PRESENT", observation_ref="https://host/pr/1",
+                     by={"id": "olivia", "kind": "human"})
+    assert intent_state(store, i) == "RECONCILED"
 
 
 CHILD = textwrap.dedent("""
