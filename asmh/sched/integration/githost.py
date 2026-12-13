@@ -95,6 +95,12 @@ class GitHost:
         out = self._git("rev-list", "--parents", "-n", "1", _sha(commit, "commit")).stdout.split()
         return out[1:]
 
+    def changed_paths(self, target_revision: str, candidate: str) -> list[str]:
+        """Paths the candidate changed since its merge base with the target revision (what a merge would bring in)."""
+        base = self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()
+        out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
+        return sorted(x for x in out.split("\0") if x)
+
     def is_ancestor(self, a: str, b: str) -> bool:
         return self._git("merge-base", "--is-ancestor", a, b, ok=(0, 1)).returncode == 0
 

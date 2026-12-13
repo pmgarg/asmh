@@ -6236,7 +6236,7 @@
    }
   },
   "S1.17.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -6244,7 +6244,8 @@
     "governance/handoffs/phase1-ws-d-batch-21.md",
     "tests/dev/test_intake_baseline.py",
     "governance/handoffs/phase1-ws-d-batch-22.md",
-    "governance/handoffs/phase1-ws-d-batch-26.md"
+    "governance/handoffs/phase1-ws-d-batch-26.md",
+    "governance/handoffs/phase1-ws-d-batch-27.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6253,7 +6254,8 @@
    "code_refs": [
     "asmh/sched/integration/controller.py",
     "asmh/sched/integration/githost.py",
-    "asmh/verify/proposals.py"
+    "asmh/verify/proposals.py",
+    "asmh/sched/integration/worker.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
@@ -6269,13 +6271,21 @@
     "tests/dev/test_intake_baseline.py::test_baseline_0_needs_this_projects_granted_human_discovery_approval_of_the_current_report",
     "tests/dev/test_intake_baseline.py::test_baseline_0_refused_when_the_approval_is_not_current_or_the_greenfield_head_is_not_empty",
     "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit",
-    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
+    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller",
+    "tests/dev/test_integration_worker.py::test_rounds_verify_authorise_execute_and_reconcile_then_settle",
+    "tests/dev/test_integration_worker.py::test_an_unverified_task_or_missing_inputs_wait_with_nothing_recorded",
+    "tests/dev/test_integration_worker.py::test_a_conflicting_merge_tree_is_recorded_and_refused",
+    "tests/dev/test_integration_worker.py::test_a_target_that_moved_after_the_request_is_refused",
+    "tests/dev/test_integration_worker.py::test_an_aborted_intent_is_reported_not_reconciled",
+    "tests/dev/test_integration_worker.py::test_changed_paths_and_dependency_manifests",
+    "tests/dev/test_integration_worker.py::test_merge_checks_read_the_verified_task_from_committed_state",
+    "tests/dev/test_integration_worker.py::test_merge_checks_fail_closed_on_what_they_cannot_read",
+    "tests/dev/test_integration_worker.py::test_merge_checks_report_monitor_findings_and_a_library_only_design",
+    "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-22",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md",
-    "commit": "af397b7288bfdf9b647aca534db52d16dc206836",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49096781905"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
    "integration_pending": [
     {
@@ -6317,10 +6327,15 @@
      "with": "A",
      "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
      "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
+    },
+    {
+     "with": "A+B",
+     "item": "compose merge_checks(engine, evidence_store_of, evidence_status, current_versions_of=verification_versions, policy_allows, policy_version, product_validation_of=ProductValidationService.merge_check, host_of) into IntegrationController per project; B's ApprovalGuards(merge_binding_current=controller.intent_authorization_guard()); run IntegrationWorker(controller_of, verifier, job_of=build_jobs, clock).work(pid) each scheduler round",
+     "exercise": "checkpoint 12 trial: builder merge.request -> worker AUTHORISED -> SideEffectExecutor CONFIRMED -> worker MERGED + verified baseline"
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded | candidate = main af397b7 (checkpoint 10, contains batches 21-22 and the CR-0010 intake baseline), CI run 49096781905 green"
+   "note": "batch 27: merge path on committed state (merge_checks, IntegrationWorker); IMPLEMENTED until CI of the exact commit"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",

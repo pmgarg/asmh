@@ -159,3 +159,34 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
   records a K5 compilation by default).
 * Tests: `tests/dev/test_verify_system.py` (3, real Docker). P10 itself waits on B's `verifies` trace links, so the
   request-driven path is exercised at the checkpoint.
+
+## Merge path on committed state (S1.17.1 with S1.17.12; A's checkpoint 12 ask)
+
+`asmh/sched/integration/worker.py`:
+
+- `merge_checks(engine, *, evidence_store_of, evidence_status, current_versions_of, policy_allows, policy_version,
+  protected_store_of=None, product_validation_of=None, undeclared_dependencies_of=None, constraint_graph_of=None,
+  host_of=None, target_branch="main") -> MergeChecks`, every fact from committed state:
+  task = K2 state + `verification_job.candidate` written by the verification controller; obligations =
+  `verification_outcome` over the `obligation_set` with every observation re-resolved in B's store (review A08);
+  evidence = the cited signed records {id, outcome, current, candidate, obligation_id} (unreadable = current False with
+  the reason); trajectory_open = non-PASS `monitor_audit` verdicts; undeclared dependencies = the port, else every
+  dependency manifest the candidate changed since its merge base with the target (`GitHost.changed_paths`), else fail
+  closed; constraint graph = the port, else "UNEVALUATED" when the task's requirements carry prohibitions (refused),
+  None when they carry none; product validation = the port (ProductValidationService.merge_check), else refused
+  unless every interface of the current design is of a kind a running product does not expose
+  (`RUNTIME_INTERFACE_KINDS`); an unreadable design refuses.
+- `IntegrationWorker(controller_of, verifier, *, job_of, clock).work(pid)`: AWAITING_VERIFICATION + task SUCCEEDED ->
+  `verify_merge_tree` + `record_integration` -> `authorise` (AUTHORISED with the MERGE intent, or REFUSED with the
+  decision's reasons; a CONFLICT tree is recorded and refused); AUTHORISED -> after the intent is CONFIRMED/RECONCILED
+  `reconcile` (MERGED + verified baseline, or MISMATCH + incident); an ABORTED intent is reported (INTENT_ABORTED);
+  otherwise WAITING with the reason. Settled requests produce nothing (idempotent rounds).
+- `IntegrationController.project_requests()` (this project's requests), `GitHost.changed_paths(target, candidate)`.
+
+Composition (A): one controller per project with `merge_checks(...)`; B's `ApprovalGuards(merge_binding_current=
+controller.intent_authorization_guard())` (today None: every MERGE claim is refused at I01, fail closed); `job_of =
+lambda t: build_jobs(...)({"subject": {"id": t}})`.
+
+Tests: `tests/dev/test_integration_worker.py` (10; real Git host, Docker executor, A's SideEffectExecutor; composed
+plane for merge_checks). Also green on A's draft origin/phase1/ws-exit-cp12c with these files (290 passed incl.
+test_integration_flow and the structural suite).
