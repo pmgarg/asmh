@@ -33,7 +33,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (Conflict, EffectContext, PolicyDenied, ReadView, Unavailable, ValidationError, is_id,
+from asmh.core.api import (AsmhError, Conflict, EffectContext, PolicyDenied, ReadView, Unavailable, ValidationError, is_id,
                            thaw)
 from asmh.schemas.registry import k5
 from asmh.sched.planning import (GROWTH_FLOOR, check_candidates, derive_priorities, derived_class, mix_of,
@@ -105,6 +105,25 @@ class ProjectCapabilities:
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
         return {"capability_register.update": self.update_effect}
+
+    def guards(self) -> dict[str, Callable[[Any], Any]]:
+        return {"capabilities_verified": self.capabilities_verified}
+
+    def capabilities_verified(self, ctx: Any):
+        """P10 (SR-17, S1.16.1): every in-scope capability is VERIFIED, derived NOW from the CURRENT evidence in the
+        committing transaction (INV-16), never from the stored status alone: a capability whose evidence went stale
+        since the register was last written does not count."""
+        pid = ctx.entity.entity_id if ctx.machine == "project" else ctx.entity.data.get("project_id")
+        p = ctx.view.projection(f"record:{RECORD}", pid)
+        if p is None or not p.data.get("capabilities"):
+            return False, "no capability register"
+        try:
+            caps = self._derive(ctx.view, pid, thaw(p.data))["capabilities"]
+        except AsmhError as exc:
+            return False, exc.detail
+        bad = sorted(c["id"] for c in caps if c["status"] not in ("VERIFIED", "DESCOPED"))
+        scope = [c for c in caps if c["status"] != "DESCOPED"]
+        return (bool(scope) and not bad), f"capabilities not VERIFIED: {bad}" if bad else "no capability in scope"
 
     # ------------------------------------------------------------------------------------------------ reading
     def register(self, project_id: str) -> dict | None:
