@@ -30,7 +30,7 @@ from typing import Any, Callable, Mapping, Protocol
 from asmh.core.api import StateStore
 from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
 from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message,
-                              warm_validators)
+                              same_token, warm_validators)
 
 
 class Unauthenticated(AsmhError):
@@ -171,7 +171,7 @@ class RunEndpoints:
     # -------------------------------------------------------------------------------------------------- checks
     @staticmethod
     def _header_current(run: RunView, body: Mapping[str, Any]) -> bool:
-        return body.get("lease_id") == run.lease_id and body.get("fencing_token") == run.fencing_token
+        return body.get("lease_id") == run.lease_id and same_token(body.get("fencing_token"), run.fencing_token)
 
     def _lease_problem(self, run: RunView, body: Mapping[str, Any]) -> str | None:
         if not self._header_current(run, body):

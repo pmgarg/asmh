@@ -3774,7 +3774,11 @@
     "tests/dev/test_runflow.py::test_heartbeat_at_expiry_is_refused_and_renews_nothing",
     "tests/dev/test_runflow.py::test_heartbeat_with_an_old_token_is_refused_and_renews_nothing",
     "tests/dev/test_runflow.py::test_a_replayed_heartbeat_renews_once",
-    "tests/dev/test_runflow.py::test_renewal_refused_by_the_lease_manager_answers_409_with_its_reason"
+    "tests/dev/test_runflow.py::test_renewal_refused_by_the_lease_manager_answers_409_with_its_reason",
+    "tests/dev/test_runflow.py::test_reported_recovery_class_routes_the_task",
+    "tests/dev/test_runflow.py::test_budget_exhausted_result_is_not_routed_on_r13",
+    "tests/dev/test_runflow.py::test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint",
+    "tests/dev/test_runflow.py::test_an_effect_for_an_ended_run_is_dropped_not_retried"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {

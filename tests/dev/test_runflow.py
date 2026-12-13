@@ -213,14 +213,35 @@ def test_run_result_valid_reads_the_current_lease_not_the_reported_one(plat):
 
 
 def test_failed_result_goes_through_r13_with_the_reported_failure_class(plat):
+    """A FAILED run result carries a K5 recovery class (LLD C03.5). The sink passes it to R13 as the trigger's
+    failure_class and A's routing couples the task: INFRASTRUCTURE is retryable (T09)."""
     impl, run, tok = started(plat)
-    rep = post(plat, run, "result", result(impl, status="FAILED", commit=None,
-                                           failure={"class": "TEST_FAILURE", "detail": "2 tests fail"}))
-    if rep.body.get("status") == "ACCEPTED":
-        assert plat.state("execution_run", run) == "FAILED"
-        assert plat.state("task", impl) in ("FAILED_RETRYABLE", "FAILED_TERMINAL")
-    else:                                   # the coupled task transition's guard decides; never silently accepted
-        assert plat.state("execution_run", run) == "RUNNING"
+    body = result(impl, status="FAILED", failure={"class": "INFRASTRUCTURE", "detail": "sandbox host lost"})
+    del body["commit"]                                                         # a failed run has no commit
+    rep = post(plat, run, "result", body)
+    assert rep.status == 202 and rep.body["status"] == "ACCEPTED", rep.body
+    assert plat.state("execution_run", run) == "FAILED" and plat.state("task", impl) == "FAILED_RETRYABLE"
+
+
+@pytest.mark.parametrize("cls,task_state", [("POLICY", "FAILED_TERMINAL"), ("LOCAL_DEFECT", "FAILED_RETRYABLE"),
+                                            ("UNKNOWN", "FAILED_RETRYABLE")])
+def test_reported_recovery_class_routes_the_task(plat, cls, task_state):
+    impl, run, tok = started(plat)
+    body = result(impl, status="FAILED", failure={"class": cls, "detail": "x"})
+    del body["commit"]
+    assert post(plat, run, "result", body).body["status"] == "ACCEPTED"
+    assert plat.state("task", impl) == task_state
+
+
+def test_budget_exhausted_result_is_not_routed_on_r13(plat):
+    """C03.5 suspends BUDGET_EXHAUSTED; K2 R13 couples no suspension, so the result is refused with the guard reasons
+    and nothing moves (the task is suspended by BudgetControl's T07 at the refused reservation, or reclaimed at
+    lease expiry). R13 + T07 is A's CR candidate."""
+    impl, run, tok = started(plat)
+    body = result(impl, status="FAILED", failure={"class": "BUDGET_EXHAUSTED", "detail": "429"})
+    del body["commit"]
+    rep = post(plat, run, "result", body)
+    assert rep.body["status"] == "REJECTED" and plat.state("task", impl) == "RUNNING"
 
 
 def test_no_runtime_covering_the_required_policies_blocks_the_lease(tmp_path):
@@ -438,3 +459,49 @@ def test_renewal_refused_by_the_lease_manager_answers_409_with_its_reason(plat):
     plat.sink._renew = refuse
     r = heartbeat(plat, run)
     assert r.status == 409 and r.body["reason"] == "LEASE_EXPIRED"
+
+
+# ------------------------------------------------------------------- fencing token type at the B2 boundary (STR-03)
+
+def _span(p, impl, run):
+    return {"name": "asmh.tool", "span_id": "s1", "start": p.clock.iso(), "end": p.clock.iso(),
+            "attributes": {"asmh.project_id": p.prj, "asmh.task_id": impl, "asmh.run_id": run}}
+
+
+@pytest.mark.parametrize("endpoint", ["heartbeat", "events", "permission", "proposals", "result"])
+@pytest.mark.parametrize("bad", [1.0, True])
+def test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint(plat, endpoint, bad):
+    """JSON Schema 2020-12 accepts 1.0 as an integer and Python's 1.0 == 1 and True == 1 hold; the B2 gate must not:
+    a token that is not a real int is STALE_FENCING_TOKEN (409) on all five endpoints, with no effect."""
+    impl, run, tok = started(plat)
+    assert tok == 1
+    t = plat.proj("task", impl)
+    base = {"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": bad,
+            "idempotency_key": "key-" + new_id("evt")}
+    extra = {"heartbeat": {"ts": plat.clock.iso()}, "events": {"spans": [_span(plat, impl, run)]},
+             "permission": {"tool": "shell", "params": {"cmd": "ls"}, "params_digest": record_digest({"cmd": "ls"})},
+             "proposals": proposal(impl), "result": result(impl)}[endpoint]
+    body = {**base, **extra, "fencing_token": bad}
+    before = (plat.proj("task", impl).version, plat.proj("execution_run", run).version, t.data["lease_expires"])
+    r = plat.b2.handle(endpoint, run, token="wl-" + run, idempotency_key=body["idempotency_key"], body=body)
+    if r.status == 400:                                    # bool is not an integer in JSON Schema: refused earlier
+        assert bad is True
+    else:
+        assert r.status == 409 and r.body["reason"] == "STALE_FENCING_TOKEN", r.body
+    t2 = plat.proj("task", impl)
+    assert (t2.version, plat.proj("execution_run", run).version, t2.data["lease_expires"]) == before
+    assert plat.listing("record:proposal_ack") == [] and plat.state("task", impl) == "RUNNING"
+
+
+def test_an_effect_for_an_ended_run_is_dropped_not_retried(plat):
+    """Crash-drill finding (A, composed kill -9 drill): runtime.start left in the outbox for a run whose lease then
+    expired (T08, run EXPIRED) must be STALE_DROPped, not fail in build_request and retry until it parks."""
+    from asmh.adapters.manager import STALE_DROP
+    impl, run, tok = started(plat)
+    plat.clock.advance(seconds=_exp(plat, impl) - plat.clock.ts() + 1)
+    assert impl in plat.leases.reap()
+    assert plat.state("execution_run", run) == "EXPIRED"
+    launches = plat.adapter.launches
+    for effect in ("runtime.negotiate", "runtime.start", "runtime.resume"):
+        assert plat.manager.handle(effect, run, tok) == STALE_DROP
+    assert plat.adapter.launches == launches
