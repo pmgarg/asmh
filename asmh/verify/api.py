@@ -88,3 +88,8 @@ __all__ += ["resolved_observations"]
 from asmh.verify.enforcement import DEFECT_GUARDS, DefectReportDesk, MonitorEnforcer  # noqa: E402
 
 __all__ += ["DEFECT_GUARDS", "DefectReportDesk", "MonitorEnforcer"]
+
+# Product test interface route (test_interface_only; batch 19): controller-owned gateway over the declared operations
+from asmh.verify.test_interface import TestInterfaceGateway, declared_routes, interface_cells  # noqa: E402
+
+__all__ += ["TestInterfaceGateway", "declared_routes", "interface_cells"]
