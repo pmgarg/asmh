@@ -1,0 +1,243 @@
+"""Proposal validation pipeline (S1.1.2 FR-CP-01, S1.6.6 FR-RT-14; LLD C02.9; A-PRN-1; K6 section 7).
+
+A proposal is the only way an agent asks for a state change. C's run endpoint (EngineRunSink) hands every proposal
+that arrives on a run's proposals endpoint to `ProposalPipeline.accept(run, proposal)` and records the returned K1
+proposal-ack. Every check below runs before anything is committed, and any failure is a REJECTED ack with its
+reasons (fail closed); nothing is retried here:
+
+1. the envelope and the body of its kind are valid against K5 events/proposal (unknown fields refused);
+2. the proposal belongs to this run: run id, task id, lease id and fencing token equal the run's current values,
+   the run is live, and the task's CURRENT lease token is the proposal's fencing token (FR-CP-15);
+3. the (role, task kind) pair of the proposing task is listed for the kind in proposal-kinds.yaml, and for
+   VERIFICATION_JOB its assurance type too; a kind restricted to profiles needs one of them active;
+4. a committer for the kind is composed; a kind whose owner has not delivered one is refused (never a no-op
+   ACCEPTED);
+5. the policy decision point decides `proposal.commit` (K6): only ALLOW commits; DENY, ASK or an unusable decision
+   refuse;
+6. the owner's committer validates the body semantically and commits through the transition engine; its refusal
+   (validation, guard, conflict, policy) becomes the REJECTED ack.
+
+Committers are owner code: this module only routes. `ProposalContext.task` is the proposing task's projection data
+with its id, so a committer never re-derives who proposed. The composition root binds each kind to its owner's
+service (C requirements, A planner admission and design-stage records, D protected tests and merge requests, B
+memory and trace links)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import AsmhError, ReadView, record_digest, thaw
+from asmh.schemas import k5
+from asmh.sched.admission import proposal_kinds
+
+ENVELOPE = "events/proposal.schema.json"
+LIVE_RUN = ("STARTING", "RUNNING", "RESUMING")
+
+
+@dataclass(frozen=True)
+class Committed:
+    """What the committer committed: the K1 ack's `committed` reference."""
+    entity: str
+    id: str
+    version: int
+
+
+@dataclass(frozen=True)
+class ProposalContext:
+    proposal: Mapping[str, Any]
+    run: Any                         # C's RunView: run_id, task_id, project_id, lease_id, fencing_token, revoked
+    task: Mapping[str, Any]          # the proposing task's projection data plus "id" and "state"
+
+    @property
+    def body(self) -> Mapping[str, Any]:
+        return self.proposal["body"]
+
+    @property
+    def idempotency_key(self) -> str:
+        return self.proposal["idempotency_key"]
+
+
+Committer = Callable[[ProposalContext], Committed]
+Decide = Callable[[Mapping[str, Any]], Mapping[str, Any]]
+
+
+class ProposalPipeline:
+    """C02.9 over committed state. `committers` maps a proposal kind to its owner's committer; `decide` is B's policy
+    decision point (PolicyEngine.decide); `profiles_of(project_id)` gives the active profiles (K6 input and the
+    profile restriction of a kind); `budget_of(view, run_id)` the run's remaining USD, when known."""
+
+    def __init__(self, store: Any, *, committers: Mapping[str, Committer], decide: Decide,
+                 clock: Callable[[], datetime], profiles_of: Callable[[str], Any] = lambda _pid: (),
+                 budget_of: Callable[[ReadView, str], float | None] | None = None):
+        unknown = set(committers) - set(proposal_kinds())
+        if unknown:
+            raise ValueError(f"committers for kinds the contract does not list: {sorted(unknown)}")
+        self.store, self.committers, self.decide = store, dict(committers), decide
+        self.clock, self.profiles_of, self.budget_of = clock, profiles_of, budget_of
+        self._envelope = k5().validator(ENVELOPE)
+
+    # ------------------------------------------------------------------------------------------------ accept
+    def accept(self, run: Any, proposal: Mapping[str, Any]) -> dict[str, Any]:
+        pid = proposal.get("proposal_id") if isinstance(proposal, Mapping) else None
+        try:
+            ctx, errors = self._admit(run, proposal)
+        except AsmhError as e:                       # a store refusal while reading is a refusal, never a pass
+            ctx, errors = None, [str(e)]
+        if errors:
+            return _rejected(pid, errors)
+        try:
+            committed = self.committers[ctx.proposal["kind"]](ctx)
+        except AsmhError as e:
+            failed = [str(f) for f in ((getattr(e, "extensions", None) or {}).get("failed") or ())]
+            return _rejected(pid, [f"{type(e).__name__}: {e}", *failed])
+        if not isinstance(committed, Committed):
+            return _rejected(pid, ["committer returned no committed reference (fail closed)"])
+        return {"proposal_id": pid, "status": "ACCEPTED",
+                "committed": {"entity": committed.entity, "id": committed.id, "version": int(committed.version)}}
+
+    def _admit(self, run: Any, p: Mapping[str, Any]) -> tuple[ProposalContext | None, list[str]]:
+        if not isinstance(p, Mapping):
+            return None, ["proposal is not an object"]
+        errs = sorted({f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
+                       for e in self._envelope.iter_errors(thaw(p))})
+        if errs:
+            return None, ["schema: " + e for e in errs[:10]]
+        # 2. the run and its lease
+        if getattr(run, "revoked", True):
+            return None, ["run is not live: its authority is revoked"]
+        for field, have in (("run_id", run.run_id), ("task_id", run.task_id), ("lease_id", run.lease_id),
+                            ("fencing_token", run.fencing_token)):
+            if p[field] != have:
+                return None, [f"{field} does not match the run's current value (FR-CP-15)"]
+        with self.store.read() as u:
+            view = ReadView(u)
+            t = u.projections.get("task", run.task_id)
+            r = u.projections.get("execution_run", run.run_id)
+            pj = u.projections.get("project", run.project_id) if run.project_id else None
+            remaining = self.budget_of(view, run.run_id) if self.budget_of else None
+        if t is None or r is None or pj is None:
+            return None, ["task, run or project not found"]
+        td = thaw(t.data)
+        if r.state not in LIVE_RUN or td.get("current_run_id") != run.run_id:
+            return None, [f"run {run.run_id} is {r.state}, not the task's live run"]
+        if td.get("lease_token") != p["fencing_token"] or td.get("project_id") != run.project_id:
+            return None, ["fencing token is not the task's current lease token (FR-CP-15)"]
+        # 3. who may propose this kind
+        kind = p["kind"]
+        entry = proposal_kinds()[kind]
+        role, task_kind = td.get("role"), td.get("kind")
+        if role not in entry["roles"] or task_kind not in entry["task_kinds"]:
+            return None, [f"{kind} is not permitted for role {role!r} on a {task_kind} task (proposal-kinds.yaml)"]
+        if task_kind == "VERIFICATION_JOB" and td.get("assurance_type") not in entry.get("assurance_types", ()):
+            return None, [f"{kind} is not permitted for assurance type {td.get('assurance_type')!r}"]
+        profiles = list(self.profiles_of(run.project_id) or ())
+        if entry.get("profiles") and not set(entry["profiles"]) & set(profiles):
+            return None, [f"{kind} needs one of the profiles {entry['profiles']}"]
+        # 4. an owner committer
+        if kind not in self.committers:
+            return None, [f"{kind}: no committer is composed in this phase (fail closed)"]
+        # 5. K6 proposal.commit
+        pd = thaw(pj.data)
+        inp: dict[str, Any] = {
+            "action": {"type": "proposal.commit", "target": f"{p['target']['entity']}",
+                       "params": {"kind": kind}, "params_digest": record_digest({"kind": kind, "body": thaw(p["body"])})},
+            "subject": {"kind": "agent_role", "principal": f"{role}:{run.run_id}", "role": role, "run_id": run.run_id,
+                        "task_id": run.task_id, "task_kind": task_kind, "fencing_token": p["fencing_token"]},
+            "project": {"id": run.project_id, "profile": profiles, "risk_class": pd.get("risk_class"),
+                        "lifecycle_state": pj.state},
+            "data_classes": [],
+            "context": {"time": self.clock().strftime("%Y-%m-%dT%H:%M:%SZ")},
+            "history": {"prior_denials_same_params": 0}}
+        if remaining is not None:
+            inp["budget"] = {"remaining_usd": float(remaining)}
+        try:
+            decision = self.decide(inp)
+        except Exception as e:  # noqa: BLE001 - an unreachable decision point never authorises (FR-POL-02)
+            return None, [f"policy decision point failed: {type(e).__name__} (fail closed)"]
+        if not isinstance(decision, Mapping) or decision.get("decision") != "ALLOW":
+            got = decision.get("decision") if isinstance(decision, Mapping) else None
+            reasons = list(decision.get("reasons") or ()) if isinstance(decision, Mapping) else []
+            return None, [f"policy {got or 'no decision'}: {', '.join(map(str, reasons)) or 'no reason'}"]
+        return ProposalContext(p, run, {**td, "id": run.task_id, "state": t.state}), []
+
+
+# ---------------------------------------------------------------------------------------------- A's committers
+def agent_of(ctx: ProposalContext) -> dict[str, str]:
+    """The proposing run as a K5 principal (agent_role): records it commits name the run, never a human."""
+    return {"id": f"{ctx.task.get('role')}:{ctx.run.run_id}", "kind": "agent_role"}
+
+
+def _committed(entity: str, proj: Any) -> Committed:
+    return Committed(entity, proj.entity_id, int(proj.version))
+
+
+def planner_committers(engine: Any, leases: Any) -> dict[str, Committer]:
+    """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
+    its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
+    update, the planner task)."""
+    from asmh.sched.admission import PlannerAdmission
+    admission = PlannerAdmission(engine, leases)
+
+    def task_graph_update(ctx: ProposalContext) -> Committed:
+        new = admission.submit(ctx.run.task_id, ctx.proposal["fencing_token"], thaw(ctx.body),
+                               idempotency_key=ctx.idempotency_key)
+        tid = new[0] if new else ctx.run.task_id
+        with engine.store.read() as u:
+            return _committed("task", u.projections.get("task", tid))
+    return {"task_graph.update": task_graph_update}
+
+
+def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, Committer]:
+    """DESIGN and RESEARCH artifacts of A's design stage (S1.16.1): every record is stored with the proposing run as
+    its author and decides nothing by itself. A research plan resolves only with a GRANTED REVIEW bound to its
+    digest, an ADR is accepted only by accept_adr (SR-04), and a design record makes the design compiler capability
+    available only with a GRANTED REVIEW bound to the current record (MANUAL_DESIGN_RECORD before phase 2)."""
+    from asmh.sched import design_stage as DS
+
+    def iso() -> str:
+        return clock().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def research_plan(ctx: ProposalContext) -> Committed:
+        plan = thaw(ctx.body["plan"])
+        rec = DS.put_artifact(engine, DS.RESEARCH_PLAN, plan, project_id=ctx.run.project_id, actor=agent_of(ctx),
+                              idempotency_key=ctx.idempotency_key)
+        return _committed(f"record:{DS.RESEARCH_PLAN}", rec)
+
+    def interface_contract(ctx: ProposalContext) -> Committed:
+        rec = DS.put_artifact(engine, DS.INTERFACE_CONTRACT, thaw(ctx.body["contract"]), project_id=ctx.run.project_id,
+                              actor=agent_of(ctx), idempotency_key=ctx.idempotency_key)
+        return _committed(f"record:{DS.INTERFACE_CONTRACT}", rec)
+
+    def adr_draft(ctx: ProposalContext) -> Committed:
+        from asmh.core.api import new_id
+        adr = {**thaw(ctx.body), "id": new_id("art"), "version": 1, "project_id": ctx.run.project_id,
+               "data_class": "SPEC", "created_at": iso(), "created_by": agent_of(ctx), "status": "PROPOSED"}
+        rec = DS.submit_adr(engine, adr, project_id=ctx.run.project_id, actor=agent_of(ctx),
+                            idempotency_key=ctx.idempotency_key)
+        return _committed(f"record:{DS.ADR}", rec)
+
+    def design_compilation(ctx: ProposalContext) -> Committed:
+        from asmh.core.api import ValidationError, new_id
+        content = thaw(ctx.body["compilation"])
+        if content.get("project_id") != ctx.run.project_id:
+            raise ValidationError("the design compilation names another project")
+        with engine.store.read() as u:
+            from asmh.core.api import ReadView
+            cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
+        rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
+        rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content},
+                                project_id=ctx.run.project_id, actor=agent_of(ctx), idempotency_key=ctx.idempotency_key,
+                                expected_version=cur.version if cur is not None else 0)
+        return _committed("record:design_compilation", rec)
+
+    return {"research_plan.update": research_plan, "interface_contract.update": interface_contract,
+            "adr.draft": adr_draft, "design_compilation.submit": design_compilation}
+
+
+def _rejected(pid: Any, errors: list[str]) -> dict[str, Any]:
+    return {"proposal_id": pid, "status": "REJECTED", "errors": [{"message": str(m)[:2000]} for m in errors]}
+
+
+__all__ = ["Committed", "Committer", "ProposalContext", "ProposalPipeline", "agent_of", "design_committers",
+           "planner_committers"]
