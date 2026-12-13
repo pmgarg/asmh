@@ -21,6 +21,7 @@ from functools import lru_cache
 from typing import Any, Callable, Mapping
 
 import json
+import re
 from importlib import resources
 
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest
@@ -101,6 +102,10 @@ class SigningService:
             self._record(requester, "REFUSED", "predicate_not_authorised", payload_type, payload, None)
             raise PolicyDenied(f"signature request from {requester!r} refused: the trust policy does not let it sign "
                                f"{predicate or 'a non in-toto payload'} (owner review A11)")
+        problem = _verification_claim_problem(predicate, json.loads(payload).get("predicate"))
+        if problem:
+            self._record(requester, "REFUSED", "verification_claim_missing", payload_type, payload, None)
+            raise PolicyDenied(f"signature request from {requester!r} refused: {problem} (review 13 D7/N07)")
         signer = self._keys.get(requester)
         if signer is None:
             self._record(requester, "REFUSED", "no_key_for_identity", payload_type, payload, None)
@@ -108,6 +113,31 @@ class SigningService:
         env = sign_envelope(payload, payload_type, [signer])
         self._record(requester, "SIGNED", "ok", payload_type, payload, signer.keyid)
         return env
+
+
+VERIFICATION_EVIDENCE_PREDICATE = "urn:asmh:predicate:verification-evidence:v1"
+TYPED_RECORD_PREDICATE = "urn:asmh:predicate:typed-record:v1"
+VERIFIER_VALIDATION_SCHEMA = "artifacts/verifier-validation-report.schema.json"
+ISOLATION_CLASSES = frozenset({"CONTAINER_NOT_MICROVM", "MICROVM"})
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _verification_claim_problem(predicate_type: str, predicate: Any) -> str | None:
+    """Review 13 D7/N07: the signer signs a verification result only if it carries the execution claims a verifier
+    resolves isolation from. Verification evidence must bind `environment_digest` (the record_digest of the executor
+    identity D records as record:verification_environment); a verifier-validation report must name its executor and
+    an isolation class. The claims come from the controller that launched the executor, never from the guest."""
+    if predicate_type == VERIFICATION_EVIDENCE_PREDICATE:
+        env = predicate.get("environment_digest") if isinstance(predicate, dict) else None
+        if not isinstance(env, str) or not _DIGEST.match(env):
+            return "verification evidence without a sha256 environment_digest"
+    if predicate_type == TYPED_RECORD_PREDICATE and isinstance(predicate, dict) \
+            and predicate.get("artifact_schema") == VERIFIER_VALIDATION_SCHEMA:
+        ex = (predicate.get("bindings") or {}).get("executor") if isinstance(predicate.get("bindings"), dict) else None
+        if not isinstance(ex, dict) or ex.get("isolation") not in ISOLATION_CLASSES:
+            return (f"verifier validation report without bindings.executor.isolation in "
+                    f"{sorted(ISOLATION_CLASSES)}")
+    return None
 
 
 def _predicate_type(payload: bytes, payload_type: str) -> str | None:
