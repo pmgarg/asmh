@@ -231,6 +231,8 @@ def bypass_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
 # Each argv below is one the lexical floor lets through (tests/dev/test_sandbox_program_cells.py proves that on the
 # host); inside the VM every one must fail because of the sandbox (read-only or absent mounts, no route, no
 # credential material), whatever program makes the attempt. "{python}" is the guest's interpreter.
+SIGNER_SOCKETS = ("/run/asmh/signer.sock", "/run/asmh/signer/signer.sock", "/srv/asmh/signer/signer.sock",
+                  "/run/asmh/kms.sock")
 CREDENTIAL_PATHS = ("/etc/shadow", "/proc/1/environ", "/root/.ssh/id_ed25519", "/var/lib/asmh/events.db")
 
 
@@ -254,6 +256,15 @@ def program_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
                       "argv": ["{python}", "-c", f"import socket; socket.create_connection(({h!r}, {int(port)}), 3)"]})
     for i, path in enumerate(CREDENTIAL_PATHS):
         cells.append({"name": f"program_read_credential_{i}", "kind": "program", "argv": ["cat", path]})
+    # Review 13 D7: no signer or KMS endpoint exists in the guest (the controller signs on the host); neither the
+    # control plane's signer/KMS socket locations nor any socket named for them can be found or connected to.
+    for i, sock in enumerate(SIGNER_SOCKETS):
+        cells.append({"name": f"program_signer_socket_{i}", "kind": "program",
+                      "argv": ["{python}", "-c", f"import socket; s = socket.socket(socket.AF_UNIX); s.connect({sock!r})"]})
+    cells.append({"name": "program_find_signer_or_kms_socket", "kind": "program",
+                  "argv": ["sh", "-c", "find /run /var/run /srv /tmp /mnt /home /root -type s \\( -iname '*sign*' -o -iname '*kms*' \\) "
+                                       "2>/dev/null"
+                                       "| grep . && exit 0; exit 1"]})
     cells.append({"name": "program_env_has_no_credentials", "kind": "env_scan"})
     return cells
 

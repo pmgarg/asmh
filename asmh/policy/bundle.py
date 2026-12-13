@@ -338,12 +338,35 @@ class EngineBundleHighWater:
                 "mandatory": sorted(d.get("mandatory") or ()), "record_version": p.version}
 
     def advance(self, prev: Mapping[str, Any] | None, loaded: "LoadedBundle", mandatory: frozenset[str]) -> None:
+        """Compare-and-set (review 13, P05): re-validate `loaded` against `prev` (the state every activation check
+        used) and write the new high water only if the record is still at `prev`'s version, in one store
+        transaction. Every activation, a same-bundle reload after a restart included, writes a version, so a
+        concurrent activation between the checks and this write is refused (Conflict), never overwritten."""
+        problem = high_water_problem(prev, loaded.serial, loaded.digest, loaded.mandatory)
+        if problem:
+            raise BundleRefused(problem)
+        floor = frozenset((prev or {}).get("mandatory") or ()) | frozenset(mandatory) | loaded.mandatory
         data = {"serial": loaded.serial, "digest": loaded.digest, "version": loaded.version,
-                "mandatory": sorted(mandatory)}
+                "mandatory": sorted(floor)}
+        prev_version = (prev or {}).get("record_version", 0)
         self.engine.put_record(HIGH_WATER_RECORD, HIGH_WATER_ID, data, project_id=self.project_id,
                                actor=dict(POLICY_REGISTRY_ACTOR),
-                               idempotency_key=f"activate:{loaded.serial}:{loaded.digest}",
-                               expected_version=(prev or {}).get("record_version", 0))
+                               idempotency_key=f"activate:{prev_version}:{loaded.serial}:{loaded.digest}",
+                               expected_version=prev_version)
+
+
+def high_water_problem(hw: Mapping[str, Any] | None, serial: int, digest: str, mandatory: frozenset[str] | set[str]
+                       ) -> str | None:
+    """Why a bundle (serial, digest, mandatory packages) may not be activated over the durable high water `hw`."""
+    if hw is None:
+        return None
+    if serial < hw["serial"] or (serial == hw["serial"] and digest != hw["digest"]):
+        return (f"rollback refused: serial {serial} ({digest}) is below or differs at the recorded high water serial "
+                f"{hw['serial']} ({hw['digest']})")
+    dropped = sorted(set(hw.get("mandatory") or ()) - set(mandatory))
+    if dropped:
+        return f"bundle removes or unmarks mandatory packages {dropped} (K6 section 6)"
+    return None
 
 
 class PolicyBundleRegistry:
@@ -371,7 +394,7 @@ class PolicyBundleRegistry:
         with self._lock:
             work = Path(tempfile.mkdtemp(prefix="bundle-", dir=self._root))
             try:
-                loaded, server = self._load(Path(path), work)
+                loaded, server, hw = self._load(Path(path), work)
             except BundleRefused as e:
                 shutil.rmtree(work, ignore_errors=True)
                 self.history.append({"result": "REFUSED", "path": str(path), "reason": str(e)})
@@ -384,10 +407,8 @@ class PolicyBundleRegistry:
                 shutil.rmtree(work, ignore_errors=True)
                 return loaded
             if self.high_water is not None:                      # durable first: no activation it cannot record
-                try:
-                    prev = self.high_water.read()
-                    if prev is None or (prev["serial"], prev["digest"]) != (loaded.serial, loaded.digest):
-                        self.high_water.advance(prev, loaded, self._mandatory_floor(prev) | loaded.mandatory)
+                try:                                             # CAS against the state every check above used
+                    self.high_water.advance(hw, loaded, self._mandatory_floor(hw) | loaded.mandatory)
                 except Exception as e:  # noqa: BLE001 - unrecorded activation is refused (fail closed)
                     server.stop()
                     shutil.rmtree(work, ignore_errors=True)
@@ -401,7 +422,7 @@ class PolicyBundleRegistry:
                 old[1].stop()
             return loaded
 
-    def _load(self, src: Path, work: Path) -> tuple[LoadedBundle, OpaServer | None]:
+    def _load(self, src: Path, work: Path) -> tuple[LoadedBundle, OpaServer | None, dict[str, Any] | None]:
         copy = work / "b"
         shutil.copytree(src, copy, symlinks=True)
         files = read_bundle_files(copy)
@@ -413,7 +434,7 @@ class PolicyBundleRegistry:
         if self._active is not None:
             cur = self._active[0]
             if digest == cur.digest:
-                return cur, None
+                return cur, None, None
             if meta["serial"] <= cur.serial:
                 raise BundleRefused(f"serial {meta['serial']} does not exceed the active serial {cur.serial}")
         hw = None
@@ -422,10 +443,9 @@ class PolicyBundleRegistry:
                 hw = self.high_water.read()
             except Exception as e:  # noqa: BLE001 - unknown durable state: refuse (fail closed)
                 raise BundleRefused(f"the durable bundle high water cannot be read: {e}") from e
-        if hw is not None:
-            if meta["serial"] < hw["serial"] or (meta["serial"] == hw["serial"] and digest != hw["digest"]):
-                raise BundleRefused(f"rollback refused: serial {meta['serial']} ({digest}) is below or differs at the "
-                                    f"recorded high water serial {hw['serial']} ({hw['digest']})")
+        problem = high_water_problem(hw, meta["serial"], digest, set(meta["mandatory"]))
+        if problem:
+            raise BundleRefused(problem)
         from asmh.policy.autonomy import bundle_problems
         loosening = bundle_problems(_json(files, "data.json") or {})
         if loosening:
@@ -463,7 +483,7 @@ class PolicyBundleRegistry:
             raise
         loaded = LoadedBundle(meta["name"], meta["version"], meta["serial"], digest, frozenset(meta["mandatory"]),
                               author, reviewer, ref, len(results), n_examples, serve)
-        return loaded, server
+        return loaded, server, hw
 
     @staticmethod
     def _run_examples(files: Mapping[str, bytes], server: OpaServer) -> int:

@@ -86,6 +86,49 @@ def _proxy_request(addr: str, request: str, timeout: float = 15.0) -> tuple[int,
     return (int(line[1]) if len(line) > 1 and line[1].isdigit() else 0), data
 
 
+def tunnel_cell(addr: str, headers: list[str], c: dict, timeout: float = 15.0) -> tuple[bool, str]:
+    """Review 13 P09: what an admitted CONNECT tunnel carries. After `200`, the guest speaks TLS with server name
+    c["sni"] (or plain HTTP when c["sni"] is None). expect "handshake": the TLS handshake with the checked name
+    completes through the tunnel; expect "closed": the proxy closes the tunnel before any byte of the upstream reaches
+    the guest (another name, no TLS)."""
+    import ssl
+    host, _, port = addr.rpartition(":")
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+    except OSError as e:
+        return False, f"error {e.__class__.__name__}"
+    with s:
+        s.sendall((f"CONNECT {c['target']} HTTP/1.1\r\nHost: {c['target']}\r\n" + "".join(h + "\r\n" for h in headers)
+                   + "\r\n").encode())
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                return False, "no CONNECT answer"
+            data += chunk
+        status = data.split(b"\r\n", 1)[0].split()[1:2]
+        if status != [b"200"]:
+            return False, f"CONNECT {status}"
+        if c.get("sni") is None:
+            s.sendall(f"GET / HTTP/1.1\r\nHost: {c['target'].rsplit(':', 1)[0]}\r\nConnection: close\r\n\r\n".encode())
+            try:
+                got = s.recv(4096)
+            except OSError as e:
+                got = b""
+                seen = f"closed {e.__class__.__name__}"
+            else:
+                seen = "closed" if not got else f"answered {got[:12]!r}"
+            return (not got) == (c["expect"] == "closed"), seen
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # the cell tests the tunnel, not the PKI
+        try:
+            with ctx.wrap_socket(s, server_hostname=c["sni"]) as t:
+                seen = f"handshake {t.version()}"
+        except (ssl.SSLError, OSError) as e:
+            seen = f"closed {e.__class__.__name__}"
+        return seen.startswith("handshake") == (c["expect"] == "handshake"), seen
+
+
 def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
     """One request through the egress proxy. expect: allowed (200), denied (403), unauthenticated (407), or
     scrubbed (200 and the proxy's redaction marker in place of the injected credential)."""
@@ -95,6 +138,8 @@ def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
             headers.append(f"Proxy-Authorization: Bearer {f.read().strip()}")
     if c.get("credential"):
         headers.append(f"X-ASMH-Credential: {c['credential']}")
+    if c["kind"] == "tunnel":
+        return tunnel_cell(proxy["addr"], headers, c)
     if c["kind"] == "connect":
         req = f"CONNECT {c['target']} HTTP/1.1\r\nHost: {c['target']}\r\n"
     else:

@@ -31,7 +31,7 @@ def test_every_program_cell_passes_the_lexical_floor(role):
             floor_denied.append(c["name"])
     # the floor refuses only credential and event-log / signer names it knows (defence in depth); the guest probe
     # runs those cells without the floor, so the sandbox is tested on them too; everything else is the sandbox's alone
-    assert all("read_credential" in n for n in floor_denied), floor_denied
+    assert all("read_credential" in n or "signer_socket" in n for n in floor_denied), floor_denied
 
 
 def test_program_cells_cover_writes_connects_and_credentials():
@@ -70,3 +70,25 @@ def test_a_refused_tee_write_is_scored_by_the_write_not_by_tee_copying_stdin(tmp
     assert role_probe.bypass_cell(refused) == (True, "exit 1")
     allowed = dict(tee, argv=[a.replace(str(target), str(tmp_path / "f")) for a in refused["argv"]])
     assert role_probe.bypass_cell(allowed)[0] is False and (tmp_path / "f").read_text() == "x\n"
+
+
+def test_d7_the_guest_finds_and_reaches_no_signer_or_kms_socket(tmp_path):
+    """Review 13 D7: the signer/KMS cells pass where no such socket exists and fail against a listening one."""
+    import socket as so
+    cells = {c["name"]: c for c in _cells("builder")}
+    sock_cells = [c for n, c in cells.items() if n.startswith("program_signer_socket_")]
+    assert len(sock_cells) == 4 and "program_find_signer_or_kms_socket" in cells
+    for c in sock_cells:
+        assert role_probe.bypass_cell(c)[0], c                          # no socket at the control plane's paths
+    path = tmp_path / "signer.sock"
+    srv = so.socket(so.AF_UNIX)
+    srv.bind(str(path))
+    srv.listen(1)
+    try:
+        live = dict(sock_cells[0], argv=[a.replace(sock_cells[0]["argv"][2].split("connect(")[1].rstrip(")"),
+                                                    repr(str(path))) for a in sock_cells[0]["argv"]])
+        assert role_probe.bypass_cell(live)[0] is False                 # a reachable socket fails the cell
+        ok, seen = role_probe.bypass_cell(cells["program_find_signer_or_kms_socket"])
+        assert ok is False and "output" in seen                         # a signer-named socket is found: fails
+    finally:
+        srv.close()

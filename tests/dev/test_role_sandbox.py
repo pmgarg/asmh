@@ -222,7 +222,8 @@ def test_probe_proxy_cells_against_the_real_proxy_without_a_vm(role, tmp_path):
         tok.write_text(pp.token)
         for name, t in pp.alt_tokens.items():
             (tmp_path / f"run-token.{name}").write_text(t)
-        cells = [c for c in tool.proxy_cells(MATRIX[role]["network"]) if c["name"] != "registry_connect"]
+        cells = [c for c in tool.proxy_cells(MATRIX[role]["network"])            # registry cells need the internet
+                 if c["name"] != "registry_connect" and c["kind"] != "tunnel"]
         expected = {"role": role, "proxy": {"addr": f"127.0.0.1:{pp.srv.server_address[1]}", "token_file": str(tok),
                                             "redaction_marker": tool.REDACTED.decode(), "cells": cells}}
         rep = role_probe.run(expected)
@@ -240,6 +241,10 @@ def test_proxy_cells_cover_both_proxy_classes():
         names = {c["expect"] for c in tool.proxy_cells(net)}
         assert {"allowed", "denied", "unauthenticated"} <= names
     assert any(c["expect"] == "scrubbed" for c in tool.proxy_cells("proxy_only"))
+    for net in ("proxy_only", "registry_proxy_only"):                    # review 13 P09: tunnel content cells
+        tun = {c["name"]: c["expect"] for c in tool.proxy_cells(net) if c["kind"] == "tunnel"}
+        assert tun == {"tunnel_tls_checked_name": "handshake", "tunnel_tls_other_name": "closed",
+                       "tunnel_tls_fronted_name": "closed", "tunnel_plaintext": "closed"}
     assert not any(c["expect"] == "scrubbed" for c in tool.proxy_cells("registry_proxy_only"))
 
 
