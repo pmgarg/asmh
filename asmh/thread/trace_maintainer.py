@@ -9,7 +9,8 @@ keeps those links in step with the project's records, one conductor round at a t
 * verifies: one link per signed, CURRENT, PASS evidence record about a criterion
   (`subject.requirement.criterion_id`), EVIDENCE -> CRITERION, origin STRUCTURAL_ANALYSIS; behavioural PASS is the
   evidence's verified outcome (TEST_RESULT evidence ref).
-* implements: derived from the same evidence when it names its obligation: the verified commit (COMMIT, present only
+* implements: derived from the same evidence and the obligation the verification controller observed it for
+  (task.data.obligation_set, by the controller, same candidate commit): the verified commit (COMMIT, present only
   when a verified baseline names it) implements each interface of that obligation in the current design record.
   Builder-proposed implements links (trace_link.propose) are validated structurally when both endpoints are current.
 
@@ -66,6 +67,23 @@ def _link(pid: str, edge: str, f: tuple[str, str, str], t: tuple[str, str, str],
             "evidence": evidence, "validation": {"status": "PROPOSED"}}
 
 
+def observed_obligations(view: Any, pid: str) -> dict[tuple[str, str], str]:
+    """(evidence id, candidate commit) -> obligation id, from the obligation sets the verification controller wrote on
+    the project's tasks (task.data.obligation_set, by == the controller; only CONTROLLER_OBSERVED entries). Evidence
+    records do not name their obligation; the controller's committed observation does."""
+    out: dict[tuple[str, str], str] = {}
+    for t in view.projections("task"):
+        d = thaw(t.data)
+        os_ = d.get("obligation_set")
+        if d.get("project_id") != pid or not isinstance(os_, Mapping) or os_.get("by") != VALIDATOR_ID:
+            continue
+        for o in os_.get("observed") or []:
+            if (isinstance(o, Mapping) and o.get("channel") == "CONTROLLER_OBSERVED"
+                    and all(isinstance(o.get(k), str) for k in ("evidence_id", "obligation_id", "candidate"))):
+                out[(o["evidence_id"], o["candidate"])] = o["obligation_id"]
+    return out
+
+
 class TraceMaintainer:
     """`current_of(view, pid)` -> current(type, id): the SAME resolver the P10 guard uses (A's trace_node_versions
     with extra=evidence_node_versions(...)). `evidence_store_of(pid)` -> EvidenceStore | None.
@@ -114,6 +132,7 @@ class TraceMaintainer:
                                                digest=design_digest,
                                                evidence=[{"method": "PROVENANCE_RECORD",
                                                           "ref": f"design:{design_digest}"}]), {}))
+            obligation_of = observed_obligations(view, pid)
             # verifies + implements: from signed, CURRENT, PASS evidence
             for rec in evidence:
                 ev_v = cur("EVIDENCE", rec["id"])
@@ -127,7 +146,7 @@ class TraceMaintainer:
                     want.append((_link(pid, "verifies", ("EVIDENCE", rec["id"], ev_v),
                                        ("CRITERION", crit, crit_v[crit]), origin="STRUCTURAL_ANALYSIS", at=at,
                                        commit=commit, digest=digest, evidence=ref), {"behavioural": "PASS"}))
-                ob = obls.get(rec.get("obligation_id"))
+                ob = obls.get(obligation_of.get((rec["id"], commit)))
                 cv_commit = cur("COMMIT", commit)
                 if ob is not None and cv_commit:
                     for iid in sorted(set(ob.get("interfaces") or [])):
@@ -167,4 +186,4 @@ class TraceMaintainer:
         return actions
 
 
-__all__ = ["DERIVER", "TraceMaintainer", "evidence_node_versions"]
+__all__ = ["DERIVER", "TraceMaintainer", "evidence_node_versions", "observed_obligations"]

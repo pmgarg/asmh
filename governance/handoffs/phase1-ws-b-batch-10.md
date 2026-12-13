@@ -144,3 +144,7 @@ Workstream A composes both in ControlPlane (checkpoint 8).
   assurance; an explicitly assessed FAIL/ABSTAIN still decides. `EvidenceStore.all_evidence()`.
 - Fix: proposal committers pass a ReadView (not the raw unit of work) to `current_of`.
 - Tests: tests/dev/test_trace_maintainer.py, test_trace_graph phase test. S1.12.1 IMPLEMENTED until CI.
+- 10f fix: evidence records do not name their obligation (D's records have no obligation_id); implements now takes the
+  evidence -> obligation mapping from the controller's committed observation (`observed_obligations(view, pid)`:
+  task.data.obligation_set with by == asmh-verification-controller, CONTROLLER_OBSERVED entries whose candidate is
+  the evidence's source_commit).

@@ -5408,14 +5408,15 @@
     "tests/dev/test_thread_proposals.py::test_trace_link_commits_as_proposed_and_replays",
     "tests/dev/test_thread_proposals.py::test_trace_link_refusals",
     "tests/dev/test_thread_proposals.py::test_trace_link_unknown_endpoint_and_bad_body",
+    "tests/dev/test_trace_graph.py::test_phase_1_validates_realises_structurally_but_an_assessed_semantic_level_still_decides",
     "tests/dev/test_trace_maintainer.py::test_one_round_derives_validates_and_completes_the_report",
     "tests/dev/test_trace_maintainer.py::test_links_are_proposed_by_the_deriver_and_validated_by_the_validator",
     "tests/dev/test_trace_maintainer.py::test_each_missing_source_leaves_the_report_incomplete",
     "tests/dev/test_trace_maintainer.py::test_fail_or_stale_evidence_never_verifies",
     "tests/dev/test_trace_maintainer.py::test_revocation_and_node_changes_make_the_report_incomplete_again",
     "tests/dev/test_trace_maintainer.py::test_other_approved_criteria_stay_uncovered",
-    "tests/dev/test_trace_maintainer.py::test_builder_implements_proposal_is_validated_structurally",
-    "tests/dev/test_trace_graph.py::test_phase_1_validates_realises_structurally_but_an_assessed_semantic_level_still_decides"
+    "tests/dev/test_trace_maintainer.py::test_implements_comes_only_from_the_controllers_observation_of_that_candidate",
+    "tests/dev/test_trace_maintainer.py::test_builder_implements_proposal_is_validated_structurally"
    ],
    "code_refs": [
     "asmh/thread/trace.py",
