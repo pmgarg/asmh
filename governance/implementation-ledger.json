@@ -4782,7 +4782,8 @@
     "tests/dev/test_verify_recovery.py::test_every_action_has_exactly_one_transition",
     "tests/dev/test_verify_recovery.py::test_book_equals_reference_record_diagnosis",
     "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
-    "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold"
+    "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold",
+    "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",

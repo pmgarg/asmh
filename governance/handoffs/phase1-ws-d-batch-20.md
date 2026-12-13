@@ -19,3 +19,10 @@ Ledger: S1.9.1 IN_PROGRESS -> IMPLEMENTED (COMPONENT; the B signing, minimal-flo
 exercised; open: C passes project_id to order_review through the composed ReviewJobService, A's cancel path calls
 stop before T19). S1.9.5 RECOVERY_GUARDS item exercised (composed T14/T15; S1.9.5 stays IN_PROGRESS for the owner's
 AT-FR-VR-08 accuracy threshold).
+
+## Addendum: K5 failure classes in replan routing (S1.9.5)
+
+`asmh/verify/recovery.py` REPLAN_FAILURE_CLASSES now also holds the K5 failureClass names of the LLD C03.5 rows that
+end INVALIDATED + replan (REQUIREMENT_MISUNDERSTANDING, MISSING_INFORMATION; ARCHITECTURAL_LIMIT and
+INCOMPATIBLE_DEPENDENCY were already shared), so an undiagnosed K5 run-result failure routes to T16 through replan_class
+(found by C/A, same fix as ws-a-core 956df11). Test: `test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis`.
