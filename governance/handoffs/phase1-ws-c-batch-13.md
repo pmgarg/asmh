@@ -43,3 +43,18 @@ Pass `ContainerAdapter/PiAdapter(sandbox_plan=lambda run: sandbox_plan(cp.engine
 `AdapterManager(sandbox=SandboxManager(cp.engine, ContainerSandboxBackend(adapter, workspace_ref_of=...)))`. Register
 `sandbox_effects(manager)` on `cp.dispatcher`. Without `sandbox_plan`, the adapter starts with no plan check (component
 tests only).
+
+## S1.17.8: warm start from D's merge-commit baseline
+
+D's `record:verified_baseline` (ws-d-batch-21) names the protected branch's MERGE commit and its
+integration-verified tree. The signed gate evidence binds the candidate (`verified_commit`).
+* `VerifiedBaseline` now has optional `verified_commit` and `tree` fields. The evidence is checked against
+  `verified_commit` (default: `commit`). The checkout is `commit`, and its `HEAD^{tree}` must equal `tree`. On a
+  mismatch the worktree is removed and the start is refused. A merge-commit baseline (`verified_commit` != `commit`)
+  without `tree` is refused (fail closed). Warm-starting from the candidate instead would drop concurrent work on main.
+* The digest covers the two fields when they are set (unchanged otherwise).
+* Tests (tests/dev/test_context_manager.py): a real merge of the verified candidate next to a concurrent change on
+  main starts with both changes and the verified tree. Four refusals: no tree, another tree, evidence checked
+  against the merge commit, malformed verified_commit. Nothing is left checked out.
+For A: `cp.increment_workspace` maps the record as `VerifiedBaseline(commit=rec.commit, verified_commit=
+rec.verified_commit, tree=rec.tree, ...)`.

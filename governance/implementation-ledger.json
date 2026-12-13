@@ -6152,7 +6152,7 @@
    }
   },
   "S1.17.8": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_context_manager.py",
     "governance/handoffs/phase1-ws-c-batch-03.md",
@@ -6161,9 +6161,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-09.md",
-    "commit": "3090d84f40d9cac5e2668ee299657ef56745c222",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49025574509"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md"
    },
    "requirements": [
     "FR-CX-05"
@@ -6174,7 +6172,9 @@
    "acceptance_tests": [
     "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
     "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
-    "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused"
+    "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused",
+    "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_checks_evidence_on_the_candidate_and_checks_out_the_verified_tree",
+    "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
