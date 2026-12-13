@@ -112,3 +112,19 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
   must carry, and `authored_by` as the committer recorded it (task, TEST_AUTHORING, profile test_author, its mounts,
   `saw_candidate` False because that profile mounts no workspace, product snapshot or candidate store).
 * Tests: `tests/dev/test_protected_review_operator.py` (8).
+
+## build_job port for IMPLEMENTATION / REPAIR (S1.9.1; asked by A)
+
+* `asmh.verify.api.build_jobs(engine, *, repo_of, product_of, protected_store_of, run_result_of=default_run_result)` ->
+  `fn(request) -> verify_task kwargs | None` for `VerificationController.work(pid, build_job=...)`. Ports:
+  `repo_of(task data) -> repo path`; `product_of(project_id) -> {build_command, service_command, service_port,
+  pythonpath, timeout_s}` (trusted controller configuration); `protected_store_of(pid)`; `run_result_of(view, task data,
+  run_id) -> K1 run result` (default: `result` on the execution_run projection).
+* Derived: candidate = run result commit, candidate_run = the task's current run, verifying_run = new `run_` id, builder
+  = {id: task role, kind agent_role}, expected = `obligations.expected_obligations(current K5 design compilation, task
+  criteria)` (tier 2 -> controller observation required, all mandatory), requirement_versions = task requirement refs,
+  suite = {protected, store.suite_digest()}, plan claims = K1 claim strings, each supporting the ONE task criterion it
+  names by id (otherwise an unsupported-claim gap, which blocks T12).
+* Missing input (no compilation, no result or commit, no repo, product, build command or store) -> None -> WAITING.
+* Tests: `tests/dev/test_verify_build_jobs.py` (5): one worker turn verifies a real candidate with a protected black-box
+  test in Docker, signs evidence, records the obligation set and T12 succeeds on A's composed guards.
