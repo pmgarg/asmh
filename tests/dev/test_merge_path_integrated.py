@@ -1,0 +1,195 @@
+"""Checkpoint 12 review D6 (S1.17.1, S1.17.12, FR-VR-21, J03): the merge path on the composed control plane with real
+signed evidence. A task verified by the verification controller (B's DSSE evidence store, synthetic keys), a real bare
+Git host, the plane's integration controller and merge adapter (B's source track and protected-branch guard), A's
+side-effect executor with B's I01 MERGE check. Positive: integration verification of the exact merge tree, MERGE
+under I01, reconciliation (tree AND parents of the merge commit, evidence re-read and re-authenticated), verified
+baseline. Negatives: evidence revoked between authorisation and I01, target moved, evidence revoked after the merge
+but before reconciliation, a merge commit with the tested tree but other parents."""
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from asmh.core.api import thaw
+from asmh.sched.integration.githost import TRAILER, init_bare
+from asmh.sched.integration.worker import IntegrationWorker, merge_checks
+from asmh.thread.api import evidence_status, sign_revocation
+from tests.dev import test_integration_flow as IF
+from tests.dev import test_verify_isolation as TVI
+from tests.dev import test_verify_service as TVS
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_verify_build_jobs import POLICY, Build
+from tests.dev.test_verify_service import needs_grader
+from tests.dev.test_verify_test_jobs import compilation
+
+BUILDER = {"id": "builder", "kind": "agent_role"}
+OWNER_SEC = {"id": "olivia", "kind": "human"}
+
+
+def git(cwd, *a):
+    return subprocess.run(["git", "-c", "user.name=b", "-c", "user.email=b@x", *a], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class Merge:
+    """Build (verified task, signed evidence) + a host whose main is the candidate's parent + the plane's merge path."""
+
+    def __init__(self, b, tmp_path):
+        self.b = b
+        wc = tmp_path / "cand"
+        wc.mkdir()
+        git(wc, "init", "-q", "-b", "main")
+        (wc / "README.md").write_text("product\n")
+        git(wc, "add", "-A")
+        git(wc, "commit", "-qm", "base")
+        self.base = git(wc, "rev-parse", "HEAD")
+        files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE,
+                 "server.py": TVI.SERVER % {"probes": [], "skew": 0}}
+        for k, v in files.items():
+            (wc / k).parent.mkdir(parents=True, exist_ok=True)
+            (wc / k).write_text(v)
+        git(wc, "checkout", "-qb", "cand")
+        git(wc, "add", "-A")
+        git(wc, "commit", "-qm", "candidate")
+        b.repo, b.sha = wc, git(wc, "rev-parse", "HEAD")
+        b.result = dict(b.result, commit=b.sha)
+        self.host = init_bare(tmp_path / "host.git")
+        git(wc, "push", "-q", str(tmp_path / "host.git"), "main:main", "cand:cand")
+        self.wc = wc
+        # a library-only design (no runtime interface): product validation is not part of this path
+        comp = compilation(b.p.prj, b.rid, [("TO-ADD", 2, [b.crit])])
+        comp["interfaces"] = [dict(i, kind="LIBRARY_API") for i in comp["interfaces"]]
+        IF.manual_design(b.p, comp, review=False)
+        (act,) = b.vc.work(b.p.prj, build_job=b.jobs())
+        assert act["action"] == "T12" and b.p.state("task", b.task) == "SUCCEEDED", act
+        self.checks = merge_checks(b.p.eng, evidence_store_of=b.evidence.store, evidence_status=evidence_status,
+                                   current_versions_of=b.versions, policy_allows=IF.MergePolicy(),
+                                   policy_version=lambda: POLICY["version"], protected_store_of=lambda pid: b.store,
+                                   undeclared_dependencies_of=lambda t, c: [], host_of=lambda pid: self.host)
+        self.incidents = []
+        self.ctl = b.p.cp.integration_controller(self.host, self.checks, project_id=b.p.prj)
+        self.ctl.open_incident = self._incident(self.ctl.open_incident)
+        b.p.cp.external_operations({"MERGE": b.p.cp.merge_adapter(self.host, project_id=b.p.prj, repo="asmh-product",
+                                                                   protected={"main"})})
+        build_job = b.jobs()
+        self.worker = IntegrationWorker(lambda pid: self.ctl if pid == b.p.prj else None, b.verifier,
+                                        job_of=lambda t: build_job({"subject": {"id": t}}), clock=b.p.clock.iso)
+        self.mr = self.ctl.request(b.task, {"source_branch": "cand", "target_branch": "main", "commit": b.sha},
+                                   requester=BUILDER)
+
+    def _incident(self, inner):
+        def f(inc):
+            self.incidents.append(dict(inc))
+            inner(inc)
+        return f
+
+    def round(self):
+        return self.worker.work(self.b.p.prj)
+
+    def drain(self):
+        self.b.p.clock.advance(seconds=5)
+        self.b.p.cp.dispatcher.drain()
+
+    def revoke_all(self):
+        store = self.b.evidence.store(self.b.p.prj)
+        for eid in self.ctl.requests[self.mr].binding["evidence"]:
+            store.append_revocation(sign_revocation(self.b.evidence.producer.signer, "asmh-verification-controller",
+                                                    eid, "VERIFIER_DEFECT", dict(OWNER_SEC)))
+
+    def intent_state(self):
+        return self.b.p.state("side_effect_intent", self.ctl.requests[self.mr].intent)
+
+    def baselines(self):
+        return [thaw(p.data) for p in self.b.p.listing("record:verified_baseline")]
+
+
+@pytest.fixture
+def m(producer, verifier, tmp_path, base_registry, monkeypatch):  # noqa: F811
+    # D's Build fixture on a plane that also has B's policy engine over the signed base bundle (I01 policy_allow_current)
+    plain = IF.Platform
+    monkeypatch.setattr(IF, "Platform", lambda store, **kw: plain(
+        store, policy_engine=IF._policy_engine(base_registry, store), **kw))
+    b = Build(producer, verifier, tmp_path)
+    monkeypatch.setattr(IF, "Platform", plain)
+    try:
+        yield Merge(b, tmp_path)
+    finally:
+        b.evidence.close()
+
+
+@needs_grader
+def test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence(m):
+    (a,) = m.round()
+    assert a["action"] == "AUTHORISED", a
+    r = m.ctl.requests[m.mr]
+    tested = r.integration.record["tree"]
+    assert r.integration.outcome == "PASS" and r.binding["tree"] == tested == m.host.merge_tree(m.base, m.b.sha).tree
+    assert r.binding["target_revision"] == m.base and r.binding["commit"] == m.b.sha and r.binding["evidence"]
+    m.drain()                                                    # A's executor: B's I01 recheck, then the merge
+    (a,) = m.round()
+    assert a["action"] == "MERGED", a
+    head = m.host.head("main")
+    assert a["merge_commit"] == head and m.host.tree_of(head) == tested
+    assert m.host.parents_of(head) == [m.base, m.b.sha]
+    r = m.ctl.requests[m.mr]
+    assert r.status == "MERGED" and r.reconciliation.problems == () and not m.incidents
+    (bl,) = m.baselines()
+    assert bl["commit"] == head and bl["verified_commit"] == m.b.sha and bl["tree"] == tested
+    assert sorted(bl["evidence"]) == sorted(r.binding["evidence"])
+    # review D7: the isolation class is carried, honestly, from the verification job to the binding and the baseline
+    assert r.binding["isolation"] == bl["isolation"] == "CONTAINER_NOT_MICROVM"
+    assert m.round() == []
+
+
+@needs_grader
+def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
+    assert m.round()[0]["action"] == "AUTHORISED"
+    m.revoke_all()
+    m.drain()
+    assert m.intent_state() == "ABORTED"
+    (a,) = m.round()
+    assert a["action"] == "INTENT_ABORTED" and m.host.head("main") == m.base and m.baselines() == []
+
+
+@needs_grader
+def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
+    assert m.round()[0]["action"] == "AUTHORISED"
+    git(m.wc, "checkout", "-q", "main")
+    (m.wc / "NOTES.md").write_text("someone else's merge\n")
+    git(m.wc, "add", "-A")
+    git(m.wc, "commit", "-qm", "other")
+    git(m.wc, "push", "-q", str(m.host.repo), "main:main")
+    m.drain()
+    assert m.intent_state() == "ABORTED"
+    assert m.round()[0]["action"] == "INTENT_ABORTED" and m.baselines() == []
+
+
+@needs_grader
+def test_evidence_revoked_after_the_merge_withholds_the_baseline_and_escalates(m):
+    assert m.round()[0]["action"] == "AUTHORISED"
+    m.drain()
+    assert m.host.head("main") != m.base                          # merged under then-current evidence
+    m.revoke_all()                                                # revoked before reconciliation
+    (a,) = m.round()
+    assert a["action"] == "EVIDENCE_NOT_CURRENT" and any("REVOKED" in x for x in a["reasons"]), a
+    r = m.ctl.requests[m.mr]
+    assert r.status == "EVIDENCE_NOT_CURRENT" and m.baselines() == []
+    assert [i["kind"] for i in m.incidents] == ["MERGED_EVIDENCE_NOT_CURRENT"]
+    assert m.b.p.proj("project", m.b.p.prj).data.get("on_hold") is True   # the plane holds the project
+    assert m.round() == []                                       # settled, no baseline on a later round
+
+
+@needs_grader
+def test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch(m):
+    assert m.round()[0]["action"] == "AUTHORISED"
+    r = m.ctl.requests[m.mr]
+    # a commit on main naming the intent, carrying the tested tree, but not the merge of the bound commits
+    forged = m.host.commit_tree(r.binding["tree"], [m.base], f"squash\n\n{TRAILER}: {r.intent}\n")
+    m.host.update_branch("main", forged, m.base)
+    rc = m.ctl.reconcile(m.mr)
+    assert rc.status == "MISMATCH" and any("parents" in p for p in rc.problems), rc
+    assert m.ctl.requests[m.mr].status == "MISMATCH" and m.baselines() == []
+    assert [i["kind"] for i in m.incidents] == ["MERGE_TREE_MISMATCH"]
+    stored = thaw(m.b.p.proj("record:merge_request", m.mr).data)
+    assert stored["reconciliation"]["problems"] and stored["status"] == "MISMATCH"

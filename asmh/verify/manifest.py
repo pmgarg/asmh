@@ -26,9 +26,11 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
+from asmh.verify.qa_signers import (QaSignerRegister, template_digest, template_obligations,
+                                    verify_attestation)
 
 MANIFEST_KEYS = ("build", "install", "startup", "dependencies", "readiness", "interfaces", "journeys", "resource_budgets",
                  "monitoring", "cleanup", "environment", "profile")
@@ -382,14 +384,15 @@ class RuntimeManifestRegistry:
 
     # ------------------------------------------------------------------ CR-0012 amendment 3: pre-attested per slice
     def register_preattested(self, template: Mapping, preattested: Mapping, req: RequirementsView, *, registrar: Mapping,
-                             approved_digests: Iterable[str], protocol_digest: str,
-                             operator_allowed: Callable[[str], bool],
+                             approved_digests: Iterable[str], protocol_digest: str, scope: str | None,
+                             signers: QaSignerRegister | None, operator_allowed: Callable[[str], bool],
                              criteria_texts: Mapping[str, Mapping]) -> RegisteredManifest:
         """The evaluation operator REGISTERS a slice's manifest template that a human QA pre-attested (never attests).
 
         ``req`` is this project's CURRENT requirements view (the caller reads it from committed state). Refused unless: the
-        registrar is the evaluation operator and ``operator_allowed(project)`` is True; the pre-attestation names a human
-        with the ``qa`` role (trusted role records) and is intact; the template and every obligation are byte-identical
+        registrar is the evaluation operator and ``operator_allowed(project)`` is True; ``preattested`` ({body, signature})
+        verifies against the QA signer register ``signers`` (a registered, ACTIVE human QA key signed exactly this body:
+        asmh.verify.qa_signers) and names this ``protocol_digest`` and this project's slice ``scope``; the template and every obligation are byte-identical
         to what was attested (digests recomputed) and every digest is in the owner-approved protocol's
         ``approved_digests`` (from the owner-approved protocol ``protocol_digest``); coverage is exact in BOTH directions
         (``criteria_texts``: id -> given/when/then + requirement {id, version} of THIS project's APPROVED requirements,
@@ -400,11 +403,12 @@ class RuntimeManifestRegistry:
         and only digests of the protected reference content. The record
         keeps the human QA as attester and the operator as registrar; no attestation is created here."""
         E = preattestation_problems(template, preattested, registrar=registrar, project_id=self.project_id,
-                                    operator_allowed=operator_allowed, human_roles=self.human_roles,
-                                    approved_digests=approved_digests)
+                                    operator_allowed=operator_allowed, signers=signers,
+                                    approved_digests=approved_digests, protocol_digest=protocol_digest, scope=scope)
         if E:
             raise PolicyDenied("pre-attested manifest refused: " + "; ".join(E), problems=E)
-        cmap, unmatched, missing = criteria_coverage(req.mandatory_criteria, criteria_texts, preattested["criteria"])
+        body = preattested["body"]
+        cmap, unmatched, missing = criteria_coverage(req.mandatory_criteria, criteria_texts, body["criteria"])
         why = []
         if unmatched:
             why.append(f"trial mandatory criteria {unmatched} equal no QA-attested reference criterion exactly")
@@ -422,17 +426,19 @@ class RuntimeManifestRegistry:
         names = {o.get("id"): set(o.get("criteria") or []) for o in template_obligations(template)}
         mappings = [{"requirement": dict((criteria_texts[c] or {}).get("requirement") or {}), "criterion": c,
                      "reference_criterion": ref,
-                     "obligations": sorted(preattested["obligations"][oid] for oid, cs in names.items() if ref in cs),
+                     "obligations": sorted(body["obligations"][oid] for oid, cs in names.items() if ref in cs),
                      "protocol_digest": protocol_digest} for c, ref in sorted(cmap.items())]
         if any(not m["requirement"].get("id") or m["requirement"].get("version") is None for m in mappings):
             raise PolicyDenied("CR-0012 A3 item 3: a mapped criterion has no requirement id and version")
-        att = set(dict(preattested["obligations"]).values())
+        att = set(dict(body["obligations"]).values())
         E, m = self.problems(template, mapped, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
                              and obligation_digest(dict(o)) in att)
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
-        attestation = {"qa": {"kind": "human", "id": str(preattested["qa"]["id"])}, "attested_at": preattested["attested_at"],
-                       "preattestation": preattested["digest"], "template_digest": preattested["template_digest"]}
+        attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],
+                       "attested_at": body["attested_at"], "body_digest": record_digest(thaw(dict(body))),
+                       "signature": preattested["signature"], "template_digest": body["template_digest"],
+                       "protocol_digest": body["protocol_digest"], "scope": dict(body["scope"])}
         return self._store(m, req, produced_by=registrar,
                            extra={"attestation": attestation, "registrar": dict(registrar), "mappings": mappings})
 
@@ -451,15 +457,6 @@ class RuntimeManifestRegistry:
 
 
 # ------------------------------------------------------------------ CR-0012 amendment 3: per-slice human QA pre-attestation
-def template_obligations(template: Mapping) -> list[Mapping]:
-    return [o for o in list(template.get("journeys") or []) + list(template.get("checks") or [])
-            if isinstance(o, Mapping) and o.get("source") != "CANDIDATE_SUITE"]
-
-
-def _preattestation_digest(rec: Mapping) -> str:
-    return digest({k: v for k, v in dict(rec).items() if k != "digest"})
-
-
 def normalised_criterion(c: Mapping) -> tuple[str, str, str]:
     """(given, when, then) under the conservative normalisation of CR-0012 amendment 3 item 3: Unicode NFC, runs of
     whitespace collapsed to one space, leading/trailing space removed. No case folding and no punctuation, number,
@@ -489,62 +486,38 @@ def criteria_coverage(mandatory: Iterable[str], texts: Mapping[str, Mapping], re
     return mapping, unmatched, missing
 
 
-def qa_preattestation(template: Mapping, principal: Mapping, *, criteria: Mapping[str, Mapping],
-                      human_roles: Callable[[str], Iterable[str]], clock: Callable[[], str]) -> dict:
-    """A human with the QA role attests a slice's manifest template and its obligations BEFORE any trial (CR-0012
-    amendment 3 item 1): {qa, attested_at, template_digest, obligations {id: digest}, criteria {id: given/when/then},
-    digest}; ``criteria`` are the reference criteria the obligations cover (every criterion an obligation names). The protocol lists the
-    template and obligation digests; the owner's approval of the protocol authorises them for trials."""
-    if not isinstance(principal, Mapping) or principal.get("kind") != "human" \
-            or not QA_ROLES & set(human_roles(str(principal.get("id")))):
-        raise PolicyDenied("K07: only a human with the QA role attests verification obligations")
-    obl = template_obligations(template)
-    ids = [o.get("id") for o in obl]
-    if not obl or len(ids) != len(set(ids)) or not all(isinstance(i, str) and i for i in ids):
-        raise ValidationError("a pre-attested template needs obligations with unique ids")
-    named = {c for o in obl for c in o.get("criteria") or []}
-    crit = {k: {f: str(v.get(f) or "") for f in ("given", "when", "then")} for k, v in dict(criteria or {}).items()
-            if isinstance(v, Mapping)}
-    if named - set(crit) or not all(all(normalised_criterion(v)) for v in crit.values()):
-        raise ValidationError(f"reference criteria texts missing or empty for {sorted(named - set(crit))}")
-    rec = {"artifact": "QaPreattestation", "qa": {"kind": "human", "id": str(principal["id"])}, "attested_at": clock(),
-           "template_digest": digest(thaw(dict(template))),
-           "obligations": {o["id"]: obligation_digest(dict(o)) for o in obl},
-           "criteria": {k: crit[k] for k in sorted(named)}}
-    rec["digest"] = _preattestation_digest(rec)
-    return rec
-
-
-def preattestation_problems(template: Mapping, pre: Mapping, *, registrar: Mapping, project_id: str,
-                            operator_allowed: Callable[[str], bool], human_roles: Callable[[str], Iterable[str]],
-                            approved_digests: Iterable[str]) -> list[str]:
-    """Why the operator may not register ``template`` under ``pre`` in ``project_id`` (empty: it may)."""
+def preattestation_problems(template: Mapping, att: Mapping, *, registrar: Mapping, project_id: str,
+                            operator_allowed: Callable[[str], bool], signers: QaSignerRegister | None,
+                            approved_digests: Iterable[str], protocol_digest: str, scope: str | None) -> list[str]:
+    """Why the operator may not register ``template`` under the signed QA attestation ``att`` in ``project_id``
+    (empty: it may). The attestation must verify against the QA signer register (asmh.verify.qa_signers) and bind this
+    template, these obligations, this protocol digest and this slice scope."""
     from asmh.verify.protected_store import EVAL_OPERATOR
     E = []
     if dict(registrar or {}) != EVAL_OPERATOR or operator_allowed(project_id) is not True:
         E.append("CR-0012 A3 item 2: only the evaluation operator registers pre-attested content, in an evaluation "
                  "project whose rule check passes")
-    if not isinstance(pre, Mapping) or not isinstance(pre.get("obligations"), Mapping) \
-            or not isinstance(pre.get("criteria"), Mapping):
-        return E + ["no pre-attestation record"]
-    qa = pre.get("qa") if isinstance(pre.get("qa"), Mapping) else {}
-    if qa.get("kind") != "human" or not QA_ROLES & set(human_roles(str(qa.get("id")))):
-        E.append("K07: the pre-attestation does not name a human with the QA role (forged attestation)")
-    if pre.get("digest") != _preattestation_digest(pre):
-        E.append("the pre-attestation record was altered (digest mismatch)")
+    bad = verify_attestation(att, signers)
+    if bad:
+        return E + [f"K07: {b}" for b in bad]
+    body = att["body"]
+    if body.get("protocol_digest") != protocol_digest:
+        E.append("the attestation was made under another protocol than the owner-approved one")
+    sc = body.get("scope") if isinstance(body.get("scope"), Mapping) else {}
+    if not scope or sc.get("slice") != scope or sc.get("projects") != "EVALUATION":
+        E.append(f"the attestation's scope {dict(sc)} does not cover this project's slice {scope!r}")
     approved = set(approved_digests or ())
-    td = digest(thaw(dict(template)))
-    if td != pre.get("template_digest"):
+    if template_digest(template) != body.get("template_digest"):
         E.append("the manifest template differs from the one QA attested (template digest mismatch)")
-    if pre.get("template_digest") not in approved:
+    if body.get("template_digest") not in approved:
         E.append("the template digest is not in the owner-approved protocol (qa_preattested)")
     obl = template_obligations(template)
-    att = dict(pre.get("obligations") or {})
-    if sorted(o.get("id") for o in obl) != sorted(att):
+    att_o = dict(body.get("obligations") or {})
+    if sorted(o.get("id") for o in obl) != sorted(att_o):
         E.append("the template's obligations are not exactly the attested set")
     for o in obl:
         d = obligation_digest(dict(o))
-        if att.get(o.get("id")) != d:
+        if att_o.get(o.get("id")) != d:
             E.append(f"obligation {o.get('id')} differs from its QA attestation (modified obligation)")
         if d not in approved:
             E.append(f"obligation {o.get('id')} digest is not in the owner-approved protocol (qa_preattested)")
