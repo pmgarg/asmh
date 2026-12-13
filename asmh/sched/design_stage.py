@@ -551,7 +551,7 @@ class DesignStageController:
         now = self.clock()
         with self.engine.store.read() as u:
             view = ReadView(u)
-            reviews = self._reviews(view, project_id)
+            reviews = self._reviews(view, project_id, now)
             todo_reviews = []
             for rec in _records(view, RESEARCH_PLAN, project_id):
                 d = content_digest(rec.data)
@@ -586,11 +586,15 @@ class DesignStageController:
         return done
 
     @staticmethod
-    def _reviews(view, project_id: str) -> set[tuple[str, str]]:
+    def _reviews(view, project_id: str, now: datetime) -> set[tuple[str, str]]:
+        """(artifact, digest) pairs with a live REVIEW: REQUESTED or GRANTED and not yet expired (an expired one
+        gets a new request)."""
         out = set()
         for a in view.projections("approval"):
             d = thaw(a.data)
             if d.get("kind") != "REVIEW" or d.get("project_id") != project_id or a.state not in ("REQUESTED", "GRANTED"):
+                continue
+            if not d.get("expires_at") or _parse(d["expires_at"]) <= now:
                 continue
             for dg in (d.get("binds") or {}).get("artifact_digests") or ():
                 out.add(((d.get("subject") or {}).get("id"), dg))
