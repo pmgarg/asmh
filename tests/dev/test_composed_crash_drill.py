@@ -41,14 +41,13 @@ from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
 from tests.dev.test_runflow import RunPlatform, post, result, started  # noqa: E402
 
 KILLS = int(os.environ.get("ASMH_COMPOSED_CRASH_KILLS", "20"))
-# K2 outbox effects that no owner's handler serves in the composed plane yet (they stay PENDING, even without a
-# crash). Pinned so that a new unowned effect fails the drill; each is an open composition item in the handoff.
-# sandbox.* wait for C's SandboxBackend under B's SandboxManager.
-UNOWNED_OUTBOX = {"sandbox.create", "sandbox.destroy"}
-# Composed from checkpoint 8 (ControlPlane.credentials = B's broker, ControlPlane.verification registers D's
-# controller); a control plane without ControlPlane.credentials predates that and may leave them unowned. That the
-# checkpoint-8 plane owns both is asserted in test_integration_flow.py (integration owner's file).
-COMPOSED_FROM_CP8 = {"credentials.revoke", "verification.enqueue"}
+# K2 outbox effects whose owner is composed by a ControlPlane method (checkpoint 8): credentials.revoke (B's broker,
+# ControlPlane.credentials), verification.enqueue (D's controller, registered by ControlPlane.verification) and
+# sandbox.* (B's SandboxManager over a runtime backend, ControlPlane.sandboxes). A control plane without the method
+# predates that checkpoint and may leave its effects unowned; with it, every outbox effect must have its owner. That
+# the checkpoint-8 plane owns all of them is asserted in test_integration_flow.py (integration owner's file).
+COMPOSED_BY = {"credentials": {"credentials.revoke", "verification.enqueue"},
+               "sandboxes": {"sandbox.create", "sandbox.destroy"}}
 # C's EngineRuns.fencing_token returns the run's own token for an ended run, so runtime.* rows of a run that expired
 # while its effect was in flight are retried instead of dropped (reported to C, 2026-12-13); counted, not hidden.
 RETRIED_FOR_ENDED_RUNS = {"runtime.start", "runtime.negotiate", "runtime.resume", "runtime.cancel"}
@@ -65,7 +64,25 @@ def _platform(db: Path, ws: Path, *, killer: Killer | None = None):
         from asmh.security.api import SecretBroker
         p.cp.credentials(SecretBroker([], vault=lambda ref: "", log=lambda entry: None))
     p.cp.verification(None, None)               # only its verification.enqueue owner is exercised here
+    if hasattr(p.cp, "sandboxes"):              # B's manager over a recording backend; state dir = the db's dir
+        p.cp.sandboxes(_DrillBackend(ws.parent / "sandboxes"), state_dirs=(str(db.parent),))
     return p, store, clock
+
+
+class _DrillBackend:
+    def __init__(self, root: Path):
+        self.root = root
+
+    def host_paths(self, run_id, profile):
+        from asmh.security.api import role_matrix
+        return {st: str(self.root / run_id / st) for st, mode in role_matrix()[profile]["stores"].items()
+                if mode != "none"}
+
+    def create(self, run_id, plan):
+        return {"kind": "drill-backend"}
+
+    def destroy(self, run_id, *, reason):
+        return None
 
 
 def drive(p) -> str:
@@ -93,7 +110,8 @@ def _spawn(tmp: Path, name: str, kill_at: int) -> dict:
     d = tmp / name
     d.mkdir(parents=True)
     ws = _workspace(d)
-    paths = {"db": d / "state.db", "ws": ws, "ack": d / "ack.jsonl", "trace": d / "trace.json"}
+    (d / "state").mkdir()
+    paths = {"db": d / "state" / "state.db", "ws": ws, "ack": d / "ack.jsonl", "trace": d / "trace.json"}
     env = {**os.environ, "PYTHONPATH": str(ROOT), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     log = d / "child.log"
     with open(log, "w") as out:
@@ -174,7 +192,7 @@ def drill(tmp: Path, kill_at: int) -> dict:
         with store.read() as u:
             rows = u.outbox.due(float("inf"), 500)
         unowned = sorted({o.effect for o in rows if o.effect not in owned})
-        allowed = UNOWNED_OUTBOX | (set() if hasattr(p.cp, "credentials") else COMPOSED_FROM_CP8)
+        allowed = set().union(*(fx for m, fx in COMPOSED_BY.items() if not hasattr(p.cp, m)))
         if set(unowned) - allowed:
             problems.append(f"new unowned outbox effects: {sorted(set(unowned) - allowed)}")
         ended = ("EXPIRED", "FAILED", "CANCELLED", "SUPERSEDED", "REJECTED", "COMPLETED")
@@ -195,6 +213,13 @@ def drill(tmp: Path, kill_at: int) -> dict:
             problems.append(f"runs resumed after a crash: {resumed}")
         if hasattr(p.cp, "credentials"):
             problems += _credential_problems(p, store)
+        if hasattr(p.cp, "sandboxes"):            # no sandbox outlives its run once recovery has re-dispatched
+            ended_runs = {r.entity_id for r in _projections(store, "execution_run")
+                          if r.state in ("EXPIRED", "FAILED", "CANCELLED", "SUPERSEDED", "REJECTED", "COMPLETED")}
+            live_boxes = sorted(b.entity_id for b in _projections(store, "record:sandbox")
+                                if b.entity_id in ended_runs and b.data.get("status") == "ACTIVE")
+            if live_boxes:
+                problems.append(f"sandboxes still ACTIVE for ended runs: {live_boxes}")
         # progress: the plane continues from what the log says
         builds = [t for t in tasks.values() if t.data.get("kind") == "IMPLEMENTATION"]
         if builds and builds[0].state not in ("VERIFYING",):
