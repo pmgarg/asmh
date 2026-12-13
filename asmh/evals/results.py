@@ -361,10 +361,12 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, stat
 def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     """The control plane's committed state of one arm F trial project, for the cross-check of its signed execution
     record (`state_of` of resolve_batch): its fixed evaluation data, the completion facts (conductor), the recorded
-    model provenance of every run (C's record:run_model), the isolation class every verification job ran under (D's
-    controller-written verification_job.isolation) and the project's model spend in the budget ledger."""
+    model provenance of every run (C's record:run_model), the isolation class of the executor identity behind each
+    verification job's environment digest (D's isolation_of, record:verification_environment) and the project's
+    model spend in the budget ledger."""
     from asmh.adapters.api import model_provenance_of
     from asmh.evals.conductor import completion_facts
+    from asmh.verify.api import isolation_of
     with cp.store.read() as u:
         view = ReadView(u)
         p = u.projections.get("project", project_id)
@@ -372,11 +374,14 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             return {}
         runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
         prov = {r: str(model_provenance_of(view, r).get("model_source") or "UNRECORDED") for r in sorted(runs)}
-        iso = sorted({str((thaw(t.data.get("verification_job")) or {}).get("isolation") or "UNDECLARED")
-                      for t in u.projections.list("task") if t.data.get("project_id") == project_id
-                      and t.data.get("verification_job")})
+        envs = sorted({str((thaw(t.data.get("verification_job")) or {}).get("environment_digest") or "")
+                       for t in u.projections.list("task") if t.data.get("project_id") == project_id
+                       and t.data.get("verification_job")})
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
+    # D's reader: the executor identity recorded for the digest the signed evidence binds; UNDECLARED unless it
+    # hashes to that digest (re-review N04)
+    iso = sorted({isolation_of(cp.engine, project_id, d) if d else "UNDECLARED" for d in envs})
     return {"evaluation": evaluation, "facts": completion_facts(cp, project_id), "model_provenance": prov,
             "isolation": iso, "model_usd": float((acc.get("spent") or {}).get("cost_usd", 0.0))}
 
