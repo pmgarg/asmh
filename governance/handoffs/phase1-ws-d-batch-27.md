@@ -213,3 +213,25 @@ test_integration_flow and the structural suite).
   module-level `monitor_findings` so the register entry resolves.
 - Tests: `tests/dev/test_product_loop.py` (6: restart durability, ticket closure after restart, requirements view, worker waits
   for the manifest then merges, a regressing merge tree is refused). With these files on origin/phase1/ws-exit-cp12c: 350 passed.
+
+## CR-0012 amendment 3: QA pre-attestation per slice, operator registration (S1.18.1)
+
+Spec: governance/change-requests/CR-0012.md amendment 3 (governance/phase1-controls 953f023), owner cards 11:57 and
+12:00 UTC.
+
+- `asmh.verify.manifest.qa_preattestation(template, principal, *, criteria, human_roles, clock)`: only a human with
+  role `qa`; record {qa, attested_at, template_digest, obligations {id: digest}, criteria {reference id: given/when/then},
+  digest}. The reference criteria and obligations are protected inputs: the public protocol carries only the template
+  and obligation digests (`approved_digests`).
+- `RuntimeManifestRegistry.register_preattested(template, pre, req, *, registrar, approved_digests, protocol_digest,
+  operator_allowed, criteria_texts)` and `ProductValidation.register_preattested(pid, template, pre, *, registrar,
+  approved_digests, protocol_digest, operator_allowed, requirements_digest=None)` (requirements and criterion texts read
+  from committed state; a named stale digest is refused). Refused unless: registrar == EVAL_OPERATOR and
+  operator_allowed(pid); attester is a qa human (trusted roles); the record is intact; template and every obligation
+  byte-identical (digests recomputed) and in approved_digests; coverage exact in BOTH directions after NFC + whitespace
+  collapse + trim (no case folding, no punctuation/number/unit/negation change); unmatched trial criteria and unmatched
+  reference criteria are both named; any mandatory prohibition refuses; then every FR-VR-36 rule. No attestation is
+  created; the stored record:runtime_manifest carries `attestation` {qa, attested_at, preattestation, template_digest},
+  `registrar`, and `mappings` [{requirement {id, version}, criterion, reference_criterion, obligations [digests],
+  protocol_digest}] (digests and ids only). The operator cannot call `attest_obligations` (K07).
+- Tests: tests/dev/test_manifest_preattested.py (10).
