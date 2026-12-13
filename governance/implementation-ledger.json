@@ -3372,17 +3372,17 @@
     "tests/dev/test_role_sandbox.py",
     "tests/dev/test_identity_tools.py",
     "governance/handoffs/phase1-ws-b-batch-10.md",
-    "https://github.com/pmgarg/asmh/actions/runs/49070003224"
+    "https://github.com/pmgarg/asmh/actions/runs/49082553179"
    ],
    "independent_review": null,
    "evidence_scope": "COMPONENT",
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "4f7a3e2bec96eef35347daa813a523bb5489c7c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49070003225",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49070003224"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3398,12 +3398,13 @@
     "tests/dev/test_role_sandbox.py::test_run_api_cells_against_the_real_api",
     "tests/dev/test_role_sandbox.py::test_run_api_cell_fails_on_a_wrong_status",
     "tests/dev/test_role_sandbox.py::test_controller_drives_the_product_through_the_vsock_handshake",
-    "tests/dev/test_role_sandbox.py::test_judge_relay_joins_only_through_the_controller",
+    "tests/dev/test_role_sandbox.py::test_judge_reaches_the_candidate_only_through_the_gateway_and_the_controller",
     "tests/dev/test_role_sandbox.py::test_vsock_cells_fail_closed_without_vsock",
     "tests/dev/test_role_sandbox.py::test_frozen_candidate_store_holds_the_installed_product",
     "tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation",
     "tests/dev/test_identity_tools.py::test_api_token_verifier_run_human_stale_and_unknown",
-    "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only"
+    "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only",
+    "tests/dev/test_role_sandbox.py::test_guest_classifies_a_non_gateway_answer"
    ],
    "code_refs": [
     "asmh/security/roles.py",
@@ -3412,8 +3413,7 @@
     "tools/role_sandbox.py"
    ],
    "limitations": [
-    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage",
-    "judge-to-candidate path is a raw controller relay until D's TestInterfaceGateway (ws-d-batch-19) is in main"
+    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage"
    ]
   },
   "S1.4.5": {
@@ -3489,16 +3489,17 @@
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
-    "https://github.com/pmgarg/asmh/actions/runs/48968116586"
+    "https://github.com/pmgarg/asmh/actions/runs/48968116586",
+    "tests/dev/test_run_effects.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
-    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/48976802689"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3522,13 +3523,19 @@
     "tests/dev/test_roles.py::test_builder_research_and_verifier_rows",
     "tests/dev/test_roles.py::test_plan_vm_refuses_outside_the_profile",
     "tests/dev/test_roles.py::test_verification_roles_need_the_mount_plan_check",
-    "tests/dev/test_roles.py::test_role_probe_checks_cells"
+    "tests/dev/test_roles.py::test_role_probe_checks_cells",
+    "tests/dev/test_run_effects.py::test_handlers_register_under_the_k2_owners",
+    "tests/dev/test_run_effects.py::test_sandbox_create_plans_the_profile_and_is_idempotent",
+    "tests/dev/test_run_effects.py::test_destroy_without_create_still_tears_down_and_records",
+    "tests/dev/test_run_effects.py::test_no_profile_or_verification_profile_without_mount_check_fails_closed",
+    "tests/dev/test_run_effects.py::test_state_directories_are_never_mounted"
    ],
    "code_refs": [
     "asmh/security/roles.py",
     "asmh/security/sandbox.py",
     "asmh/security/probes/role_probe.py",
-    "tools/role_sandbox.py"
+    "tools/role_sandbox.py",
+    "asmh/security/run_effects.py"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -3537,16 +3544,17 @@
    "evidence": [
     "tests/dev/test_egress_proxy.py",
     "tests/dev/test_role_sandbox.py",
-    "governance/handoffs/phase1-ws-b-batch-05c.md"
+    "governance/handoffs/phase1-ws-b-batch-05c.md",
+    "tests/dev/test_run_effects.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05c.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/48971128764"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3565,13 +3573,17 @@
     "tests/dev/test_egress_proxy.py::test_credential_injected_at_proxy_and_never_returned",
     "tests/dev/test_egress_proxy.py::test_credential_misuse_is_refused_before_the_vault_is_read",
     "tests/dev/test_egress_proxy.py::test_redirect_is_returned_not_followed",
-    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm"
+    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm",
+    "tests/dev/test_run_effects.py::test_handlers_register_under_the_k2_owners",
+    "tests/dev/test_run_effects.py::test_credentials_revoke_waits_for_the_lease_then_refuses_injection",
+    "tests/dev/test_run_effects.py::test_revocations_survive_a_restart"
    ],
    "code_refs": [
     "asmh/security/egress_proxy.py",
     "asmh/security/broker.py",
     "tools/role_sandbox.py",
-    "asmh/security/probes/role_probe.py"
+    "asmh/security/probes/role_probe.py",
+    "asmh/security/run_effects.py"
    ],
    "evidence_scope": "COMPONENT"
   },
