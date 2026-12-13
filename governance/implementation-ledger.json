@@ -4809,7 +4809,8 @@
     "tests/dev/test_verify_protected_store.py",
     "governance/handoffs/phase1-ws-d-batch-20.md",
     "governance/handoffs/phase1-ws-d-batch-25.md",
-    "governance/handoffs/phase1-ws-d-batch-26.md"
+    "governance/handoffs/phase1-ws-d-batch-26.md",
+    "tests/dev/test_verify_test_jobs.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4836,11 +4837,12 @@
     "tests/dev/test_protected_readiness.py::test_readiness_is_controller_only_and_needs_a_purpose",
     "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
     "tests/dev/test_verify_proposals.py::test_a_critical_test_stays_proposed_and_requests_a_test_review",
-    "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals"
+    "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals",
+    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-26",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
    "evidence_scope": "COMPONENT",
    "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded",
@@ -6047,32 +6049,37 @@
    ]
   },
   "S1.16.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-02.md",
-    "tests/dev/test_verify_obligations_jobs.py"
+    "tests/dev/test_verify_obligations_jobs.py",
+    "governance/handoffs/phase1-ws-d-batch-27.md",
+    "tests/dev/test_verify_test_jobs.py"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-d-batch-02",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-02.md",
-    "commit": "33fbaa712b02091c0c417a2f0050b05bf5fbd4cb",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955407136"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
    "requirements": [
     "FR-VR-22"
    ],
    "code_refs": [
-    "asmh/verify/jobs.py"
+    "asmh/verify/jobs.py",
+    "asmh/verify/test_jobs.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_obligations_jobs.py::test_controller_orders_each_assurance_type",
     "tests/dev/test_verify_obligations_jobs.py::test_job_ordered_by_anyone_else_is_refused",
     "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
     "tests/dev/test_verify_obligations_jobs.py::test_test_author_profile_matches_trust_zones",
-    "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more"
+    "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
+    "tests/dev/test_verify_test_jobs.py::test_one_authoring_job_per_tier2_obligation_without_a_usable_test_idempotently",
+    "tests/dev/test_verify_test_jobs.py::test_ended_job_without_a_usable_test_is_reported_not_reordered",
+    "tests/dev/test_verify_test_jobs.py::test_fail_closed_without_store_design_or_known_requirements"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "note": "batch 27: ProtectedTestJobs.order_missing orders TEST_AUTHORING jobs for tier-2 obligations of the current design without a usable protected test (P07); IMPLEMENTED until CI of the exact commit"
   },
   "S1.16.4": {
    "status": "CANDIDATE_READY",

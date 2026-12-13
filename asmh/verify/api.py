@@ -104,3 +104,7 @@ __all__ += ["task_verification_guards"]
 from asmh.verify.proposals import proposal_committers  # noqa: E402
 
 __all__ += ["proposal_committers"]
+# Protected-test authoring orders for P07 (batch 27)
+from asmh.verify.test_jobs import ProtectedTestJobs  # noqa: E402
+
+__all__ += ["ProtectedTestJobs"]
