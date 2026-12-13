@@ -338,3 +338,48 @@ def test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused(wa
     with pytest.raises(PreconditionFailed, match="fresh workspace"):
         start_increment(w["base"], evidence_store=w["store"], current=w["cur"], repo=w["repo"],
                         workspace=tmp_path / "used")
+
+
+def _merge_baseline(w):
+    """The protected branch merges the verified candidate c1 next to a concurrent change: M (merge commit), T (its
+    tree, as the integration controller verified it). The signed evidence binds c1, not M."""
+    repo = w["repo"]
+    _git(repo, "checkout", "-q", "--orphan", "trunk")
+    _git(repo, "rm", "-rfq", ".")
+    (repo / "README.md").write_text("concurrent change on main\n")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-q", "-m", "concurrent work on main")
+    _git(repo, "merge", "-q", "--no-edit", "--allow-unrelated-histories", w["c1"])
+    return _git(repo, "rev-parse", "HEAD"), _git(repo, "rev-parse", "HEAD^{tree}")
+
+
+def test_a_merge_commit_baseline_checks_evidence_on_the_candidate_and_checks_out_the_verified_tree(warm, tmp_path):
+    """D's record:verified_baseline names the MERGE commit and its verified tree, and the candidate the evidence
+    binds: the evidence is checked against the candidate, the merge commit is checked out (keeping concurrent work on
+    main) and its tree must be the integration-verified one."""
+    import dataclasses
+    w = warm
+    m, t = _merge_baseline(w)
+    base = dataclasses.replace(w["base"], commit=m, verified_commit=w["c1"], tree=t)
+    s = start_increment(base, evidence_store=w["store"], current=w["cur"], repo=w["repo"], workspace=tmp_path / "ws")
+    assert s.workspace_commit == m and _git(tmp_path / "ws", "rev-parse", "HEAD^{tree}") == t
+    assert (tmp_path / "ws" / "README.md").exists() and (tmp_path / "ws" / "app.py").read_text() == \
+        "def health():\n    return 200\n"
+    assert base.digest() != dataclasses.replace(base, tree=None, verified_commit=None).digest()
+
+
+def test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused(warm, tmp_path):
+    import dataclasses
+    w = warm
+    m, t = _merge_baseline(w)
+    go = lambda base, ws: start_increment(base, evidence_store=w["store"], current=w["cur"],  # noqa: E731
+                                          repo=w["repo"], workspace=tmp_path / ws)
+    with pytest.raises(PreconditionFailed, match="verified tree"):           # merge commit, no tree: fail closed
+        go(dataclasses.replace(w["base"], commit=m, verified_commit=w["c1"]), "a")
+    with pytest.raises(PreconditionFailed, match="integration-verified"):    # the merge produced another tree
+        go(dataclasses.replace(w["base"], commit=m, verified_commit=w["c1"], tree="0" * 40), "b")
+    with pytest.raises(PreconditionFailed, match="does not verify"):         # evidence checked against M itself
+        go(dataclasses.replace(w["base"], commit=m), "c")
+    with pytest.raises(ValidationError):
+        go(dataclasses.replace(w["base"], commit=m, verified_commit="main", tree=t), "d")
+    assert not any((tmp_path / n).exists() for n in "abcd")                 # nothing left checked out

@@ -74,6 +74,10 @@ def test_sandbox_create_plans_the_profile_and_is_idempotent():
     r = rec(eng, "sandbox", rid)
     assert r.data["status"] == "ACTIVE" and r.data["profile"] == "builder" and r.data["network"] == "proxy_only"
     assert thaw(r.data["stores"])["workspace"] == "rw"
+    from asmh.security.api import sandbox_plan
+    plan = sandbox_plan(eng, rid)
+    assert plan["status"] == "ACTIVE" and plan["backend"] == {"vm": f"fc-{rid}"} and plan["stores"]["workspace"] == "rw"
+    assert sandbox_plan(eng, new_id("run")) is None
     h["sandbox.destroy"][1](item("sandbox.destroy", rid, "R12"))
     h["sandbox.destroy"][1](item("sandbox.destroy", rid, "R12"))
     assert be.destroyed == [(rid, "execution_run.R12")]

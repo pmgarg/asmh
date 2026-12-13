@@ -21,17 +21,31 @@ from asmh.context.bundle import CandidateItem
 
 @dataclass(frozen=True)
 class VerifiedBaseline:
+    """The baseline an increment starts from. `commit` is what is checked out: normally the protected branch's MERGE
+    commit (D's record:verified_baseline). The signed gate evidence binds the candidate the verifier ran on,
+    `verified_commit`; the integration controller verified that the merge produced `tree`. So when the two differ,
+    the evidence is checked against `verified_commit` and the checkout must have exactly `tree` (a merge commit
+    without its verified tree is refused). When `verified_commit` is absent, the evidence must bind `commit`."""
     project_id: str
-    commit: str                                   # 40-hex workspace commit of the verified increment
+    commit: str                                   # 40-hex commit checked out for the increment
     config_digest: str
     build_artifacts: Mapping[str, str]            # ref -> digest
     evidence: tuple[str, ...]                     # ids of the signed evidence records that make it verified
     capability_register_digest: str
+    verified_commit: str | None = None            # the candidate the signed evidence binds (defaults to commit)
+    tree: str | None = None                       # the integration-verified tree of `commit`
+
+    @property
+    def evidence_commit(self) -> str:
+        return self.verified_commit or self.commit
 
     def digest(self) -> str:
-        return record_digest({"project_id": self.project_id, "commit": self.commit, "config": self.config_digest,
-                              "build": dict(sorted(self.build_artifacts.items())), "evidence": sorted(self.evidence),
-                              "capability_register": self.capability_register_digest})
+        d = {"project_id": self.project_id, "commit": self.commit, "config": self.config_digest,
+             "build": dict(sorted(self.build_artifacts.items())), "evidence": sorted(self.evidence),
+             "capability_register": self.capability_register_digest}
+        if self.verified_commit is not None or self.tree is not None:
+            d.update(verified_commit=self.verified_commit, tree=self.tree)
+        return record_digest(d)
 
 
 @dataclass(frozen=True)
@@ -45,9 +59,19 @@ class IncrementStart:
     continuation: str = "NONE"
 
 
+def _hex40(v: Any) -> bool:
+    return isinstance(v, str) and len(v) == 40 and all(c in "0123456789abcdef" for c in v)
+
+
 def _check_shape(b: VerifiedBaseline) -> None:
-    if len(b.commit) != 40 or any(c not in "0123456789abcdef" for c in b.commit):
+    if not _hex40(b.commit):
         raise ValidationError("baseline commit must be a full 40-hex commit id")
+    if b.verified_commit is not None and not _hex40(b.verified_commit):
+        raise ValidationError("verified_commit must be a full 40-hex commit id")
+    if b.tree is not None and not _hex40(b.tree):
+        raise ValidationError("tree must be a full 40-hex tree id")
+    if b.verified_commit not in (None, b.commit) and b.tree is None:
+        raise PreconditionFailed("a merge-commit baseline needs the integration-verified tree (fail closed)")
     for d in (b.config_digest, b.capability_register_digest, *b.build_artifacts.values()):
         if not is_digest(d):
             raise ValidationError(f"not a sha256 digest: {d!r}")
@@ -71,8 +95,9 @@ def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, curren
             continue
         if rec["project_id"] != b.project_id:
             problems.append(f"{eid}: evidence of another project")
-        if rec["subject"]["source_commit"] != b.commit:
-            problems.append(f"{eid}: evidence for commit {rec['subject']['source_commit']}, not the baseline")
+        if rec["subject"]["source_commit"] != b.evidence_commit:
+            problems.append(f"{eid}: evidence for commit {rec['subject']['source_commit']}, not the verified "
+                            f"candidate {b.evidence_commit}")
         status = evidence_status(rec, current, revoked)
         if status != "CURRENT":
             problems.append(f"{eid}: evidence is {status}")
@@ -89,9 +114,11 @@ def _git(cwd: Path, *args: str) -> str:
     return r.stdout.strip()
 
 
-def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.PathLike) -> str:
+def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.PathLike, *,
+                      tree: str | None = None) -> str:
     """A fresh detached worktree of `repo` at exactly `commit`; refuses a workspace that already exists and checks
-    that HEAD is the commit and the tree is clean afterwards."""
+    that HEAD is the commit, the tree is clean and (when given) HEAD's tree is exactly `tree`. A tree mismatch
+    removes the worktree again."""
     repo, ws = Path(repo), Path(workspace)
     if ws.exists():
         raise PreconditionFailed(f"workspace {ws} already exists: an increment starts in a fresh workspace")
@@ -101,21 +128,29 @@ def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.
     head = _git(ws, "rev-parse", "HEAD")
     if head != commit or _git(ws, "status", "--porcelain"):
         raise PreconditionFailed(f"workspace is not a clean checkout of {commit} (HEAD {head})")
+    if tree is not None:
+        got = _git(ws, "rev-parse", "HEAD^{tree}")
+        if got != tree:
+            _git(repo, "worktree", "remove", "--force", str(ws))
+            raise PreconditionFailed(f"checkout of {commit} has tree {got}, not the integration-verified {tree}")
     return head
 
 
 def start_increment(baseline: VerifiedBaseline, *, evidence_store: Any, current: Any,
                     repo: str | os.PathLike, workspace: str | os.PathLike) -> IncrementStart:
     """Warm-start: verify the baseline's signed evidence (refused if any record is missing, tampered, of another
-    project or commit, STALE, REVOKED or not PASS), then check the baseline commit out in a fresh workspace. The
-    conversation is always empty."""
+    project or of another commit than the verified candidate, STALE, REVOKED or not PASS), then check the baseline
+    commit out in a fresh workspace (with the integration-verified tree when given). The conversation is always
+    empty."""
     _check_shape(baseline)
     problems = verify_baseline_evidence(baseline, evidence_store=evidence_store, current=current)
     if problems:
         raise PreconditionFailed("baseline evidence does not verify", failed=problems)
-    head = checkout_baseline(repo, baseline.commit, workspace)
+    head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
     summary = ("Verified baseline " + baseline.digest() + "\n" + f"commit {baseline.commit}\n"
-               f"config {baseline.config_digest}\ncapability register {baseline.capability_register_digest}\n"
+               + (f"verified candidate {baseline.verified_commit}\ntree {baseline.tree}\n"
+                  if baseline.verified_commit or baseline.tree else "")
+               + f"config {baseline.config_digest}\ncapability register {baseline.capability_register_digest}\n"
                + "".join(f"build {r} {d}\n" for r, d in sorted(baseline.build_artifacts.items()))
                + "".join(f"evidence {e} CURRENT PASS\n" for e in sorted(baseline.evidence)))
     item = CandidateItem("EVIDENCE_SUMMARY", f"baseline/{baseline.digest()}", summary, "EVIDENCE_AUDIT", pinned=False)
