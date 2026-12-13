@@ -5896,7 +5896,7 @@
    "independent_review": null
   },
   "S1.16.6": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_sr24_planning.py",
     "governance/handoffs/phase1-ws-a-batch-26.md"
@@ -5924,7 +5924,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-26.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-26.md",
+    "commit": "4c89046e569d7615852f323aad7aa9fe4b3f44eb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49083492522"
    },
    "evidence_scope": "INTEGRATED",
    "integration_pending": [
