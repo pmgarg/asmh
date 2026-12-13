@@ -217,7 +217,7 @@ def test_scheduler_respects_the_kind_table_in_every_state(store):
         "REPAIR": dict(role="builder", workspace="rw", authorization_basis={"kind": "APPROVED_REQUIREMENTS"},
                        requirement_refs=ref, acceptance_criteria_refs=[f"{r}.AC1"]),
         "OPERATIONS": dict(role="planner", authorization_basis={"kind": "INCIDENT", "ref": "inc"}, requirement_refs=ref),
-        "VERIFICATION_JOB": dict(role="verifier", created_by="asmh-verification-controller",
+        "VERIFICATION_JOB": dict(role="verifier", created_by={"id": "asmh-verification-controller", "kind": "service"},
                                  authorization_basis={"kind": "ASSURANCE_ORDER"}),
     }
     for state, allowed in allowed_task_kinds().items():

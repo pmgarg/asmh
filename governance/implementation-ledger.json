@@ -2895,17 +2895,18 @@
    ]
   },
   "S1.2.7": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_scheduler.py",
     "tests/dev/test_planner_admission.py",
     "governance/handoffs/phase1-ws-a-batch-05.md",
-    "governance/handoffs/phase1-ws-a-batch-07.md"
+    "governance/handoffs/phase1-ws-a-batch-07.md",
+    "governance/handoffs/phase1-ws-a-batch-37.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-07.md",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-37.md",
     "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },

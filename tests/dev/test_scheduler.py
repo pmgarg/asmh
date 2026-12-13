@@ -18,6 +18,10 @@ PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in 
 IN_TXN = [e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn"]
 
 
+
+VC = {"id": "asmh-verification-controller", "kind": "service"}        # K5 principal (D's CONTROLLER)
+PLANNER_P = {"id": "planner", "kind": "agent_role"}
+
 def REF(req_id, version):
     return {"id": req_id, "version": version}                    # K5 versionRef
 
@@ -178,17 +182,20 @@ def test_auth_rules_for_operations_verification_jobs_and_pre_specification():
     r = w.requirement()
     ops_ok = w.task("OPERATIONS", basis={"kind": "INCIDENT", "ref": "inc-1"}, refs=[REF(r, 1)], tree="o1")
     ops_bad = w.task("OPERATIONS", basis={"kind": "PROJECT_REQUEST"}, refs=[REF(r, 1)], tree="o2")
-    job_ok = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller")
-    job_bad = w.task("VERIFICATION_JOB", created_by="planner")
-    job_wrong_role = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller", role="builder", tree="v")
-    job_wrong_basis = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller",
+    job_ok = w.task("VERIFICATION_JOB", created_by=VC)
+    job_bad = w.task("VERIFICATION_JOB", created_by=PLANNER_P)
+    job_bare_id = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller", tree="b")   # not a principal
+    job_human = w.task("VERIFICATION_JOB", created_by={"id": "asmh-verification-controller", "kind": "human"}, tree="h")
+    job_wrong_role = w.task("VERIFICATION_JOB", created_by=VC, role="builder", tree="v")
+    job_wrong_basis = w.task("VERIFICATION_JOB", created_by=VC,
                              basis={"kind": "PROJECT_REQUEST"})
     ops_item_only = w.task("OPERATIONS", basis={"kind": "MAINTENANCE", "ref": "mi-1"}, affected_components=[w.prj],
                            tree="o3")
     rw_planner = w.task("PLANNING", workspace="rw")
     w.sched.tick()
     assert {w.state("task", t) for t in (ops_ok, job_ok, ops_item_only)} == {"LEASED"}
-    assert {w.state("task", t) for t in (ops_bad, job_bad, job_wrong_role, job_wrong_basis, rw_planner)} == {"BLOCKED"}
+    assert {w.state("task", t) for t in (ops_bad, job_bad, job_bare_id, job_human, job_wrong_role,
+                                            job_wrong_basis, rw_planner)} == {"BLOCKED"}
 
 
 # ------------------------------------------------------------------------------------- property: never lease
@@ -218,7 +225,7 @@ def oracle_may_lease(snap, t):
     if k in ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING"):
         return pj["data"].get("request_accepted") is True and d["workspace"] == "ro"
     if k == "VERIFICATION_JOB":
-        return d.get("created_by") == "asmh-verification-controller" and d["role"] == "verifier" and \
+        return d.get("created_by") == VC and d["role"] == "verifier" and \
             d["authorization_basis"].get("kind") == "ASSURANCE_ORDER"
     if k == "OPERATIONS":
         return False                                              # R31: disabled until phase 6 at runtime phase 1
@@ -272,7 +279,7 @@ def test_property_scheduler_never_leases_a_guarded_task(start, req_init, specs, 
         ref = REF(reqs[rq], ver)
         crit = AC(reqs[rq], 1) if good_criterion else AC(reqs[(rq + 1) % 3] if kind == "REPAIR" else reqs[rq], 7)
         tasks.append(w.task(kind, deps=deps, refs=[ref], criteria=[crit],
-                            tree=tree, created_by="asmh-verification-controller" if controller else "planner",
+                            tree=tree, created_by=VC if controller else PLANNER_P,
                             basis={"kind": "INCIDENT", "ref": "i"} if kind == "OPERATIONS" and controller else None))
     intents = {}
     for s in steps:
