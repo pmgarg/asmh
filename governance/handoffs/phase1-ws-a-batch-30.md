@@ -54,3 +54,11 @@ NO_ELIGIBLE_ALTERNATIVE).
 * Composition (ControlPlane ports, subject_binds["artifact"] chaining, flow through P05/P07 without stand-ins) is
   on the integration branch at the next checkpoint.
 * trace_report_complete (P10): B's guard is ready; A still owes the trace node-version resolver.
+
+## Batch 31: trace node versions (P10)
+
+`asmh/sched/trace_nodes.py` `trace_node_versions(view, project_id, *, extra=None)` gives B's `trace_guards(current_of)`
+and `TraceGraph(engine, current)` the current version of each trace node from the guard's own view: REQUIREMENT and
+CRITERION (requirement data version), INTERFACE and TEST_OBLIGATION (digest of the definition in the current design
+compilation), DECISION (ADR record version), COMMIT (named by a verified baseline), TASK/RUN (identity); TEST,
+EVIDENCE and others only through the `extra` port. Tests: tests/dev/test_trace_nodes.py (2).

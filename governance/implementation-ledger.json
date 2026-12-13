@@ -5816,7 +5816,8 @@
     "tests/dev/test_control_predicates.py",
     "tests/dev/test_design_stage.py",
     "governance/handoffs/phase1-ws-a-batch-28.md",
-    "governance/handoffs/phase1-ws-a-batch-30.md"
+    "governance/handoffs/phase1-ws-a-batch-30.md",
+    "tests/dev/test_trace_nodes.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5843,7 +5844,9 @@
     "tests/dev/test_design_stage.py::test_arch_checks_are_registered_for_the_current_design_record_only",
     "tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation",
     "tests/dev/test_design_stage.py::test_an_interface_redefinition_needs_review_unless_identical",
-    "tests/dev/test_design_stage.py::test_architecture_selection_is_rederived_for_medium_risk_and_reviewed"
+    "tests/dev/test_design_stage.py::test_architecture_selection_is_rederived_for_medium_risk_and_reviewed",
+    "tests/dev/test_trace_nodes.py::test_each_node_type_resolves_from_the_transaction_view",
+    "tests/dev/test_trace_nodes.py::test_an_edit_changes_the_version_so_old_links_go_stale"
    ],
    "code_refs": [
     "asmh/sched/predicates.py",
@@ -5854,7 +5857,9 @@
     "asmh/sched/design_stage.py",
     "asmh/sched/schema_compat.py",
     "tests/dev/test_design_stage.py",
-    "asmh/core/claims.py"
+    "asmh/core/claims.py",
+    "asmh/sched/trace_nodes.py",
+    "tests/dev/test_trace_nodes.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
@@ -5862,7 +5867,7 @@
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
-    "Parts 1-2 of S1.16.1: 12 control-plane predicates (batch 28) and 7 research/design-stage predicates on the phase 1 fallbacks (batch 30). Still open: trace node-version resolver so B's trace_report_complete (P10) can be composed; composition of the design-stage predicates on the integration branch; release predicates (phase 4, runtime-disabled); gate machine G01-G06 unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2)."
+    "Parts 1-2 of S1.16.1: 12 control-plane predicates (batch 28) and 7 research/design-stage predicates on the phase 1 fallbacks (batch 30). Batch 31 adds the trace node-version resolver for B's trace_report_complete (P10). Still open: composition of the design-stage predicates on the integration branch; release predicates (phase 4, runtime-disabled); gate machine G01-G06 unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2)."
    ]
   },
   "S1.16.2": {
