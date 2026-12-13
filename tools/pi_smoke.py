@@ -8,7 +8,6 @@ model call goes through B's RoutedGateway (pinned model, aggregate-ledger cover,
 BudgetControl, settlement from the provider's usage), and the task must end VERIFYING with calc.py fixed.
 
   python tools/pi_smoke.py --budget-usd 0.05 [--model claude-haiku-5-5] [--key-file PATH] [--ledger-run URL]
-  python tools/pi_smoke.py --budget-usd 0.50 --flow greenfield [--request TEXT]   (four pre-build stages)
 
 Before dispatch the run must have an OPEN entry in governance/budget/model-spend.json (reserved_usd >= budget),
 added by workstream A on a governance branch; the gateway refuses to start otherwise (aggregate_cover), and
@@ -30,9 +29,6 @@ sys.path.insert(0, str(ROOT))
 
 # Claude Haiku 5.5 rates as used by the phase 0 trials (tools/bench_env.py TRIAL_PRICE), USD per million tokens.
 PRICES = {"claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50, 100_000)}
-GREENFIELD_REQUEST = ("Build a small expense approval HTTP API. Employees submit expenses (amount, currency, "
-                      "description); their manager approves or rejects each pending expense; every decision is "
-                      "recorded in an audit log; finance can export approved expenses as CSV.")
 
 
 def main(argv=None) -> int:
@@ -42,10 +38,6 @@ def main(argv=None) -> int:
     ap.add_argument("--key-file", default=str(Path.home() / ".config/asmh/anthropic-api-key"))
     ap.add_argument("--ledger-run", default=None, help="aggregate-ledger run URL (default: this Actions run)")
     ap.add_argument("--ledger-file", default=str(ROOT / "governance/budget/model-spend.json"))
-    ap.add_argument("--flow", choices=("build", "greenfield"), default="build",
-                    help="build: one IMPLEMENTATION task fixes calc.py; greenfield: a request taken through "
-                         "DISCOVERY, ELICITATION, DESIGN and PLANNING by proposals (tests/dev/greenfield.py)")
-    ap.add_argument("--request", default=GREENFIELD_REQUEST, help="greenfield: the accepted project request text")
     a = ap.parse_args(argv)
     if not 0 < a.budget_usd <= 1.0:
         print("budget must be in (0, 1] USD for a smoke run", file=sys.stderr)
@@ -68,14 +60,11 @@ def main(argv=None) -> int:
     from tests.dev import test_pi_composed as T
     from tests.dev.test_integration_flow import Clock, to_implementation
 
-    per_run = a.budget_usd / (4 if a.flow == "greenfield" else 1)     # each run's gateway cap: the sum stays in budget
     route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {a.model: Price(*PRICES[a.model])},
-                                                  per_run, lambda: key_file.read_text().strip()),
+                                                  a.budget_usd, lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     clock, store = Clock(), None
-    report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run, "flow": a.flow}
-    if a.flow == "greenfield":
-        return _greenfield(a, route, ledger, ledger_run, key_file, report)
+    report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run}
     with tempfile.TemporaryDirectory(prefix="asmh-pi-smoke-") as tmp:
         store = InMemoryStateStore(clock=clock.dt)
         p = T.PiPlatform(store, clock, Path(tmp), None, route=route, ledger=ledger, ledger_run=ledger_run)
@@ -110,43 +99,6 @@ def main(argv=None) -> int:
             store.close()
     print(json.dumps(report, indent=1, default=str))
     ok = report.get("task_state") == "VERIFYING" and report.get("charged_usd", 1e9) <= a.budget_usd
-    return 0 if ok else 1
-
-
-def _greenfield(a, route, ledger, ledger_run, key_file: Path, report: dict) -> int:
-    """The four pre-build stages with the real model (tests/dev/greenfield.py: what the driver stands in for is
-    listed in its report). Exit 0 only when every stage's run completed, every stage committed at least one ACCEPTED
-    proposal, the project reached IMPLEMENTATION with at least one admitted IMPLEMENTATION task, within budget."""
-    from asmh.core.api import InMemoryStateStore
-    from tests.dev import greenfield as G
-    from tests.dev.test_integration_flow import Clock
-
-    clock = Clock()
-    with tempfile.TemporaryDirectory(prefix="asmh-pi-greenfield-") as tmp:
-        store = InMemoryStateStore(clock=clock.dt)
-        p = G.platform(store, clock, Path(tmp), None, route=route, ledger=ledger, ledger_run=ledger_run)
-        gateways, errors = [], []
-        build = p.gateway_for
-        p.gateway_for = lambda req: gateways.append(_tap(build(req), errors, key_file)) or gateways[-1]
-        try:
-            # each planning task runs under the project budget (A's planning_task.create): a Pi conversation resends
-            # its history, so tokens are the binding dimension; dollars stay bounded by each run's gateway cap
-            flow = G.flow(p, a.request, timeout=600,
-                          budget={"tokens": 1_500_000, "cost_usd": a.budget_usd, "wall_seconds": 3600})
-            recs = [r for g in gateways for r in g.gateway.records]
-            report.update(flow, model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
-                          statuses=[r.status for r in recs], provider_errors=errors,
-                          stand_ins=G.__doc__.split("Between stages", 1)[1].split("Used by", 1)[0].strip())
-        finally:
-            p.close()
-            store.close()
-    print(json.dumps(report, indent=1, default=str))
-    stages = report.get("stages") or []
-    ok = (len(stages) == len(G.STAGES) and "stopped" not in report
-          and all(s["run_state"] == "COMPLETED" and any(x["status"] == "ACCEPTED" for x in s["acks"]) for s in stages)
-          and report.get("project_state") == "IMPLEMENTATION"
-          and any(t["kind"] == "IMPLEMENTATION" for t in report.get("tasks") or ())
-          and report.get("charged_usd", 1e9) <= a.budget_usd)
     return 0 if ok else 1
 
 

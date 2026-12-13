@@ -1,8 +1,7 @@
 """The greenfield pre-build flow (tests/dev/greenfield.py) with a real Pi container per stage and the scripted model:
 discovery report, requirement draft + elicitation report, design compilation and task graph all arrive as proposals
 from the runtime and are committed through A's ProposalPipeline; the project ends in PLANNING with an implementation
-task admitted from the planner's task_graph.update. tools/pi_smoke.py --flow greenfield runs the same flow with the
-real model on the self-hosted runner."""
+task admitted from the planner's task_graph.update."""
 from __future__ import annotations
 
 import json
@@ -70,7 +69,7 @@ def test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_propos
     assert [s["stage"] for s in rep["stages"]] == list(G.STAGES)
     for s in rep["stages"]:
         assert s["run_state"] == "COMPLETED" and s["task_state"] == "VERIFYING", s
-        assert s["acks"] and all(a["status"] == "ACCEPTED" for a in s["acks"]), s
+        assert s["acks"] and all(a["status"] == "ACCEPTED" for a in s["acks"]), (s, p.model.tool_results()[-2:])
     assert [len(s["acks"]) for s in rep["stages"]] == [1, 2, 1, 1]
     assert rep["k6_asked"] == ["discovery_report.submit", "requirement.draft", "elicitation_report.submit",
                                "design_compilation.submit", "task_graph.update"]

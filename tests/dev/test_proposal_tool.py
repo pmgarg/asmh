@@ -39,7 +39,7 @@ def test_offered_kinds_are_exactly_the_contract_pairs():
 def test_self_contained_body_schema_judges_every_example_as_k5_does(kind):
     """The schema handed to the model is the K5 schema with every reference copied in: a 2020-12 schema with no
     external reference, and on every K5 example (positive and negative) it gives the same verdict as K5 itself."""
-    schema = P.body_schema(kind)
+    schema = P.body_schema(kind, frozen=True)
     Draft202012Validator.check_schema(schema)
     text = json.dumps(schema)
     assert '"$id"' not in text
@@ -85,3 +85,17 @@ def test_local_checks_name_the_offered_kinds():
     errs = P.check_call(kinds, "merge.request", [], {"id": 1})
     assert len(errs) == 3 and "offered: task_graph.update" in errs[0]
     assert P.default_target("discovery_report.submit") == {"entity": "discovery_report"}
+
+
+def test_task_graph_update_is_offered_with_the_cr_0013_overlay_and_frozen_bodies_still_judged_alike():
+    """The model is shown the body the control plane validates: the CR-0013 overlay (capabilities and SR-24
+    candidates), self-contained; every frozen K5 example gets the same verdict from it as from K5 itself, except
+    those the overlay deliberately widens (none among the examples)."""
+    s = P.body_schema("task_graph.update")
+    Draft202012Validator.check_schema(s)
+    assert {"capabilities", "planning_cycle"} <= set(s["properties"])
+    assert all(r.startswith("#/$defs/") for n in _walk(s) if isinstance(n, dict) and "$ref" in n for r in [n["$ref"]])
+    mine, ref = Draft202012Validator(s, format_checker=FormatChecker()), k5().validator(P.schema_key("task_graph.update"))
+    for f in sorted((EXAMPLES / "task-graph-update").glob("*.json")):
+        inst = json.loads(f.read_text())
+        assert mine.is_valid(inst) == ref.is_valid(inst), f

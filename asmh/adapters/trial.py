@@ -1,0 +1,190 @@
+"""Real Pi runs on A's composed control plane for trials (S1.6.2, S1.15.1 support; workstream C).
+
+`PiTrial` composes C's runtime side of a ControlPlane for a trial driver (EXIT's asmh/evals/conductor.py): the
+conductor calls `launch_all(project_id) -> [run ids]` each round, and every REQUESTED run of the project gets a real
+Pi container (runtime chosen by local negotiation over REAL probe evidence, R01, then the outbox's runtime.negotiate /
+sandbox.create / runtime.start). The agent reaches the plane only through the run's two sockets: control.sock = the
+plane's B2 run endpoints (B's run token, proposals into the plane's proposal pipeline), model.sock = the plane's
+budgeted model gateway. Two steps, because the plane needs the runtime choice when it is built:
+
+    trial = PiTrial(root=Path(...))                                 # probes the Pi image (real sandbox probes)
+    cp = ControlPlane(store, directory, clock, **trial.control_plane_kwargs(), ...)
+    trial.bind(cp, model_gateway_for=cp.model_gateway_for(...), run_identity=cp.run_identity(keys, kid),
+               policy=<B decider>, policy_bundle=..., pipeline=cp.proposal_pipeline(decide=...),
+               model=<task -> (model, profile ref)>, profile_document=<the profile document>,
+               gateway_allows=<route data-class policy>, state_dirs=(<the plane's state dirs>,))
+    Conductor(cp, pid, human=..., launcher=trial, ...).run()
+
+Workspaces: each project gets one git repository under `<root>/projects/<project id>` (an empty initial commit);
+planner runs mount it read-only (K5: pre-spec kinds are ro), builder runs read-write, as B's role matrix says. A
+role with no workspace in the matrix (research) is refused at start (fail closed; reported, never widened here).
+A builder trial that needs an increment of a verified baseline passes `workspace=` (C's IncrementWorkspaces).
+"""
+from __future__ import annotations
+
+import hashlib
+import subprocess
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.adapters import middleware
+from asmh.adapters.conformance import ProbeLedger, run_suite
+from asmh.adapters.container.sandbox import ContainerSandboxBackend
+from asmh.adapters.pi.adapter import IMAGE, PiAdapter
+from asmh.adapters.proposal_tool import kinds_for
+from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
+from asmh.adapters.tools import TOOLS
+from asmh.adapters.workspaces import workspace_mode
+from asmh.context.api import BundleStore, TaskContext
+from asmh.core.interfaces import Conflict, new_id, record_digest
+
+AUDIENCE = "control_plane_run_api"
+TRIAL_PRINCIPAL = {"principal": {"id": "asmh-trial-runtime", "kind": "service"}}
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class PiTrial:
+    def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
+                 run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.bundles = BundleStore()
+        self._manifests: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+        self.cp: Any = None
+        self.adapter = PiAdapter(workspace_root=self.root, model_profiles=list(model_profiles),
+                                 bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
+                                 manifest_resolver=self._manifest_of, model_gateway_for=self._gateway,
+                                 image=image, canaries=canaries, run_timeout_s=run_timeout_s, clock=self.clock)
+        self.probes = ProbeLedger()
+        if probe:                       # real sandbox probes of the image this trial runs (C11.4), never a fixture
+            run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes"), now=self.clock())
+        self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock)
+        self.launcher: RunLauncher | None = None
+
+    # ------------------------------------------------------------------------------------------------ composition
+    def control_plane_kwargs(self) -> dict[str, Any]:
+        """For ControlPlane(...): the runtime choice at T03 and C's runtime guards over this trial's catalogue."""
+        return {"runtime_for": lambda task: self.catalogue.select(task).runtime,
+                "runtime_guards": RuntimeGuards(self.catalogue).guards()}
+
+    def bind(self, cp: Any, *, model_gateway_for: Callable[[Mapping[str, Any]], Any], run_identity: Any,
+             policy: Any, policy_bundle: Callable[[str], Any], model: Callable[[Mapping[str, Any]], tuple],
+             profile_document: Mapping[str, Any], gateway_allows: Callable[[str], bool],
+             state_dirs: Sequence[str], pipeline: Any = None, telemetry: Any = None, loop_monitor: Any = None,
+             credentials: Callable[[Mapping[str, Any]], str] | None = None,
+             tools: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
+             workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None) -> "PiTrial":
+        from asmh.security.api import sandbox_plan
+        self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
+        self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
+                                   telemetry=telemetry, pipeline=pipeline, loop_monitor=loop_monitor)
+        self.adapter.endpoints = self.b2
+        self.adapter.sandbox_plan = lambda run_id: sandbox_plan(cp.engine, run_id)
+        self._workspace = workspace or self._project_workspace
+        sandbox = cp.sandboxes(ContainerSandboxBackend(self.adapter, workspace_ref_of=self._ref_of_run),
+                               state_dirs=tuple(state_dirs))
+        self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
+                                   gateway_allows=gateway_allows, proposal_kinds_of=kinds_for)
+        builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
+                                 middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
+                                 policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
+                                 workspace=self._workspace, clock=self.clock)
+        self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
+                                       request_builder=builder)
+        self.launcher = RunLauncher(cp.engine, self.catalogue)
+        return self
+
+    # ------------------------------------------------------------------------------------------------ the driver port
+    def launch_all(self, project_id: str) -> list[str]:
+        """R01 for every REQUESTED run of the project (local negotiation), then the outbox starts the containers.
+        Returns the launched run ids; the runs then work asynchronously (the driver waits on live runs)."""
+        if self.launcher is None:
+            raise Conflict("PiTrial.bind(cp, ...) has not been called")
+        runs = self.launcher.launch_all(project_id)
+        if runs:
+            self.cp.dispatcher.drain()
+        return runs
+
+    def live(self) -> list[str]:
+        return [rid for rid in list(self.adapter._runs) if self.adapter.alive(rid)]
+
+    def close(self) -> None:
+        for rid in list(self.adapter._runs):
+            self.adapter.destroy(rid, reason="trial ended")
+        if getattr(self, "b2", None) is not None:
+            self.b2.close()
+
+    # ------------------------------------------------------------------------------------------------ ports
+    def _dir(self, *parts: str) -> Path:
+        p = self.root.joinpath(*parts)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _gateway(self, request: Mapping[str, Any]) -> Any:
+        if self.cp is None:
+            return None                                  # PiAdapter refuses the launch: no gateway, no model path
+        return self.gateway_for(request)
+
+    def _task_of_run(self, run_id: str) -> tuple[str, Mapping[str, Any]]:
+        with self.cp.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if task is None:
+            raise Conflict(f"no run {run_id} with a task")
+        return task.entity_id, dict(task.data)
+
+    def _token(self, run_id: str) -> str:
+        tid, t = self._task_of_run(run_id)
+        return self.run_identity.issue(run_id=run_id, task_id=tid, project_id=t["project_id"],
+                                       fencing_token=int(t["lease_token"]), audience=AUDIENCE).token
+
+    def _project_workspace(self, task: Mapping[str, Any]) -> dict[str, str]:
+        mode = workspace_mode(task.get("role"))           # B's role matrix; research has none -> refused
+        pid = task["project_id"]
+        ws = self.root / "projects" / pid
+        with self._lock:
+            if not (ws / ".git").is_dir():
+                ws.mkdir(parents=True, exist_ok=True)
+                g = ["git", "-C", str(ws), "-c", "user.name=asmh-trial", "-c", "user.email=trial@asmh.invalid"]
+                subprocess.run(["git", "init", "-q", str(ws)], check=True)
+                subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "project workspace"], check=True)
+                subprocess.run(["chmod", "-R", "a+rwX", str(ws)], check=True)
+        return {"ref": f"projects/{pid}", "mode": mode}
+
+    def _ref_of_run(self, run_id: str) -> str:
+        tid, t = self._task_of_run(run_id)
+        return self._workspace({**t, "id": tid})["ref"]
+
+    def _middleware_ref(self, task: Mapping[str, Any]) -> dict[str, str]:
+        pid = task["project_id"]
+        with self._lock:
+            m = self._manifests.get(pid)
+            if m is None:
+                man = middleware.adapter_manifest(project_id=pid, produced_by=TRIAL_PRINCIPAL,
+                                                  created_at=_iso(self.clock()))
+                h = hashlib.sha256(f"middleware-manifest\0{pid}".encode()).digest()
+                aid = new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+                m = {"ref": {"artifact_id": aid, "digest": middleware.manifest_digest(man)}, "manifest": man}
+                self._manifests[pid] = m
+        return dict(m["ref"])
+
+    def _manifest_of(self, ref: Mapping[str, str]) -> Mapping[str, Any] | None:
+        with self._lock:
+            for m in self._manifests.values():
+                if dict(m["ref"]) == dict(ref):
+                    return m["manifest"]
+        return None
+
+
+def manifest_digest_of(manifest: Mapping[str, Any]) -> str:
+    return record_digest(manifest)
+
+
+__all__ = ["AUDIENCE", "PiTrial"]

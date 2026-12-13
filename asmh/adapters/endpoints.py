@@ -29,7 +29,8 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import StateStore
 from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
-from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339, utcnow, validate_message,
+from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues, rfc3339,
+                              utcnow, validate_message,
                               same_token, warm_validators)
 
 
@@ -125,7 +126,8 @@ class RunEndpoints:
         if not idem_header or body.get("idempotency_key") != idem_header:
             raise ValidationError("Idempotency-Key header missing or different from the body idempotency_key")
 
-        issues = message_issues(op.request, body)
+        issues = (proposal_message_issues(op.request, body) if endpoint == "proposals"
+                  else message_issues(op.request, body))
         if issues:
             if endpoint == "result" and self._lease_problem(run, body) is None:
                 with self._store.transaction() as uow:

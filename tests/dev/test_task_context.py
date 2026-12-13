@@ -12,10 +12,12 @@ from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
-from tests.dev.test_integration_flow import (SVC, Platform, approved_requirement, fire_project, manual_design,
-                                             store, to_requirements)  # noqa: F401 (store fixture)
+from tests.dev.test_integration_flow import (SVC, Platform, approved_requirement, manual_design, store,  # noqa: F401
+                                             to_design, to_requirements)
 from tests.dev.test_runflow import MODEL
 
+CONTRACT_KINDS = {k for r in ("planner", "builder", "research", "verifier") for t in DELIVERABLES
+                  for k in proposal_kinds_for(r, t)}
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE"]}
 REQUEST = "Build an expense approval API with an audit log."
 
@@ -50,7 +52,7 @@ def with_request(p):
 def test_every_task_kind_has_a_deliverable_naming_only_kinds_its_planner_or_builder_may_propose():
     assert set(CONSUMES) == set(DELIVERABLES)
     for kind, text in DELIVERABLES.items():
-        named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text))
+        named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & set(CONTRACT_KINDS)
         role = {"IMPLEMENTATION": "builder", "REPAIR": "builder", "RESEARCH": "research",
                 "VERIFICATION_JOB": "verifier"}.get(kind, "planner")
         assert named <= set(proposal_kinds_for(role, kind)), (kind, named)
@@ -83,7 +85,7 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     rid, apr = approved_requirement(p, elic)
     p.grant(apr)
     p.fire("requirement", rid, "Q02")
-    fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+    to_design(p)                                                   # a new product: RESEARCH, then DESIGN
     p.tick()
     design = p.task_of("DESIGN")
     c = contents(p, design)

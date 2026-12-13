@@ -55,12 +55,39 @@ def _def_name(key: str, pointer: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", f"{stem}{pointer}").strip("_")
 
 
+# Approved-in-flight body overlays the control plane validates instead of the frozen K5 body (workstream A's
+# split_planning_proposal): kind -> (package, resource). The overlay's relative references resolve as if it sat next
+# to the frozen body schema.
+OVERLAYS = {"task_graph.update": ("asmh.sched", "contracts/task-graph-update.cr-0013.schema.json")}
+
+
+def _overlay(kind: str) -> dict[str, Any] | None:
+    spec = OVERLAYS.get(kind)
+    if spec is None:
+        return None
+    try:
+        src = resources.files(spec[0]).joinpath(*spec[1].split("/"))
+        return json.loads(src.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ModuleNotFoundError):
+        return None
+
+
 @lru_cache(maxsize=None)
-def _body_schema(kind: str) -> str:
-    """Self-contained copy of the kind's body schema: every reference (other files, local `$defs`) becomes an entry
-    of the root `$defs` and a `#/$defs/<name>` reference, so recursive definitions stay exact."""
+def overlay_validator(kind: str):
+    """Validator of the overlay in force for `kind` (resolving its references in K5), or None."""
+    from jsonschema import Draft202012Validator
+    ov = _overlay(kind)
+    return None if ov is None else Draft202012Validator(ov, registry=k5().registry)
+
+
+@lru_cache(maxsize=None)
+def _body_schema(kind: str, frozen: bool = False) -> str:
+    """Self-contained copy of the kind's body schema (its overlay when one is in force, unless `frozen`): every
+    reference (other files, local `$defs`) becomes an entry of the root `$defs` and a `#/$defs/<name>` reference, so
+    recursive definitions stay exact."""
     schemas = k5()
     root_key = schema_key(kind)
+    root = None if frozen else _overlay(kind)
     defs: dict[str, Any] = {}
 
     def target(base_key: str, ref: str) -> tuple[str, str]:
@@ -94,7 +121,7 @@ def _body_schema(kind: str) -> str:
             return [rewrite(v, base_key) for v in node]
         return node
 
-    body = rewrite(_strip(schemas.schema(root_key)), root_key)
+    body = rewrite(_strip(root if root is not None else schemas.schema(root_key)), root_key)
     out = {"$schema": DIALECT, **body}
     if defs:
         out["$defs"] = dict(sorted(defs.items()))
@@ -107,8 +134,8 @@ def _strip(node: Any) -> Any:
     return copy.deepcopy(node)
 
 
-def body_schema(kind: str) -> dict[str, Any]:
-    return json.loads(_body_schema(kind))
+def body_schema(kind: str, *, frozen: bool = False) -> dict[str, Any]:
+    return json.loads(_body_schema(kind, frozen))
 
 
 def proposal_config(role: str, task_kind: str) -> dict[str, Any]:
@@ -144,5 +171,5 @@ def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]
     return errs
 
 
-__all__ = ["TOOL_NAMES", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
+__all__ = ["OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
            "proposal_config", "schema_key"]

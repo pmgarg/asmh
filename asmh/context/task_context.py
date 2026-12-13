@@ -45,8 +45,10 @@ DELIVERABLES: dict[str, str] = {
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
-                "the approved requirement references of its capability and its dependencies (acyclic). Do not "
-                "write code.",
+                "the approved requirement references of its capability and its dependencies (acyclic). When the "
+                "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
+                "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
+                "capability, signals) as `proposal_schema` shows. Do not write code.",
     "RESEARCH": "Answer the research question of this task. Keep `research_plan.update` current, add evidence with "
                 "`research_evidence.add`, and finish with one `research_report.submit`.",
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "

@@ -28,8 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.interfaces import bytes_digest, new_id, record_digest
-from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, rfc3339,
+from asmh.core.interfaces import ValidationError, bytes_digest, new_id, record_digest
+from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
+                               rfc3339,
                                utcnow, validate_message)
 
 # transport(endpoint, idempotency_key, body, timeout_s) -> (HTTP status, JSON body or None); raises OSError/TimeoutError
@@ -113,7 +114,12 @@ class Shim:
         if self._stopped is not None:
             raise RunRevoked(self._stopped)
         op = OP_BY_ENDPOINT[endpoint]
-        validate_message(op.request, body, what=f"shim {endpoint} message")
+        if endpoint == "proposals":                       # CR-0013 planning members (workstream A's overlay)
+            issues = proposal_message_issues(op.request, body)
+            if issues:
+                raise ValidationError(f"shim {endpoint} message fails {op.request}", issues=issues)
+        else:
+            validate_message(op.request, body, what=f"shim {endpoint} message")
         last: tuple[int | None, Any] = (None, None)
         for attempt in range(self.cfg.retries):
             try:

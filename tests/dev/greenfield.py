@@ -11,9 +11,11 @@ Between stages the driver plays the humans and the not-yet-composed services, an
   requirement review job is not composed here);
 * the capability register and this cycle's objectives are defined from the approved requirements (A's SR-24 API),
   before the PLANNING run;
+* a new product needs level 2 research (A's C09.1 depth selector): P03 then P05 with the test plane's research
+  resolution stand-ins; the RESEARCH stage is not run here (the research role has no workspace in B's role matrix);
 * K6 `proposal.commit` is a stand-in that allows (B's PolicyEngine needs the signed policy bundle registry).
 
-Used by tests/dev/test_pi_greenfield.py (scripted model) and tools/pi_smoke.py --flow greenfield (real model)."""
+Test helper only (tests/dev/test_pi_greenfield.py). The trial driver is EXIT's asmh/evals/conductor.py with C's PiTrial."""
 from __future__ import annotations
 
 import time
@@ -131,7 +133,9 @@ def after_elicitation(p) -> list[str]:
         p.grant(apr, OWNER)
         p.fire("requirement", r.entity_id, "Q02")
         done.append(f"stand-in review + owner SPEC grant for {r.entity_id}")
-    fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+    fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")   # a new product needs level 2 research (C09.1);
+    fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")   # research resolution: the test plane's stand-ins
+    done.append("P03 -> RESEARCH, P05 -> DESIGN (research stage not run: research resolution is a stand-in)")
     p.tick()
     return done
 

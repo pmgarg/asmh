@@ -86,10 +86,8 @@ and a K6 `proposal.commit` stand-in that allows (B's PolicyEngine needs the sign
 the real one). `tests/dev/test_pi_greenfield.py` (memory + sqlite, scripted model) takes the request to project
 IMPLEMENTATION with one admitted IMPLEMENTATION task; each stage's model saw its own deliverable.
 
-`tools/pi_smoke.py --flow greenfield --budget-usd 0.50 [--request TEXT]` is the same flow with the real model on
-the self-hosted runner (each run's gateway capped at budget/4; project budget 1.5M tokens). It needs A to (a) add a
-`flow` input to .github/workflows/pi-smoke.yml passed as `--flow`, (b) open a model-spend reservation (0.50 USD
-suggested; estimate 0.05-0.20 USD on claude-haiku-5-5), then dispatch.
+The `--flow greenfield` smoke option was dropped in batch 20 (EXIT's asmh/evals/conductor.py is the trial
+driver; C supplies its launcher, `PiTrial`, see batch 20).
 
 ## Not done here
 
