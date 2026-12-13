@@ -2608,9 +2608,16 @@
     "asmh/security/roles.py",
     "asmh/core/contracts/trust-zones.yaml"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "integration_pending": [
-    "B: in-VM state:* cells per Z4 role (phase1/ws-b-policy 4f7a3e2, tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation); KVM run of 4f7a3e2 to be recorded"
+    {
+     "item": "B: in-VM state:* cells per Z4 role (phase1/ws-b-policy 4f7a3e2, tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation); KVM run of 4f7a3e2 to be recorded",
+     "exercised": "tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation",
+     "kvm_run": "https://github.com/pmgarg/asmh/actions/runs/49070003224 (B ws-b-policy 344337c: state:no_state_mount, state:block_devices, state:event_log_absent, state:state_store_absent in all 20 boots of the 10 Z4 roles; egress:control_plane_store blocked in every networked boot)"
+    }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation"
    ]
   },
   "S1.1.5": {
