@@ -1,0 +1,120 @@
+"""Condition-triggered transitions (asmh/sched/triggers.py): only enabled transitions fire, in K2-consistent priority,
+idempotently, never a human-act trigger and never Q03 without a DENIED SPEC approval. The composed behaviour (real
+guards on the control plane) is in tests/dev/test_integration_flow.py."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.core.api import Conflict
+from asmh.core.statemachines import k2
+from asmh.sched.triggers import PROJECT, REQUIREMENT, ROUTER, TASK, TriggerRouter
+
+K2 = k2()
+
+
+class P(SimpleNamespace):
+    pass
+
+
+class FakeStore:
+    def __init__(self, ents):
+        self.ents = ents
+
+    @contextmanager
+    def read(self):
+        ents = self.ents
+
+        class Projections:
+            def get(self, machine, eid):
+                return ents.get((machine, eid))
+
+            def list(self, machine):
+                return [v for (m, _), v in ents.items() if m == machine]
+        yield SimpleNamespace(projections=Projections())
+
+
+class FakeEngine:
+    """check() enables the transitions in `enabled`; transition() moves the entity to K2's target state."""
+
+    def __init__(self, ents, enabled, race=(), after=None):
+        self.store, self.enabled, self.race, self.fired, self.keys = FakeStore(ents), set(enabled), set(race), [], []
+        self.after = dict(after or {})                # transition -> one that must have fired first (its guard)
+
+    def check(self, cmd):
+        t = cmd.transition_id
+        return [] if t in self.enabled and self.after.get(t, t) in self.fired + [t] else ["guard false"]
+
+    def transition(self, cmd):
+        if cmd.transition_id in self.race:
+            raise Conflict("lost the race")
+        t = K2.transition(cmd.transition_id)
+        e = self.store.ents[(cmd.machine, cmd.subject_id)]
+        assert e.state in t.from_states and cmd.expected_version == e.version and cmd.actor == ROUTER
+        e.state, e.version = t.to, e.version + 1
+        self.fired.append(cmd.transition_id)
+        self.keys.append(cmd.idempotency_key)
+        self.enabled.discard(cmd.transition_id)
+
+
+def project(state, pid="prj_1"):
+    return {("project", pid): P(entity_id=pid, state=state, version=3, data={"project_id": pid})}
+
+
+def test_tables_name_only_condition_triggered_transitions_of_the_right_machines_and_states():
+    human = {"P16", "P17", "Q05", "T17", "I07", "A01", "A02", "A05", "P12", "P13", "P14", "P15", "P18"}
+    for table, machine in ((PROJECT, "project"), (REQUIREMENT, "requirement"), (TASK, "task")):
+        for state, tids in table.items():
+            for tid in tids:
+                t = K2.transition(tid)
+                assert t.machine == machine and state in t.from_states and tid not in human
+
+
+def test_forward_progress_waits_for_a_needed_change_of_scope():
+    eng = FakeEngine(project("DESIGN"), enabled={"P06", "P07"})
+    assert TriggerRouter(eng).advance("prj_1") == [("project", "prj_1", "P06")]     # P06 first; P07 no longer from
+
+
+def test_advance_follows_enabled_transitions_until_none_is_enabled():
+    ents = project("DISCOVERY")
+    ents[("requirement", "req_1")] = P(entity_id="req_1", state="PROPOSED", version=1,
+                                       data={"project_id": "prj_1", "pending_spec_approval": "apr_1"})
+    eng = FakeEngine(ents, enabled={"P02", "Q02", "P04"}, after={"P04": "Q02"})   # requirement_approved
+    fired = TriggerRouter(eng).advance("prj_1")
+    assert [f[2] for f in fired] == ["P02", "Q02", "P04"]
+    assert len(set(eng.keys)) == 3 and all(k.startswith("trigger:") for k in eng.keys)
+
+
+def test_q03_fires_only_on_a_denied_spec_approval():
+    def world(approval_state):
+        ents = project("REQUIREMENTS")
+        ents[("requirement", "req_1")] = P(entity_id="req_1", state="PROPOSED", version=1,
+                                           data={"project_id": "prj_1", "pending_spec_approval": "apr_1"})
+        ents[("approval", "apr_1")] = P(entity_id="apr_1", state=approval_state, version=1, data={})
+        return ents
+    eng = FakeEngine(world("REQUESTED"), enabled={"Q03"})
+    assert TriggerRouter(eng).advance("prj_1") == []
+    eng = FakeEngine(world("DENIED"), enabled={"Q03"})
+    assert TriggerRouter(eng).advance("prj_1") == [("requirement", "req_1", "Q03")]
+
+
+def test_other_projects_and_disabled_transitions_are_left_alone():
+    ents = project("DISCOVERY")
+    ents[("task", "tsk_9")] = P(entity_id="tsk_9", state="SUSPENDED", version=1, data={"project_id": "prj_other"})
+    eng = FakeEngine(ents, enabled={"T11"})
+    assert TriggerRouter(eng).advance("prj_1") == []
+
+
+def test_a_lost_race_is_skipped_and_the_rest_still_advance():
+    ents = project("DESIGN")
+    ents[("task", "tsk_1")] = P(entity_id="tsk_1", state="SUSPENDED", version=1, data={"project_id": "prj_1"})
+    eng = FakeEngine(ents, enabled={"P07", "T11"}, race={"P07"})
+    assert TriggerRouter(eng).advance("prj_1") == [("task", "tsk_1", "T11")]
+
+
+@pytest.mark.parametrize("state", ["INTAKE", "RELEASE", "OPERATIONS", "RETIRING", "RETIRED"])
+def test_states_left_to_acts_or_later_phases_are_never_advanced(state):
+    eng = FakeEngine(project(state), enabled={t for t in K2.transitions if t.startswith("P")})
+    assert TriggerRouter(eng).advance("prj_1") == []
