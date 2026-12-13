@@ -131,9 +131,12 @@ def test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once
     from asmh.core.api import Conflict
     from asmh.verify.api import ENQUEUE_EFFECT
     assert ENQUEUE_EFFECT == "verification.enqueue"
-    c.vc.register(c.p.cp.dispatcher)
+    d = c.p.cp.dispatcher
+    if ENQUEUE_EFFECT not in d.owners():                     # main before checkpoint 8: A composes it there
+        c.vc.register(d)
+    assert d.owners()[ENQUEUE_EFFECT] == "C13.controller"
     with pytest.raises(Conflict):
-        c.vc.register(c.p.cp.dispatcher)                     # one owner per effect
+        c.vc.register(d)                                     # one owner per effect
     c.p.clock.advance(days=30)                               # outbox rows are stamped with wall time
     c.p.cp.dispatcher.drain()
     run = c.p.proj("task", c.task).data["current_run_id"]
