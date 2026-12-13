@@ -1205,6 +1205,60 @@ def test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_
     assert r.status == 401 and len(col.spans) == n                               # forged bearer
 
 
+def _baseline_repo(root):
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, text=True,  # noqa: E731
+                                    env=env).stdout.strip()
+    root.mkdir()
+    git("init", "-q", "-b", "main")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+    (root / "app.py").write_text("def health():\n    return 200\n")
+    git("add", "app.py")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "verified increment")
+    return git("rev-parse", "HEAD")
+
+
+def test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane(store, evidence,
+                                                                                             tmp_path):
+    """S1.17.8 / FR-CX-05 on the composed plane: ControlPlane.start_increment reads the baseline's evidence from
+    THIS project's store (B) against the versions in force, checks the commit out fresh and starts with an empty
+    conversation; evidence of another project, stale or revoked evidence, or no composed store is refused."""
+    import dataclasses
+    from asmh.context.api import VerifiedBaseline
+    from asmh.thread.api import sign_revocation
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+    commit = _baseline_repo(tmp_path / "repo")
+    evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+    eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
+    base = VerifiedBaseline(project_id=p.prj, commit=commit, config_digest="sha256:" + "1" * 64,
+                            build_artifacts={}, evidence=(eid,), capability_register_digest="sha256:" + "4" * 64)
+    s = p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws1")
+    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
+    assert (tmp_path / "ws1" / "app.py").read_text().endswith("return 200\n")
+    other = "prj_01J00000000000000000000009"
+    with pytest.raises(PreconditionFailed):                                      # another project's evidence
+        p.cp.start_increment(other, dataclasses.replace(base, project_id=other), repo=tmp_path / "repo",
+                             workspace=tmp_path / "ws2")
+    with pytest.raises(PreconditionFailed):                                      # baseline offered for another
+        p.cp.start_increment(other, base, repo=tmp_path / "repo", workspace=tmp_path / "ws3")
+    evidence.current[p.prj] = {"requirements": {rid: 2}, "commit": commit}       # requirement moved on: STALE
+    with pytest.raises(PreconditionFailed):
+        p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws4")
+    evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+    evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"], eid,
+                                                            "SUITE_DEFECT", dict(VERIFIER)))
+    with pytest.raises(PreconditionFailed, match="does not verify"):           # revoked after the fact
+        p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws5")
+    with pytest.raises(PreconditionFailed, match="no evidence store"):
+        Platform(InMemoryStateStore()).cp.start_increment(p.prj, base, repo=tmp_path / "repo",
+                                                          workspace=tmp_path / "ws6")
+    assert not any((tmp_path / f"ws{i}").exists() for i in range(2, 7))
+
+
 def _au7_h09_run(store):
     p = Platform(store)
     _, impl = to_implementation(p)

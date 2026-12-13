@@ -36,8 +36,9 @@ from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
+from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
 from asmh.core.api import (Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
-                           Unavailable, ValidationError,
+                           PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
@@ -346,6 +347,20 @@ class ControlPlane:
             revoke_credentials=revoke_credentials,
             destroy_sandbox=lambda run_id: sandbox.destroy(run_id, reason="cancel.timeout"),
             stop_verification=None if verification is None else (lambda task_id, _run: verification.stop(task_id)))
+
+    def start_increment(self, project_id: str, baseline: VerifiedBaseline, *, repo: Any, workspace: Any,
+                        task_data: Mapping | None = None) -> IncrementStart:
+        """S1.17.8 / FR-CX-05 on the composed plane: a new increment starts from the project's verified baseline,
+        whose evidence is read from THIS project's evidence store (B, project-scoped) and judged against the versions
+        in force now (current_versions_of), never from a conversation. No evidence store composed = refused."""
+        if baseline.project_id != project_id:
+            raise PreconditionFailed(f"baseline of {baseline.project_id} offered for {project_id}")
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
+        current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
+                   else CurrentVersions())
+        return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace)
 
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
