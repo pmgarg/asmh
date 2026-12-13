@@ -10,7 +10,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied
 from asmh.evals.api import load_protocol, protocol_digest
-from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample
+from asmh.evals.operator import AuditDisagreement, OperatorDecision, audit_clearance, audit_sample
 from asmh.evals.protocol import run_authorised, verify_protocol_review
 from asmh.evals.reviewers import (EVALUATION_SERVICE, OWNER_APPROVER, ReviewerRegister, ReviewerTrust,
                                   _provision_ssh)
@@ -70,8 +70,55 @@ def test_the_owner_signs_an_audit_resolution_that_clears_exactly_its_disagreemen
                               "--outcome", "OPERATOR_OVERRULED", "--revalidated", "t1", "--out", str(out)],
                              confirm=typed()) == 0
     rec = json.loads(out.read_text())
-    dis = AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True, "")
-    b = audit_sample([], batch_id="batch-1")
-    assert audit_clearance(b, [dis], {dis.digest: rec}, env["trust"]).blocked_trials == {"t2"}
-    other = AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True, "another note")
-    assert audit_clearance(b, [other], {other.digest: rec}, env["trust"]).blocked_trials == {"t1", "t2"}
+    b = audit_sample([OperatorDecision(f"apr_{i}", "SPEC", "GRANT", {}, "sha256:x") for i in (1, 2, 3)],
+                     batch_id="batch-1")
+    comp = owner_completion(env, b, {"apr_3": {"verdict": "DISAGREE", "material": True, "trials": ["t1", "t2"]}})
+    pd = protocol_digest(load_protocol())
+    assert audit_clearance(b, comp, {AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True, "").digest: rec},
+                           env["trust"], protocol_digest=pd, register_digest=REG).blocked_trials == {"t2"}
+    other = owner_completion(env, b, {"apr_3": {"verdict": "DISAGREE", "material": True, "trials": ["t1", "t2"],
+                                                "note": "another note"}})
+    assert audit_clearance(b, other, {AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True, "").digest: rec},
+                           env["trust"], protocol_digest=pd, register_digest=REG).blocked_trials == {"t1", "t2"}
+
+
+REG = "sha256:" + "e" * 64
+
+
+def owner_completion(env, batch, verdicts, minutes=9):
+    """The owner fills the service's audit sheet and signs it through the CLI (re-review N01)."""
+    from asmh.evals.operator import audit_sheet
+    sheet = audit_sheet(batch, protocol_digest=protocol_digest(load_protocol()), register_digest=REG)
+    for e in sheet["sampled"]:
+        e.update({"verdict": "AGREE", **verdicts.get(e["decision"], {})})
+    sheet["audit_minutes"] = minutes
+    path, out = env["tmp"] / f"sheet-{len(list(env['tmp'].iterdir()))}.json", env["tmp"] / f"comp-{len(list(env['tmp'].iterdir()))}.json"
+    path.write_text(json.dumps(sheet))
+    assert reviewer_cli.main(["audit-completion", "--credential-file", str(env["tmp"] / "owner.cred"), "--sheet",
+                              str(path), "--out", str(out)], confirm=typed()) == 0
+    return json.loads(out.read_text())
+
+
+def test_the_owner_signs_the_audit_completion_and_an_unaudited_sheet_is_never_signed(env):
+    """Re-review N01: the completion covers the batch's sampled decisions with the owner's verdicts and minutes; a
+    sheet with a missing verdict, no minutes, a wrong phrase or the service's key signs nothing."""
+    b = audit_sample([OperatorDecision(f"apr_{i}", "SPEC", "GRANT", {}, "sha256:x") for i in range(5)],
+                     batch_id="batch-7")
+    comp = owner_completion(env, b, {}, minutes=14)
+    pd = protocol_digest(load_protocol())
+    ok = audit_clearance(b, comp, {}, env["trust"], protocol_digest=pd, register_digest=REG)
+    assert ok.verified and ok.audit_minutes == 14 and ok.blocked_trials == frozenset()
+    from asmh.evals.operator import audit_sheet
+    sheet = audit_sheet(b, protocol_digest=pd, register_digest=REG)
+    for n, (edit, cred, ok_phrase) in enumerate([
+            (lambda s: s.update(audit_minutes=5), "owner", True),                       # no verdicts
+            (lambda s: [e.update(verdict="AGREE") for e in s["sampled"]], "owner", True),   # no minutes
+            (lambda s: [e.update(verdict="AGREE") for e in s["sampled"]] and s.update(audit_minutes=5), "owner", False),
+            (lambda s: [e.update(verdict="AGREE") for e in s["sampled"]] or s.update(audit_minutes=5), "svc", True)]):
+        sh = json.loads(json.dumps(sheet))
+        edit(sh)
+        path, out = env["tmp"] / f"bad-{n}.json", env["tmp"] / f"badout-{n}.json"
+        path.write_text(json.dumps(sh))
+        assert reviewer_cli.main(["audit-completion", "--credential-file", str(env["tmp"] / f"{cred}.cred"),
+                                  "--sheet", str(path), "--out", str(out)], confirm=typed(ok_phrase)) == 2
+        assert not out.exists()

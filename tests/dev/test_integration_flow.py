@@ -3063,27 +3063,38 @@ def test_operator_report_counts_every_outcome_and_audits_every_act():
     assert {"SPEC_SUBMIT", "REGISTER_MANIFEST"} <= kinds                       # non-approval acts are sampled too
     with pytest.raises(ValueError):
         audit_sample(log, batch_id="")
-    rep = operator_report(log, audit=b, clearance=audit_clearance(b, [], {}, trust()), audit_minutes=24,
-                          human_review_rate=75)
+    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, signed_completion
+    from asmh.evals.api import load_protocol, protocol_digest
+    clear = audit_clearance(b, signed_completion(b, minutes=24), {}, trust(), protocol_digest=protocol_digest(
+        load_protocol()), register_digest=REGISTER_DIGEST)
+    rep = operator_report(log, audit=b, clearance=clear, human_review_rate=75)
     assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0, "PENDING": 0}
     assert rep["decisions"]["SPEC_SUBMIT"]["SUBMIT"] == 6 and rep["decisions"]["REGISTER_MANIFEST"]["REGISTER"] == 4
     assert rep["decisions"]["ESCALATION"]["LEFT_OPEN"] == 1 and rep["audit_cost_usd"] == 30.0
     assert rep["audit"]["population_digest"] == b.population_digest and rep["qualification_blocked_for"] == []
     with pytest.raises(ValueError):
-        operator_report([*log, OperatorDecision("x", "SPEC", "MAYBE", {}, "s")], audit=b,
-                        clearance=audit_clearance(b, [], {}, trust()), audit_minutes=0, human_review_rate=75)
+        operator_report([*log, OperatorDecision("x", "SPEC", "MAYBE", {}, "s")], audit=b, clearance=clear,
+                        human_review_rate=75)
 
 
 def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
-    """C3 / E04: a material disagreement blocks its trials; a `resolved_by` label, an unsigned, altered, mismatched
-    or wrongly signed resolution keeps the block; an owner-signed OPERATOR_UPHELD clears it; OPERATOR_OVERRULED
-    clears only the trials it names as re-validated. The block reaches the result boundary (analyse)."""
+    """C3 / E04 / N01: the disagreements come from the owner's signed audit completion. A material one blocks its
+    trials; a `resolved_by` label, an unsigned, altered, mismatched or wrongly signed resolution keeps the block; an
+    owner-signed OPERATOR_UPHELD clears it; OPERATOR_OVERRULED clears only the trials it names as re-validated."""
     from asmh.evals import reviewers as R
+    from asmh.evals.api import load_protocol, protocol_digest
     from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample, resolution_body
-    from tests.dev.test_vertical_slice_protocol import _cred, trust
-    b = audit_sample([], batch_id="batch-1")
-    d1 = AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True)
-    d2 = AuditDisagreement("batch-1", "apr_5", ("t3",), False)               # not material: never blocks
+    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, _cred, audit_log, signed_completion, trust
+    b = audit_sample(audit_log(), batch_id="batch-1")
+    x, y = (e["approval_id"] for e in b.sample[:2])
+    verdicts = {x: {"verdict": "DISAGREE", "material": True, "trials": ["t1", "t2"]},
+                y: {"verdict": "DISAGREE", "material": False, "trials": ["t3"]}}        # not material: never blocks
+    pd = protocol_digest(load_protocol())
+    comp = signed_completion(b, verdicts)
+    d1 = AuditDisagreement("batch-1", x, ("t1", "t2"), True)
+
+    def clear(res, t):
+        return audit_clearance(b, comp, res, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
 
     def resolution(dis, outcome="OPERATOR_UPHELD", revalidated=(), resolver="Prateek", signer=None, edit=None):
         body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=resolver,
@@ -3095,20 +3106,54 @@ def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
                 "signer": {"identity": signer or resolver, "key_id": entry["key_id"]}}
 
     t = trust(("mallory", R.OWNER_APPROVER))
-    assert audit_clearance(b, [d1, d2], {}, t).blocked_trials == {"t1", "t2"}
-    assert audit_clearance(b, [d1], {d1.digest: {"resolved_by": "someone"}}, t).blocked_trials == {"t1", "t2"}
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1)}, t).blocked_trials == frozenset()
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, edit={"outcome": "OPERATOR_UPHELD",
-                                                                     "decision": "apr_9"})}, t).blocked_trials
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, signer="mallory")}, t).blocked_trials   # not resolver
-    other = AuditDisagreement("batch-1", "apr_3", ("t1",), True)
-    assert audit_clearance(b, [d1], {d1.digest: resolution(other)}, t).blocked_trials == {"t1", "t2"}
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, "OPERATOR_OVERRULED", ["t1"])},
-                           t).blocked_trials == {"t2"}
+    assert clear({}, t).blocked_trials == {"t1", "t2"}
+    assert clear({d1.digest: {"resolved_by": "someone"}}, t).blocked_trials == {"t1", "t2"}
+    assert clear({d1.digest: resolution(d1)}, t).blocked_trials == frozenset()
+    assert clear({d1.digest: resolution(d1, edit={"outcome": "OPERATOR_UPHELD", "decision": "apr_99"})}, t).blocked_trials
+    assert clear({d1.digest: resolution(d1, signer="mallory")}, t).blocked_trials          # signer is not the resolver
+    other = AuditDisagreement("batch-1", x, ("t1",), True)
+    assert clear({d1.digest: resolution(other)}, t).blocked_trials == {"t1", "t2"}
+    assert clear({d1.digest: resolution(d1, "OPERATOR_OVERRULED", ["t1"])}, t).blocked_trials == {"t2"}
     unreg = trust()                                                          # resolver key not in the register
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, resolver="mallory")}, unreg).blocked_trials
-    with pytest.raises(ValueError):
-        audit_clearance(b, [AuditDisagreement("batch-9", "apr_1", ("t9",), True)], {}, t)
+    assert clear({d1.digest: resolution(d1, resolver="mallory")}, unreg).blocked_trials
+
+
+def test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_batch():
+    """Re-review N01/N02: a clearance needs the owner's signed audit completion covering exactly this batch: batch
+    id, protocol digest, final register digest, population digest, seed, every sampled decision with a verdict, time
+    and minutes. No record, another batch, register, protocol or population, a missing verdict, a decision added or
+    dropped, an altered body, another signer or a non-owner key: refused."""
+    from asmh.core.api import PolicyDenied
+    from asmh.evals import reviewers as R
+    from asmh.evals.api import load_protocol, protocol_digest
+    from asmh.evals.operator import audit_clearance, audit_sample
+    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, audit_log, signed_completion, trust
+    pd = protocol_digest(load_protocol())
+    b = audit_sample(audit_log(), batch_id="batch-1")
+    t = trust(("mallory", R.OWNER_APPROVER), ("asmh-svc", R.EVALUATION_SERVICE))
+    ok = audit_clearance(b, signed_completion(b, minutes=18), {}, t, protocol_digest=pd,
+                         register_digest=REGISTER_DIGEST)
+    assert ok.verified and ok.blocked_trials == frozenset() and ok.audit_minutes == 18
+    assert (ok.protocol_digest, ok.register_digest, ok.population_digest) == (pd, REGISTER_DIGEST, b.population_digest)
+    other_batch = audit_sample(audit_log(), batch_id="batch-2")
+    grown = audit_sample(audit_log(13), batch_id="batch-1")                  # the population changed since the audit
+    bad = [None, {"resolved_by": "owner"},
+           signed_completion(other_batch),
+           signed_completion(b, register="sha256:" + "1" * 64),
+           signed_completion(b, protocol_digest_="sha256:" + "2" * 64),
+           signed_completion(b, sampled_edit=lambda xs: xs[0].update(verdict=None)),
+           signed_completion(b, sampled_edit=lambda xs: xs.pop()),
+           signed_completion(b, sampled_edit=lambda xs: xs.append({**xs[0], "decision": "apr_99"})),
+           signed_completion(b, sampled_edit=lambda xs: xs[0].update(verdict="AGREE", material=True)),
+           signed_completion(b, edit={"audit_minutes": 1}),                  # altered after signing
+           signed_completion(b, signer="mallory"),                           # not the auditor it names
+           signed_completion(b, auditor="asmh-svc"),                         # an evaluation-service key
+           signed_completion(b, minutes=-1)]
+    for rec in bad:
+        with pytest.raises((PolicyDenied, ValueError)):
+            audit_clearance(b, rec, {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
+    with pytest.raises(PolicyDenied):
+        audit_clearance(grown, signed_completion(b), {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
 
 
 # ------------------------------------------------------------------ CR-0012 amendment 3: REGISTER_MANIFEST by the operator

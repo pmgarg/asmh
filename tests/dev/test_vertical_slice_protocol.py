@@ -76,12 +76,45 @@ def qualified(p: dict, sid: str, **over) -> SliceQualification:
     return verify_slice_qualification(rec, trust())
 
 
-def cleared(blocking: bool = False):
-    """The owner audit clearance of a batch (CR-0012 C3): none blocked, or one unresolved material disagreement."""
-    from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample
-    batch = audit_sample([], batch_id="batch-1")
-    dis = [AuditDisagreement("batch-1", "apr_1", ("trial-1",), True)] if blocking else []
-    return audit_clearance(batch, dis, {}, trust())
+REGISTER_DIGEST = "sha256:" + "e" * 64
+
+
+def audit_log(n: int = 12) -> list:
+    """An operator decision population of `n` approvals (ids apr_0 .. apr_<n-1>)."""
+    from asmh.evals.operator import OperatorDecision
+    return [OperatorDecision(f"apr_{i}", "SPEC", "GRANT", {}, "sha256:x") for i in range(n)]
+
+
+def signed_completion(batch, verdicts=None, *, protocol_digest_=None, register=REGISTER_DIGEST, auditor="Prateek",
+                      signer=None, minutes=12, edit=None, sampled_edit=None) -> dict:
+    """The owner's signed audit completion (re-review N01) of `batch`: AGREE on every sampled decision unless
+    `verdicts` says otherwise ({decision: {verdict, material, trials, note}})."""
+    from asmh.evals.operator import COMPLETION_FORMAT, audit_sheet
+    body = audit_sheet(batch, protocol_digest=protocol_digest_ or protocol_digest(load_protocol()),
+                       register_digest=register)
+    for e in body["sampled"]:
+        e.update({"verdict": "AGREE", "material": False, "trials": [], "note": ""})
+        e.update((verdicts or {}).get(e["decision"], {}))
+    if sampled_edit:
+        sampled_edit(body["sampled"])
+    body.update(auditor=auditor, audited_at="2026-12-14T09:00:00Z", audit_minutes=minutes)
+    entry, cred = _cred(signer or auditor, R.OWNER_APPROVER)
+    sig = cred.sign(body)
+    body.update(edit or {})
+    return {"format": COMPLETION_FORMAT, "body": body, "signer": {"identity": signer or auditor,
+                                                                   "key_id": entry["key_id"]}, "signature": sig}
+
+
+def cleared(blocking: bool = False, p=None, register=REGISTER_DIGEST):
+    """The owner audit clearance of a batch (CR-0012 C3, N01): the owner audited the sample and agreed, or
+    disagreed materially with one decision and nothing resolved it."""
+    from asmh.evals.operator import audit_clearance, audit_sample
+    batch = audit_sample(audit_log(), batch_id="batch-1")
+    first = batch.sample[0]["approval_id"]
+    v = {first: {"verdict": "DISAGREE", "material": True, "trials": ["trial-1"]}} if blocking else {}
+    pd = protocol_digest(p or load_protocol())
+    return audit_clearance(batch, signed_completion(batch, v, protocol_digest_=pd, register=register), {}, trust(),
+                           protocol_digest=pd, register_digest=register)
 
 
 def all_qualified(p: dict) -> dict:

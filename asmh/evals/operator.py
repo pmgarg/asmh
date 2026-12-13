@@ -21,6 +21,7 @@ It decides nothing a guard decides: the K2 guards of A01/A02 (B), P02/P03/P05/P0
 committing transactions."""
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, field
 from importlib import resources
@@ -28,7 +29,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import TRIAL_RUNNER, AsmhError, evaluation_of, record_digest, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, record_digest, thaw
 from asmh.evals.conductor import HumanDecision
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
@@ -482,6 +483,55 @@ def audit_sample(population: Any, *, batch_id: str, fraction: float | None = Non
 # ---- material disagreements (C3, E04)
 RESOLUTION_FORMAT = "asmh-audit-resolution/1"
 RESOLUTION_OUTCOMES = ("OPERATOR_UPHELD", "OPERATOR_OVERRULED")
+# ---- owner audit completion (checkpoint 13 re-review N01, N02)
+COMPLETION_FORMAT = "asmh-audit-completion/1"
+AUDIT_VERDICTS = ("AGREE", "DISAGREE")
+
+
+def _decision_id(x: Mapping[str, Any]) -> str:
+    return str(x.get("record_id") or x.get("approval_id"))
+
+
+def audit_sheet(batch: "AuditBatch", *, protocol_digest: str, register_digest: str) -> dict:
+    """The unsigned audit sheet the evaluation service hands the owner: the batch's identity and digests and every
+    sampled decision (id, record version, kind, outcome) with an empty verdict. The owner fills each verdict and
+    signs it (tools/reviewer_cli.py audit-completion)."""
+    return {"format_body": COMPLETION_FORMAT, "batch_id": batch.batch_id, "protocol_digest": protocol_digest,
+            "register_digest": register_digest, "population_digest": batch.population_digest, "seed": batch.seed,
+            "population": batch.population,
+            "sampled": sorted(({"decision": _decision_id(x), "record_version": x.get("record_version"),
+                                "kind": x.get("kind"), "outcome": x.get("outcome"), "verdict": None,
+                                "material": False, "trials": [], "note": ""} for x in batch.sample),
+                              key=lambda e: (e["decision"], str(e["record_version"]))),
+            "auditor": None, "audited_at": None, "audit_minutes": None}
+
+
+def completion_problems(body: Mapping[str, Any], batch: "AuditBatch", *, protocol_digest: str,
+                        register_digest: str) -> list[str]:
+    """Why a (signed) audit completion body does not cover exactly this batch (N01, N02); empty when it does."""
+    out = []
+    want = audit_sheet(batch, protocol_digest=protocol_digest, register_digest=register_digest)
+    for k in ("format_body", "batch_id", "protocol_digest", "register_digest", "population_digest", "seed",
+              "population"):
+        if body.get(k) != want[k]:
+            out.append(f"the audit completion's {k} is {body.get(k)!r}, not this batch's {want[k]!r}")
+    got = body.get("sampled") if isinstance(body.get("sampled"), list) else []
+    ids = lambda xs: [(e.get("decision"), e.get("record_version"), e.get("kind"), e.get("outcome")) for e in xs]  # noqa: E731
+    if ids(got) != ids(want["sampled"]):
+        out.append("the audit completion does not cover exactly the sampled decisions (id, version, kind, outcome)")
+    for e in got:
+        if e.get("verdict") not in AUDIT_VERDICTS:
+            out.append(f"decision {e.get('decision')}: no audit verdict (AGREE or DISAGREE)")
+        if not isinstance(e.get("material"), bool) or (e.get("verdict") == "AGREE" and e.get("material")):
+            out.append(f"decision {e.get('decision')}: material is a boolean and only a disagreement is material")
+        if not isinstance(e.get("trials"), list) or not all(isinstance(t, str) for t in e.get("trials")):
+            out.append(f"decision {e.get('decision')}: trials is a list of trial ids")
+    m = body.get("audit_minutes")
+    if isinstance(m, bool) or not isinstance(m, (int, float)) or not math.isfinite(m) or m < 0:
+        out.append("audit_minutes is a finite number >= 0 (the owner's own measured audit time)")
+    if not body.get("audited_at") or not body.get("auditor"):
+        out.append("the audit completion names its auditor and time")
+    return out
 
 
 @dataclass(frozen=True)
@@ -517,6 +567,11 @@ class AuditClearance:
     batch_id: str
     blocked_trials: frozenset[str]
     reasons: tuple[str, ...]
+    protocol_digest: str = ""
+    register_digest: str = ""
+    population_digest: str = ""
+    audit_minutes: float = 0.0
+    completion_digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
@@ -524,16 +579,38 @@ class AuditClearance:
         return self._seal is _CLEARED
 
 
-def audit_clearance(batch: AuditBatch, disagreements: Any, resolutions: Mapping[str, Mapping[str, Any]],
-                    trust: Any) -> AuditClearance:
-    """C3/E04: every MATERIAL disagreement blocks its trials until a resolution record signed by an ACTIVE
-    OWNER_APPROVER key of the reviewer register names that exact disagreement (by digest). OPERATOR_UPHELD clears
-    them; OPERATOR_OVERRULED clears only the trials it names as re-validated. A missing, unsigned, altered or
-    mismatched resolution keeps the block; a label like `resolved_by` counts for nothing."""
+def audit_disagreements(completion_body: Mapping[str, Any]) -> list[AuditDisagreement]:
+    """The disagreements the owner's signed audit completion records (never a caller's list)."""
+    return [AuditDisagreement(str(completion_body["batch_id"]), str(e["decision"]), tuple(sorted(e.get("trials") or ())),
+                              bool(e.get("material")), str(e.get("note") or ""))
+            for e in completion_body.get("sampled") or () if e.get("verdict") == "DISAGREE"]
+
+
+def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
+                    resolutions: Mapping[str, Mapping[str, Any]], trust: Any, *, protocol_digest: str,
+                    register_digest: str) -> AuditClearance:
+    """C3 / E04 / re-review N01-N02. A clearance exists only when the owner has audited the batch: an
+    `asmh-audit-completion/1` record signed by an ACTIVE OWNER_APPROVER key whose body covers exactly this batch
+    (batch id, protocol digest, final trial-register digest, population digest, seed, the sampled decision
+    identities and a verdict for each, audit time and minutes). No audit is never an audit without disagreement:
+    without a valid completion this raises. The disagreements come from that signed record only. Every MATERIAL
+    disagreement blocks its trials until a resolution record signed by an OWNER_APPROVER names that exact
+    disagreement (by digest): OPERATOR_UPHELD clears them; OPERATOR_OVERRULED clears only the trials it names as
+    re-validated. The clearance carries the digests it was made for; the result resolver re-checks them."""
     from asmh.evals.reviewers import OWNER_APPROVER
+    c = thaw(completion) if isinstance(completion, Mapping) else None
+    if c is None or c.get("format") != COMPLETION_FORMAT:
+        raise PolicyDenied("no owner audit completion record for this batch (N01: no audit is not a clean audit)")
+    cbody, signer, sig = c.get("body") or {}, c.get("signer") or {}, c.get("signature")
+    bad = completion_problems(cbody, batch, protocol_digest=protocol_digest, register_digest=register_digest)
+    if bad:
+        raise PolicyDenied("audit completion refused: " + "; ".join(bad))
+    if cbody.get("auditor") != signer.get("identity"):
+        raise PolicyDenied("audit completion: the signer is not the auditor the record names")
+    trust.verify(signer.get("identity"), OWNER_APPROVER, signer.get("key_id"), cbody, sig, "audit completion")
     blocked: set[str] = set()
     reasons = []
-    for dis in disagreements:
+    for dis in audit_disagreements(cbody):
         if dis.batch_id != batch.batch_id:
             raise ValueError(f"disagreement {dis.decision} belongs to batch {dis.batch_id}, not {batch.batch_id}")
         if not dis.material:
@@ -568,15 +645,20 @@ def audit_clearance(batch: AuditBatch, disagreements: Any, resolutions: Mapping[
             if why:
                 reasons.append(f"{dis.decision}: {why}")
         blocked |= set(dis.trials)
-    return AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons), _seal=_CLEARED)
+    return AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons), protocol_digest=protocol_digest,
+                          register_digest=register_digest, population_digest=batch.population_digest,
+                          audit_minutes=float(cbody["audit_minutes"]), completion_digest=record_digest(cbody),
+                          _seal=_CLEARED)
 
 
-def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClearance, audit_minutes: float,
+def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClearance,
                     human_review_rate: float) -> dict:
     """C4: every operator act by kind and outcome (E02: all OUTCOMES, never a KeyError on SUBMIT or REGISTER), the
     owner's audit sample and its cost, and the trials the audit blocks (C3)."""
-    if not clearance.verified or clearance.batch_id != audit.batch_id:
-        raise ValueError("operator_report needs the audit clearance of the same batch")
+    if not clearance.verified or clearance.batch_id != audit.batch_id \
+            or clearance.population_digest != audit.population_digest:
+        raise ValueError("operator_report needs the audit clearance of the same batch and population")
+    audit_minutes = clearance.audit_minutes                 # N05: the owner's signed audit minutes, not a caller's
     by: dict[str, dict[str, int]] = {}
     for e in map(_as_entry, population):
         if e.get("outcome") not in OUTCOMES:
@@ -594,7 +676,8 @@ def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClear
                          "judgment: the results do not measure the value of human review."}
 
 
-__all__ = ["AUDITED_OUTCOMES", "AuditBatch", "AuditClearance", "AuditDisagreement", "DECISION_RECORD", "DESIGN_RECORD",
+__all__ = ["AUDIT_VERDICTS", "COMPLETION_FORMAT", "audit_disagreements", "audit_sheet", "completion_problems",
+           "AUDITED_OUTCOMES", "AuditBatch", "AuditClearance", "AuditDisagreement", "DECISION_RECORD", "DESIGN_RECORD",
            "EvaluationOperator", "OPERATOR", "OUTCOMES", "OperatorDecision", "RESOLUTION_FORMAT", "RuleCheck",
            "TRIAL_RUNNER", "allowed_pairs", "audit_clearance", "audit_sample", "decision_population", "load_rule",
            "operator_report", "resolution_body", "rule_digest"]
