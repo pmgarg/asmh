@@ -25,7 +25,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, refusal
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
 from asmh.verify import oracles as OR
@@ -34,6 +34,8 @@ from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSp
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.service import CONTROLLER, FrozenCandidate
 
+SESSION_RECORD = "product_validation_session"
+TICKET_RECORD = "defect_ticket"
 STAGES = ("INCREMENT", "MERGE_CANDIDATE", "RELEASE_CANDIDATE", "STAGING", "PRODUCTION_HEALTH")
 CLOSE_ROLES = frozenset({"qa", "reviewer", "owner"})
 ASSURANCE_KINDS = ("CODE_VERIFICATION", "AUTOMATED_TEST_EXECUTION", "INTERACTIVE_EXPLORATORY_VERIFICATION",
@@ -56,6 +58,8 @@ class Ticket:
     record: dict
     status: str = "OPEN"              # OPEN | CLOSED
     order: int = 0
+    rid: str | None = None            # persisted record id (record:defect_ticket) and its version
+    version: int = 0
 
 
 @dataclass
@@ -86,6 +90,41 @@ class ProductValidationService:
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
     _seq: int = 0
+    # A TransitionEngine: sessions and tickets are persisted as record:product_validation_session / record:defect_ticket
+    # by the verification controller and reloaded on construction, so a restarted conductor reads the same currency
+    engine: object | None = None
+
+    def __post_init__(self):
+        if self.engine is None:
+            return
+        with self.engine.store.read() as u:
+            ss = [(p.entity_id, thaw(p.data)) for p in u.projections.list(f"record:{SESSION_RECORD}")
+                  if p.data.get("project_id") == self.project_id]
+            ts = [(p.entity_id, p.version, thaw(p.data)) for p in u.projections.list(f"record:{TICKET_RECORD}")
+                  if p.data.get("project_id") == self.project_id]
+        self.sessions = [Session(d["record"]["session"], d["record"], d["order"], d["manifest_digest"], d["environment"])
+                         for _rid, d in sorted(ss, key=lambda x: x[1]["order"])]
+        self._seq = max((s.order for s in self.sessions), default=0)
+        self.tickets = {d["ticket_id"]: Ticket(d["ticket_id"], d["record"], d["status"], d["order"], rid, v)
+                        for rid, v, d in sorted(ts, key=lambda x: x[2]["order"])}
+
+    def _save_session(self, s: Session) -> None:
+        if self.engine is None:
+            return
+        self.engine.put_record(SESSION_RECORD, new_id("art"),
+                               {"record": s.record, "order": s.order, "manifest_digest": s.manifest_digest,
+                                "environment": s.environment}, project_id=self.project_id, actor=dict(CONTROLLER),
+                               idempotency_key=f"pvs:{self.project_id}:{s.order}")
+
+    def _save_ticket(self, t: Ticket) -> None:
+        if self.engine is None:
+            return
+        rid = t.rid or new_id("art")
+        p = self.engine.put_record(TICKET_RECORD, rid, {"ticket_id": t.id, "record": t.record, "status": t.status,
+                                                        "order": t.order},
+                                   project_id=self.project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"dt:{t.id}:{t.version}", expected_version=t.version)
+        t.rid, t.version = rid, p.version
 
     # ------------------------------------------------------------------ one sandboxed run
     def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
@@ -184,6 +223,9 @@ class ProductValidationService:
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
         s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)))
+        self._save_session(s)
+        for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
+            self._save_ticket(self.tickets[tid])
         self.sessions.append(s)
         return s
 
@@ -248,6 +290,7 @@ class ProductValidationService:
                                "reason; a fixed build is a new subject")
         t.status = "CLOSED"
         r.update(closed_by=later[-1].id, closed_by_human={"kind": "human", "id": str(principal["id"])}, close_reason=str(reason))
+        self._save_ticket(t)
         return t
 
     # ------------------------------------------------------------------ gate items and guards (FR-VR-37)

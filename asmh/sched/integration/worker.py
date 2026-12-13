@@ -24,8 +24,10 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
 project one step per round and returns one action per request:
 
 * AWAITING_VERIFICATION, task SUCCEEDED: verify the exact merge tree in the isolated executor (``verify_merge_tree``),
-  record it on the request as the integration controller, then ``authorise`` (MERGE intent) -> AUTHORISED, or REFUSED
-  with the decision's reasons; a CONFLICT merge tree is recorded and refused the same way;
+  record it on the request as the integration controller; with ``product`` (asmh.verify.product_loop.ProductValidation) and a
+  design with runtime interfaces, wait for QA's runtime manifest, then run the MERGE_CANDIDATE product validation session of
+  that merge tree (C13.24, K04); then ``authorise`` (MERGE intent) -> AUTHORISED, or REFUSED with the decision's reasons
+  (a failing session, a CONFLICT merge tree);
 * AUTHORISED: the MERGE intent is executed by A's side-effect executor; once it is CONFIRMED or RECONCILED, ``reconcile``
   -> MERGED (baseline recorded by the controller) or MISMATCH (incident); an ABORTED or MISMATCH intent is reported;
 * anything else (task not SUCCEEDED, no verification job input yet, intent still in flight): WAITING with the reason;
@@ -43,15 +45,12 @@ from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.enforcement import MONITOR
 from asmh.verify.integration import verify_merge_tree
 from asmh.verify.obligations import resolved_observations, verification_outcome
+from asmh.verify.product_loop import RUNTIME_INTERFACE_KINDS, ProductValidation
 from asmh.verify.test_jobs import _compilation
 
 DEPENDENCY_MANIFESTS = ("requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "poetry.lock", "uv.lock",
                         "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "go.sum",
                         "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "pom.xml", "build.gradle")
-# interface kinds a running product exposes to its users or peers (what product validation exercises, C13.24; the
-# journey act steps ui/api/cli/device); a design of only library, numeric, data or configuration interfaces has none
-RUNTIME_INTERFACE_KINDS = ("UI_VIEW", "API_OPERATION", "CLI_COMMAND", "JOB", "EVENT_MESSAGE", "PROTOCOL_MESSAGE",
-                           "HARDWARE_INTERFACE", "DATA_PIPELINE_STAGE")
 INTENT_DONE = ("CONFIRMED", "RECONCILED")
 INTENT_FAILED = ("ABORTED", "MISMATCH")
 
@@ -60,6 +59,12 @@ def is_dependency_manifest(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     return any(name == m or (m == "requirements" and name.startswith("requirements") and name.endswith(".txt"))
                for m in DEPENDENCY_MANIFESTS)
+
+
+def monitor_findings(task_data: Mapping) -> list[str]:
+    """The non-PASS trajectory-monitor verdicts the verification controller recorded on the task (open findings)."""
+    return [f"{e.get('run_id')}: {e.get('pattern_set')} {e.get('outcome')}" for e in task_data.get(MONITOR) or []
+            if e.get("outcome") != "PASS"]
 
 
 def _task(engine: Any, task_id: str):
@@ -147,8 +152,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         d = data(task_id)
         if d is None:
             return [f"unknown task {task_id}"]
-        return [f"{e.get('run_id')}: {e.get('pattern_set')} {e.get('outcome')}" for e in d.get(MONITOR) or []
-                if e.get("outcome") != "PASS"]
+        return monitor_findings(d)
 
     def undeclared(task_id: str) -> list:
         t = task(task_id)
@@ -209,8 +213,10 @@ class IntegrationWorker:
     D's build_jobs output for {"subject": {"id": task_id}}) or None (WAITING)."""
 
     def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
-                 job_of: Callable[[str], Mapping | None], clock: Callable[[], str]):
+                 job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
+                 product: ProductValidation | None = None):
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
+        self.product = product
 
     @staticmethod
     def _intent_state(engine: Any, intent_id: str) -> str | None:
@@ -248,6 +254,14 @@ class IntegrationWorker:
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
                                    candidate_run=job.get("candidate_run"), verifying_run=new_id("run"))
             ctl.record_integration(mr_id, iv)
+            cur = iv
+        if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):
+            ok, why = self.product.manifest_ready(project_id)
+            if not ok:
+                return {"action": "WAITING", "reason": why}
+            # a non-PASS session makes authorise refuse below (merge_check reads the same persisted session)
+            self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
+                                             target_revision=cur.record["target_revision"], candidate=mr.requested_commit)
         try:
             iid = ctl.authorise(mr_id)
         except PolicyDenied as e:
