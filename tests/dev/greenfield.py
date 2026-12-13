@@ -56,7 +56,8 @@ def platform(store, clock, root, script, **pi_kw) -> PiPlatform:
 
     def context(plat):
         plat.task_context = TaskContext(store, bundles=bundles, model_of=lambda t: (MODEL, PROFILE_DOC),
-                                        gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for)
+                                        gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for,
+                                        protected_of=_protected_of(plat, store))
         return plat.task_context
 
     def pipeline(plat):
@@ -246,3 +247,11 @@ def flow(p, request_text: str, *, stages=STAGES, timeout: float = 600, before=No
                        for t in p.tasks() if t.data.get("project_id") == p.prj]
     report["k6_asked"] = [i["action"]["params"]["kind"] for i in p.decide.inputs]
     return report
+
+
+def _protected_of(plat, store):
+    """C4: the plane's protected material (D's store through the composed control plane, when it has one)."""
+    from asmh.context.api import plane_protected_of
+    from asmh.verify.api import CONTROLLER
+    cp = getattr(plat, "cp", None)
+    return plane_protected_of(store, getattr(cp, "protected_store_of", None), CONTROLLER)

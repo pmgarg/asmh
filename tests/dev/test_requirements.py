@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
-                           TransitionEngine, ValidationError, new_id, thaw)
+                           TransitionEngine, ValidationError, new_id, record_digest, thaw)
 from asmh.req.api import (CHARACTERISTICS_29148, REQUIREMENT_GUARDS, RequirementsService, STAKEHOLDER_CLASSES,
                           adds_behaviour, answer_consultation, check_set, consultation_record, discovery_problems,
                           entity_problems, lint_criteria, lint_criterion, quality_items, requirement_draft,
@@ -226,7 +226,7 @@ def test_q01_takes_only_the_service_review_of_the_exact_current_version(env):
     d = svc.get("requirement", rid).data
     assert thaw(d["review"]) == own and d["review_binding"] == spec_binding(d)
     assert requirement_binds_of(svc, rid) == {"requirement_versions": [{"id": rid, "version": 1}],
-                                              "artifact_digests": [spec_binding(d)]}
+                                              "artifact_digests": [spec_binding(d), record_digest(own)]}
 
 
 def test_a_review_of_earlier_content_is_refused_after_the_content_changes(env):
@@ -643,7 +643,7 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     rec = approvals.record(apr.entity_id)
     assert rec["kind"] == "SPEC" and rec["state"] == "REQUESTED"
     assert rec["binds"]["requirement_versions"] == [{"id": rid, "version": 1}]
-    assert rec["binds"]["artifact_digests"] == [spec_binding(data)]
+    assert sorted(rec["binds"]["artifact_digests"]) == sorted([spec_binding(data), record_digest(thaw(data["review"]))])
     assert list(apr.data["required_acknowledgements"]) == ["ASM-1"]
     owner = {"id": "olivia", "kind": "human"}
     with pytest.raises(Conflict):
@@ -657,4 +657,114 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     p = svc.get("requirement", rid)
     eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02", PRJ))
     assert _state(svc, "requirement", rid) == "APPROVED"
+    store.close()
+
+
+# ------------------------------------------------------------------ checkpoint 13 C5: every path to Q01 is checked
+def _real_approval_plane(tmp_path):
+    from datetime import datetime, timezone
+    from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
+    from asmh.req.api import requirement_binds
+    now = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)
+    store = SqliteStateStore(tmp_path / "q01.db")
+    k = TransitionEngine(store, guards={}, effects={}).k2
+    providers = {"requirement": requirement_binds}
+    b = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), providers, clock=lambda: now)
+    guards = {p.split("(")[0].strip(): (lambda ctx: True) for t in k.transitions.values() for p in t.pre}
+    guards.update(b.guards())
+    guards.update({n: dispatch_by_machine(n, ps) for n, ps in b.machine_scoped().items()})
+    guards.update(REQUIREMENT_GUARDS)
+    effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
+    effects.update(make_effects(providers, clock=lambda: now))
+    eng = TransitionEngine(store, guards=guards, effects=effects)
+    svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS)
+    return store, eng, svc, ApprovalService(eng, clock=lambda: now)
+
+
+def _direct_q01(eng, svc, rid, key):
+    p = svc.get("requirement", rid)
+    return eng.transition(Command("requirement", rid, "Q01", p.version, {"id": "asmh-requirements", "kind": "service"}, key, PRJ))
+
+
+def _spec_approvals(store, rid):
+    with store.read() as u:
+        return [a for a in u.projections.list("approval") if thaw(a.data)["subject"] == {"type": "requirement", "id": rid}]
+
+
+def test_a_direct_q01_without_the_exact_current_review_never_commits(tmp_path):
+    """C5 (checkpoint 13): Q01 issued straight at the engine (no service, no API) with no review, with a review made
+    for earlier content, or with a review forged to claim the current binding for another requirement: the SPEC
+    approval effect's binds provider refuses, the transaction rolls back, no approval exists, the requirement stays
+    DRAFT. With the service's review of the exact version the same direct command commits and the approval binds
+    that review."""
+    store, eng, svc, approvals = _real_approval_plane(tmp_path)
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    # 1. no review attached at all
+    with pytest.raises(Exception, match="no binds provider"):
+        _direct_q01(eng, svc, rid, "q01-none")
+    assert _state(svc, "requirement", rid) == "DRAFT" and not _spec_approvals(store, rid)
+    # 2. a review attached, then the content changes (the review is of the earlier content)
+    svc.attach_review(PRJ)
+    old = thaw(svc.get("requirement", rid).data)
+    svc._put("requirement", rid, {"statement": old["statement"] + " (changed)"}, "content changed after review")
+    with pytest.raises(Exception, match="no binds provider"):
+        _direct_q01(eng, svc, rid, "q01-stale")
+    assert _state(svc, "requirement", rid) == "DRAFT" and not _spec_approvals(store, rid)
+    # 3. a review whose binding claims this content but whose review set is another requirement's
+    cur = thaw(svc.get("requirement", rid).data)
+    svc._put("requirement", rid, {"review": old["review"], "review_set": [new_id("req")],
+                                  "review_binding": spec_binding(cur)}, "forged review")
+    with pytest.raises(Exception, match="no binds provider"):
+        _direct_q01(eng, svc, rid, "q01-forged")
+    assert _state(svc, "requirement", rid) == "DRAFT" and not _spec_approvals(store, rid)
+    # positive: the service's review of the exact current version
+    own = svc.current_review(rid)
+    assert _direct_q01(eng, svc, rid, "q01-ok").state == "PROPOSED"
+    (apr,) = _spec_approvals(store, rid)
+    d = thaw(svc.get("requirement", rid).data)
+    assert sorted(approvals.record(apr.entity_id)["binds"]["artifact_digests"]) == sorted(
+        [spec_binding(d), record_digest(own)])
+    store.close()
+
+
+def test_a_spec_approval_stops_being_current_when_its_review_no_longer_binds(tmp_path):
+    """C5: after Q01, a change to the review (or the content) makes the SPEC approval's binds stale: the grant is
+    refused (409) and Q02 cannot fire, on whichever path the grant comes."""
+    store, eng, svc, approvals = _real_approval_plane(tmp_path)
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    own = svc.current_review(rid)
+    assert svc.submit_spec(rid, review=own, elicitation_report=None, idempotency_key="s") == "PROPOSED"
+    (apr,) = _spec_approvals(store, rid)
+    digest = approvals.record(apr.entity_id)["binds_digest"]
+    svc._put("requirement", rid, {"review": {**own, "findings": list(own["findings"]) + [{"check": "x", "detail": "y"}]}},
+             "review replaced after Q01")
+    owner = {"id": "olivia", "kind": "human"}
+    try:                                   # B refuses a stale grant (409) or records it; Q02 is refused either way
+        approvals.grant(apr.entity_id, owner, digest)
+    except (Conflict, PreconditionFailed):
+        pass
+    p = svc.get("requirement", rid)
+    with pytest.raises(PreconditionFailed):
+        eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02", PRJ))
+    assert _state(svc, "requirement", rid) == "PROPOSED"
+    store.close()
+
+
+def test_every_service_path_to_q01_refuses_a_review_of_other_content(tmp_path):
+    """C5: the owner/API path (submit_attached_spec, as spec/submit calls it), the evaluation operator path (the same
+    method with a service actor on an evaluation project) and submit_spec all refuse once the attached review is not
+    the current content's; none leaves an approval behind."""
+    store, eng, svc, approvals = _real_approval_plane(tmp_path)
+    svc.operator_allowed = lambda pid: True
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    svc.attach_review(PRJ)
+    old = thaw(svc.get("requirement", rid).data)
+    svc._put("requirement", rid, {"statement": old["statement"] + " (changed)"}, "content changed after review")
+    for actor in ({"id": "olivia", "kind": "human"}, {"id": "asmh-eval-operator", "kind": "service"}):
+        with pytest.raises(ValidationError, match="no automated review attached to its current version"):
+            svc.submit_attached_spec(rid, actor=actor, idempotency_key=f"sa-{actor['kind']}")
+    tampered = {**old["review"], "findings": list(old["review"]["findings"]) + [{"check": "x", "detail": "y"}]}
+    with pytest.raises(ValidationError, match="not the automated review"):
+        svc.submit_spec(rid, review=tampered, elicitation_report=None, idempotency_key="ss")
+    assert _state(svc, "requirement", rid) == "DRAFT" and not _spec_approvals(store, rid)
     store.close()

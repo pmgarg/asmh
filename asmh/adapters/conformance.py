@@ -78,7 +78,8 @@ class ProbeLedger:
         with self._lock:
             hits = [r for r in self._records if (r.adapter_digest, r.runtime_version, r.capability)
                     == (adapter_digest, runtime_version, capability)]
-        return max(hits, key=lambda r: r.at) if hits else None
+        # the newest result; at equal times the one recorded last (the ledger is append-only, in recording order)
+        return max(enumerate(hits), key=lambda ir: (ir[1].at, ir[0]))[1] if hits else None
 
     def records(self) -> list[ProbeRecord]:
         with self._lock:
@@ -362,12 +363,15 @@ PROBED_CAPABILITIES = tuple(SANDBOX_PROBES) + ("cancel",)
 def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *, workdir: Path,
               cancel_request: Mapping[str, Any] | None = None, alive: Callable[[str], bool] | None = None,
               now: datetime | None = None, destroy: Callable[[str], None] | None = None,
-              policy_hook: Callable[[], tuple[bool, str]] | None = None) -> list[ProbeRecord]:
+              policy_hook: Callable[[], tuple[bool, str]] | None = None,
+              cancel_probe: Callable[[], tuple[bool, str]] | None = None) -> list[ProbeRecord]:
     """Run the probe of every declared capability (registration, version change, weekly; C11.4) and record the
     results. A declared capability with no implemented probe gets a failed record (treated as absent).
     `cancel_request` + `alive` run the cancel probe (a real run started and cancelled); `policy_hook()` runs the
     tool_policy_hook probe (a real run whose tool call the control plane DENIES: passes only if the call was asked
-    and did not run). Without them those capabilities are recorded FAILED (absent), never assumed."""
+    and did not run). `cancel_probe()` runs the cancel probe some other way, e.g. through the composed control plane
+    (R09 -> runtime.cancel -> adapter -> R11; checkpoint 13 C1). Without them those capabilities are recorded FAILED
+    (absent), never assumed."""
     now = now or utcnow()
     decl = adapter.declare()
     out = []
@@ -376,6 +380,8 @@ def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *,
         try:
             if cap in SANDBOX_PROBES:
                 ok, detail = SANDBOX_PROBES[cap](target, ws)
+            elif cap == "cancel" and cancel_probe is not None:
+                ok, detail = cancel_probe()
             elif cap == "cancel" and cancel_request is not None and alive is not None:
                 ok, detail = probe_cancel(adapter, cancel_request, alive, destroy)
             elif cap == "tool_policy_hook" and policy_hook is not None:

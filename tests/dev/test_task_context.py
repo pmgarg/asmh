@@ -27,7 +27,8 @@ def p(store):
     plat = Platform(store)
     plat.bundles = BundleStore()
     plat.ctx = TaskContext(store, bundles=plat.bundles, model_of=lambda t: (MODEL, PROFILE_DOC),
-                           gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for)
+                           gateway_allows=lambda dc: True, proposal_kinds_of=proposal_kinds_for,
+                                        protected_of=_protected_of(plat, store))
     return plat
 
 
@@ -201,3 +202,101 @@ def test_no_context_reader_reads_a_protected_source():
     read = set(re.findall(r'_records\(u, "([a-z_]+)"', src)) | set(re.findall(r'record:([a-z_]+)', src)) \
         | set(re.findall(r'f"record:\{([A-Z_]+)\}"', src))
     assert read and not {r for r in read if any(r.startswith(s) for s in TC.PROTECTED_SOURCES)}, read
+
+
+def _protected_of(plat, store):
+    """C4: the plane's protected material (D's store through the composed control plane, when it has one)."""
+    from asmh.context.api import plane_protected_of
+    from asmh.verify.api import CONTROLLER
+    cp = getattr(plat, "cp", None)
+    return plane_protected_of(store, getattr(cp, "protected_store_of", None), CONTROLLER)
+
+
+# ------------------------------------------------------------------ checkpoint 13 C4: required, from the plane
+APPLICABLE = (("ELICITATION", "planner"), ("DESIGN", "planner"), ("PLANNING", "planner"), ("RESEARCH", "planner"),
+              ("IMPLEMENTATION", "builder"), ("REPAIR", "builder"))
+
+
+def test_no_worker_context_is_built_without_the_protected_source_port(p):
+    """C4 (checkpoint 13): the protected-source check is not optional. Without a protected_of port every worker kind
+    (all but the assurance job) is refused before anything is sealed; the assurance job, which reads only its own
+    assurance inputs, is still built."""
+    from asmh.core.api import PolicyDenied
+    to_requirements(p)
+    with_request(p)
+    p.ctx.protected_of = None
+    task = {"id": new_id("tsk"), "project_id": p.prj, "objective": "x", "requirement_refs": []}
+    for kind, role in APPLICABLE:
+        with pytest.raises(PolicyDenied, match="no protected-source port"):
+            p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
+    p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": "VERIFICATION_JOB", "role": "verifier"})
+
+
+def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against(p):
+    """C4 (checkpoint 13): plane_protected_of reads D's REAL protected test store (as the verification controller,
+    purpose CONTEXT_LEAK_SCAN, every read in the store's access log) for every criterion of the project's
+    requirements. A clean context is built; a protected body line planted in a consumed record refuses the context
+    of every applicable kind that consumes it, and the request (consumed by every worker kind) refuses them all."""
+    from asmh.context.api import plane_protected_of
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.api import CONTROLLER
+    from asmh.verify.protected_store import ProtectedTestStore
+    from tests.dev.test_verify_protected_store import obligation, ptest
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    crit = thaw(p.proj("requirement", rid).data)["criteria"][0]
+    body = HIDDEN.encode()
+    ps = ProtectedTestStore(p.prj, lambda: "2026-12-13T10:00:00Z")
+    ps.admit(CONTROLLER, ptest(criterion=crit, body=body, project_id=p.prj, requirement={"id": rid, "version": 1}),
+             body, obligation=obligation(criteria=[crit]), approved_criteria=[crit], critical=False)
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER)
+    assert p.ctx.protected_of(p.prj) == [body] and p.ctx.protected_of("prj_other") == []
+    assert {(r.action, r.purpose, r.allowed) for r in ps.access_log()[1:]} >= {
+        ("criterion_subset", "CONTEXT_LEAK_SCAN", True), ("blackbox_subset", "CONTEXT_LEAK_SCAN", True)}
+    for kind, role in APPLICABLE:
+        with pytest.raises(PolicyDenied, match="no protected-source port"):
+            p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
+    p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": "VERIFICATION_JOB", "role": "verifier"})
+
+
+def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against(p):
+    """C4 (checkpoint 13): plane_protected_of reads D's REAL protected test store (as the verification controller,
+    purpose CONTEXT_LEAK_SCAN, every read in the store's access log) for every criterion of the project's
+    requirements. A clean context is built; a protected body line planted in a consumed record refuses the context
+    of every applicable kind that consumes it, and the request (consumed by every worker kind) refuses them all."""
+    from asmh.context.api import plane_protected_of
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.api import CONTROLLER
+    from asmh.verify.protected_store import ProtectedTestStore
+    from tests.dev.test_verify_protected_store import obligation, ptest
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    crit = thaw(p.proj("requirement", rid).data)["criteria"][0]
+    body = HIDDEN.encode()
+    ps = ProtectedTestStore(p.prj, lambda: "2026-12-13T10:00:00Z")
+    ps.admit(CONTROLLER, ptest(criterion=crit, body=body, project_id=p.prj, requirement={"id": rid, "version": 1}),
+             body, obligation=obligation(criteria=[crit]), approved_criteria=[crit], critical=False)
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER)
+    assert p.ctx.protected_of(p.prj) == [body] and p.ctx.protected_of("prj_other") == []
+    assert {(r.action, r.purpose, r.allowed) for r in ps.access_log()[1:]} >= {
+        ("criterion_subset", "CONTEXT_LEAK_SCAN", True), ("blackbox_subset", "CONTEXT_LEAK_SCAN", True)}
+    task = {"id": new_id("tsk"), "project_id": p.prj, "objective": "build", "requirement_refs": [{"id": rid, "version": 1}]}
+    for kind, role in APPLICABLE:                                     # clean: built
+        p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
+    planted = new_id("art")                       # a request whose text carries one protected body line
+    p.eng.put_record("project_request", planted, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                                  "status": "ACCEPTED", "submitted_by": SVC,
+                                                  "text": REQUEST + "\n" + HIDDEN.splitlines()[1]},
+                     project_id=p.prj, actor=SVC, idempotency_key="req-planted")
+    proj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"request_ref": {"id": planted, "version": 1}}, expected_version=proj.version,
+                      project_id=p.prj, actor=SVC, note="test: planted request")
+    for kind, role in APPLICABLE:
+        with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
+            p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
