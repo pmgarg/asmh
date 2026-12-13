@@ -404,3 +404,22 @@ def test_outbox_effects_are_recorded_by_transitions_and_dispatched_after_commit(
     d.drain()
     d.drain()
     assert calls == [r]
+
+
+def test_intent_binds_use_only_the_approval_bind_keys_and_change_with_each_observation(store, tmp_path):
+    """B's canonical_binds refuses unknown keys: the intent's binds are one artifact digest over its operation,
+    state and receipts, so a later observation makes an earlier ESCALATION grant stale."""
+    from asmh.core.transitions import ReadView
+    from asmh.policy.api import canonical_binds
+    target = CountingTarget(tmp_path / "c", timeout=True, observed="DIFFERENT")
+    eng, d = setup(store, target)
+    i = submit(eng)
+    with store.read() as u:
+        before = intent_binds(ReadView(u), i)
+    assert canonical_binds(before) == before and set(before) == {"artifact_digests"}
+    d.drain()
+    with store.read() as u:
+        after = intent_binds(ReadView(u), i)
+    assert canonical_binds(after) == after and after != before
+    with store.read() as u:
+        assert intent_binds(ReadView(u), "sei_missing") is None
