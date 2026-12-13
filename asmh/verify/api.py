@@ -110,6 +110,6 @@ from asmh.verify.test_jobs import ProtectedTestJobs, protected_test_binds, revie
 __all__ += ["ProtectedTestJobs", "protected_test_binds", "review_request_port"]
 __all__ += ["EVAL_OPERATOR"]
 # build_job port of VerificationController.work (batch 27)
-from asmh.verify.build_jobs import build_jobs  # noqa: E402
+from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E402
 
-__all__ += ["build_jobs"]
+__all__ += ["build_jobs", "verification_versions"]
