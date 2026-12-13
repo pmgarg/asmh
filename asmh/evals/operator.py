@@ -66,6 +66,11 @@ class RuleCheck:
     review: ProtocolReview | None
     rule: Mapping[str, Any] = field(default_factory=load_rule)
 
+    @property
+    def rule_digest(self) -> str:
+        """The digest of the frozen rule this check enforces: B's operator_rule_digest port (CR-0012 E01)."""
+        return rule_digest(self.rule)
+
     def __call__(self, project_data: Mapping[str, Any] | None) -> tuple[bool, str]:
         ev = evaluation_of(project_data)
         if ev is None:

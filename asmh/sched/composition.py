@@ -44,6 +44,7 @@ from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, inten
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
 from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
+from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects, run_permission_decider)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
@@ -244,6 +245,7 @@ class ControlPlane:
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
                                               operator_rule_current=self.operator_rule_current,
+                                              operator_rule_digest=self._operator_rule_digest,
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context)
@@ -927,6 +929,19 @@ class ControlPlane:
         if r is None or r.data.get("project_id") != project_id or r.data.get("version", 1) != (ref or {}).get("version"):
             return True
         return r.data.get("critical") is not False
+
+    def _operator_rule_digest(self) -> str:
+        """B's operator_rule_digest port (CR-0012 E01): the digest of the frozen rule the composed rule port enforces.
+        No rule port (every production composition) or none it names: Unavailable, so every operator grant fails."""
+        digest = getattr(self.operator_rule_current, "rule_digest", None)
+        if not isinstance(digest, str) or not digest.startswith("sha256:"):
+            raise Unavailable("no frozen operator rule composed")
+        return digest
+
+    def policy_registry(self, trust: Any, *, project_id: str) -> Any:
+        """B's PolicyBundleRegistry with its durable anti-rollback state in this plane's event log (review P05):
+        `project_id` is the project under which the control plane keeps its own records."""
+        return PolicyBundleRegistry(trust, high_water=EngineBundleHighWater(self.engine, project_id=project_id))
 
     def _persistent_store(self, project_id: str) -> Any:
         """One loaded store per project and process (D's store refuses a second writer on the same file)."""
