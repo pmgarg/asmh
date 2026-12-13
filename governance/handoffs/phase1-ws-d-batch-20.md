@@ -26,3 +26,13 @@ AT-FR-VR-08 accuracy threshold).
 end INVALIDATED + replan (REQUIREMENT_MISUNDERSTANDING, MISSING_INFORMATION; ARCHITECTURAL_LIMIT and
 INCOMPATIBLE_DEPENDENCY were already shared), so an undiagnosed K5 run-result failure routes to T16 through replan_class
 (found by C/A, same fix as ws-a-core 956df11). Test: `test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis`.
+
+## Addendum: TEST_REVIEW binding checked by the protected store (S1.9.2, A's STR-08)
+
+`ProtectedTestStore.record_review` no longer trusts the caller to have checked currency. It refuses a GRANTED
+TEST_REVIEW approval unless its binds contain the test's body digest and its requirement at the version in force now
+(`requirement_changed` records the new version), and asmh.gates `binding_problems` finds nothing (binds_digest intact,
+nothing non-current bound). A STALE test needs a review bound to the new requirement version. New
+`review_binding_problems(handle, approval)`. Tests: `test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version`
+(7 refused bindings), `::test_new_requirement_version_makes_tests_stale_until_rereview` (old-version review refused).
+S1.9.2 back to IMPLEMENTED until this commit's CI is recorded.
