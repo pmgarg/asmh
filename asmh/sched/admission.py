@@ -88,6 +88,17 @@ def body_problems(body: Mapping[str, Any]) -> list[str]:
     return [f"schema: {e.message} at /{'/'.join(map(str, e.absolute_path))}" for e in v.iter_errors(body)]
 
 
+def split_planning_proposal(message: Any) -> tuple[Any, list[str]]:
+    """CR-0013 for every validator of K1 proposal messages (C's run endpoint, A's pipeline): a task_graph.update
+    message whose body carries a planning member is returned as (the message without those members, which the frozen
+    K1 envelope validates, the full body's problems against the overlay). Any other message: (message, [])."""
+    body = message.get("body") if isinstance(message, Mapping) else None
+    if not (isinstance(body, Mapping) and message.get("kind") == "task_graph.update"
+            and any(k in body for k in PLANNING_MEMBERS)):
+        return message, []
+    return ({**message, "body": {k: v for k, v in body.items() if k not in PLANNING_MEMBERS}}, body_problems(body))
+
+
 @lru_cache(maxsize=1)
 def proposal_kinds() -> dict:
     src = resources.files("asmh.core").joinpath("contracts", "proposal-kinds.yaml")
