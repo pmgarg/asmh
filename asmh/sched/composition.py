@@ -54,6 +54,7 @@ from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTRO
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
+from asmh.security.api import RoutedGateway
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
@@ -287,6 +288,23 @@ class ControlPlane:
         RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01)."""
         return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
                                checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
+
+    # ------------------------------------------------------------------------------------------- model path (B+C)
+    def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
+                          requirements_of: Callable[[Mapping], Any], inventory: Any = None, risk_class: str = "LOW",
+                          observed_version: Callable | None = None) -> Callable[[Mapping], Any]:
+        """C's PiAdapter(model_gateway_for=...) port (S1.6.2): every run's model.sock serves B's RoutedGateway whose
+        run budget is THIS control plane's BudgetControl, so each call reserves its maximum against the run's
+        per-run/per-project budget before it is forwarded (refusal = 429 and T07 suspension, FR-CP-07/08), and the
+        route covers the owner's aggregate spend ledger (`ledger_run`, USD 75 cap). There is no unbudgeted path:
+        the run id comes from the adapter's start request, never from the caller."""
+        routes = tuple(routes)
+
+        def build(start_request: Mapping) -> RoutedGateway:
+            return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
+                                 inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+                                 run_budget=self.budget, run_id=start_request["run_id"])
+        return build
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:

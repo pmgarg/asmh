@@ -322,7 +322,7 @@ def manual_design(p, content, *, rid=None, version=0, review=True):
     return rid
 
 
-def to_implementation(p):
+def to_implementation(p, budget=BUDGET):
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)                 # B's Q01 effect asks for the owner (required_role); product_owner is refused
@@ -343,7 +343,7 @@ def to_implementation(p):
     item = {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
             "kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": [{"id": rid, "version": 1}],
             "acceptance_criteria_refs": [f"{rid}.AC1"], "depends_on": [], "required_policies": ["egress_control"],
-            "risk_class": "LOW", "budget": BUDGET}
+            "risk_class": "LOW", "budget": dict(budget)}
     (impl,) = adm.submit(planner.entity_id, planner.data["lease_token"],
                          {"objectives": ["o1"], "add_tasks": [item], "remove_task_ids": []}, idempotency_key="g1")
     return rid, impl
@@ -891,3 +891,45 @@ def test_non_converging_project_is_held_with_an_escalation(store):
 def test_flow_relies_only_on_the_declared_standins(store):
     """Runs last in this module: every stand-in the scenarios above used must be declared (and none stale)."""
     assert USED_STANDINS <= FLOW_STANDINS, f"undeclared stand-ins used: {sorted(USED_STANDINS - FLOW_STANDINS)}"
+
+
+def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(store, tmp_path):
+    """S1.6.2 + S1.5.4 + S1.3.4 through the composition: the gateway the control plane builds for a run (C's
+    PiAdapter model_gateway_for port) is B's RoutedGateway on A's BudgetControl. A call within the task budget is
+    forwarded and settled with the reported usage; a call whose maximum exceeds what is left is refused with 429
+    before it reaches the model (task stays RUNNING without a checkpoint, SUSPENDED by T07 with one)."""
+    from asmh.security.api import RunRequirements
+    from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
+
+    ws = _workspace(tmp_path)
+    p = Platform(store, workspace_of=lambda run: ws)
+    _, impl = to_implementation(p, budget={"tokens": 6000, "cost_usd": 0.1, "wall_seconds": 600})   # one call's
+    p.tick()                                                                    # maximum = body + 4,096 overhead + max_tokens
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    forwarded = []
+
+    def upstream(path, headers, body):
+        forwarded.append(json.loads(body))
+        return 200, "application/json", json.dumps({"usage": {"input_tokens": 20, "output_tokens": 10}}).encode()
+    gateway_for = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                                         transports={"public": upstream},
+                                         requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+    gw = gateway_for({"run_id": run})
+    assert gw.run_budget is p.cp.budget and gw.run_id == run
+
+    def call(max_tokens, n):
+        body = json.dumps({"model": "claude-haiku-5-5", "max_tokens": max_tokens,
+                           "messages": [{"role": "user", "content": f"call {n}"}]}).encode()
+        status, _ctype, out = gw.handle("/v1/messages", {"content-type": "application/json"}, body)
+        return status, json.loads(out)
+
+    assert call(16, 1)[0] == 200 and len(forwarded) == 1
+    status, body = call(5000, 2)
+    assert status == 429 and body["error"]["type"] == "budget_exhausted" and len(forwarded) == 1
+    assert p.state("task", impl) == "RUNNING"                                  # no checkpoint: call refused only
+    p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "d" * 64)
+    assert call(5000, 3)[0] == 429 and len(forwarded) == 1
+    assert p.state("task", impl) == "SUSPENDED" and p.state("execution_run", run) == "SUSPENDED"
+    with pytest.raises(ValidationError, match="run id"):
+        gateway_for({"run_id": "not-a-run"})                                   # a budget needs the run it reserves for

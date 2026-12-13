@@ -5,7 +5,7 @@ external interfaces and abuse cases (STRIDE per boundary). Security requirements
 applicable ASVS level, traced to verification obligations, and those obligations join the SECURITY gate as mandatory,
 non-waivable items (SAST, dependency and secret scans stay in SEC-1; they do not replace these items).
 
-* ``threat_model_problems``: structure (``THREAT_MODEL_SCHEMA``), every reference resolves, every data flow that crosses a
+* ``threat_model_problems``: structure (the CR-0008 K5 ``ThreatModel`` artifact schema), every reference resolves, every data flow that crosses a
   boundary carries named assets, every boundary has each STRIDE category covered by an abuse case or excluded with a
   rationale, every external interface has an abuse case, ASVS level 1-3 (level 2 at least when an asset is HIGH).
 * ``ThreatModelRegistry``: the controller's record of threat models per project (``record:threat_model``). A model counts
@@ -19,60 +19,49 @@ non-waivable items (SAST, dependency and secret scans stay in SEC-1; they do not
 * ``derive_security_obligations`` and ``with_threat_model_items``: one obligation per abuse case (its mitigation must be
   verified) and per applicable ASVS chapter, each a mandatory SECURITY gate item ``SEC-TM-*``.
 
-Storage note (no contract change): K5 has no threat-model artifact type; this is a controller record validated by the
-module's own schema, like ``record:judge_revocation``. A K5 type would be a contract change request.
+Contract: CR-0008 (approved 2026-12-12) makes the threat model a typed K5 artifact (``ThreatModel``, schema version
+1.0.0-draft.6+CR-0008); the approved schema text is governance/change-requests/CR-0008.threat-model.schema.json and this
+package holds a byte-identical copy (asmh/verify/contracts/, test-checked). Records stay ``record:threat_model``. The
+artifact's optional ``review`` is not accepted from a submitter: the registry records the review (role and separation of
+duties checked), and ``produced_by.principal`` must be the submitter.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
+import json
+from functools import lru_cache
+from importlib import resources
+
 import jsonschema
 
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
 from asmh.req.api import spec_binding
+from asmh.schemas import k5
 
 STRIDE = ("SPOOFING", "TAMPERING", "REPUDIATION", "INFORMATION_DISCLOSURE", "DENIAL_OF_SERVICE", "ELEVATION_OF_PRIVILEGE")
 REVIEW_ROLES = frozenset({"security", "architect", "qa", "owner"})
 PROFILES_NEEDING_THREAT_MODEL = frozenset({"web-saas"})
 PROFILE_CHECK = "asvs-derived-security-requirements"
-_ID = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"}
-THREAT_MODEL_SCHEMA = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object", "additionalProperties": False,
-    "required": ["project_id", "version", "requirements_digest", "asvs_level", "assets", "identities", "trust_boundaries",
-                 "interfaces", "data_flows", "abuse_cases", "stride_exclusions"],
-    "properties": {
-        "project_id": {"type": "string", "pattern": "^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}$"},
-        "version": {"type": "integer", "minimum": 1},
-        "requirements_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-        "asvs_level": {"type": "integer", "enum": [1, 2, 3]},
-        "assets": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False,
-                   "required": ["id", "name", "sensitivity"], "properties": {"id": _ID, "name": {"type": "string", "minLength": 1},
-                   "sensitivity": {"enum": ["LOW", "MEDIUM", "HIGH"]}, "tenant_scoped": {"type": "boolean"}}}},
-        "identities": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False,
-                       "required": ["id", "kind"], "properties": {"id": _ID,
-                       "kind": {"enum": ["END_USER", "ADMIN", "SERVICE", "ANONYMOUS", "OPERATOR"]}}}},
-        "trust_boundaries": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False,
-                             "required": ["id", "name"], "properties": {"id": _ID, "name": {"type": "string", "minLength": 1}}}},
-        "interfaces": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False,
-                       "required": ["id", "kind", "exposure"], "properties": {"id": _ID,
-                       "kind": {"enum": ["HTTP_API", "WEB_UI", "CLI", "JOB", "FILE_IMPORT", "WEBHOOK", "MESSAGE"]},
-                       "exposure": {"enum": ["EXTERNAL", "INTERNAL"]}}}},
-        "data_flows": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False,
-                       "required": ["id", "source", "target", "assets", "crosses"], "properties": {"id": _ID,
-                       "source": _ID, "target": _ID, "interface": _ID,
-                       "assets": {"type": "array", "items": _ID}, "crosses": {"type": "array", "items": _ID}}}},
-        "abuse_cases": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": False,
-                        "required": ["id", "stride", "boundary", "asset", "description", "mitigation"], "properties": {
-                        "id": _ID, "stride": {"enum": list(STRIDE)}, "boundary": _ID, "interface": _ID, "asset": _ID,
-                        "description": {"type": "string", "minLength": 1}, "mitigation": {"type": "string", "minLength": 1}}}},
-        "stride_exclusions": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                              "required": ["boundary", "stride", "rationale"], "properties": {"boundary": _ID,
-                              "stride": {"enum": list(STRIDE)}, "rationale": {"type": "string", "minLength": 20}}}},
-    },
-}
+SCHEMA_FILE = "threat-model.cr-0008.schema.json"    # byte copy of governance/change-requests/CR-0008.threat-model.schema.json
+SCHEMA_VERSION = "1.0.0-draft.6+CR-0008"
+
+
+@lru_cache(maxsize=1)
+def threat_model_schema() -> dict:
+    """The CR-0008 K5 threat-model artifact schema (owner approval 2026-12-12 19:52 UTC), packaged with this module."""
+    return json.loads(resources.files("asmh.verify").joinpath("contracts", SCHEMA_FILE).read_text("utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _validator() -> jsonschema.Draft202012Validator:
+    # $refs (../common.schema.json) resolve through the frozen K5 registry
+    return jsonschema.Draft202012Validator(threat_model_schema(), registry=k5().registry,
+                                           format_checker=jsonschema.FormatChecker(formats=("date-time", "uri")))
+
+
 # ASVS 4.0.3 chapters (identifiers only; requirement texts stay in the ASVS) and when each applies
 ASVS_CHAPTERS = (
     ("V1", "architecture and threat modelling", lambda tm: True),
@@ -97,7 +86,7 @@ def _kinds(tm, key) -> set[str]:
 def threat_model_problems(tm: Mapping) -> list[str]:
     """Why a threat model is not usable (empty = usable)."""
     try:
-        jsonschema.Draft202012Validator(THREAT_MODEL_SCHEMA).validate(thaw(tm))
+        _validator().validate(thaw(tm))
     except jsonschema.ValidationError as e:
         return [f"threat model structure: {e.message[:200]} at /{'/'.join(map(str, e.absolute_path))}"]
     except Exception as e:  # noqa: BLE001 - anything unreadable is a refusal
@@ -247,6 +236,11 @@ class ThreatModelRegistry:
         p = threat_model_problems(tm)
         if p:
             raise ValidationError("threat model refused: " + "; ".join(p))
+        author = thaw(tm["produced_by"]["principal"])
+        if f"{author.get('kind')}:{author.get('id')}" != who:
+            raise PolicyDenied("produced_by.principal must be the submitter")
+        if "review" in tm:
+            raise PolicyDenied("a submitted threat model carries no review: the registry records the review")
         if tm["project_id"] != self.project_id:
             raise ValidationError("threat model of another project")
         return self._put(ThreatModelRecord(new_id("art"), len(self._log) + 1, thaw(tm), threat_model_digest(tm), who, None))

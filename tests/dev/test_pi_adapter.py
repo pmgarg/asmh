@@ -14,6 +14,9 @@ import pytest
 from asmh.adapters import middleware
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
+from asmh.adapters.pi.model_channel import unix_transport
+from asmh.security.gateway import GatewayConfig, Price
+from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements
 from asmh.adapters.sdk import start_idempotency_key
 from asmh.core.api import InMemoryStateStore
 from asmh.core.interfaces import bytes_digest, new_id
@@ -35,14 +38,44 @@ def pi_image():
     return IMAGE
 
 
+LEDGER_RUN = "https://github.com/pmgarg/asmh/actions/runs/1"     # aggregate-ledger entry covering these test runs
+LEDGER = {"cap_usd": 75, "entries": [{"run": LEDGER_RUN, "purpose": "pi plumbing (scripted model, no spend)",
+                                      "workstream": "C", "reserved_usd": 1.0, "usd": None}]}
+ROUTE = ModelRoute("public", GatewayConfig("models.scripted.invalid", {"claude-haiku-5-5": Price(1.0, 5.0)}, 1.0,
+                                           lambda: "not-a-key"),
+                   frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
+
 MANIFEST = middleware.adapter_manifest(project_id=new_id("prj"), produced_by={"principal": {"id": "c11",
                                                                                          "kind": "service"}},
                                        created_at="2026-12-12T09:00:00Z")
 MREF = {"artifact_id": new_id("art"), "digest": middleware.manifest_digest(MANIFEST)}
 
 
+class LedgerPort:
+    """The run budget behind B's real RoutedGateway, recording what it was asked (these plumbing tests have no engine;
+    the gateway on the real BudgetControl and control plane is exercised in tests/dev/test_runflow.py and
+    tests/dev/test_gateway_run_budget.py). `refuse=True` raises BudgetExhausted as reserve_or_suspend does."""
+
+    def __init__(self, refuse=False):
+        self.refuse, self.reserved, self.settled, self.released = refuse, [], {}, []
+        self.ledger = self
+
+    def reserve_or_suspend(self, run_id, maximum, *, purpose, idempotency_key):
+        from asmh.core.api import BudgetExhausted
+        if self.refuse:
+            raise BudgetExhausted("run budget exhausted", extensions={"suspended": True, "reasons": ["run cost_usd"]})
+        self.reserved.append((run_id, dict(maximum), purpose, idempotency_key))
+        return f"rsv-{len(self.reserved)}"
+
+    def settle(self, rid, actual):
+        self.settled[rid] = dict(actual)
+
+    def release(self, rid):
+        self.released.append(rid)
+
+
 class Env:
-    def __init__(self, tmp_path, script, *, decider=None, manifest=MANIFEST, sink=None):
+    def __init__(self, tmp_path, script, *, decider=None, manifest=MANIFEST, sink=None, budget=None):
         self.clock = Clock()
         self.runs = Runs(self.clock)
         self.sink = sink or Sink()
@@ -53,11 +86,20 @@ class Env:
         sockdir.chmod(0o777)
         self.model = ScriptedModel(sockdir / "model.sock", script)
         self.bundles = {}
-        self.adapter = PiAdapter(workspace_root=tmp_path / "ws", model_profiles=[PROFILE],
+        self.budget = budget or LedgerPort()
+        self.gateways = []
+
+        def gateway_for(request):          # what the control plane builds per run: B's gateway, run budget bound
+            g = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (ROUTE,), LEDGER,
+                              {"public": unix_transport(sockdir / "model.sock")}, run_budget=self.budget,
+                              run_id=request["run_id"])
+            self.gateways.append(g)
+            return g
+        self.adapter = PiAdapter(model_gateway_for=gateway_for, workspace_root=tmp_path / "ws", model_profiles=[PROFILE],
                                  bundle_resolver=lambda ref: self.bundles[ref], endpoints=self.ep,
                                  token_for=lambda rid: f"tok-{rid}",
                                  manifest_resolver=lambda ref: manifest if ref == MREF else None,
-                                 model_upstream=("unix", str(sockdir / "model.sock")), canaries=[CANARY],
+                                 canaries=[CANARY],
                                  clock=self.clock, run_timeout_s=240)
         self.view = self.runs.add()
         self.ws = tmp_path / "ws" / "wt" / "1"
@@ -122,6 +164,49 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert ("result", env.view.run_id, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         req = env.model.requests[0]
         assert sorted(t["name"] for t in req["tools"]) == ["edit", "search", "shell", "view", "write"]
+        # every model call was reserved for this run before it reached the model, and settled from the usage
+        b = env.budget
+        assert len(b.reserved) == len(env.model.requests) == 6 and not b.released
+        assert {r[0] for r in b.reserved} == {env.view.run_id} and {r[2] for r in b.reserved} == {"model"}
+        assert len({r[3] for r in b.reserved}) == 6
+        assert all(b.settled[f"rsv-{i}"]["tokens"] == 15 for i in range(1, 7))
+        assert all(b.settled[f"rsv-{i}"]["cost_usd"] == pytest.approx((10 * 1.0 + 5 * 5.0) / 1e6) for i in range(1, 7))
+        assert all(r[1]["cost_usd"] > b.settled["rsv-1"]["cost_usd"] for r in b.reserved)   # worst case reserved
+    finally:
+        env.close()
+
+
+def test_exhausted_budget_refuses_the_model_call_before_it_is_made(pi_image, tmp_path):
+    """FR-CP-07/08: no reservation, no call. The model never sees the request; Pi gets 429 and the run does not
+    complete (the control plane has already suspended the task inside reserve_or_suspend)."""
+    env = Env(tmp_path, [{"text": "done"}], budget=LedgerPort(refuse=True))
+    try:
+        env.seed({"calc.py": "x = 1\n"})
+        assert env.start()["status"] == "STARTED"
+        logs = env.wait()
+        assert env.model.requests == [], logs
+        assert ("result", env.view.run_id, "COMPLETED") not in env.sink.calls, (env.sink.calls, logs)
+    finally:
+        env.close()
+
+
+def test_pi_adapter_has_no_model_path_but_the_runs_gateway(tmp_path):
+    common = dict(workspace_root=tmp_path / "ws", model_profiles=[PROFILE], bundle_resolver=lambda r: b"",
+                  endpoints=None, token_for=str, manifest_resolver=lambda r: None)
+    for kw in ({}, {"model_gateway_for": None}, {"model_gateway_for": "unix:/x"}):
+        with pytest.raises(ValueError, match="model_gateway_for"):
+            PiAdapter(**common, **kw)
+    with pytest.raises(TypeError):
+        PiAdapter(**common, model_gateway_for=lambda r: None, model_upstream=("unix", "/x"))   # the old relay is gone
+
+
+def test_start_refused_when_the_control_plane_builds_no_gateway(pi_image, tmp_path):
+    env = Env(tmp_path, [])
+    env.adapter.gateway_for = lambda request: None
+    try:
+        ack = env.start()
+        assert ack["status"] == "REFUSED" and "no model gateway" in ack["reason"]
+        assert not env.adapter.alive(env.view.run_id)
     finally:
         env.close()
 

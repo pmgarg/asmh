@@ -21,7 +21,9 @@ CTX = ApplicabilityContext("MEDIUM", {"CODE"})
 
 
 def model(**kw):
-    tm = {"project_id": PID, "version": 1, "requirements_digest": REQS, "asvs_level": 2,
+    tm = {"artifact_type": "ThreatModel", "schema_version": "1.0.0-draft.6+CR-0008", "project_id": PID, "version": 1,
+          "created_at": "2026-12-12T20:00:00Z", "produced_by": {"principal": dict(ALICE)},
+          "requirements_digest": REQS, "asvs_level": 2,
           "assets": [{"id": "expense", "name": "expense claims", "sensitivity": "HIGH", "tenant_scoped": True},
                      {"id": "audit", "name": "audit log", "sensitivity": "MEDIUM"}],
           "identities": [{"id": "employee", "kind": "END_USER"}, {"id": "manager", "kind": "END_USER"},
@@ -99,7 +101,8 @@ def test_review_needs_a_different_human_with_a_review_role():
 def test_a_newer_unreviewed_model_replaces_the_reviewed_one():
     reg = registry()
     a = reg.submit(model(), ALICE)
-    b = reg.submit(model(version=2), {"kind": "agent_role", "id": "architect-job"})
+    b = reg.submit(model(version=2, produced_by={"principal": {"kind": "agent_role", "id": "architect-job"}}),
+                   {"kind": "agent_role", "id": "architect-job"})
     reg.review(a.id, SEC)                                                             # review of the OLDER model
     ok, why = TM.spec_threat_model_ready(reg, REQS, profiles=WEB)
     assert not ok and "not reviewed" in why
@@ -234,3 +237,33 @@ def test_spec_binds_provider_computes_the_project_requirements_digest_from_the_v
                     project_id=PID, actor=svc, note="changed")
     with pytest.raises(PolicyDenied, match="stale"):
         view_call(web)
+
+
+
+# ------------------------------------------------------------------ CR-0008: the typed K5 artifact
+def test_packaged_schema_is_the_approved_cr_0008_text():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    assert (root / "asmh/verify/contracts/threat-model.cr-0008.schema.json").read_bytes() == \
+        (root / "governance/change-requests/CR-0008.threat-model.schema.json").read_bytes()
+    assert TM.threat_model_schema()["properties"]["schema_version"]["const"] == TM.SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("change", [
+    {"artifact_type": "Model"}, {"schema_version": "1.0.0-draft.6"}, {"created_at": "yesterday"},
+    {"produced_by": {}}, {"project_id": "nope"}, {"artifact_type": None}, {"extra": 1}])
+def test_the_k5_envelope_is_enforced(change):
+    m = model()
+    for k, v in change.items():
+        if v is None:
+            m.pop(k)
+        else:
+            m[k] = v
+    assert TM.threat_model_problems(m)
+
+
+def test_submitter_must_be_the_author_and_cannot_self_review():
+    with pytest.raises(PolicyDenied, match="submitter"):
+        registry().submit(model(), BOB)
+    with pytest.raises(PolicyDenied, match="review"):
+        registry().submit(model(review={"reviewer": dict(SEC), "reviewed_at": "2026-12-12T21:00:00Z"}), ALICE)
