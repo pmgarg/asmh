@@ -38,10 +38,12 @@ class FakeStore:
 
 class FakeEngine:
     """check() enables the transitions in `enabled`; transition() moves the entity to K2's target state."""
+    k2 = K2
 
-    def __init__(self, ents, enabled, race=(), after=None):
+    def __init__(self, ents, enabled, race=(), after=None, sticky=()):
         self.store, self.enabled, self.race, self.fired, self.keys = FakeStore(ents), set(enabled), set(race), [], []
         self.after = dict(after or {})                # transition -> one that must have fired first (its guard)
+        self.sticky = set(sticky)                     # guards over standing facts: stay enabled after firing
 
     def check(self, cmd):
         t = cmd.transition_id
@@ -56,7 +58,8 @@ class FakeEngine:
         e.state, e.version = t.to, e.version + 1
         self.fired.append(cmd.transition_id)
         self.keys.append(cmd.idempotency_key)
-        self.enabled.discard(cmd.transition_id)
+        if cmd.transition_id not in self.sticky:
+            self.enabled.discard(cmd.transition_id)
 
 
 def project(state, pid="prj_1"):
@@ -72,9 +75,21 @@ def test_tables_name_only_condition_triggered_transitions_of_the_right_machines_
                 assert t.machine == machine and state in t.from_states and tid not in human
 
 
-def test_forward_progress_waits_for_a_needed_change_of_scope():
-    eng = FakeEngine(project("DESIGN"), enabled={"P06", "P07"})
-    assert TriggerRouter(eng).advance("prj_1") == [("project", "prj_1", "P06")]     # P06 first; P07 no longer from
+def test_event_triggers_are_never_polled():
+    """P06, P08, P09, P11 read standing facts or the triggering report: polled, P05/P08 would loop while the project
+    is new and P06 while any requirement is superseded. Their sources fire them."""
+    polled = {t for ts in PROJECT.values() for t in ts}
+    assert not polled & {"P06", "P08", "P09", "P11"}
+    eng = FakeEngine(project("DESIGN"), enabled={"P06", "P08", "P09"})
+    assert TriggerRouter(eng).advance("prj_1") == []
+
+
+def test_the_cycle_guard_stops_a_standing_condition_from_looping():
+    ents = project("RESEARCH")
+    ents[("task", "tsk_1")] = P(entity_id="tsk_1", state="SUSPENDED", version=1, data={"project_id": "prj_1"})
+    eng = FakeEngine(ents, enabled={"P05", "T11"}, sticky={"P05"})
+    fired = TriggerRouter(eng).advance("prj_1")
+    assert [f[2] for f in fired] == ["P05", "T11"]
 
 
 def test_advance_follows_enabled_transitions_until_none_is_enabled():
