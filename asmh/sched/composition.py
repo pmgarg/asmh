@@ -54,7 +54,7 @@ from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
-from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER
+from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
@@ -147,7 +147,8 @@ class ControlPlane:
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for)
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
-        self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results,
+        self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
+                                                or self._store_criterion_results,
                                                 hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
                                               waiver_authority=self.waiver_authority,
@@ -256,6 +257,31 @@ class ControlPlane:
         return {"obligations_complete": verified("obligations_complete"),
                 "mandatory_obligations_pass": verified("mandatory_obligations_pass"),
                 **{n: recovery(n) for n in RECOVERY_GUARDS}}
+
+    def _store_criterion_results(self, view: Any, project_id: str, criteria: list[str]) -> dict:
+        """Capability register evidence (SR-17) from B's project store: per criterion, the CURRENT signed
+        CONTROLLER_OBSERVED evidence about that requirement version (versions in force for the project now).
+        PASS only if all of it passes, FAIL if any fails, None if there is none. No store composed = Unavailable."""
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            raise Unavailable(f"capability register: no evidence store composed for {project_id} (fail closed)")
+        current = self.current_versions_of(project_id, {}) if self.current_versions_of else CurrentVersions()
+        revoked = store.revoked_ids()
+        out: dict[str, tuple[str | None, list[str]]] = {}
+        for crit in criteria:
+            rid = criterion_requirement(crit)
+            req = view.projection("requirement", rid)
+            if req is None:
+                out[crit] = (None, [])
+                continue
+            subject = {"requirement": {"id": rid, "version": int(req.data.get("version", req.version)),
+                                       "criterion_id": crit}}
+            recs = [r for r in store.by_subject({"scope": "CRITERION", "subject": subject})
+                    if (r.get("observation") or {}).get("channel") == "CONTROLLER_OBSERVED"
+                    and evidence_status(r, current, revoked) == "CURRENT"]
+            outcome = None if not recs else "PASS" if all(r["result"]["outcome"] == "PASS" for r in recs) else "FAIL"
+            out[crit] = (outcome, sorted(r["id"] for r in recs))
+        return out
 
     def _project_of(self, subject: Mapping) -> str:
         with self.store.read() as u:

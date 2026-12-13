@@ -5873,9 +5873,47 @@
    "independent_review": null
   },
   "S1.16.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_sr24_planning.py",
+    "governance/handoffs/phase1-ws-a-batch-26.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_sr24_planning.py::test_derivation_equals_the_reference_kernel",
+    "tests/dev/test_sr24_planning.py::test_change_scenario_repairs_the_regressed_capability_before_the_new_feature",
+    "tests/dev/test_sr24_planning.py::test_budget_fit_zero_is_never_selected_and_at_most_three",
+    "tests/dev/test_sr24_planning.py::test_growth_slot_is_reserved_after_three_repair_only_cycles",
+    "tests/dev/test_sr24_planning.py::test_the_repair_streak_is_derived_from_the_cycle_history",
+    "tests/dev/test_sr24_planning.py::test_no_build_work_before_a_planning_cycle_at3_05",
+    "tests/dev/test_sr24_planning.py::test_only_derived_priorities_are_admitted",
+    "tests/dev/test_sr24_planning.py::test_build_criteria_must_belong_to_the_selected_capability_rx2_a8"
+   ],
+   "code_refs": [
+    "asmh/sched/planning.py",
+    "asmh/sched/convergence.py",
+    "asmh/sched/admission.py",
+    "asmh/sched/composition.py",
+    "tests/dev/test_sr24_planning.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-26.md"
+   },
+   "evidence_scope": "INTEGRATED",
+   "integration_pending": [
+    {
+     "item": "A: composed capability evidence (ControlPlane criterion_results from B's EvidenceStore) and SR-24 on the composed plane: T12 VERIFIED, stale evidence REGRESSED, repair planned first",
+     "exercised": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth"
+    }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth",
+    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
+   ]
   },
   "S1.16.7": {
    "status": "IMPLEMENTED",

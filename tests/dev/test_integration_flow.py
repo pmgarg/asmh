@@ -339,7 +339,13 @@ def to_implementation(p, budget=BUDGET):
     p.tick()
     planner = p.task_of("PLANNING")
     assert planner.state == "LEASED"
-    adm = PlannerAdmission(p.eng, p.leases)
+    p.cp.capabilities.define(p.prj, [{"id": "CAP-1", "name": "approve expense",
+                                      "requirement_refs": [{"id": rid, "version": 1}]}], actor=SVC, idempotency_key="caps-0")
+    sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
+           "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+    assert p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1",
+                                                 "signals": sig}], actor=SVC, idempotency_key="plan-1") == ["o1"]
+    adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
     item = {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
             "kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": [{"id": rid, "version": 1}],
             "acceptance_criteria_refs": [f"{rid}.AC1"], "depends_on": [], "required_policies": ["egress_control"],
@@ -501,6 +507,37 @@ def test_failure_recovery_and_independent_verification(store, evidence):
     evidence.current[p.prj]["commit"] = C2
     p.fire("task", impl, "T12", VERIFIER)
     assert p.state("task", impl) == "SUCCEEDED"
+
+
+def test_a_regressed_capability_is_planned_before_new_growth(store, evidence):
+    """S1.16.6 (FR-TG-10, SR-24) on the composed plane: T12 marks the capability VERIFIED from B's signed store
+    (composed criterion_results), the versions in force move on so it turns REGRESSED, and the next planning cycle
+    puts its repair first; a GROWTH label on the regressed capability is refused (admission of build work against
+    the derived priorities: to_implementation and tests/dev/test_sr24_planning.py)."""
+    p = Platform(store, evidence=evidence)
+    rid, impl = to_implementation(p)
+    caps = p.cp.capabilities
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    verify(p, impl, "PASS", candidate=C2)
+    p.fire("task", impl, "T12", VERIFIER)
+    assert caps.register(p.prj)["capabilities"][0]["status"] == "VERIFIED"      # T12 effect, B's signed evidence
+    evidence.current[p.prj]["commit"] = C1                                      # evidence about C2 is STALE now
+    reg = caps.on_evidence(p.prj, idempotency_key="ev-stale")
+    assert reg["capabilities"][0]["status"] == "REGRESSED" and reg["capabilities"][0]["reopened_count"] == 1
+    sig = lambda imp, gain, sev=0.0: {"importance": imp, "severity": sev, "dependency_criticality": 0.5,
+                                      "repair_cost": 0.3, "regression_history": 0.2, "budget_fit": 1,
+                                      "expected_gain": gain, "evidence_uncertainty": 0.1}
+    with pytest.raises(ValidationError, match="derived REPAIR"):
+        caps.plan_cycle(p.prj, [{"objective": "grow approvals", "class": "GROWTH", "capability": "CAP-1",
+                                 "signals": sig(0.9, 0.9)}], actor=SVC, idempotency_key="plan-bad")
+    sel = caps.plan_cycle(p.prj, [{"objective": "Add CSV export", "class": "GROWTH", "signals": sig(0.9, 0.9)},
+                                  {"objective": "Restore approvals", "class": "REPAIR", "capability": "CAP-1",
+                                   "signals": sig(0.7, 0.4, 0.6)}], actor=SVC, idempotency_key="plan-2")
+    assert sel[0] == "Restore approvals"
+    planning = caps.register(p.prj)["planning"]
+    assert [c["selected"] for c in planning["candidates"]] == [True, True]
 
 
 def test_verification_without_an_evidence_store_fails_closed(store):

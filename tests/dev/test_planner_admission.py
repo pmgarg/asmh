@@ -10,6 +10,7 @@ from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, 
                            new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.sched.admission import PlannerAdmission, Rejected, kahn_acyclic
+from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.leases import LeaseManager
 from asmh.sched.project import ProjectLifecycle
 from asmh.sched.scheduler import Scheduler, SchedulerGuards
@@ -28,7 +29,7 @@ def create_run(ctx):
 
 
 class World:
-    def __init__(self, store, planner_kind="PLANNING"):
+    def __init__(self, store, planner_kind="PLANNING", planned=True):
         self.store = store
         self.leases = LeaseManager(None)
         life = ProjectLifecycle()
@@ -56,6 +57,17 @@ class World:
         assert self.state(self.planner) == "LEASED"
         self.token = self.proj("task", self.planner).data["lease_token"]
         self.adm = PlannerAdmission(self.eng, self.leases)
+        self.caps = ProjectCapabilities(self.eng, criterion_results=lambda v, p, c: {})
+        self.caps.define(self.prj, [{"id": "CAP-1", "name": "core", "requirement_refs": [{"id": self.req, "version": 2}]}],
+                         actor=SVC, idempotency_key="caps")
+        if planned:                                    # SR-24 (S1.16.6): build work needs a derived planning cycle
+            self.plan(["o1"])
+
+    def plan(self, objectives, cls="GROWTH", capability="CAP-1", **signals):
+        sig = {"importance": 0.5, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
+               "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.5, "evidence_uncertainty": 0.1, **signals}
+        return self.caps.plan_cycle(self.prj, [{"objective": o, "class": cls, "capability": capability, "signals": sig}
+                                               for o in objectives], actor=SVC, idempotency_key=new_id("evt"))
 
     def proj(self, machine, eid):
         with self.store.read() as u:
