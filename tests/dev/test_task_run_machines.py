@@ -28,10 +28,10 @@ _n = iter(range(10**9))
 
 
 class World:
-    def __init__(self, store, runtime_for=None, **guard_overrides):
+    def __init__(self, store, runtime_for=None, profile_for=None, **guard_overrides):
         self.store, self.calls = store, []
         self.leases = LeaseManager(None, clock=lambda: 1000.0, ttl=300)
-        self.fx = TaskRunEffects(runtime_for=runtime_for)
+        self.fx = TaskRunEffects(runtime_for=runtime_for, profile_for=profile_for)
         guards = {p: (lambda ctx: True) for p in PREDICATES}
         guards.update(self.fx.guards())
         guards.update(guard_overrides)
@@ -189,6 +189,24 @@ def test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_close
         with pytest.raises(Conflict):
             w.fire("task", t2, "T03")
         assert w.get("task", t2).state == "READY" and w.get("task", t2).data.get("current_run_id") is None
+
+
+def test_new_run_records_the_execution_profile_of_an_assurance_job_or_the_lease_fails_closed(store):
+    """CR-0014: a VERIFICATION_JOB run carries its Z4 profile (C13.14: TEST_AUTHORING -> test_author) for B's sandbox
+    manager; other tasks get none (B uses the task role); an empty answer fails the lease transaction."""
+    table = {"TEST_AUTHORING": "test_author"}
+    w = World(store, profile_for=lambda d: (table.get(d.get("assurance_type"), "") if d.get("kind") == "VERIFICATION_JOB"
+                                            else None))
+    t = w.task("READY", kind="VERIFICATION_JOB", assurance_type="TEST_AUTHORING")
+    w.fire("task", t, "T03")
+    assert w.get("execution_run", w.get("task", t).data["current_run_id"]).data["profile"] == "test_author"
+    b = w.task("READY", kind="IMPLEMENTATION")
+    w.fire("task", b, "T03")
+    assert "profile" not in w.get("execution_run", w.get("task", b).data["current_run_id"]).data
+    bad = w.task("READY", kind="VERIFICATION_JOB", assurance_type="UNKNOWN")
+    with pytest.raises(Conflict, match="no execution profile"):
+        w.fire("task", bad, "T03")
+    assert w.get("task", bad).state == "READY"
 
 
 def test_resumable_suspended_run_is_resumed_under_the_new_token(store):

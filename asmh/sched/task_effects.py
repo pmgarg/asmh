@@ -79,10 +79,16 @@ class TaskRunEffects:
     `runtime_for(task_data) -> {name, version, adapter_digest} | None` (optional; the composition root passes the K1
     local negotiation, C's RuntimeCatalogue.select(...).runtime): a new run records the runtime T03's
     runtime_negotiable guard just accepted, as K5 execution_run.runtime requires. Given and returning no runtime
-    with a name, the lease transaction fails closed."""
+    with a name, the lease transaction fails closed.
 
-    def __init__(self, runtime_for: Callable[[dict], Mapping[str, str] | None] | None = None):
-        self.runtime_for = runtime_for
+    `profile_for(task_data) -> execution profile id | None` (optional; the composition root passes D's C13.14
+    assurance table for VERIFICATION_JOB tasks): the run records its Z4 execution profile, which B's sandbox manager
+    plans the sandbox from (role `verifier` has no profile of its own: a TEST_AUTHORING job runs as `test_author`).
+    None leaves the run without one (B then falls back to the task role)."""
+
+    def __init__(self, runtime_for: Callable[[dict], Mapping[str, str] | None] | None = None,
+                 profile_for: Callable[[dict], str | None] | None = None):
+        self.runtime_for, self.profile_for = runtime_for, profile_for
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
         return {"run.create_or_resume": self.create_or_resume, "run.create_restart": self.create_restart,
@@ -112,6 +118,11 @@ class TaskRunEffects:
                 "project_id": d.get("project_id") or ctx.command.project_id, "mode": mode,
                 "fencing_token": token, "created_by_transition": ctx.command.transition_id,
                 "created_by_event": ctx.event_id}
+        prof = self.profile_for(d) if self.profile_for is not None else None
+        if prof is not None:
+            if not isinstance(prof, str) or not prof:
+                raise Conflict(f"no execution profile for task {task.entity_id} (fail closed)")
+            data["profile"] = prof
         if restart_of:
             data["restart_of"] = restart_of
             data["checkpoint_seq"] = checkpoint_seq if checkpoint_seq is not None else 0     # K5: RESTART needs both
