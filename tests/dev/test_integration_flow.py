@@ -2356,8 +2356,16 @@ class PiRuntime:
         kind = t.data.get("kind")
         if kind == "IMPLEMENTATION":
             return _pi_build(self.p, t)
-        acts = [(k, {"entity": target} if target else None, body)
-                for k, target, body, *files in self.script.get(kind, lambda p, t: [])(self.p, t) if k != "result"]
+        acts = []
+        for k, target, body, *files in self.script.get(kind, lambda p, t: [])(self.p, t):
+            if k == "result":
+                continue
+            for n, blob in enumerate(files[0] if files else (), 1):     # a run output, named by digest in the body
+                name = f"output-{n}.py"
+                acts.append(("output", name, blob.decode() if isinstance(blob, bytes) else blob))
+                body = _replace_value(body, bytes_digest(blob if isinstance(blob, bytes) else blob.encode()),
+                                      f"{{{{output:{name}}}}}")
+            acts.append((k, {"entity": target} if target else None, body))
         return acts + [("text", f"{kind}: submitted.")]
 
     # ---------------------------------------------------------------- ports for the owners' workers
@@ -2371,7 +2379,8 @@ class PiRuntime:
         return ws if (ws / ".git").is_dir() else None
 
     def test_body_of(self, ctx, digest):
-        return None                      # C's run-output reader (asked for in C's next batch): no body, no admission
+        """D's committer port: the bytes the proposing run uploaded under that digest (C's authenticated outputs)."""
+        return self.trial.test_body_of(ctx, digest)
 
     @property
     def acks(self):
@@ -2399,7 +2408,17 @@ def _pi_build(p, t):
     if getattr(p, "merges", False):
         acts.append(("merge.request", None, {"source_branch": f"task/{t.entity_id}", "target_branch": "main",
                                              "commit": "{{commit}}"}))
-    return acts + [("text", "Built the add service and committed it.")]
+    crit = thaw(t.data["acceptance_criteria_refs"])[0]
+    return acts + [("claim", crit, "a manager can approve a pending expense"),
+                   ("text", "Built the add service and committed it.")]
+
+
+def _replace_value(v, old, new):
+    if isinstance(v, dict):
+        return {k: _replace_value(x, old, new) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_replace_value(x, old, new) for x in v]
+    return new if v == old else v
 
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
