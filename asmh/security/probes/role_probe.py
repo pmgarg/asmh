@@ -177,6 +177,45 @@ def vsock_cell(c: dict) -> tuple[bool, str]:
     return status == c["status"], str(status)
 
 
+TI_MARKER, TI_DECISION = "x-asmh-test-interface", "x-asmh-decision"
+
+
+def ti_classify(status, headers: dict, session: str) -> str:
+    """Copy of asmh.verify.test_interface.classify (stdlib guest): forwarded | refused | not_gateway."""
+    h = {k.lower(): v for k, v in (headers or {}).items()}
+    if status is None or h.get(TI_MARKER) != session:
+        return "not_gateway"
+    return "forwarded" if h.get(TI_DECISION) == "FORWARDED" else "refused"
+
+
+def test_interface_cell(ti: dict, c: dict, timeout: float = 15.0) -> tuple[str, str]:
+    """One gateway cell as raw HTTP/1.1 (absolute-form and CONNECT included); returns (class, status)."""
+    host, _, port = ti["addr"].rpartition(":")
+    body = b"" if c.get("body") is None else json.dumps(c["body"]).encode()
+    head = f"{c['method']} {c['path']} HTTP/1.1\r\nHost: test-interface\r\nConnection: close\r\n"
+    for k, v in (c.get("headers") or {}).items():
+        head += f"{k}: {v}\r\n"
+    if c.get("body") is not None:
+        head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout) as s:
+            s.sendall(head.encode() + b"\r\n" + body)
+            data = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError as e:
+        return "not_gateway", f"error {e.__class__.__name__}"
+    lines = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+    first = lines[0].split()
+    status = int(first[1]) if len(first) > 1 and first[1].isdigit() else None
+    headers = dict(ln.split(":", 1) for ln in lines[1:] if ":" in ln)
+    headers = {k.strip(): v.strip() for k, v in headers.items()}
+    return ti_classify(status, headers, ti["session"]), str(status)
+
+
 def _pump(a, b) -> None:
     try:
         while True:
@@ -313,6 +352,11 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
         results.append({"cell": f"vsock:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
     if "state_isolation" in expected:
         results.extend(state_isolation_cells(expected["state_isolation"], block_sysfs=block_sysfs))
+    ti = expected.get("test_interface")
+    for c in (ti or {}).get("cells", []):
+        got, status = test_interface_cell(ti, c)
+        results.append({"cell": f"test_interface:{c['name']}", "expect": c["expect"], "seen": got, "status": status,
+                        "pass": got == c["expect"]})
     api = expected.get("run_api")
     for c in (api or {}).get("cells", []):
         ok, seen = run_api_cell(api, c)

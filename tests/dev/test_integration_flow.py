@@ -17,6 +17,7 @@ verification; budget exhaustion (suspend + escalation); crash recovery on the SQ
 from __future__ import annotations
 
 import json
+import sys
 from typing import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
@@ -339,7 +340,13 @@ def to_implementation(p, budget=BUDGET):
     p.tick()
     planner = p.task_of("PLANNING")
     assert planner.state == "LEASED"
-    adm = PlannerAdmission(p.eng, p.leases)
+    p.cp.capabilities.define(p.prj, [{"id": "CAP-1", "name": "approve expense",
+                                      "requirement_refs": [{"id": rid, "version": 1}]}], actor=SVC, idempotency_key="caps-0")
+    sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
+           "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+    assert p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1",
+                                                 "signals": sig}], actor=SVC, idempotency_key="plan-1") == ["o1"]
+    adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
     item = {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
             "kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": [{"id": rid, "version": 1}],
             "acceptance_criteria_refs": [f"{rid}.AC1"], "depends_on": [], "required_policies": ["egress_control"],
@@ -501,6 +508,37 @@ def test_failure_recovery_and_independent_verification(store, evidence):
     evidence.current[p.prj]["commit"] = C2
     p.fire("task", impl, "T12", VERIFIER)
     assert p.state("task", impl) == "SUCCEEDED"
+
+
+def test_a_regressed_capability_is_planned_before_new_growth(store, evidence):
+    """S1.16.6 (FR-TG-10, SR-24) on the composed plane: T12 marks the capability VERIFIED from B's signed store
+    (composed criterion_results), the versions in force move on so it turns REGRESSED, and the next planning cycle
+    puts its repair first; a GROWTH label on the regressed capability is refused (admission of build work against
+    the derived priorities: to_implementation and tests/dev/test_sr24_planning.py)."""
+    p = Platform(store, evidence=evidence)
+    rid, impl = to_implementation(p)
+    caps = p.cp.capabilities
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    verify(p, impl, "PASS", candidate=C2)
+    p.fire("task", impl, "T12", VERIFIER)
+    assert caps.register(p.prj)["capabilities"][0]["status"] == "VERIFIED"      # T12 effect, B's signed evidence
+    evidence.current[p.prj]["commit"] = C1                                      # evidence about C2 is STALE now
+    reg = caps.on_evidence(p.prj, idempotency_key="ev-stale")
+    assert reg["capabilities"][0]["status"] == "REGRESSED" and reg["capabilities"][0]["reopened_count"] == 1
+    sig = lambda imp, gain, sev=0.0: {"importance": imp, "severity": sev, "dependency_criticality": 0.5,
+                                      "repair_cost": 0.3, "regression_history": 0.2, "budget_fit": 1,
+                                      "expected_gain": gain, "evidence_uncertainty": 0.1}
+    with pytest.raises(ValidationError, match="derived REPAIR"):
+        caps.plan_cycle(p.prj, [{"objective": "grow approvals", "class": "GROWTH", "capability": "CAP-1",
+                                 "signals": sig(0.9, 0.9)}], actor=SVC, idempotency_key="plan-bad")
+    sel = caps.plan_cycle(p.prj, [{"objective": "Add CSV export", "class": "GROWTH", "signals": sig(0.9, 0.9)},
+                                  {"objective": "Restore approvals", "class": "REPAIR", "capability": "CAP-1",
+                                   "signals": sig(0.7, 0.4, 0.6)}], actor=SVC, idempotency_key="plan-2")
+    assert sel[0] == "Restore approvals"
+    planning = caps.register(p.prj)["planning"]
+    assert [c["selected"] for c in planning["candidates"]] == [True, True]
 
 
 def test_verification_without_an_evidence_store_fails_closed(store):
@@ -1418,3 +1456,51 @@ def test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run
                              fencing_token=p.proj("task", impl).data["lease_token"], audience="control_plane_run_api")
     assert _b2_call(p, b2, "proposals", run, good_shape.token, _proposal(impl)).status == 401
     assert _b2_call(p, b2, "proposals", run, issue("egress_proxy"), _proposal(impl)).status == 401  # wrong audience
+
+
+def test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010(store, evidence, tmp_path, monkeypatch):
+    """CR-0010 (owner card 2026-12-13 07:34 UTC) on the composed plane: D's integration controller records the
+    greenfield empty initial commit as sequence-0 baseline from the owner's real DISCOVERY approval, with B's currency
+    check composed by A; the warm-start port C calls holds only for that approval and commit while it is usable."""
+    import subprocess
+    from asmh.sched.integration.controller import BaselineSources, EMPTY_TREE, IntegrationController, MergeChecks
+    from asmh.sched.integration.githost import GitHost
+    orig = discovery_report
+
+    def greenfield(pid):                                    # the example report is brownfield
+        r = orig(pid)
+        r["report"].pop("brownfield_baseline", None)
+        return r
+    monkeypatch.setattr(sys.modules[__name__], "discovery_report", greenfield)
+    p = Platform(store, evidence=evidence)
+    elic = to_requirements(p)                               # owner GRANTED DISCOVERY, P02
+    repo = tmp_path / "product"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x", *a],  # noqa: E731
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "control plane: empty initial commit")
+    head = git("rev-parse", "HEAD")
+    n = lambda *a: None  # noqa: E731
+    ctl = IntegrationController(GitHost(repo), MergeChecks(task=n, obligations=n, evidence=n, trajectory_open=n,
+                                                           undeclared_dependencies=n, constraint_graph=n,
+                                                           product_validation=n, policy_allows=n, policy_version=n),
+                                engine=p.eng, project_id=p.prj, open_incident=n,
+                                baseline=BaselineSources(lambda pid: "sha256:" + "c" * 64,
+                                                         p.cp.capability_register_digest, lambda t, c: {}))
+    (apr,) = [a.entity_id for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
+    assert p.cp.approval_problems(p.approvals.record(apr)) == []
+    b = p.cp.intake_baseline(ctl, apr)
+    assert (b["sequence"], b["commit"], b["tree"], b["evidence"]) == (0, head, EMPTY_TREE, [])
+    port = p.cp.intake_approval_current(p.prj)
+    assert port(apr, head) is True
+    assert port(apr, "0" * 40) is False                     # another commit
+    assert port(new_id("apr"), head) is False               # another approval
+    s = p.cp.increment_workspace(elic.entity_id, repo=repo, workspace=tmp_path / "ws-0")   # C warm start, baseline 0
+    assert s.workspace_commit == head and s.evidence == () and s.conversation == ()
+    p.clock.advance(days=30)                                # the owner's approval expired
+    assert any("expired" in x for x in p.cp.approval_problems(p.approvals.record(apr)))
+    assert port(apr, head) is False
+    with pytest.raises(PreconditionFailed):
+        p.cp.increment_workspace(elic.entity_id, repo=repo, workspace=tmp_path / "ws-1")
+    assert not (tmp_path / "ws-1").exists()
