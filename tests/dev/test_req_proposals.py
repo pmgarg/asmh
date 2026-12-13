@@ -28,6 +28,7 @@ from tests.dev.test_integration_flow import (
     discovery_report,
     fire_project,
     run_task,
+    store,  # noqa: F401 (the memory/sqlite store fixture)
     to_requirements,
 )
 from tests.dev.test_requirements_composed import body as derive_body
