@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -97,9 +98,25 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+OUTPUTS = Path("/tmp/asmh-outputs")        # CR-0014: a read-only run writes its outputs here (tmpfs, in the sandbox)
+OUTPUT_REF = re.compile(r"\{\{output:([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\}\}")
+CLAIM_LINE = re.compile(r"^\s*CLAIM\s+(\S+?)\s*:\s*(.+?)\s*$", re.M)
+
+
+def claims_of(text: str, criteria: Any) -> tuple[list[str], list[str]]:
+    """K1 result claims from the final answer: each line `CLAIM <criterion id>: <statement>` for a criterion the
+    task names becomes "<criterion id>: <statement>"; a line naming any other criterion is refused (returned apart)."""
+    allowed = set(criteria or ())
+    ok, refused = [], []
+    for cid, stmt in CLAIM_LINE.findall(text or ""):
+        (ok if cid in allowed else refused).append(f"{cid}: {stmt}"[:2000])
+    return list(dict.fromkeys(ok)), refused
+
+
 class Runtime:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = cfg
+        self.outputs: dict[str, dict[str, Any]] = {}
         self.ws = Path(cfg.get("workspace", "/workspace"))
         self.pi: subprocess.Popen | None = None
         self.shim = Shim(ShimConfig(run_id=cfg["run_id"], task_id=cfg["task_id"], project_id=cfg["project_id"],
@@ -204,7 +221,11 @@ class Runtime:
                 err = out.exit_code != 0
                 code = out.exit_code if out.exit_code is not None else -9
             else:
-                res = T.run_tool(self.ws, name, args)
+                root, a = self.ws, args
+                if self.cfg.get("outputs") and str(args.get("path", "")).startswith("outputs/"):
+                    OUTPUTS.mkdir(parents=True, exist_ok=True)   # CR-0014: the run's own outputs, never the store
+                    root, a = OUTPUTS, {**args, "path": str(args["path"])[len("outputs/"):]}
+                res = T.run_tool(root, name, a)
                 text, err = json.dumps(res, indent=1), bool(res.get("error"))
                 code = 1 if err else 0
         except Exception as e:                        # reported to the model as a tool error
@@ -240,7 +261,13 @@ class Runtime:
                 text, err = json.dumps(schema, separators=(",", ":")), False
         else:
             kind, body, target = args.get("kind"), args.get("body"), args.get("target")
-            problems = PT.check_call(kinds, kind, body, target)
+            try:
+                body = self.expand_outputs(body)
+            except (OSError, ValueError, ValidationError) as e:
+                body, problems_out = None, [f"run output: {e}"]
+            else:
+                problems_out = []
+            problems = problems_out or PT.check_call(kinds, kind, body, target)
             if problems:
                 text = json.dumps({"status": "NOT_SENT", "errors": problems})
             else:
@@ -271,6 +298,27 @@ class Runtime:
             text = "\n".join(warn) + "\n" + text
         self.calls.append({"tool": name, "decision": "PIPELINE", "executed": True, "redactions": hits})
         return {"isError": err, "text": text}
+
+    def expand_outputs(self, value: Any) -> Any:
+        """Replace each `{{output:<name>}}` in a proposal body by the digest of the run output `outputs/<name>`,
+        uploaded first (content-addressed) through the shim; a body names outputs only by digest."""
+        if isinstance(value, str):
+            def sub(m: re.Match) -> str:
+                name = m.group(1)
+                if ".." in name.split("/"):
+                    raise ValueError(f"output name {name!r}")
+                if name not in self.outputs:
+                    p = OUTPUTS / name
+                    if not self.cfg.get("outputs") or p.is_symlink() or not p.is_file():
+                        raise ValueError(f"no run output {name!r} (write it to outputs/{name} first)")
+                    self.outputs[name] = self.shim.upload_output(name, p.read_bytes())
+                return self.outputs[name]["digest"]
+            return OUTPUT_REF.sub(sub, value)
+        if isinstance(value, dict):
+            return {k: self.expand_outputs(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.expand_outputs(v) for v in value]
+        return value
 
     def _serve(self) -> None:
         def handler(path, headers, body):
@@ -320,6 +368,10 @@ class Runtime:
         after = snapshot(self.ws)
         changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
         arts = [self.shim.artifact(p, "application/octet-stream") for p in changed if p in after]
+        arts += list(self.outputs.values())             # uploaded run outputs (content-addressed)
+        claims, refused = claims_of(text, self.cfg.get("criteria"))
+        if refused:
+            print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
         if not self.suspended and not timed_out and self.pi.returncode == 0:
@@ -348,7 +400,7 @@ class Runtime:
         try:
             self.shim.submit_result(status=status, final_message=text[-20000:] or "(no output)", usage=usage,
                                     changed_files=changed, artifacts=arts, failure=failure,
-                                    commit=commit)
+                                    commit=commit, claims=claims)
         except RunRevoked:
             return 3
         except ValidationError as e:                  # never silently: the control plane sees no result -> lease expiry

@@ -46,13 +46,23 @@ def name_for(run_id: str) -> str:
 BUNDLE_MOUNT = "/task/context-bundle"
 
 
-def sandbox_flags(*, network: str, workspace: Path, workspace_mode: str, bundle: Path | None) -> list[str]:
+def sandbox_flags(*, network: str, workspace: Path | None, workspace_mode: str, bundle: Path | None,
+                  store: tuple[Path, str] | None = None) -> list[str]:
+    """Container flags of a run. `workspace` (mounted at /workspace with `workspace_mode`, the working directory) for
+    a workspace profile; `store` = (host directory, mount point) for a profile whose working directory is its own
+    read-only input store (CR-0014), mounted ro and used as the working directory; exactly one of the two."""
     if workspace_mode not in ("ro", "rw"):
         raise ValueError("workspace mode must be ro or rw")
+    if (workspace is None) == (store is None):
+        raise ValueError("a run has exactly one working directory: the workspace or its own input store")
     flags = ["--network", network, "--read-only", "--tmpfs", "/tmp:rw,size=64m,mode=1777", "--cap-drop", "ALL",
              "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
-             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
-             "-v", f"{workspace.resolve()}:/workspace:{workspace_mode}", "-w", "/workspace"]
+             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+    if workspace is not None:
+        flags += ["-v", f"{workspace.resolve()}:/workspace:{workspace_mode}", "-w", "/workspace"]
+    else:
+        host, mount = store
+        flags += ["-v", f"{Path(host).resolve()}:{mount}:ro", "-w", mount]
     if bundle is not None:
         flags += ["-v", f"{bundle.resolve()}:{BUNDLE_MOUNT}:ro"]
     return flags

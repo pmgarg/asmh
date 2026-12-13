@@ -49,8 +49,9 @@ DELIVERABLES: dict[str, str] = {
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
                 "capability, signals) as `proposal_schema` shows. Do not write code.",
-    "RESEARCH": "Answer the research question of this task. Keep `research_plan.update` current, add evidence with "
-                "`research_evidence.add`, and finish with one `research_report.submit`.",
+    "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Keep "
+                "`research_plan.update` current, add evidence with `research_evidence.add`, and `adr.draft` for a "
+                "decision the research settles. Do not write code.",
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
                       "changes when you stop.",
@@ -69,7 +70,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "RESEARCH": ("discovery", "requirements", "research_plan"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
-    "VERIFICATION_JOB": ("task_requirements",),
+    "VERIFICATION_JOB": ("assurance_inputs",),
 }
 DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_decision")
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
@@ -124,7 +125,8 @@ class TaskContext:
             if project is None:
                 raise NotFound(f"no project {pid}")
             pdata = dict(project.data)
-            items += self._request(u, pdata)
+            if kind != "VERIFICATION_JOB":            # AUTH-4: a verification job sees only its assurance inputs
+                items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
         model, profile = self.model_of(task)
@@ -191,6 +193,23 @@ class TaskContext:
         if missing:
             raise NotFound(f"task names requirements that do not exist in its project: {missing}")
         return self._requirement_items(found)
+
+    def _assurance_inputs(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """VERIFICATION_JOB (CR-0014, SR-15, AUTH-4): only the job's requirement versions, each passed through D's
+        allow-list (`assurance_inputs_bundle`: APPROVED requirement versions, interface contracts, test obligations).
+        Never the request, a workspace, builder output, candidate code or the protected suite."""
+        from asmh.core.api import thaw
+        from asmh.core.interfaces import record_digest
+        from asmh.verify.api import assurance_inputs_bundle
+        refs = [r.get("id") for r in task.get("requirement_refs") or () if isinstance(r, Mapping)]
+        reqs = ([u.projections.get("requirement", r) for r in refs] if refs
+                else [p for p in self._project_requirements(u, pid) if p.state == "APPROVED"])
+        if any(p is None or p.data.get("project_id") != pid for p in reqs):
+            raise NotFound("verification job names requirements that do not exist in its project")
+        assurance_inputs_bundle(str(task.get("assurance_type")), [
+            {"kind": "REQUIREMENT_VERSION", "ref": f"{p.entity_id}@{p.data.get('version')}", "state": p.state,
+             "digest": record_digest({k: v for k, v in thaw(p.data).items() if k != "project_id"})} for p in reqs])
+        return self._requirement_items(reqs)
 
     def _research_plan(self, u, pid, pdata, task) -> list[CandidateItem]:
         return [self._item("RESEARCH_NOTE", f"research-plan/{p.entity_id}", "Research plan", p.state,

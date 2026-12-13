@@ -13,6 +13,11 @@ named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action i
     ("commit", message)               `git add -A`, commit and `git rev-parse HEAD` via `shell`; HEAD becomes {{commit}}
     (kind, target, body)              `propose` (target may be None); every string in body/target is expanded:
                                       {{shell}} and {{commit}} are taken from the earlier tool results of THIS run
+    ("output", name, content)         the `write` tool on `outputs/<name>` (a run without a writable workspace,
+                                      CR-0014); a body names it as {{output:<name>}}, which the RUNTIME replaces
+                                      by the uploaded output's digest
+    ("claim", criterion_id, statement) adds `CLAIM <criterion id>: <statement>` to the final answer (the runtime
+                                      turns it into a K1 result claim if the task names that criterion)
     ("text", final)                   the final answer (ends the run; one is added when the plan has none)
 
 The runtime itself commits the workspace and submits the K1 result, so result fields come from the run.
@@ -162,6 +167,8 @@ class ScriptedAgent:
 
     @staticmethod
     def _turn(actions: list[Action], n: int, results: dict[str, str]) -> dict[str, Any]:
+        claims = "".join(f"\nCLAIM {a[1]}: {a[2]}" for a in actions if a[0] == "claim")
+        actions = [a for a in actions if a[0] != "claim"]
         env: dict[str, str] = {}
         for i in range(min(n, len(actions))):
             out = results.get(f"toolu_s{i}")
@@ -174,11 +181,13 @@ class ScriptedAgent:
                 if shas:
                     env["commit"] = shas[-1]
         if n >= len(actions):
-            return {"text": "done"}
+            return {"text": "done" + claims}
         a = actions[n]
         tid = f"toolu_s{n}"
         if a[0] == "text":
-            return {"text": str(a[1])}
+            return {"text": _expand(str(a[1]), env) + claims}
+        if a[0] == "output":
+            return {"tools": [{"id": tid, "name": "write", "input": {"path": f"outputs/{a[1]}", "content": a[2]}}]}
         if a[0] == "write":
             return {"tools": [{"id": tid, "name": "write", "input": {"path": a[1], "content": _expand(a[2], env)}}]}
         if a[0] == "shell":
