@@ -6524,7 +6524,7 @@
    }
   },
   "S1.17.8": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_context_manager.py",
     "governance/handoffs/phase1-ws-c-batch-03.md",
@@ -6534,7 +6534,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md",
+    "commit": "9e46716f81c4dd3b2a71f5f5eaaedf99adffe6cd",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49085427673"
    },
    "requirements": [
     "FR-CX-05"
@@ -6560,9 +6562,10 @@
     "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline",
     "tests/dev/test_context_manager.py::test_baseline_0_starts_from_the_owner_accepted_intake_commit_while_its_approval_is_current",
     "tests/dev/test_context_manager.py::test_an_intake_basis_is_never_accepted_with_evidence_at_another_sequence_or_as_a_merge",
-    "tests/dev/test_context_manager.py::test_without_the_intake_basis_an_evidence_free_baseline_stays_refused_even_with_a_current_approval"
+    "tests/dev/test_context_manager.py::test_without_the_intake_basis_an_evidence_free_baseline_stays_refused_even_with_a_current_approval",
+    "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "evidence": [
@@ -6576,7 +6579,8 @@
       "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
       "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
       "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
-      "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline",
+      "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010"
      ],
      "runtime": [
       "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
@@ -6590,7 +6594,8 @@
      "exercised": "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline (RequestBuilder workspace port = IncrementWorkspaces over ControlPlane.increment_workspace on the real runtime path); A: tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline; real Pi container: tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
     },
     {
-     "item": "CR-0010 baseline 0: A composes approval_current and passes sequence/basis in ControlPlane.increment_workspace; D writes the sequence-0 record (checkpoint 9 integrated test)"
+     "item": "CR-0010 baseline 0: A composes approval_current and passes sequence/basis in ControlPlane.increment_workspace; D writes the sequence-0 record (checkpoint 9 integrated test)",
+     "exercised": "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010 (checkpoint 9, main 07a903a)"
     }
    ],
    "integrated_tests": [
@@ -6599,7 +6604,8 @@
     "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
     "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
     "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
-    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline",
+    "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010"
    ]
   },
   "S1.17.9": {
