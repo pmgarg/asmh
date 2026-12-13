@@ -19,17 +19,18 @@ Between stages the driver plays the humans and the not-yet-composed services, an
 Test helper only (tests/dev/test_pi_greenfield.py). The trial driver is EXIT's asmh/evals/conductor.py with C's PiTrial."""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
 from asmh.adapters.api import proposal_kinds_for, workspace_mode
 from asmh.adapters.container.stores import expected_workspace
-from asmh.arch.api import design_record_digest
 from asmh.context.api import BundleStore, TaskContext
-from asmh.core.api import new_id, thaw
+from asmh.core.api import ReadView, new_id, thaw
 from asmh.req.api import proposal_committers
+from asmh.sched import design_stage as DS
 from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
-from tests.dev.test_integration_flow import OWNER, REVIEW, REVIEWER, SVC, fire_project
+from tests.dev.test_integration_flow import OWNER, REVIEW, REVIEWER, ROOT, SVC, fire_project
 from tests.dev.test_pi_composed import BUDGET, PiPlatform, wait_for
 from tests.dev.test_runflow import MODEL
 
@@ -162,18 +163,46 @@ def after_research(p) -> list[str]:
     return done
 
 
+def design_compilation(p, kind: str = "API_OPERATION") -> dict[str, Any]:
+    """The K5 design compilation the DESIGN run proposes for the project's APPROVED criteria (the real P07 checks
+    it): one interface of `kind` realising every criterion, its tier-2 test obligation, one implementation step."""
+    base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
+    with p.store.read() as u:
+        crits = DS.approved_criteria(ReadView(u), p.prj)
+    iface, ob = dict(base["interfaces"][0], id="IF-APPROVE", realises=crits), base["test_obligations"][0]
+    if kind:
+        iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="POST /expenses/{id}/approve"),
+                     signature={"operation": "POST /expenses/{id}/approve"})
+    base.update(project_id=p.prj, interfaces=[iface],
+                test_obligations=[dict(ob, id="TO-APPROVE", interfaces=["IF-APPROVE"], criteria=crits, tier=2)],
+                implementation_order=[{"interfaces": ["IF-APPROVE"], "layer": "api", "step": 1}])
+    return base
+
+
+def design_controller(p):
+    """A's design-stage controller: the plane's own (cp.design_stage) where composed, else the same class."""
+    return getattr(p.cp, "design_stage", None) or DS.DesignStageController(p.eng, p.approvals, p.clock.dt)
+
+
 def after_design(p) -> list[str]:
-    """The reviewer grants a REVIEW of the current design record; P07 -> PLANNING; the capability register and this
-    cycle's objectives are defined from the approved requirements; the PLANNING task is leased."""
-    done = []
+    """A's design-stage controller asks for the REVIEW of the current design record (the DESIGN run is its author);
+    the reviewer grants it; the next step registers the architecture checks; D's protected store holds the tier-2
+    tests where the plane composes it (SR-15); P07 -> PLANNING (the real design predicates decide); the capability
+    register and this cycle's objectives are defined from the approved requirements; the PLANNING task is leased."""
+    ctl = design_controller(p)
+    done = list(ctl.step(p.prj))
     recs = [r for r in p.listing("record:design_compilation") if r.data.get("project_id") == p.prj]
-    for rec in recs:
-        apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                  "target": f"artifact/{rec.entity_id}"},
-                                  binds={"artifact_digests": [design_record_digest(rec.data)]},
-                                  subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
-        p.grant(apr, REVIEWER)
-        done.append(f"reviewer granted REVIEW of design record {rec.entity_id}")
+    ids = {r.entity_id for r in recs}
+    for a in p.listing("approval"):
+        d = thaw(a.data)
+        if d.get("kind") == "REVIEW" and a.state == "REQUESTED" and (d.get("subject") or {}).get("id") in ids:
+            p.grant(a.entity_id, REVIEWER)
+            done.append(f"reviewer granted REVIEW of design record {d['subject']['id']}")
+    if hasattr(p, "protected_store"):
+        from tests.dev.test_integration_flow import protected_tests
+        for rec in recs:
+            protected_tests(p, thaw(rec.data).get("content") or {})
+    done += ctl.step(p.prj)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     p.tick()
     approved = requirements(p, "APPROVED")[:3]

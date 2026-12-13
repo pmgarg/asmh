@@ -21,10 +21,9 @@ def propose(kind, body):
     return {"tools": [{"name": "propose", "input": {"kind": kind, "body": body}}]}
 
 
-def design_body(project_id):
-    c = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
-    c["project_id"] = project_id
-    return {"compilation": c}
+def design_body(p):
+    """A full K5 design compilation covering the approved criteria (A's real P07 checks the coverage)."""
+    return {"compilation": G.design_compilation(p)}
 
 
 def feed(p, kind):
@@ -45,7 +44,7 @@ def feed(p, kind):
         turns = [{"tools": [{"name": "shell", "input": {"command": "pwd; ls -A"}}]},
                  propose("research_plan.update", plan)]
     elif kind == "DESIGN":
-        turns = [propose("design_compilation.submit", design_body(p.prj))]
+        turns = [propose("design_compilation.submit", design_body(p))]
     else:
         (req,) = G.requirements(p, "APPROVED")
         reg = p.cp.capabilities.register(p.prj)
