@@ -36,3 +36,14 @@ nothing non-current bound). A STALE test needs a review bound to the new require
 `review_binding_problems(handle, approval)`. Tests: `test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version`
 (7 refused bindings), `::test_new_requirement_version_makes_tests_stale_until_rereview` (old-version review refused).
 S1.9.2 back to IMPLEMENTED until this commit's CI is recorded.
+
+## Addendum: verification.enqueue owner (S1.9.1, A's kill -9 drill)
+
+K2 registers `verification.enqueue` (T06, T22, P10; L02/L06 disabled) as an outbox effect owned by `C13.controller`.
+`VerificationController.register(dispatcher)` owns it; `enqueue(item)` records one `record:verification_request`
+per triggering event (id from the event ULID, idempotency key = event id) as the controller, with the subject, the
+transition, the task's run and the effect argument; a subject that already left the entered state is not queued.
+`pending(project_id)` lists open task requests (task still VERIFYING on that run, no obligation set recorded for the
+run, not stopped). `obligation_set` now also carries `run_id`. Tests: `test_verify_composed.py::test_verification_enqueue_*`
+(registered on A's composed dispatcher, drained, one request, redelivery idempotent, one owner, malformed refused,
+stopped run not pending, cancelled subject not queued).

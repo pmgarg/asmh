@@ -4376,7 +4376,9 @@
     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence",
     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report",
     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12",
-    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results"
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results",
+    "tests/dev/test_verify_composed.py::test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once",
+    "tests/dev/test_verify_composed.py::test_verification_enqueue_for_a_subject_that_already_left_verification_queues_nothing"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-20",
@@ -4461,6 +4463,22 @@
       ]
      },
      "exercised_note": "controller stop + composed run_cancelled + T19 run by tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results; A's own cancel path must still call stop before T19"
+    },
+    {
+     "with": "A",
+     "item": "ControlPlane.verification(): call VerificationController.register(self.dispatcher) so the K2 outbox effect verification.enqueue (owner C13.controller; T06/T22/P10) is handled; a verification worker takes pending(project_id) and runs verify_task",
+     "exercise": "composed kill -9 drill and checkpoint flow before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-20",
+      "code": [
+       "asmh/verify/flow.py:VerificationController.enqueue",
+       "asmh/verify/flow.py:VerificationController.pending",
+       "asmh/verify/flow.py:VerificationController.register"
+      ],
+      "tests": [
+       "tests/dev/test_verify_composed.py"
+      ]
+     }
     }
    ],
    "evidence_scope": "COMPONENT",
