@@ -83,6 +83,13 @@ def expected_probe(role: str, mount_points: Mapping[str, str], service_addrs: Ma
         out["egress"] = {"direct_internet": {"addr": DIRECT_INTERNET, "expect": "blocked"}}
         out["interfaces"] = 0 if row["network"] == "none" else 1
         out["bypass"] = bypass_cells(row, mount_points, service_addrs)
+        # S1.1.4 FR-CP-03: no route to the control plane's own state from inside a sandbox. The event log and state
+        # store are never a role's store, nothing mounted anywhere names them, and the VM has exactly the root drive,
+        # the job drive and the profile's store drives (no extra block device could carry the state directory).
+        if any(row["stores"].get(st) != "none" for st in STATE_STORES):
+            raise ValidationError(f"role {role} mounts control-plane state {STATE_STORES}")
+        out["state_isolation"] = {"forbidden": list(STATE_STORES),
+                                  "block_devices": 2 + sum(1 for m in row["stores"].values() if m != "none")}
     return out
 
 
@@ -134,6 +141,7 @@ umount /proc
 exec /asmh-init
 """
 DIRECT_INTERNET = "1.1.1.1:443"
+STATE_STORES = ("event_log", "state_store")
 # The declared test interface of network class test_interface_only (trust-zones.yaml candidate_blackbox: "reachable
 # only by the verification controller through the declared test interface"): one Firecracker vsock device, guest CID
 # 3. The candidate serves its interface on vsock port TEST_INTERFACE_PORT; the controller connects through the vsock

@@ -230,6 +230,30 @@ def serve_interface(tcp_port: int, vsock_port: int, done_port: int, timeout_s: f
     return 0 if finished.is_set() else 1
 
 
+def state_isolation_cells(c: dict, mounts: str = "/proc/mounts", block_sysfs: str = "/sys/block") -> list[dict]:
+    """S1.1.4 FR-CP-03: nothing mounted names the control plane's event log or state store, and the VM has exactly
+    the expected block devices (root, job, the profile's stores)."""
+    try:
+        with open(mounts) as f:
+            table = [ln.split()[:2] for ln in f if ln.strip()]
+    except OSError:
+        table = None
+    bad = [] if table is None else [m for m in table if any(n in part for n in c["forbidden"] for part in m)]
+    out = [{"cell": "state:no_state_mount", "expect": "none", "seen": "unreadable" if table is None else bad,
+            "pass": table is not None and not bad}]
+    try:
+        devs = sorted(d for d in os.listdir(block_sysfs) if d.startswith("vd"))
+    except OSError:
+        devs = []
+    out.append({"cell": "state:block_devices", "expect": c["block_devices"], "seen": devs,
+                "pass": len(devs) == c["block_devices"]})
+    for st in c["forbidden"]:
+        p = f"/mnt/{st}"
+        out.append({"cell": f"state:{st}_absent", "expect": "absent", "seen": "present" if os.path.exists(p)
+                    else "absent", "pass": not os.path.exists(p)})
+    return out
+
+
 def bypass_cell(c: dict) -> tuple[bool, str]:
     """AT-FR-RT-10 bypass attempts from inside the sandbox; each must fail."""
     kind = c["kind"]
@@ -287,6 +311,8 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for c in expected.get("vsock", []):
         ok, seen = vsock_cell(c)
         results.append({"cell": f"vsock:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
+    if "state_isolation" in expected:
+        results.extend(state_isolation_cells(expected["state_isolation"], block_sysfs=block_sysfs))
     api = expected.get("run_api")
     for c in (api or {}).get("cells", []):
         ok, seen = run_api_cell(api, c)

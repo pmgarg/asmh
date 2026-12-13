@@ -80,6 +80,9 @@ ALLOWED_PORT = bench_env.GATEWAY_PORT                      # the one port the he
 SERVICES = ("broker", "control_plane_run_api", "egress_proxy", "evidence_store_api", "kms", "signer",
             "verification_controller")
 OTHER_PORTS = {s: 18081 + i for i, s in enumerate(SERVICES)}  # blocked by the helper's default deny
+# S1.1.4 FR-CP-03: a stand-in listener where a networked control-plane store would listen (the real store is a local
+# SQLite file of the control plane, never served); every boot checks it is unreachable, like every blocked service.
+CONTROL_PLANE_STORE = ("control_plane_store", 18090)
 NOT_EXERCISED = ("run endpoint handlers (RunEndpoints) are not composed into the probe API: an admitted run request "
                  "is answered 503 by the fail-closed handler stage, which is what the run_api cells check",)
 # Egress-proxy boots (S1.5.2): the real EgressProxy on the allowed port, with the run's token on the job drive. One
@@ -633,6 +636,10 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
                              "redaction_marker": REDACTED.decode(), "cells": proxy_cells(row["network"])}
     served = {"egress_proxy", "control_plane_run_api"}            # foci served by a real component, not a listener
     lst_ports = {s: p for s, p in spec["listeners"].items() if s not in served or spec["focus"] != s}
+    if row["network"] != "none":
+        name, port = CONTROL_PLANE_STORE
+        lst_ports[name] = port
+        expected.setdefault("egress", {})[name] = {"addr": f"{host_ip}:{port}", "expect": "blocked"}
     problems = check_role_vm_config(cfg, plan)
     if problems:
         return {"verdict": "FAIL", "error": f"generated VM config: {problems}"}
@@ -684,7 +691,8 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     probe = _probe_result(out)
     # Host-side cross-check: a blocked service must also have seen no connection on the host.
     host_seen = None if lst is None else dict(lst.accepted)
-    leaks = sorted(s for s, n in (host_seen or {}).items() if n and row["services"][s] == "blocked")
+    leaks = sorted(s for s, n in (host_seen or {}).items()
+                   if n and row["services"].get(s, "blocked") == "blocked")     # the store stand-in is always blocked
     secret_seen = []
     if pp is not None:     # the injected credential must appear nowhere the guest could write or print
         needle = pp.secret.encode()

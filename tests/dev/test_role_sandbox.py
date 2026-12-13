@@ -406,3 +406,23 @@ def test_frozen_candidate_store_holds_the_installed_product(tmp_path):
     rs.make_store_image(img, "frozen_candidate", "ro", product=True)
     listing = subprocess.run(["debugfs", "-R", "ls -p /expenses_app", str(img)], capture_output=True, text=True).stdout
     assert "server.py" in listing and "logic.py" in listing
+
+
+@pytest.mark.parametrize("role", Z4)
+def test_every_role_probe_checks_event_log_isolation(role, tmp_path):
+    """S1.1.4 FR-CP-03: every Z4 boot carries the state-isolation cells; the probe fails on a state mount or an extra
+    block device."""
+    plan = _plan(role, tmp_path)
+    e = expected_probe(role, {}, {}, guest_devices(plan), in_vm=True)
+    assert e["state_isolation"] == {"forbidden": ["event_log", "state_store"], "block_devices": 2 + len(plan.drives)}
+    blk = tmp_path / "block"
+    for i in range(e["state_isolation"]["block_devices"]):
+        (blk / f"vd{chr(ord('a') + i)}").mkdir(parents=True)
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/vda / ext4 ro 0 0\n/dev/vdb /workspace ext4 rw 0 0\n")
+    cells = role_probe.state_isolation_cells(e["state_isolation"], mounts=str(mounts), block_sysfs=str(blk))
+    assert all(c["pass"] for c in cells), cells
+    mounts.write_text("/dev/vdc /mnt/event_log ext4 ro 0 0\n")
+    assert not role_probe.state_isolation_cells(e["state_isolation"], mounts=str(mounts), block_sysfs=str(blk))[0]["pass"]
+    (blk / "vdz").mkdir()
+    assert not role_probe.state_isolation_cells(e["state_isolation"], mounts=str(mounts), block_sysfs=str(blk))[1]["pass"]
