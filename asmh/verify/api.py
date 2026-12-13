@@ -95,3 +95,8 @@ from asmh.verify.test_interface import TestInterfaceGateway, declared_routes, in
 __all__ += ["TestInterfaceGateway", "declared_routes", "interface_cells"]
 
 __all__ += ["ENQUEUE_EFFECT"]
+
+# Owner committers for A's C02.9 proposal pipeline (batch 26)
+from asmh.verify.proposals import proposal_committers  # noqa: E402
+
+__all__ += ["proposal_committers"]

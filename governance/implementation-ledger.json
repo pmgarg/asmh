@@ -4736,7 +4736,8 @@
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py",
     "governance/handoffs/phase1-ws-d-batch-20.md",
-    "governance/handoffs/phase1-ws-d-batch-25.md"
+    "governance/handoffs/phase1-ws-d-batch-25.md",
+    "governance/handoffs/phase1-ws-d-batch-26.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -4746,7 +4747,8 @@
     "FR-VR-12"
    ],
    "code_refs": [
-    "asmh/verify/protected_store.py"
+    "asmh/verify/protected_store.py",
+    "asmh/verify/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
@@ -4759,11 +4761,14 @@
     "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview",
     "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version",
     "tests/dev/test_protected_readiness.py::test_readiness_per_obligation_without_bodies_and_logged",
-    "tests/dev/test_protected_readiness.py::test_readiness_is_controller_only_and_needs_a_purpose"
+    "tests/dev/test_protected_readiness.py::test_readiness_is_controller_only_and_needs_a_purpose",
+    "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
+    "tests/dev/test_verify_proposals.py::test_a_critical_test_stays_proposed_and_requests_a_test_review",
+    "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-25",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-25.md"
+    "branch": "phase1/ws-d-batch-26",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
    },
    "evidence_scope": "COMPONENT",
    "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded",
@@ -4772,6 +4777,11 @@
      "with": "A",
      "item": "S1.16.1 P07 protected_suite_ready: ControlPlane port protected_store_of(project_id) composing D's ProtectedTestStore; guard reads obligation_readiness(CONTROLLER, purpose='P07', obligation_ids=<tier-2 test obligations of the current design compilation>) and requires all True",
      "exercise": "checkpoint flow P07 before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
+     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
     }
    ]
   },
@@ -6090,7 +6100,8 @@
     "governance/handoffs/phase1-ws-d-batch-19.md",
     "governance/handoffs/phase1-ws-d-batch-21.md",
     "tests/dev/test_intake_baseline.py",
-    "governance/handoffs/phase1-ws-d-batch-22.md"
+    "governance/handoffs/phase1-ws-d-batch-22.md",
+    "governance/handoffs/phase1-ws-d-batch-26.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6098,7 +6109,8 @@
    ],
    "code_refs": [
     "asmh/sched/integration/controller.py",
-    "asmh/sched/integration/githost.py"
+    "asmh/sched/integration/githost.py",
+    "asmh/verify/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
@@ -6113,11 +6125,12 @@
     "tests/dev/test_intake_baseline.py::test_baseline_0_is_refused_once_a_verified_increment_baseline_exists",
     "tests/dev/test_intake_baseline.py::test_baseline_0_needs_this_projects_granted_human_discovery_approval_of_the_current_report",
     "tests/dev/test_intake_baseline.py::test_baseline_0_refused_when_the_approval_is_not_current_or_the_greenfield_head_is_not_empty",
-    "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit"
+    "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit",
+    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-22",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md"
+    "branch": "phase1/ws-d-batch-26",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
    },
    "integration_pending": [
     {
@@ -6154,6 +6167,11 @@
      "with": "A+C",
      "item": "CR-0010: compose IntegrationController.record_intake_baseline(approval_id, approvals=cp.approvals, approval_problems=<B currency check of a GRANTED approval>) after P02; C's start_increment accepts evidence [] only for sequence 0 with basis OWNER_ACCEPTED_INTAKE and checks approval_current(DISCOVERY)",
      "exercise": "checkpoint 9 integrated test"
+    },
+    {
+     "with": "A",
+     "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
+     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
     }
    ],
    "evidence_scope": "COMPONENT",
