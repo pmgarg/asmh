@@ -32,8 +32,8 @@ from tests.dev.test_integration_flow import (OWNER, RUN_KEYS, SVC, approved_requ
                                              to_requirements)
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
-from tests.dev.test_runflow import MINE, MODEL, AllowAll
-from tests.dev.test_scripted_agent import TrialPlatform
+from tests.dev.test_runflow import MINE, MODEL
+from tests.dev.test_scripted_agent import TrialPlatform, real_decider
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
 RUN = "run_01M9QZZZZZZZZZZZZZZZZZZZZZ"
@@ -140,7 +140,7 @@ def plan(kind, task_id):
 
 
 @pytest.fixture
-def trial(tmp_path, pi_image):  # noqa: F811
+def trial(tmp_path, pi_image, base_registry):  # noqa: F811
     from tests.dev.test_integration_flow import Clock
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
@@ -167,7 +167,8 @@ def trial(tmp_path, pi_image):  # noqa: F811
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
                transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
-           run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE,
+           run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=real_decider(base_registry, store),
+           policy_bundle=lambda r: POLICY_BUNDLE,
            model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at))
@@ -238,6 +239,7 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
     assert task.state == "LEASED", (task.state, why, failed, p.state("project", p.prj))
     run = task.data["current_run_id"]
     assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "assurance_inputs", "mode": "ro"}
+    assert t.confinement_of(run) == {"workspace_root": "/assurance", "outputs_root": "/tmp/asmh-outputs"}
     if not p.proj("execution_run", run).data.get("profile"):
         # B's SandboxManager reads the job run's profile (the role "verifier" names none): A records it when the
         # verification controller's job is leased (asked of A); here the controller records it the same way
@@ -275,6 +277,7 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     assert task.state == "LEASED", task.state
     run = task.data["current_run_id"]
     assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "context_bundle", "mode": "ro"}
+    assert t.confinement_of(run) == {"workspace_root": "/task", "outputs_root": "/tmp/asmh-outputs"}
     t.launcher.launch(run)
     p.cp.dispatcher.drain()
     result = _finish(p, agent, run, task.entity_id)

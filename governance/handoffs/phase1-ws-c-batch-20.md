@@ -217,3 +217,23 @@ DESIGN run proposes; `after_design` runs A's DesignStageController (cp.design_st
 class): step() asks for the REVIEW of the run's design record, the reviewer grants it, D's protected tests are
 admitted where the plane has a protected store, step() registers the architecture checks, then P07. Checked against
 phase1/ws-exit-cp13a 8037a4c merged locally (not pushed) and on this branch: test_pi_greenfield 2 passed each.
+
+## cp14h: write roots from trusted run context (A, 14:18 UTC; B cp24 6e73d14)
+
+- `permission_requests` no longer sends `workspace_root`; paths are as Pi named them, and a run output is the
+  relative `outputs/<name>` (B's floor: params.workspace_root is DENY untrusted_workspace_root; no-effect kinds
+  write only `outputs/<name>` under the trusted outputs root).
+- Port for `ControlPlane.run_permissions(confinement_of=...)`: `asmh.adapters.api.container_confinement_of(store)`
+  -> run (id or view) -> {workspace_root, outputs_root} as the container runtime sees them: workspace profiles
+  {"workspace_root": "/workspace"}; store profiles (CR-0014) {"workspace_root": "/task" | "/assurance",
+  "outputs_root": "/tmp/asmh-outputs"}; unknown run/profile -> None (every write DENY). Roots are constants in
+  asmh/adapters/container/stores.py (WORKSPACE_MOUNT, OUTPUTS_ROOT; the Pi runtime uses OUTPUTS_ROOT; stores.py is
+  now in the Pi adapter digest's CODE_FILES). `PiTrial.confinement_of(run)` is the same over the plane's store;
+  `PiTrial.bind(policy=None)` composes `cp.run_permissions(confinement_of=trial.confinement_of)`. PiPlatform uses
+  `cp.run_permissions(confinement_of=...)` where the plane has a policy engine and the port, else the test allow-all.
+- test_cr0014_workdir's real test-author and research runs, and test_scripted_agent's builder run, now use B's real
+  run_permission_decider on the signed base bundle (synthetic keys) with these roots: the test author's
+  `outputs/` write and the shell steps are ALLOWed. test_pi_tool_permissions: the outputs write is ALLOW only under
+  the trusted outputs root; a root in params is DENY untrusted_workspace_root.
+- Merges origin/phase1/ws-b-cp24 (6e73d14). Checked also with A's phase1/ws-exit-cp13b bbf9b6d merged locally
+  (not pushed): Pi suites, greenfield, run_permissions, container sandbox: 203 passed; on this branch the same 203.

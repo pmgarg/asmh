@@ -157,9 +157,16 @@ def test_the_plan_is_per_task_and_expands_tool_outputs():
 
 
 # ---------------------------------------------------------------------------------------- B's real K6 decider
-def builder_context(run):
-    """The decider's context for a builder run of these tests (B's composition supplies it from the task)."""
-    return {"role": "builder", "task_kind": "IMPLEMENTATION",
+def run_context(store, run, confinement):
+    """The decider's context for a run of these tests, from committed state as A's cp.run_permissions builds it
+    (role = the run's profile, K5 task kind); the confinement roots come from the runtime's port
+    (asmh.adapters.api.container_confinement_of)."""
+    from asmh.adapters.api import run_profile
+    with store.read() as u:
+        rv = u.projections.get("execution_run", run.run_id)
+        task = u.projections.get("task", rv.data["task_id"])
+    t = {**thaw(task.data), "id": task.entity_id}
+    return {"confinement": confinement(run), "role": run_profile(t, thaw(rv.data)), "task_kind": t["kind"],
             "project": {"id": run.project_id, "profile": ["web_saas"], "risk_class": "LOW",
                         "lifecycle_state": "IMPLEMENTATION"},
             "data_classes": ["SOURCE_CODE"], "context": {"time": "2026-12-13T00:00:00Z"}, "budget": {"remaining_usd": 4.0}}
@@ -167,9 +174,15 @@ def builder_context(run):
 
 @pytest.fixture
 def decided_trial(tmp_path, pi_image, base_registry):  # noqa: F811
+    yield from _trial(tmp_path, lambda store: real_decider(base_registry, store))
+
+
+def real_decider(registry, store):
+    """B's run_permission_decider over the signed base bundle, confined by the container runtime's write roots."""
+    from asmh.adapters.api import container_confinement_of
     from asmh.policy.api import PolicyEngine, run_permission_decider
-    yield from _trial(tmp_path, lambda store: run_permission_decider(PolicyEngine(base_registry, store),
-                                                                       context_of=builder_context))
+    return run_permission_decider(PolicyEngine(registry, store),
+                                  context_of=lambda run: run_context(store, run, container_confinement_of(store)))
 
 
 def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(decided_trial):
@@ -205,9 +218,7 @@ def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(d
     assert asked == [("write_file", "ALLOW"), ("edit_file", "ALLOW"), ("edit_file", "ALLOW"), ("read_file", "ALLOW"),
                      ("shell", "ALLOW")], asked
     assert thaw(decided[4]["input_redacted"]["action"]["params"]) == {"argv": ["bash", "-c", "git status --short"]}
-    ws = decided[1]["input_redacted"]["action"]["params"]["workspace_root"]          # the run's working directory
-    assert [thaw(d["input_redacted"]["action"]["params"]) for d in decided[1:3]] == [
-        {"path": "app/approve.py", "old": "'APPROVED'", "new": "'APPROVED_BY_MANAGER'", "workspace_root": ws},
-        {"path": "app/approve.py", "old": "def approve(expense):", "new": "def approve(expense):  # manager approval",
-         "workspace_root": ws}]
-    assert ws.startswith("/")
+    assert [thaw(d["input_redacted"]["action"]["params"]) for d in decided[1:3]] == [   # no root in params
+        {"path": "app/approve.py", "old": "'APPROVED'", "new": "'APPROVED_BY_MANAGER'"},
+        {"path": "app/approve.py", "old": "def approve(expense):", "new": "def approve(expense):  # manager approval"}]
+    assert t.confinement_of(run) == {"workspace_root": "/workspace"}

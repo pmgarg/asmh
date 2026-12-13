@@ -23,6 +23,8 @@ from typing import Any, Mapping
 PRIMARY_STORE = {"research": "context_bundle", "semantic_judge": "context_bundle",
                  "test_author": "assurance_inputs", "trace_discovery": "assurance_inputs"}
 STORE_MOUNT = {"context_bundle": "/task", "assurance_inputs": "/assurance"}
+WORKSPACE_MOUNT = "/workspace"            # a workspace profile's working directory in the container
+OUTPUTS_ROOT = "/tmp/asmh-outputs"        # CR-0014: a store profile's run outputs (tmpfs in the sandbox)
 STORE_FILE = {"context_bundle": "context-bundle", "assurance_inputs": "assurance-inputs.json"}
 STORE_PREFIX = "store:"
 

@@ -51,7 +51,8 @@ class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
-                 context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None):
+                 context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None,
+                 policy=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.evidence = evidence
         cp_kw = ({} if evidence is None else
@@ -94,7 +95,8 @@ class RunPlatform(Platform):
                                   renew=self.cp.leases.renew)
         self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
             run_id=run, context_bundle_digest=BUNDLE_DIGEST))
-        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor,
+        self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(policy(self) if policy is not None else AllowAll(),
+                                                                                 self.monitor,
                                                                                  trajectory=self.trajectory),
                                clock=self.clock_dt,
                                runs=EngineRunDirectory(store, authenticate=self.tokens.get,

@@ -304,30 +304,17 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
 SHELL_ARGV = ("bash", "-c")         # exactly the argv the shim runs (Runtime.tool), so the decision covers the command
 
 
-def permission_requests(read_text: Callable[[str], str], tool: str, args: dict[str, Any], *,
-                        workspace_root: str = "/workspace", outputs: tuple[str, str] | None = None
+def permission_requests(read_text: Callable[[str], str], tool: str, args: dict[str, Any]
                         ) -> list[tuple[str, dict[str, Any]]] | None:
     """The registered (tool, params) permission requests one Pi tool call needs; every one must be allowed before
-    the call runs. `read_text(path)` reads a workspace file as the tool would. None: the call cannot be described in registered terms (it is refused, never run).
+    the call runs. `read_text(path)` reads a workspace file as the tool would. None: the call cannot be described
+    in registered terms (it is refused, never run).
     view -> read_file {path}; write -> write_file {path, content}; edit -> edit_file {path, old, new}, one request
     per replaced span (a line-range edit names the exact lines it replaces, read from the file as the earlier spans
     of the same call leave it); search -> search {pattern[, path]}; shell -> shell {argv}.
-    A write (write_file, edit_file) also names `workspace_root`, the absolute directory its path is under, as B's
-    deny floor requires for every write (asmh.policy.floor: no root -> write_outside_workspace). `outputs` =
-    (prefix, absolute dir): a path under the prefix is the run's own outputs (CR-0014), named by its absolute path
-    with that dir as its root."""
-    reqs = _registered(read_text, tool, args)
-    if reqs is None:
-        return None
-    out = []
-    for name, params in reqs:
-        if name in ("write_file", "edit_file"):
-            path, root = params["path"], workspace_root
-            if outputs is not None and path.startswith(outputs[0]):
-                path, root = outputs[1].rstrip("/") + "/" + path[len(outputs[0]):], outputs[1]
-            params = {**params, "path": path, "workspace_root": root}
-        out.append((name, params))
-    return out
+    Paths are as Pi named them (relative to the working directory; a run output is `outputs/<name>`). The write roots
+    B's floor checks them against come from trusted run data (the runtime's confinement_of port), never params."""
+    return _registered(read_text, tool, args)
 
 
 def _registered(read_text: Callable[[str], str], tool: str, args: dict[str, Any]

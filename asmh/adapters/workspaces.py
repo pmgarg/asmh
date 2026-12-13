@@ -165,3 +165,35 @@ class IncrementWorkspaces:
 
 
 __all__ = ["ACTOR", "RECORD", "IncrementWorkspaces", "workspace_mode"]
+
+
+def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | None]:
+    """`run -> {workspace_root, outputs_root}`: the trusted write roots of a container-runtime run as the runtime sees
+    them (ControlPlane.run_permissions(confinement_of=...), B's deny floor), from committed state only, never from
+    tool params. A workspace profile works in /workspace; a profile without a workspace mount (CR-0014) works in its
+    own read-only input store's mount and writes only its run outputs, under OUTPUTS_ROOT. `run` is a run id or a
+    run view with `run_id`. Unknown run, task or profile: None (no roots, so the floor refuses every write)."""
+    from asmh.adapters.container.stores import OUTPUTS_ROOT, PRIMARY_STORE, STORE_MOUNT, WORKSPACE_MOUNT, \
+        expected_workspace
+
+    def of(run: Any) -> dict[str, str] | None:
+        run_id = run if isinstance(run, str) else getattr(run, "run_id", None)
+        if not isinstance(run_id, str):
+            return None
+        with store.read() as u:
+            rv = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", rv.data.get("task_id")) if rv is not None else None
+        if task is None:
+            return None
+        t = {**thaw(task.data), "id": task.entity_id, "current_run_id": run_id}
+        try:
+            prof = run_profile(t, thaw(rv.data))
+            expected_workspace(prof, run_id)
+        except Exception:       # noqa: BLE001 - no known profile: no roots (fail closed)
+            return None
+        st = PRIMARY_STORE.get(prof)
+        if st is not None:
+            return {"workspace_root": STORE_MOUNT[st], "outputs_root": OUTPUTS_ROOT}
+        return {"workspace_root": WORKSPACE_MOUNT}
+
+    return of

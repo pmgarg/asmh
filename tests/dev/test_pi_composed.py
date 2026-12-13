@@ -28,14 +28,14 @@ from asmh.api.telemetry import Collector, completeness
 from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.workspaces import IncrementWorkspaces
-from asmh.adapters.api import k1_workspace_of
+from asmh.adapters.api import container_confinement_of, k1_workspace_of
 from asmh.adapters.trial import mount_plan_check
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
 from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
-from tests.dev.test_runflow import RunPlatform
+from tests.dev.test_runflow import AllowAll, RunPlatform
 
 PI_TOOLS = ["view", "search", "edit", "write", "shell"]
 BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}       # each call's bound: body + 4,096 + 8,192
@@ -73,7 +73,8 @@ class PiPlatform(RunPlatform):
                          context=(context(self) if context is not None
                                   else lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)}),
                          sandbox=self._sandbox_manager, evidence=evidence, pipeline=pipeline,
-                         workspace_port=workspace_port if repo is None else lambda plat: plat._increment_port(repo))
+                         workspace_port=workspace_port if repo is None else lambda plat: plat._increment_port(repo),
+                         policy=self._run_permissions)
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
@@ -81,6 +82,17 @@ class PiPlatform(RunPlatform):
         self.gateway_for = self.cp.model_gateway_for(
             ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+
+    @staticmethod
+    def _run_permissions(plat):
+        """B's real decider where the plane composes a policy engine (cp.run_permissions), its floor confined by
+        the container runtime's write roots; else the test allow-all (this module's own plane has no engine)."""
+        import inspect
+        rp = getattr(plat.cp, "run_permissions", None)
+        if getattr(plat.cp, "policy_engine", None) is None or rp is None \
+                or "confinement_of" not in inspect.signature(rp).parameters:
+            return AllowAll()
+        return rp(confinement_of=container_confinement_of(plat.cp.store))
 
     def _increment_port(self, repo):
         self.workspaces = IncrementWorkspaces(self.cp.engine, self.cp.increment_workspace, repo=repo,
