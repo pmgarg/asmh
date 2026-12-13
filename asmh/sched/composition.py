@@ -30,7 +30,7 @@ Rules
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
@@ -52,6 +52,7 @@ from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
+from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
@@ -137,6 +138,11 @@ class ControlPlane:
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
+    # S1.16.1 predicate sources not delivered by any owner yet (absent = the predicate refuses, fail closed):
+    brownfield_verified: Callable[[Mapping], bool] | None = None    # repository index confirms a brownfield baseline
+    system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
+    runtime_manifest: Callable[[Any, str], Any] | None = None       # P12: D RuntimeManifestRegistry.active(...)
+    retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
 
     def __post_init__(self):
         self.subject_binds = {"project": project_binds, "artifact": design_binds, "task": task_binds,
@@ -164,7 +170,12 @@ class ControlPlane:
             scoped[n].update(ps)
         self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of, clock=self.clock.ts)
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
-                 ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
+                 ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
+                 ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
+                                         brownfield_verified=self.brownfield_verified,
+                                         system_evidence=self.system_evidence, runtime_manifest=self.runtime_manifest,
+                                         retirement_evidence=self.retirement_evidence).predicates()),
+                 ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
                                        self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
@@ -257,6 +268,11 @@ class ControlPlane:
         return {"obligations_complete": verified("obligations_complete"),
                 "mandatory_obligations_pass": verified("mandatory_obligations_pass"),
                 **{n: recovery(n) for n in RECOVERY_GUARDS}}
+
+    def _approval_ok(self, ctx: Any, kind: str):
+        """B's approval_current(KIND) on the guard's subject (A's predicates: ASK resolves a consultation suspension,
+        DISCOVERY makes the discovery report count for the depth selector)."""
+        return self.approval_guards.approval_current(replace(ctx, arg=kind))
 
     def _store_criterion_results(self, view: Any, project_id: str, criteria: list[str]) -> dict:
         """Capability register evidence (SR-17) from B's project store: per criterion, the CURRENT signed
