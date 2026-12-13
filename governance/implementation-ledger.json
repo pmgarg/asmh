@@ -3015,14 +3015,16 @@
    "acceptance_tests": [
     "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
     "tests/dev/test_crash_recovery.py::test_every_kill_point_kind_is_exercised_for_implementation_runs",
-    "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only"
+    "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",
+    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
    ],
    "code_refs": [
     "asmh/sched/recovery.py",
     "asmh/core/transitions.py",
     "asmh/core/intents.py",
     "asmh/sched/leases.py",
-    "tests/dev/test_crash_recovery.py"
+    "tests/dev/test_crash_recovery.py",
+    "tests/dev/test_composed_crash_drill.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
@@ -3032,8 +3034,14 @@
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "A: compose RecoveryManager in ControlPlane (leases, dispatcher with every owner's handlers, relaunch = C's RunLauncher.launch_all per project) and run the kill -9 drill against the composed control plane with every owner's real guards",
-    "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)"
+    {
+     "item": "A: compose RecoveryManager in ControlPlane (leases, dispatcher with every owner's handlers, relaunch = C's RunLauncher.launch_all per project) and run the kill -9 drill against the composed control plane with every owner's real guards",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
+    "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)",
+    "B (C19 per K2 effects): outbox handlers for sandbox.create, sandbox.destroy, credentials.revoke (unowned in the composed plane; pinned in the drill)",
+    "D (C13): outbox handler for verification.enqueue (unowned; pinned in the drill)",
+    "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)"
    ]
   },
   "S1.3.3": {
