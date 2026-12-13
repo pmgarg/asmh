@@ -134,6 +134,14 @@ class IntegrationController:
             return {p.entity_id: MergeRequest.from_record(p.entity_id, p.version, thaw(p.data))
                     for p in u.projections.list("record:merge_request")}
 
+    def project_requests(self) -> dict[str, MergeRequest]:
+        """This controller's project's merge requests (the stored record carries the project)."""
+        if self.engine is None:
+            return dict(self._cache)
+        with self.engine.store.read() as u:
+            return {p.entity_id: MergeRequest.from_record(p.entity_id, p.version, thaw(p.data))
+                    for p in u.projections.list("record:merge_request") if p.data.get("project_id") == self.project_id}
+
     def _get(self, mr_id: str) -> MergeRequest | None:
         if self.engine is None:
             return self._cache.get(mr_id)
