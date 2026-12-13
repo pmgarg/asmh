@@ -30,14 +30,14 @@ Rules
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
@@ -52,6 +52,7 @@ from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
+from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
@@ -62,7 +63,7 @@ from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
                                api_token_verifier, broker_effects, sandbox_effects)
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
-from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
+from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
                              threat_model, verification_outcome)
 
@@ -137,9 +138,15 @@ class ControlPlane:
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
+    # S1.16.1 predicate sources not delivered by any owner yet (absent = the predicate refuses, fail closed):
+    brownfield_verified: Callable[[Mapping], bool] | None = None    # repository index confirms a brownfield baseline
+    system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
+    runtime_manifest: Callable[[Any, str], Any] | None = None       # P12: D RuntimeManifestRegistry.active(...)
+    retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
 
     def __post_init__(self):
         self.subject_binds = {"project": project_binds, "artifact": design_binds, "task": task_binds,
+                              "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
                               "requirement": compose_binds(requirement_binds,
                                                            threat_model.spec_binds_provider(self.profiles_of)),
                               **dict(self.binds)}
@@ -164,7 +171,13 @@ class ControlPlane:
             scoped[n].update(ps)
         self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of, clock=self.clock.ts)
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
-                 ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
+                 ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
+                 ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
+                                         brownfield_verified=self.brownfield_verified,
+                                         system_evidence=self.system_evidence, runtime_manifest=self.runtime_manifest,
+                                         retirement_evidence=self.retirement_evidence).predicates()),
+                 ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
+                 ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
                                        self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
@@ -204,6 +217,7 @@ class ControlPlane:
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
+        self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
@@ -256,7 +270,17 @@ class ControlPlane:
             return guard
         return {"obligations_complete": verified("obligations_complete"),
                 "mandatory_obligations_pass": verified("mandatory_obligations_pass"),
-                **{n: recovery(n) for n in RECOVERY_GUARDS}}
+                **{n: recovery(n) for n in RECOVERY_GUARDS},
+                # S1.16.1: no_unresolved_gap (T12), candidate_current (T22) over the same store and versions
+                **task_verification_guards(evidence_store_of=self.evidence_store_of or (lambda _pid: None),
+                                           current_versions_of=self.current_versions_of
+                                           or (lambda _pid, _d: CurrentVersions()),
+                                           evidence_status=evidence_status)}
+
+    def _approval_ok(self, ctx: Any, kind: str):
+        """B's approval_current(KIND) on the guard's subject (A's predicates: ASK resolves a consultation suspension,
+        DISCOVERY makes the discovery report count for the depth selector)."""
+        return self.approval_guards.approval_current(replace(ctx, arg=kind))
 
     def _store_criterion_results(self, view: Any, project_id: str, criteria: list[str]) -> dict:
         """Capability register evidence (SR-17) from B's project store: per criterion, the CURRENT signed
@@ -540,11 +564,25 @@ class ControlPlane:
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts)
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
+            jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
         return jobs
+
+    def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:
+        """S1.16.2: the side-effect executor (only caller of external targets) and the reconciler on this control
+        plane's dispatcher, one target adapter per intent kind (e.g. MERGE -> merge_adapter(...)). Both use the
+        control-plane clock, which measures the settle windows of external-operations.yaml. Composed once."""
+        if self._reconciler is not None:
+            raise Conflict("external operations are already composed on this control plane")
+        self.dispatcher.register("intent.execute", SideEffectExecutor.owner,
+                                 SideEffectExecutor(self.engine, adapters, clock=self.clock.ts).handle)
+        self._reconciler = Reconciler(self.engine, adapters, clock=self.clock.ts)
+        self.dispatcher.register("reconciler.enqueue", Reconciler.owner, self._reconciler.handle)
+        return self._reconciler
 
     def merge_adapter(self, host: Any, *, project_id: str, repo: str, protected: Any) -> MergeAdapter:
         """MERGE target of the side-effect executor: every protected-branch move goes through B's source provenance

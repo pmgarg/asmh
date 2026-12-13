@@ -1,0 +1,55 @@
+# External operation contracts (G20, exactly-once). Version 1.0.0-draft.3. Normative.
+# idempotency NATIVE: the target deduplicates by the intent id, so a retry after a crash is safe (INV-13 retry_safe).
+# KEY_LOOKUP: the reconciler can find the effect by a key the executor attached, so absence can be confirmed after settle_seconds.
+# NONE: absence cannot be confirmed; UNKNOWN goes to MISMATCH (I09) and is never retried automatically.
+# confirmed_absent (I05) holds only for NATIVE or KEY_LOOKUP after settle_seconds with a negative lookup.
+version: 1.0.0-draft.3
+operations:
+- intent_kind: MERGE
+  idempotency: KEY_LOOKUP
+  reconcile: 'query merge commit by intent trailer (Asmh-Intent: <id>)'
+  settle_seconds: 120
+  max_attempts: 3
+  observation_mapping: PR merged with the trailer -> CONFIRMED; PR open and head unchanged -> ABSENT; anything else -> DIFFERENT
+- intent_kind: DEPLOY_STAGING
+  idempotency: NATIVE
+  reconcile: deployment API with idempotency key = intent id; query release revision by key
+  settle_seconds: 600
+  max_attempts: 3
+  observation_mapping: revision with key present and digest equal -> CONFIRMED; no revision with key after settle window -> ABSENT; other digest -> DIFFERENT
+- intent_kind: DEPLOY_CANARY
+  idempotency: NATIVE
+  reconcile: as DEPLOY_STAGING on the production canary slice
+  settle_seconds: 600
+  max_attempts: 2
+  observation_mapping: as DEPLOY_STAGING
+- intent_kind: DEPLOY_FULL
+  idempotency: NATIVE
+  reconcile: as DEPLOY_STAGING on the full production fleet
+  settle_seconds: 900
+  max_attempts: 2
+  observation_mapping: as DEPLOY_STAGING
+- intent_kind: ROLLBACK
+  idempotency: NATIVE
+  reconcile: deployment API rollback to the recorded previous revision with key = intent id
+  settle_seconds: 600
+  max_attempts: 5
+  observation_mapping: previous revision active -> CONFIRMED; target unreachable -> INDETERMINATE
+- intent_kind: TICKET
+  idempotency: KEY_LOOKUP
+  reconcile: search tracker by external_id = intent id
+  settle_seconds: 60
+  max_attempts: 3
+  observation_mapping: ticket with external_id -> CONFIRMED; none after settle window -> ABSENT
+- intent_kind: PUBLISH
+  idempotency: KEY_LOOKUP
+  reconcile: registry lookup by package name and version (immutable)
+  settle_seconds: 300
+  max_attempts: 2
+  observation_mapping: same version and digest -> CONFIRMED; version absent -> ABSENT; same version other digest -> DIFFERENT
+- intent_kind: MESSAGE
+  idempotency: NONE
+  reconcile: 'no lookup: chat or e-mail delivery cannot be queried'
+  settle_seconds: 0
+  max_attempts: 1
+  observation_mapping: 'UNKNOWN never becomes ABORTED: it goes to MISMATCH (I09) and a human decides; no automatic retry'

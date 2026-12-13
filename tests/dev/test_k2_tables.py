@@ -30,7 +30,7 @@ STATE_ENUM = {   # machine -> (schema key, JSON pointer of the state enum)
 
 
 def test_contract_files_are_baseline_verbatim():
-    for f in ("state-machines.yaml", "guard-predicates.yaml"):
+    for f in ("state-machines.yaml", "guard-predicates.yaml", "external-operations.yaml"):
         a = (ROOT / "asmh" / "core" / "contracts" / f).read_bytes()
         b = (ROOT / "design" / "baseline" / "05-contracts" / f).read_bytes()
         assert hashlib.sha256(a).digest() == hashlib.sha256(b).digest(), f

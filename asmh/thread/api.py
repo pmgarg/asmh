@@ -27,3 +27,7 @@ __all__ += ["mark_stale", "thread_effects", "trace_impact"]
 from asmh.thread.evidence import gate_use_problems  # noqa: F401,E402
 
 __all__ += ["gate_use_problems"]
+from asmh.thread.trace_report import (approved_criteria, project_trace_report, trace_guards,  # noqa: F401,E402
+                                      trace_report)
+
+__all__ += ["approved_criteria", "project_trace_report", "trace_guards", "trace_report"]

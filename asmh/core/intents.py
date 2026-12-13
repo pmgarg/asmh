@@ -17,7 +17,12 @@ the call leaves the intent EXECUTING; recovery moves it to UNKNOWN (I03) and the
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Protocol
+import time
+from functools import lru_cache
+from importlib import resources
+from typing import Any, Callable, Mapping, Protocol
+
+import yaml
 
 from asmh.core.frozen import thaw
 from asmh.core.interfaces import Conflict, PreconditionFailed, ValidationError, new_id, record_digest
@@ -31,6 +36,24 @@ LIVE = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
 EXECUTOR = {"id": "side-effect-executor", "kind": "service"}
 RECONCILER = {"id": "reconciler", "kind": "service"}
 RECOVERY = {"id": "recovery-manager", "kind": "service"}
+CONFIRMABLE = ("NATIVE", "KEY_LOOKUP")       # external-operations.yaml: absence can be confirmed after settle_seconds
+RELEASE_FENCE = {"DEPLOY_STAGING": ("DEPLOYING_STAGING",), "DEPLOY_CANARY": ("CANARY",), "DEPLOY_FULL": ("PROMOTING",),
+                 "ROLLBACK": ("ROLLING_BACK",)}
+
+
+@lru_cache(maxsize=1)
+def operations() -> dict[str, dict[str, Any]]:
+    """The normative external-operation contracts (packaged byte copy of 05-contracts/external-operations.yaml):
+    idempotency class, settle window and attempt limit per intent kind (S1.16.2, FR-CP-14, G20)."""
+    text = resources.files("asmh.core").joinpath("contracts", "external-operations.yaml").read_text(encoding="utf-8")
+    return {op["intent_kind"]: op for op in yaml.safe_load(text)["operations"]}
+
+
+def operation(kind: str) -> dict[str, Any]:
+    op = operations().get(kind)
+    if op is None:
+        raise ValidationError(f"no external-operation contract for intent kind {kind!r}")
+    return op
 
 
 class OutcomeUnknown(Exception):
@@ -113,17 +136,22 @@ def _intent(ctx: GuardContext):
     return thaw(ctx.entity.data)
 
 
+def _observations(data: Mapping[str, Any]) -> list[dict]:
+    return [r for r in data.get("receipts", []) if r.get("kind") == "OBSERVATION"]
+
+
 def _last(ctx: GuardContext, kind: str):
     rs = [r for r in _intent(ctx).get("receipts", []) if r.get("kind") == kind]
     return rs[-1] if rs else None
 
 
 def no_conflicting_intent(ctx: GuardContext):
+    """I01 (K2): no other intent on the same target is EXECUTING or UNKNOWN (an unknown outcome may still land)."""
     me = _intent(ctx)
     for other in ctx.view.projections(MACHINE):
         if other.entity_id != ctx.entity.entity_id and other.data.get("target") == me.get("target") \
-                and other.state == "EXECUTING":
-            return False, f"intent {other.entity_id} executing on the same target"
+                and other.state in ("EXECUTING", "UNKNOWN"):
+            return False, f"intent {other.entity_id} is {other.state} on the same target"
     return True
 
 
@@ -140,14 +168,112 @@ def _observed(value: str):
     return pred
 
 
-INTENT_GUARDS = {
-    "no_conflicting_intent": no_conflicting_intent,
-    "executor_response_recorded": executor_response_recorded,
-    "observed_present": _observed("PRESENT"),
-    "confirmed_absent": _observed("ABSENT"),
-    "observed_different": _observed("DIFFERENT"),
-    "reconcile_indeterminate": _observed("INDETERMINATE"),
-}
+def absence_confirmed(data: Mapping[str, Any], now: float) -> tuple[bool, str]:
+    """I05 (K2, external-operations.yaml): CONFIRMED absence only. The target supports authoritative lookup (NATIVE
+    or KEY_LOOKUP), the settle window since the last call has elapsed, and the last two observations, both made
+    after the window, agree on ABSENT."""
+    op = operation(data.get("kind", ""))
+    if op["idempotency"] not in CONFIRMABLE:
+        return False, f"{data.get('kind')} has idempotency {op['idempotency']}: absence cannot be confirmed"
+    called = data.get("executed_at")
+    if not isinstance(called, (int, float)):
+        return False, "no recorded time of the external call: the settle window cannot be measured"
+    settled = called + float(op["settle_seconds"])
+    if now < settled:
+        return False, f"settle window of {op['settle_seconds']} s has not elapsed"
+    obs = _observations(data)[-2:]
+    if len(obs) < 2 or any(o.get("observed") != "ABSENT" or not isinstance(o.get("at"), (int, float))
+                           or o["at"] < settled for o in obs):
+        return False, "absence needs two consecutive ABSENT observations after the settle window"
+    return True, ""
+
+
+def intent_binds(view, intent_id: str) -> dict[str, Any] | None:
+    """Binds provider for approvals whose subject is an intent (the I06/I09 ESCALATION and its I07 resolution): the
+    operation and everything observed so far. A new observation makes an earlier grant stale."""
+    p = view.projection(MACHINE, intent_id)
+    if p is None:
+        return None
+    d = thaw(p.data)
+    # B's canonical_binds accepts only its BIND_KEYS: the intent's operation and observations go in as one digest
+    return {"artifact_digests": [record_digest({"intent": intent_id, "fingerprint": d.get("fingerprint"),
+                                                "state": p.state, "receipts": d.get("receipts", [])})]}
+
+
+def intent_guards(*, clock: Callable[[], float] = time.time,
+                  approval_ok: Callable[[GuardContext, str], Any] | None = None, directory: Any = None,
+                  release_digest: Callable[[Any, str], str | None] | None = None) -> dict[str, Callable]:
+    """Every guard predicate of the side_effect_intent machine (I01-I09) except the policy and authorisation ones (B:
+    policy_allow_current, intent_authorization_current). Ports absent = the predicate refuses (fail closed)."""
+
+    def confirmed_absent(ctx: GuardContext):
+        return absence_confirmed(_intent(ctx), clock())
+
+    def fencing_current(ctx: GuardContext):
+        """I01: an intent that moves a release (origin release:<id>) still matches that release: the release is in
+        the state its kind requires and its digest equals the intent's params digest. Other intents were recorded
+        inside their origin's own fenced transaction (or by the integration controller), so nothing else to fence."""
+        d = _intent(ctx)
+        origin = str(d.get("origin") or "")
+        if not origin.startswith("release:"):
+            return True, ""
+        rid = origin.split(":", 1)[1]
+        rel = ctx.view.projection("release", rid)
+        if rel is None or d.get("kind") not in RELEASE_FENCE:
+            return False, f"intent {d.get('kind')} names release {rid} that does not exist or cannot be fenced"
+        if rel.state not in RELEASE_FENCE[d["kind"]]:
+            return False, f"release is {rel.state}"
+        if release_digest is None:
+            return False, "no release digest composed (fail closed)"
+        return (release_digest(ctx.view, rid) == d.get("params_digest")), "the release manifest changed"
+
+    def mismatch_resolution_recorded(ctx: GuardContext):
+        """I07: an owner resolved the mismatch through an ESCALATION approval bound to the intent, and the
+        resolution records the observed external state (PRESENT or ABSENT) with an observation reference."""
+        r = _intent(ctx).get("resolution") or {}
+        if r.get("observed") not in ("PRESENT", "ABSENT") or not r.get("observation_ref"):
+            return False, "no resolution recording the observed external state and an observation reference"
+        by = r.get("by")
+        actor = ctx.command.actor or {}
+        if directory is None or not directory.is_human(by) or "owner" not in directory.human_roles(by):
+            return False, "the resolution was not made by a registered owner"
+        if actor.get("kind") != "human" or actor.get("id") != by or not (ctx.command.guard_inputs or {}).get("session"):
+            return False, "the resolver is not the authenticated human of this command"
+        if approval_ok is None:
+            return False, "no approval check composed (fail closed)"
+        res = approval_ok(ctx, "ESCALATION")
+        ok, why = (res, "") if isinstance(res, bool) else (res[0] is True, str(res[1]))
+        return ok, why or "no GRANTED ESCALATION approval bound to the intent"
+
+    return {"no_conflicting_intent": no_conflicting_intent,
+            "executor_response_recorded": executor_response_recorded,
+            "observed_present": _observed("PRESENT"),
+            "confirmed_absent": confirmed_absent,
+            "observed_different": _observed("DIFFERENT"),
+            "reconcile_indeterminate": _observed("INDETERMINATE"),
+            "fencing_current": fencing_current,
+            "mismatch_resolution_recorded": mismatch_resolution_recorded}
+
+
+INTENT_GUARDS = intent_guards()        # wall clock, no approvals: I07 refuses (compose intent_guards for production)
+
+
+def resolve_mismatch(engine: TransitionEngine, intent_id: str, *, observed: str, observation_ref: str,
+                     by: Mapping[str, str]) -> Any:
+    """K4 human.resolve for a MISMATCH intent: record the owner's resolution (the external state they observed and
+    where), then I07 as that authenticated human. The guard decides whether it counts."""
+    with engine.store.read() as u:
+        it = u.projections.get(MACHINE, intent_id)
+    if it is None or it.state != "MISMATCH":
+        raise Conflict(f"intent {intent_id} is {None if it is None else it.state}, not MISMATCH")
+    if observed not in ("PRESENT", "ABSENT"):
+        raise ValidationError("observed must be PRESENT or ABSENT")
+    it = engine.record_data(MACHINE, intent_id, {"resolution": {"observed": observed, "observation_ref": observation_ref,
+                                                                "by": by.get("id")}},
+                            expected_version=it.version, project_id=it.data["project_id"], actor=dict(by),
+                            note="mismatch resolution")
+    return engine.transition(Command(MACHINE, intent_id, "I07", it.version, dict(by), f"resolve:{intent_id}",
+                                     it.data["project_id"], guard_inputs={"session": True}))
 
 
 # ------------------------------------------------------------------------------------------------ perform
@@ -157,8 +283,9 @@ class SideEffectExecutor:
 
     owner = "C02.side_effect_executor"
 
-    def __init__(self, engine: TransitionEngine, adapters: Mapping[str, TargetAdapter]):
-        self.engine, self.adapters = engine, dict(adapters)
+    def __init__(self, engine: TransitionEngine, adapters: Mapping[str, TargetAdapter], *,
+                 clock: Callable[[], float] = time.time):
+        self.engine, self.adapters, self.clock = engine, dict(adapters), clock
 
     def _get(self, intent_id: str):
         with self.engine.store.read() as u:
@@ -187,8 +314,9 @@ class SideEffectExecutor:
             return                                    # the claim was already committed by another dispatch
         it = self._get(intent_id)
         attempt = int(it.data.get("attempt", 0)) + 1
-        it = self.engine.record_data(MACHINE, intent_id, {"attempt": attempt}, expected_version=it.version,
-                                     project_id=it.data["project_id"], actor=EXECUTOR, note="attempt")
+        it = self.engine.record_data(MACHINE, intent_id, {"attempt": attempt, "executed_at": self.clock()},
+                                     expected_version=it.version, project_id=it.data["project_id"], actor=EXECUTOR,
+                                     note="attempt")     # the settle window of an unknown outcome starts here
         try:
             if adapter is None:
                 raise OutcomeUnknown(f"no target adapter for {it.data['kind']}")
@@ -207,21 +335,36 @@ class SideEffectExecutor:
 
 
 class Reconciler:
-    """Owner of `reconciler.enqueue` (C02.reconciler): observes the target, never performs."""
+    """Owner of `reconciler.enqueue` (C02.reconciler): observes the target, never performs.
+
+    Per external-operations.yaml: PRESENT -> I04; DIFFERENT -> I06; INDETERMINATE -> I09. ABSENT on a target whose
+    idempotency is NONE -> I09 (absence cannot be confirmed; a human decides, never an automatic retry). ABSENT on a
+    NATIVE or KEY_LOOKUP target -> I05 only once absence is confirmed (settle window elapsed and two consecutive ABSENT
+    observations after it); until then the intent stays UNKNOWN and `reconcile_pending` observes it again. More
+    observations than `max_attempts` + 1 without a decision -> I09 (max reconcile attempts reached)."""
 
     owner = "C02.reconciler"
-    NEXT = {"PRESENT": "I04", "ABSENT": "I05", "DIFFERENT": "I06", "INDETERMINATE": "I09"}
+    NEXT = {"PRESENT": "I04", "DIFFERENT": "I06", "INDETERMINATE": "I09"}
 
-    def __init__(self, engine: TransitionEngine, adapters: Mapping[str, TargetAdapter]):
-        self.engine, self.adapters = engine, dict(adapters)
+    def __init__(self, engine: TransitionEngine, adapters: Mapping[str, TargetAdapter], *,
+                 clock: Callable[[], float] = time.time):
+        self.engine, self.adapters, self.clock = engine, dict(adapters), clock
 
     def handle(self, item: OutboxItem) -> None:
         args = thaw(item.args)
-        intent_id = args.get("intent_id") or args.get("entity_id")
+        self.observe(args.get("intent_id") or args.get("entity_id"))
+
+    def reconcile_pending(self) -> dict[str, str]:
+        """Observe every UNKNOWN intent once more (the maintenance slot calls this). Returns intent -> state."""
+        with self.engine.store.read() as u:
+            pending = [p.entity_id for p in u.projections.list(MACHINE) if p.state == "UNKNOWN"]
+        return {i: self.observe(i) for i in pending}
+
+    def observe(self, intent_id: str) -> str | None:
         with self.engine.store.read() as u:
             it = u.projections.get(MACHINE, intent_id)
         if it is None or it.state != "UNKNOWN":
-            return
+            return None if it is None else it.state
         adapter = self.adapters.get(it.data["kind"])
         try:
             observed, detail = adapter.observe(thaw(it.data)) if adapter else ("INDETERMINATE", {"reason": "no adapter"})
@@ -229,13 +372,34 @@ class Reconciler:
             observed, detail = "INDETERMINATE", {"error": type(exc).__name__}
         if observed not in OBSERVATIONS:
             observed, detail = "INDETERMINATE", {"reason": f"unknown observation {observed!r}"}
+        now = self.clock()
+        op = operation(it.data["kind"])
         receipts = list(thaw(it.data).get("receipts", [])) + [{"kind": "OBSERVATION", "observed": observed,
-                                                               "detail": thaw(detail)}]
+                                                               "detail": thaw(detail), "at": now}]
+        tid = self.NEXT.get(observed)
+        if observed == "ABSENT":
+            settled = now >= float(it.data.get("executed_at") or 0) + float(op["settle_seconds"])
+            n_obs = sum(1 for r in receipts if r.get("kind") == "OBSERVATION")
+            if op["idempotency"] not in CONFIRMABLE:
+                why = f"{it.data['kind']} has no authoritative lookup (idempotency {op['idempotency']})"
+            elif absence_confirmed({**thaw(it.data), "receipts": receipts}, now)[0]:
+                why, tid = None, "I05"
+            elif settled and n_obs > int(op["max_attempts"]) + 1:
+                why = f"absence not confirmed within {op['max_attempts']} reconcile attempts"
+            else:
+                why = None                                    # not settled yet: observed again later
+            if why:                                           # the target cannot confirm presence or absence
+                receipts[-1] = {**receipts[-1], "observed": "INDETERMINATE",
+                                "detail": {"observed": "ABSENT", "reason": why, **thaw(detail)}}
+                tid = "I09"
+        n = len(receipts)
         it = self.engine.record_data(MACHINE, intent_id, {"receipts": receipts}, expected_version=it.version,
                                      project_id=it.data["project_id"], actor=RECONCILER, note="observation")
-        n = len(receipts)
-        self.engine.transition(Command(MACHINE, intent_id, self.NEXT[observed], it.version, RECONCILER,
-                                       f"reconcile:{intent_id}:{n}", it.data["project_id"]))
+        if tid is None:
+            return it.state                                   # not settled yet: observed again later
+        res = self.engine.transition(Command(MACHINE, intent_id, tid, it.version, RECONCILER,
+                                             f"reconcile:{intent_id}:{n}", it.data["project_id"]))
+        return res.state
 
 
 def recover_intents(engine: TransitionEngine) -> list[str]:

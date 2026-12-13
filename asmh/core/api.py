@@ -23,11 +23,12 @@ from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
 from asmh.core.budget import DIMENSIONS as BUDGET_DIMENSIONS  # noqa: F401
 from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
 from asmh.core.budget import account as budget_account, amounts as budget_amounts  # noqa: F401
-from asmh.core.budget import headroom as budget_headroom  # noqa: F401
+from asmh.core.budget import headroom as budget_headroom, resume_headroom as budget_resume_headroom  # noqa: F401
 from asmh.core.checkpoints import Checkpoints, last_good_ref, shadow_ref  # noqa: F401
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
-                               SideEffectExecutor, TargetAdapter, recover_intents, submit_intent)
+                               SideEffectExecutor, TargetAdapter, intent_binds, intent_guards, operations,
+                               recover_intents, resolve_mismatch, submit_intent)
 from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
                                      prepare_state_dir, require_safe_store)
 
@@ -40,10 +41,10 @@ __all__ = list(_if_all) + ["ConfigModel", "ConfigSnapshot", "KeySpec", "apply_ov
                            "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
                            "subject_refusal", "OPERATIONS_RUN_STATES",
                            "BUDGET_DIMENSIONS", "BudgetExhausted", "BudgetLedger", "budget_account", "budget_amounts",
-                           "budget_headroom", "Checkpoints", "last_good_ref", "shadow_ref",
+                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "last_good_ref", "shadow_ref",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
-                           "submit_intent", "AccessFinding", "audit_store_access", "is_under_any",
+                           "submit_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
                            "prepare_state_dir", "require_safe_store", "K2Model", "k2"]
