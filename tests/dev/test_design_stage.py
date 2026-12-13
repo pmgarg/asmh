@@ -1,0 +1,419 @@
+"""S1.16.1 part 2 (FR-SM-12; K2 P05, P07; SR-01, SR-04, SR-08, SR-15, SR-25): research and design-stage predicates of
+asmh/sched/design_stage.py on the phase 1 fallbacks (EXPERT_REVIEW_ROUTE, MANUAL_DESIGN_RECORD), each evaluated on
+the ReadView of a real store transaction. SR-01 coverage and the schema comparator are checked differentially
+against the frozen reference kernel."""
+from __future__ import annotations
+
+import copy
+import json
+import random
+import sys
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from asmh.arch.api import design_record_digest
+from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id
+from asmh.core.statemachines import k2
+from asmh.core.transitions import Command, GuardContext, ReadView, TransitionEngine
+from asmh.policy.api import binds_digest
+from asmh.sched import design_stage as DS
+from asmh.sched import schema_compat
+
+ROOT = Path(__file__).resolve().parents[2]
+EX = ROOT / "asmh/schemas/examples"
+K2 = k2()
+SVC = {"id": "asmh-control-plane", "kind": "service"}
+EXPERT = {"id": "erin", "kind": "human"}
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+
+def _ref():
+    sys.path.insert(0, str(ROOT / "design/baseline/tools"))
+    from asmh_ref import compat as RC, semantic as RS          # noqa: PLC0415
+    return RS, RC
+
+
+def example(kind, name, variant="valid-min"):
+    return json.loads((EX / kind / name / f"{variant}.json").read_text())
+
+
+@dataclass
+class World:
+    store: InMemoryStateStore = field(default_factory=InMemoryStateStore)
+    prj: str = field(default_factory=lambda: new_id("prj"))
+    risk: str = "LOW"
+
+    def __post_init__(self):
+        self.engine = TransitionEngine(self.store, guards={}, effects={})
+        self.engine.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
+                           data={"project_id": self.prj, "owner": "olivia", "risk_class": self.risk})
+        self.rid = new_id("req")
+        self.crit = [f"{self.rid}.AC1", f"{self.rid}.AC2"]
+        self.engine.create("requirement", self.rid, project_id=self.prj, actor=SVC, idempotency_key="r",
+                           data={"project_id": self.prj, "criteria": self.crit})
+        self.patch("requirement", self.rid, state="APPROVED")
+
+    def patch(self, machine, eid, state=None, **data):
+        with self.store.transaction() as u:
+            p = u.projections.get(machine, eid)
+            u.projections.put(replace(p, state=state or p.state, data={**dict(p.data), **data}))
+
+    def grant(self, kind, artifact_id, digest, *, expires=NOW + timedelta(days=1), state="GRANTED"):
+        aid = new_id("apr")
+        binds = {"artifact_digests": [digest]}
+        self.engine.create("approval", aid, project_id=self.prj, actor=SVC, idempotency_key="a",
+                           data={"project_id": self.prj, "kind": kind, "subject": {"type": "artifact", "id": artifact_id},
+                                 "binds": binds, "binds_digest": binds_digest(binds),
+                                 "expires_at": expires.isoformat().replace("+00:00", "Z")})
+        self.patch("approval", aid, state=state)
+        return aid
+
+    def view(self):
+        cm = self.store.read()
+        self._open = getattr(self, "_open", []) + [cm]
+        return ReadView(cm.__enter__())
+
+    def ctx(self, transition="P07"):
+        view = self.view()
+        ent = view.projection("project", self.prj)
+        cmd = Command("project", self.prj, transition, ent.version, SVC, "k", self.prj)
+        return GuardContext(view, cmd, "project", ent, K2.transition(transition), None)
+
+    def compilation(self, **over):
+        c = copy.deepcopy(example("artifacts", "design-compilation"))
+        c["project_id"] = self.prj
+        c["interfaces"][0].update(id="IF-SUBMIT", realises=list(self.crit))
+        c["implementation_order"] = [{"interfaces": ["IF-SUBMIT"], "layer": "api", "step": 1}]
+        ob = c["test_obligations"][0]
+        ob.update(id="TO-1", interfaces=["IF-SUBMIT"], criteria=list(self.crit), tier=2)
+        c.update(over)
+        return c
+
+    def design(self, content, rid=None, version=0):
+        rid = rid or new_id("art")
+        p = self.engine.put_record("design_compilation", rid, {"project_id": self.prj, "content": content},
+                                   project_id=self.prj, actor=EXPERT, idempotency_key=new_id("evt"),
+                                   expected_version=version)
+        return rid, p
+
+
+def preds(**kw):
+    return DS.DesignStagePredicates(clock=lambda: NOW, **kw)
+
+
+# ------------------------------------------------------------------------------------------------ differential
+def _mutations(base, rng):
+    """Compilations around `base`: each draws a few structural edits the SR-01 rules look at."""
+    out = []
+    for _ in range(300):
+        c = copy.deepcopy(base)
+        for _ in range(rng.randint(0, 4)):
+            op = rng.randrange(10)
+            ifs, obls = c["interfaces"], c["test_obligations"]
+            if op == 0 and obls:
+                obls[0]["tier"] = rng.choice([1, 2])
+            elif op == 1:
+                ifs.append(dict(copy.deepcopy(ifs[0]), id=f"IF-X{rng.randrange(4)}", realises=rng.sample(
+                    ["C1", "C2", "C3"], rng.randint(0, 2))))
+            elif op == 2 and obls:
+                obls.append(dict(copy.deepcopy(obls[0]), id=f"TO-{rng.randrange(5)}", level=rng.choice(
+                    ["UNIT", "CONTRACT", "INTEGRATION", "END_TO_END"]),
+                    interfaces=rng.sample([i["id"] for i in ifs], rng.randint(1, len(ifs)))))
+            elif op == 3:
+                c["call_edges"].append([rng.choice([i["id"] for i in ifs]), f"IF-X{rng.randrange(4)}"])
+            elif op == 4:
+                c["events"].append({"name": f"E{rng.randrange(3)}", "payload_schema": rng.choice([{}, None])})
+            elif op == 5:
+                ifs[rng.randrange(len(ifs))]["produces"] = [f"E{rng.randrange(3)}"]
+            elif op == 6:
+                c["data_flows"].append({"event": f"E{rng.randrange(3)}", "producer": ifs[0]["id"],
+                                        "consumer": ifs[-1]["id"], "compatibility": "COMPATIBLE"})
+            elif op == 7:
+                c["implementation_order"].append({"interfaces": [ifs[-1]["id"]], "layer": "x", "step": 2})
+            elif op == 8 and obls:
+                obls[0]["contract"] = rng.choice([{}, obls[0]["contract"]])
+            elif op == 9:
+                c["realisation_modes"] = [{"criterion": "C1", "mode": rng.choice(["JOINT", "ALTERNATIVE"]),
+                                           "selected": [ifs[0]["id"]]}]
+        out.append(c)
+    return out
+
+
+def test_sr01_coverage_matches_the_reference_kernel():
+    RS, _ = _ref()
+    w = World()
+    base = w.compilation()
+    base["interfaces"][0]["realises"] = ["C1", "C2"]
+    base["test_obligations"][0]["criteria"] = ["C1", "C2"]
+    rng = random.Random(7)
+    verdicts = set()
+    for c in _mutations(base, rng):
+        for crit in (["C1", "C2"], ["C1"], [], ["C1", "C2", "C3"]):
+            for alt in (False, True):
+                mine = DS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
+                ref = RS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
+                assert mine == ref
+                verdicts.add(mine["verdict"])
+    assert verdicts == {"COMPLETE", "INCOMPLETE"}
+
+
+SCHEMAS = [{}, True, False, {"type": "string"}, {"type": ["string", "null"]}, {"type": "integer", "minimum": 0},
+           {"type": "number"}, {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+           {"type": "object", "properties": {"a": {"type": "string"}}}, {"enum": [1, 2]}, {"const": 1},
+           {"type": "array", "items": {"type": "integer"}, "maxItems": 3}, {"type": "string", "pattern": "^a"},
+           {"type": "object", "additionalProperties": False}, {"allOf": [{"type": "string"}]}]
+
+
+def test_schema_comparator_matches_the_reference_kernel():
+    _, RC = _ref()
+    seen = set()
+    for a in SCHEMAS:
+        for b in SCHEMAS:
+            for d in ("INPUT", "OUTPUT"):
+                mine, ref = schema_compat.compare(a, b, d), RC.compare(a, b, d)
+                assert mine == ref, (a, b, d)
+                seen.add(mine[0])
+    assert seen == {"COMPATIBLE", "BREAKING", "UNKNOWN"}
+
+
+# ------------------------------------------------------------------------------------------------ P05
+def plan(w):
+    p = copy.deepcopy(example("artifacts", "research-plan"))
+    p["project_id"] = w.prj
+    return p
+
+
+def test_research_is_resolved_only_by_an_expert_review_of_every_current_plan():
+    w = World()
+    g = preds().research_resolved
+    assert g(w.ctx("P05")) == (False, "no research plan")
+    p1 = DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p1")
+    p2 = DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p2")
+    w.grant("REVIEW", p1.entity_id, DS.content_digest(p1.data))
+    ok, why = g(w.ctx("P05"))
+    assert not ok and p2.entity_id in why                            # every plan, not any plan
+    w.grant("REVIEW", p2.entity_id, "sha256:" + "0" * 64)            # bound to another digest
+    w.grant("REVIEW", p2.entity_id, DS.content_digest(p2.data), expires=NOW - timedelta(seconds=1))
+    w.grant("RISK_ACCEPTANCE", p2.entity_id, DS.content_digest(p2.data))        # another kind
+    w.grant("REVIEW", p2.entity_id, DS.content_digest(p2.data), state="REQUESTED")
+    assert not g(w.ctx("P05"))[0]
+    w.grant("REVIEW", p2.entity_id, DS.content_digest(p2.data))
+    assert g(w.ctx("P05")) == (True, "")
+    edited = dict(plan(w), question="a different question")          # an edit after review needs a new review
+    DS.put_artifact(w.engine, DS.RESEARCH_PLAN, edited, project_id=w.prj, actor=EXPERT, idempotency_key="p2b",
+                    artifact_id=p2.entity_id, expected_version=p2.version)
+    assert not g(w.ctx("P05"))[0]
+
+
+def test_research_fails_closed_once_the_pipeline_phase_is_reached():
+    w = World()
+    p = DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")
+    w.grant("REVIEW", p.entity_id, DS.content_digest(p.data))
+    assert preds().research_resolved(w.ctx("P05"))[0]
+    ok, why = preds(phase=5).research_resolved(w.ctx("P05"))
+    assert not ok and "not composed" in why
+
+
+def test_artifacts_are_validated_against_k5_and_bound_by_their_content_digest():
+    w = World()
+    bad = dict(plan(w), level=7)
+    with pytest.raises(ValidationError):
+        DS.put_artifact(w.engine, DS.RESEARCH_PLAN, bad, project_id=w.prj, actor=EXPERT, idempotency_key="b")
+    with pytest.raises(ValidationError):
+        DS.put_artifact(w.engine, DS.RESEARCH_PLAN, dict(plan(w), project_id=new_id("prj")), project_id=w.prj,
+                        actor=EXPERT, idempotency_key="o")
+    p = DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")
+    assert DS.artifact_binds(w.view(), p.entity_id) == {"artifact_digests": [DS.content_digest(p.data)]}
+    assert DS.artifact_binds(w.view(), new_id("art")) is None
+
+
+# ------------------------------------------------------------------------------------------------ ADRs (SR-04, A13)
+def adr(w, **over):
+    a = copy.deepcopy(example("entities", "architecture-decision", "valid-full"))
+    a.update(id=new_id("adr"), project_id=w.prj, status="PROPOSED", evidence_refs=[], unresolved_limitations=[])
+    a.pop("risk_acceptance_approval", None)
+    a["options"] = [dict(a["options"][0], name="sqlite", evidence_claims=["CLM-1"]),
+                    dict(a["options"][1], name="postgres", evidence_claims=[])]
+    a["choice"] = "sqlite"
+    a.update(over)
+    return a
+
+
+def ledger(w, status="SUPPORTED"):
+    led = copy.deepcopy(example("artifacts", "claim-ledger", "valid-full"))
+    led["project_id"] = w.prj
+    led["claims"] = [dict(led["claims"][0], id="CLM-1", status=status)]
+    return led
+
+
+def test_an_adr_is_accepted_only_by_the_controller_against_reviewed_supported_claims():
+    w = World()
+    g = preds().adrs_accepted
+    assert g(w.ctx())[0]                                             # no ADR: nothing to accept
+    with pytest.raises(PolicyDenied):
+        DS.submit_adr(w.engine, adr(w, status="ACCEPTED"), project_id=w.prj, actor=EXPERT, idempotency_key="x")
+    led = DS.put_artifact(w.engine, DS.CLAIM_LEDGER, ledger(w), project_id=w.prj, actor=EXPERT, idempotency_key="l")
+    a = DS.submit_adr(w.engine, adr(w, evidence_refs=[{"id": led.entity_id, "version": led.version}]),
+                      project_id=w.prj, actor=EXPERT, idempotency_key="a")
+    assert not g(w.ctx())[0]                                         # PROPOSED blocks P05/P07
+    with pytest.raises(PolicyDenied, match="not SUPPORTED"):         # the ledger's statuses are not reviewed yet
+        DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key="acc")
+    rev = w.grant("REVIEW", led.entity_id, DS.content_digest(led.data))
+    DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key="acc2")
+    assert g(w.ctx()) == (True, "ADRs not ACCEPTED: []")
+    w.patch("approval", rev, state="REVOKED")                        # re-checked at evaluation (INV-16)
+    assert not g(w.ctx())[0]
+    w.grant("REVIEW", led.entity_id, DS.content_digest(led.data))
+    assert g(w.ctx())[0]
+    DS.submit_adr(w.engine, adr(w, id=a.entity_id, evidence_refs=a.data["evidence_refs"], context="changed"),
+                  project_id=w.prj, actor=EXPERT, idempotency_key="a2", expected_version=a.version)
+    assert not g(w.ctx())[0]                                         # an edit after acceptance
+
+
+def test_unresolved_limitations_at_level_2_need_a_risk_acceptance_bound_to_the_adr():
+    w = World()
+    DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")
+    led = DS.put_artifact(w.engine, DS.CLAIM_LEDGER, ledger(w), project_id=w.prj, actor=EXPERT, idempotency_key="l")
+    w.grant("REVIEW", led.entity_id, DS.content_digest(led.data))
+    a = DS.submit_adr(w.engine, adr(w, evidence_refs=[{"id": led.entity_id, "version": 1}],
+                                    unresolved_limitations=["latency under load not measured"]),
+                      project_id=w.prj, actor=EXPERT, idempotency_key="a")
+    with pytest.raises(PolicyDenied, match="RISK_ACCEPTANCE"):
+        DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key="acc")
+    w.grant("RISK_ACCEPTANCE", a.entity_id, DS.content_digest(a.data))
+    DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key="acc2")
+    assert preds().adrs_accepted(w.ctx())[0]
+    with pytest.raises(PolicyDenied, match="evidence_ref"):          # an evidence ref that is not stored
+        b = DS.submit_adr(w.engine, adr(w, evidence_refs=[{"id": new_id("art"), "version": 1}]), project_id=w.prj,
+                          actor=EXPERT, idempotency_key="b")
+        DS.accept_adr(w.engine, b.entity_id, now=NOW, idempotency_key="accb")
+
+
+# ------------------------------------------------------------------------------------------------ P07
+def test_design_coverage_is_derived_from_the_current_manual_record_never_claimed():
+    w = World()
+    g = preds().design_coverage_complete
+    assert g(w.ctx()) == (False, "no accepted design compilation")
+    rid, _ = w.design({"interfaces": ["POST /x"]})                   # not a K5 design compilation
+    ok, why = g(w.ctx())
+    assert not ok and "not a K5 design-compilation" in why
+    rid, p = w.design(w.compilation())
+    assert g(w.ctx()) == (True, "coverage INCOMPLETE: ")
+    half = w.compilation()
+    half["test_obligations"][0]["criteria"] = [w.crit[0]]
+    w.design(half, rid=rid, version=p.version)                       # AC2 lost its tier-2 obligation
+    ok, why = g(w.ctx())
+    assert not ok and "criteria_without_test_obligation" in why
+    w.patch("requirement", w.rid, state="PROPOSED")
+    assert g(w.ctx()) == (False, "no APPROVED requirement criteria")
+
+
+def test_arch_checks_are_registered_for_the_current_design_record_only():
+    w = World()
+    g = preds().arch_checks_registered
+    assert not g(w.ctx())[0]
+    with pytest.raises(Exception):
+        DS.register_arch_checks(w.engine, w.prj, idempotency_key="r0")
+    rid, p = w.design(w.compilation())
+    with pytest.raises(ValidationError):
+        DS.register_arch_checks(w.engine, w.prj, checks=["anything-goes"], idempotency_key="bad")
+    reg = DS.register_arch_checks(w.engine, w.prj, idempotency_key="r1")
+    assert reg.data["design_digest"] == design_record_digest(p.data) and g(w.ctx())[0]
+    w.design(w.compilation(domain_profile="web"), rid=rid, version=p.version)
+    assert not g(w.ctx())[0]                                         # a new record needs them registered again
+    DS.register_arch_checks(w.engine, w.prj, idempotency_key="r2")
+    assert g(w.ctx())[0]
+
+
+def test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation():
+    w = World()
+    c = w.compilation()
+    c["test_obligations"].append(dict(copy.deepcopy(c["test_obligations"][0]), id="TO-2"))
+    c["test_obligations"].append(dict(copy.deepcopy(c["test_obligations"][0]), id="TO-U", tier=1))
+    w.design(c)
+    asked = []
+
+    def readiness(ready):
+        def f(pid, ids):
+            asked.append((pid, list(ids)))
+            return {i: ready.get(i, False) for i in ids}
+        return f
+    assert preds().protected_suite_ready(w.ctx()) == (False, "no protected test store composed for the project "
+                                                             "(fail closed)")
+    ok, why = preds(protected_readiness=readiness({"TO-1": True})).protected_suite_ready(w.ctx())
+    assert not ok and "TO-2" in why and asked[-1] == (w.prj, ["TO-1", "TO-2"])     # tier 1 is not asked for
+    assert preds(protected_readiness=readiness({"TO-1": True, "TO-2": True})).protected_suite_ready(w.ctx())[0]
+    assert not preds(protected_readiness=lambda pid, ids: {}).protected_suite_ready(w.ctx())[0]
+
+
+def test_an_interface_redefinition_needs_review_unless_identical():
+    w = World()
+    g = preds().interface_reviews_resolved
+    w.design(w.compilation())
+    contract = copy.deepcopy(example("artifacts", "interface-contract"))
+    contract["project_id"] = w.prj
+    same = w.compilation()["interfaces"][0]
+    contract["interface"] = same
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, contract, project_id=w.prj, actor=EXPERT, idempotency_key="s")
+    new = dict(copy.deepcopy(same), id="IF-NEW")
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=new), project_id=w.prj, actor=EXPERT,
+                    idempotency_key="n")
+    assert g(w.ctx())[0]                                             # identical or new: nothing to decide
+    changed = dict(copy.deepcopy(same), signature={"key0": "y"})
+    c = DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=changed), project_id=w.prj,
+                        actor=EXPERT, idempotency_key="c")
+    ok, why = g(w.ctx())
+    assert not ok and c.entity_id in why
+    w.grant("REVIEW", c.entity_id, DS.content_digest(c.data))
+    assert g(w.ctx())[0]
+
+
+def comparison(w, alternatives, selected=None):
+    cmp_ = copy.deepcopy(example("artifacts", "architecture-comparison"))
+    cmp_.update(project_id=w.prj, alternatives=alternatives)
+    cmp_["weights"] = {"MAINTAINABILITY": 1}
+    if selected:
+        cmp_["selected"] = selected
+    return cmp_
+
+
+DIMS = ("REQUIREMENT_SATISFACTION", "PERFORMANCE", "SECURITY", "MAINTAINABILITY", "DEPLOYMENT_COMPLEXITY",
+        "RESOURCE_EFFICIENCY", "COST", "MIGRATION_COMPATIBILITY")              # SR-25 dimensions
+
+
+def alternative(name, rid, digest, maint):
+    return {"name": name, "compilation": {"artifact_id": rid, "digest": digest},
+            "feasibility": [], "dimensions": [{"dimension": d, "value": maint if d == "MAINTAINABILITY" else 1.0,
+                                               "evidence": ["x"], "method": "MEASURED"} for d in DIMS]}
+
+
+def test_architecture_selection_is_rederived_for_medium_risk_and_reviewed():
+    from asmh.policy.risk import ARCH_DIMENSIONS
+    assert set(DIMS) == set(ARCH_DIMENSIONS)
+    low = World()
+    assert preds().architecture_selected(low.ctx()) == (True, "no project")
+    w = World(risk="MEDIUM")
+    g = preds().architecture_selected
+    a, pa = w.design(w.compilation())
+    assert not g(w.ctx())[0]                                         # no comparison
+    b, pb = w.design(w.compilation(domain_profile="other"))          # b is now the current record
+    da, db = design_record_digest(pa.data), design_record_digest(pb.data)
+    c = DS.put_artifact(w.engine, DS.COMPARISON, comparison(w, [alternative("A", a, da, 0.9),
+                                                                alternative("B", b, db, 0.5)]),
+                        project_id=w.prj, actor=EXPERT, idempotency_key="c1")
+    ok, why = g(w.ctx())
+    assert not ok and "selected A" in why                            # the controller re-derives: A scores higher
+    c2 = DS.put_artifact(w.engine, DS.COMPARISON, comparison(w, [alternative("A", a, da, 0.1),
+                                                                 alternative("B", b, db, 0.5)]),
+                         project_id=w.prj, actor=EXPERT, idempotency_key="c2")
+    ok, why = g(w.ctx())
+    assert not ok and "not REVIEWED" in why
+    w.grant("REVIEW", c2.entity_id, DS.content_digest(c2.data))
+    assert g(w.ctx()) == (True, "")
+    assert c.entity_id != c2.entity_id
+    w.patch("requirement", w.rid, criteria=w.crit + [f"{w.rid}.AC3"])        # a new criterion nobody realises
+    ok, why = g(w.ctx())
+    assert not ok and "NO_ELIGIBLE_ALTERNATIVE" in why

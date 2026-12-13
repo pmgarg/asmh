@@ -2515,17 +2515,17 @@
    ]
   },
   "S1.1.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_transitions.py",
-    "governance/handoffs/phase1-ws-a-batch-02.md"
+    "governance/handoffs/phase1-ws-a-batch-02.md",
+    "tests/dev/test_proposals.py",
+    "governance/handoffs/phase1-ws-a-batch-32.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-02.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-32.md"
    },
    "requirements": [
     "FR-CP-01",
@@ -2534,7 +2534,8 @@
     "FR-SM-03"
    ],
    "code_refs": [
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically",
@@ -2543,7 +2544,18 @@
     "tests/dev/test_transitions.py::test_failed_guard_blocks_and_unregistered_guard_fails_closed",
     "tests/dev/test_transitions.py::test_random_walk_keeps_inv_01_06_and_rebuild_equals_live",
     "tests/dev/test_transitions.py::test_a_run_is_fenced_by_the_current_lease_of_its_task",
-    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events"
+    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events",
+    "tests/dev/test_proposals.py::test_an_accepted_task_graph_commits_through_the_planner_admission_and_names_what_it_committed",
+    "tests/dev/test_proposals.py::test_a_schema_invalid_envelope_or_body_is_rejected_before_anything_else",
+    "tests/dev/test_proposals.py::test_a_proposal_that_is_not_the_runs_own_is_rejected",
+    "tests/dev/test_proposals.py::test_a_revoked_run_a_dead_run_or_a_superseded_lease_token_commits_nothing",
+    "tests/dev/test_proposals.py::test_a_kind_not_listed_for_the_role_and_task_kind_is_rejected",
+    "tests/dev/test_proposals.py::test_a_kind_without_a_composed_committer_is_rejected_never_accepted_as_a_no_op",
+    "tests/dev/test_proposals.py::test_only_a_policy_allow_commits",
+    "tests/dev/test_proposals.py::test_the_owners_semantic_refusal_is_the_rejection_and_commits_nothing"
+   ],
+   "limitations": [
+    "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."
    ]
   },
   "S1.1.3": {
@@ -5824,14 +5836,98 @@
    "independent_review": null
   },
   "S1.16.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_control_predicates.py",
+    "tests/dev/test_design_stage.py",
+    "governance/handoffs/phase1-ws-a-batch-28.md",
+    "governance/handoffs/phase1-ws-a-batch-30.md",
+    "tests/dev/test_trace_nodes.py"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-12"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_control_predicates.py::test_owner_action_needs_an_authenticated_human_holding_owner",
+    "tests/dev/test_control_predicates.py::test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again",
+    "tests/dev/test_control_predicates.py::test_a_resumed_run_keeps_its_spend_so_only_a_raised_task_budget_resolves_it",
+    "tests/dev/test_control_predicates.py::test_consultation_suspension_needs_a_current_ask_approval",
+    "tests/dev/test_control_predicates.py::test_other_suspensions_are_resolved_by_a_human_resume_with_owner_or_operator",
+    "tests/dev/test_control_predicates.py::test_new_version_approved_needs_an_approved_successor",
+    "tests/dev/test_control_predicates.py::test_depth_selector_c09_1",
+    "tests/dev/test_control_predicates.py::test_trigger_facts_come_only_from_a_service_identity",
+    "tests/dev/test_control_predicates.py::test_capabilities_verified_is_rederived_from_current_evidence_in_the_transaction",
+    "tests/dev/test_design_stage.py::test_sr01_coverage_matches_the_reference_kernel",
+    "tests/dev/test_design_stage.py::test_schema_comparator_matches_the_reference_kernel",
+    "tests/dev/test_design_stage.py::test_research_is_resolved_only_by_an_expert_review_of_every_current_plan",
+    "tests/dev/test_design_stage.py::test_research_fails_closed_once_the_pipeline_phase_is_reached",
+    "tests/dev/test_design_stage.py::test_artifacts_are_validated_against_k5_and_bound_by_their_content_digest",
+    "tests/dev/test_design_stage.py::test_an_adr_is_accepted_only_by_the_controller_against_reviewed_supported_claims",
+    "tests/dev/test_design_stage.py::test_unresolved_limitations_at_level_2_need_a_risk_acceptance_bound_to_the_adr",
+    "tests/dev/test_design_stage.py::test_design_coverage_is_derived_from_the_current_manual_record_never_claimed",
+    "tests/dev/test_design_stage.py::test_arch_checks_are_registered_for_the_current_design_record_only",
+    "tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation",
+    "tests/dev/test_design_stage.py::test_an_interface_redefinition_needs_review_unless_identical",
+    "tests/dev/test_design_stage.py::test_architecture_selection_is_rederived_for_medium_risk_and_reviewed",
+    "tests/dev/test_trace_nodes.py::test_each_node_type_resolves_from_the_transaction_view",
+    "tests/dev/test_trace_nodes.py::test_an_edit_changes_the_version_so_old_links_go_stale"
+   ],
+   "code_refs": [
+    "asmh/sched/predicates.py",
+    "asmh/sched/convergence.py",
+    "asmh/core/transitions.py",
+    "tests/dev/test_control_predicates.py",
+    "asmh/core/budget.py",
+    "asmh/sched/design_stage.py",
+    "asmh/sched/schema_compat.py",
+    "tests/dev/test_design_stage.py",
+    "asmh/core/claims.py",
+    "asmh/sched/trace_nodes.py",
+    "tests/dev/test_trace_nodes.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-30.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "Parts 1-2 of S1.16.1: 12 control-plane predicates (batch 28) and 7 research/design-stage predicates on the phase 1 fallbacks (batch 30). Batch 31 adds the trace node-version resolver for B's trace_report_complete (P10). Still open: composition of the design-stage predicates on the integration branch; release predicates (phase 4, runtime-disabled); gate machine G01-G06 unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2)."
+   ]
   },
   "S1.16.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_side_effects.py",
+    "tests/dev/test_crash_recovery.py",
+    "governance/handoffs/phase1-ws-a-batch-29.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-14"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_side_effects.py::test_absence_is_confirmed_only_after_the_settle_window_and_two_agreeing_lookups",
+    "tests/dev/test_side_effects.py::test_a_present_observation_between_absences_resets_nothing_and_confirms",
+    "tests/dev/test_side_effects.py::test_absence_on_a_target_without_lookup_is_never_confirmed",
+    "tests/dev/test_side_effects.py::test_an_unknown_intent_blocks_a_new_claim_on_the_same_target",
+    "tests/dev/test_side_effects.py::test_a_mismatch_is_resolved_only_by_an_authenticated_owner_with_a_current_escalation",
+    "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated",
+    "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence"
+   ],
+   "code_refs": [
+    "asmh/core/intents.py",
+    "asmh/core/contracts/external-operations.yaml",
+    "asmh/core/api.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-29.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "The duplicate_effects and interrupted_deployment variants act on release deploy intents, which are runtime-disabled until phase 4; INV-13 after injected crashes is exercised on MERGE intents (test_crash_recovery). Composition (intent guards and the intent binds provider for ESCALATION approvals on the ControlPlane, reconcile_pending in the maintenance slot) lands at checkpoint 10."
+   ]
   },
   "S1.16.3": {
    "status": "CANDIDATE_READY",
@@ -5904,9 +6000,38 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.16.5": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_kernel_conformance.py",
+    "governance/handoffs/phase1-ws-a-batch-27.md",
+    "governance/change-requests/CR-0011.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-13"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_kernel_conformance.py::test_engine_and_kernel_agree_on_every_step",
+    "tests/dev/test_kernel_conformance.py::test_engine_and_kernel_agree_on_sqlite",
+    "tests/dev/test_kernel_conformance.py::test_every_transition_was_committed_on_both_sides",
+    "tests/dev/test_kernel_conformance.py::test_cr_0011_changes_exactly_one_coupled_choice",
+    "tests/dev/test_kernel_conformance.py::test_the_oracle_detects_an_engine_that_breaks_a_coupling"
+   ],
+   "code_refs": [
+    "asmh/core/transitions.py",
+    "tools/asmh_ref_cr0011.py",
+    "tests/dev/test_kernel_conformance.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-27.md",
+    "commit": "39268680d7d99f70584cc16c94f7ab765d9fa5ba",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49091052855"
+   },
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "K2 in baseline draft.6 has 106 transitions (the backlog text says 105); all 106 are covered. Proposal kinds (27/27) are covered by the phase 0 kernel simulation (S0.4.2), not by this differential."
+   ]
   },
   "S1.16.6": {
    "status": "CANDIDATE_READY",
