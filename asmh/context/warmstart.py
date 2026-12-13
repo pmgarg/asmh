@@ -10,6 +10,7 @@ switched on through this function.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,23 +117,31 @@ def _git(cwd: Path, *args: str) -> str:
 
 def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.PathLike, *,
                       tree: str | None = None) -> str:
-    """A fresh detached worktree of `repo` at exactly `commit`; refuses a workspace that already exists and checks
-    that HEAD is the commit, the tree is clean and (when given) HEAD's tree is exactly `tree`. A tree mismatch
-    removes the worktree again."""
+    """A fresh, self-contained git checkout of `repo` at exactly `commit` (its own object store holding only the
+    commit's history, no remote, no link back to `repo`): the workspace is mounted into an untrusted sandbox on its
+    own, so it must not depend on, or expose, the project repository's git directory (a linked worktree would do
+    both). Refuses a workspace that already exists and checks that HEAD is the commit, the tree is clean and (when
+    given) HEAD's tree is exactly `tree`. Any failure after the directory was created removes it again."""
     repo, ws = Path(repo), Path(workspace)
     if ws.exists():
         raise PreconditionFailed(f"workspace {ws} already exists: an increment starts in a fresh workspace")
     if _git(repo, "cat-file", "-t", commit) != "commit":
         raise PreconditionFailed(f"{commit} is not a commit in {repo}")
-    _git(repo, "worktree", "add", "--detach", str(ws), commit)
-    head = _git(ws, "rev-parse", "HEAD")
-    if head != commit or _git(ws, "status", "--porcelain"):
-        raise PreconditionFailed(f"workspace is not a clean checkout of {commit} (HEAD {head})")
-    if tree is not None:
-        got = _git(ws, "rev-parse", "HEAD^{tree}")
-        if got != tree:
-            _git(repo, "worktree", "remove", "--force", str(ws))
-            raise PreconditionFailed(f"checkout of {commit} has tree {got}, not the integration-verified {tree}")
+    ws.mkdir(parents=True)
+    try:
+        _git(ws, "init", "-q")
+        _git(ws, "fetch", "-q", "--no-tags", "--no-write-fetch-head", str(repo.resolve()), commit)
+        _git(ws, "checkout", "-q", "--detach", commit)
+        head = _git(ws, "rev-parse", "HEAD")
+        if head != commit or _git(ws, "status", "--porcelain"):
+            raise PreconditionFailed(f"workspace is not a clean checkout of {commit} (HEAD {head})")
+        if tree is not None:
+            got = _git(ws, "rev-parse", "HEAD^{tree}")
+            if got != tree:
+                raise PreconditionFailed(f"checkout of {commit} has tree {got}, not the integration-verified {tree}")
+    except BaseException:
+        shutil.rmtree(ws, ignore_errors=True)
+        raise
     return head
 
 

@@ -27,8 +27,10 @@ from asmh.adapters.pi.model_channel import unix_transport
 from asmh.api.telemetry import Collector, completeness
 from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
+from asmh.adapters.workspaces import IncrementWorkspaces
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
 from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
 from tests.dev.test_runflow import RunPlatform
@@ -42,8 +44,10 @@ class PiPlatform(RunPlatform):
     """`script` drives the scripted model double. tools/pi_smoke.py passes script=None with a real route instead
     (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
 
-    def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN):
+    def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN,
+                 evidence=None, repo=None):
         self.root = root
+        self.workspaces = None                     # repo given: the increment workspace port (S1.17.8) is composed
         (root / "model").mkdir()
         (root / "model").chmod(0o777)
         self.model = ScriptedModel(root / "model" / "model.sock", script) if script is not None else None
@@ -65,7 +69,8 @@ class PiPlatform(RunPlatform):
         super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
                          tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,
                          context=lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)},
-                         sandbox=self._sandbox_manager)
+                         sandbox=self._sandbox_manager, evidence=evidence,
+                         workspace_port=None if repo is None else lambda plat: plat._increment_port(repo))
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints
@@ -74,10 +79,19 @@ class PiPlatform(RunPlatform):
             ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
 
+    def _increment_port(self, repo):
+        self.workspaces = IncrementWorkspaces(self.cp.engine, self.cp.increment_workspace, repo=repo,
+                                              root=self.root / "piws")
+        return self.workspaces
+
     @staticmethod
     def _sandbox_manager(plat):
-        """B's SandboxManager with C's container backend: the adapter manager's SandboxPort and the C19 handler."""
-        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=lambda run: "wt/1"))
+        """B's SandboxManager with C's container backend: the adapter manager's SandboxPort and the C19 handler. The
+        workspace mount is the increment workspace's ref when that port is composed (the same ref the K1 start
+        carries), else the seeded worktree."""
+        def ref_of(run):                           # the RequestBuilder (and its port) is composed after the sandbox
+            return plat.workspaces.ref_for_run(run) if plat.workspaces is not None else "wt/1"
+        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=ref_of))
 
     def close(self):
         for rid in list(self.adapter._runs):
@@ -202,3 +216,62 @@ def test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model(pip):
 def test_pi_failure_class_comes_from_the_gateways_error_type(output, cls):
     from asmh.adapters.pi.runtime import gateway_failure_class
     assert gateway_failure_class(output) == cls
+
+
+def test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline(tmp_path, pi_image, producer,  # noqa: F811
+                                                                             verifier):  # noqa: F811
+    """S1.17.8 + S1.6.4 on the composed path with a real Pi container: the K1 start's workspace is the task's
+    increment worktree (ControlPlane.increment_workspace from the integration controller's verified baseline, its
+    signed evidence re-verified in B's store), B's C19 sandbox plan mounts that same worktree rw, and Pi's edit lands
+    there on top of the verified commit; the baseline repository's branch is untouched."""
+    from asmh.core.api import new_id
+    from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
+    from tests.dev.test_integration_flow import CONTROLLER_OBSERVED, Evidence
+    script = [{"tools": [{"name": "edit", "input": {"path": "calc.py", "old": "return a - b", "new": "return a + b"}}]},
+              {"text": "Fixed add()."}]
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731
+                                  check=True, capture_output=True, text=True).stdout.strip()
+    g("init", "-q", "-b", "main")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    g("add", "-A")
+    g("commit", "-q", "-m", "verified")
+    commit, tree = g("rev-parse", "HEAD"), g("rev-parse", "HEAD^{tree}")
+    clock = Clock()
+    s = InMemoryStateStore(clock=clock.dt)
+    ev = Evidence(producer, verifier, tmp_path)
+    p = PiPlatform(s, clock, tmp_path, script, evidence=ev, repo=repo)
+    try:
+        _, impl = to_implementation(p, budget=BUDGET)
+        rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+        ev.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
+        eid = ev.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
+        p.eng.put_record("verified_baseline", new_id("art"), {
+            "project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64,
+            "sequence": 1}, project_id=p.prj, actor=INTEGRATION_CONTROLLER, idempotency_key="b1")
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        p.tokens["wl-" + run] = run
+        p.launcher.launch(run)
+        p.cp.dispatcher.drain()
+        assert p.state("task", impl) == "RUNNING"
+        assert wait_for(lambda: p.state("task", impl) in ("VERIFYING", "FAILED_RETRYABLE", "FAILED_TERMINAL"))
+        assert p.state("task", impl) == "VERIFYING", (p.state("task", impl), len(p.model.requests))
+        ws = tmp_path / "piws" / "inc" / impl
+        assert (ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"      # Pi's edit, in the worktree
+        assert (p.wt / "calc.py").read_text() == "def add(a, b):\n    return a - b\n"    # not in any other tree
+        head = lambda rev: subprocess.run(["git", "-C", str(ws), "rev-parse", rev], capture_output=True,  # noqa: E731
+                                          text=True, check=True).stdout.strip()
+        assert head("HEAD~1") == commit and head("HEAD") != commit    # Pi's commit, on top of the verified baseline
+        assert g("show", "main:calc.py") == "def add(a, b):\n    return a - b"           # the repo branch untouched
+        sb = sandbox_plan(p.eng, run)
+        assert sb["status"] == "ACTIVE" and sb["backend"]["paths"]["workspace"] == str(ws.resolve())
+        assert p.workspaces.record(impl)["evidence"] == [eid]
+        p.adapter.finished(run)
+    finally:
+        p.close()
+        ev.close()
+        s.close()
