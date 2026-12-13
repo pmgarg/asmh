@@ -194,8 +194,9 @@ class Shim:
 
     # -------------------------------------------------------------------------------------- proposals, events
     def propose(self, kind: str, target: Mapping[str, Any], body: Mapping[str, Any], *,
-                rationale: str | None = None, proposal_id: str | None = None) -> dict[str, Any]:
-        msg = self._header()
+                rationale: str | None = None, proposal_id: str | None = None,
+                idempotency_key: str | None = None) -> dict[str, Any]:
+        msg = self._header(idempotency_key)
         msg.update({"proposal_id": proposal_id or new_id("prp"), "task_id": self.cfg.task_id, "kind": kind,
                     "target": dict(target), "body": dict(body)})
         if rationale:

@@ -164,7 +164,8 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert (env.ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
         assert ("result", env.view.run_id, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         req = env.model.requests[0]
-        assert sorted(t["name"] for t in req["tools"]) == ["edit", "search", "shell", "view", "write"]
+        assert sorted(t["name"] for t in req["tools"]) == ["edit", "proposal_schema", "propose", "search", "shell",
+                                                           "view", "write"]
         for t in req["tools"]:              # the provider checks every tool schema against draft 2020-12 (HTTP 400)
             Draft202012Validator.check_schema(t["input_schema"])
         # every model call was reserved for this run before it reached the model, and settled from the usage
@@ -199,6 +200,58 @@ def test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused(pi_im
         (edit,) = [t for t in env.model.requests[0]["tools"] if t["name"] == "edit"]
         Draft202012Validator.check_schema(edit["input_schema"])
         assert "prefixItems" not in json.dumps(edit) and '"items": [' not in json.dumps(edit)
+    finally:
+        env.close()
+
+
+class VerdictSink(Sink):
+    """The scripted sink with the K1 ack the pipeline would give: REJECTED with errors for a marked body."""
+
+    def proposal(self, uow, run, proposal):
+        if proposal["body"].get("text") == "refuse me":
+            self.calls.append(("proposal", run.run_id, proposal["proposal_id"]))
+            return {"proposal_id": proposal["proposal_id"], "status": "REJECTED",
+                    "errors": [{"message": "semantic: the text says to refuse it"}]}
+        return super().proposal(uow, run, proposal)
+
+
+def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_path):
+    """A-PRN-1: `proposal_schema` returns the kind's self-contained body schema; `propose` gets its envelope from the
+    runtime (run, lease, fencing token, task, content-derived id and key), reaches the run's proposals endpoint and
+    returns the ack; a kind not offered to the run is never sent; the same proposal twice is one proposal."""
+    env = Env(tmp_path, [], sink=VerdictSink())
+    rid = env.view.run_id
+    good = {"entry_kind": "LESSON", "text": "calc.add was inverted", "origin_run": rid, "data_class": "PROJECT_MEMORY"}
+    env.model.script = [
+        {"tools": [{"name": "proposal_schema", "input": {"kind": "memory.propose"}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": {"report": {}}}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": {**good, "text": "refuse me"}}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
+        {"text": "Recorded the lesson."},
+    ]
+    try:
+        env.seed({"calc.py": "x = 1\n"})
+        assert env.start()["status"] == "STARTED"
+        logs = env.wait()
+        results = env.model.tool_results()
+        assert len(results) == 5, (results[1:], logs, env.sink.calls)
+        schema = json.loads(results[0])
+        Draft202012Validator.check_schema(schema)
+        assert schema["required"] == ["entry_kind", "text", "origin_run", "data_class"] and "$defs" in schema
+        assert '"NOT_SENT"' in results[1] and "offered: artifact.register" in results[1]
+        assert '"REJECTED"' in results[2] and "the text says to refuse it" in results[2]
+        assert '"ACCEPTED"' in results[3]
+        acks = [json.loads(r) for r in results[3:5]]
+        assert acks[0]["proposal_id"] == acks[1]["proposal_id"]          # same content, same proposal
+        sent = [c for c in env.sink.calls if c[0] == "proposal"]
+        assert len(sent) == 2, (env.sink.calls, logs)        # NOT_SENT never left; the repeat replayed the first ack
+        assert ("result", rid, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
+        tools = {t["name"]: t for t in env.model.requests[0]["tools"]}
+        for name in ("propose", "proposal_schema"):
+            Draft202012Validator.check_schema(tools[name]["input_schema"])
+        assert "memory.propose" in tools["propose"]["description"]
+        assert "discovery_report.submit" not in tools["propose"]["description"]       # builder IMPLEMENTATION kinds
     finally:
         env.close()
 

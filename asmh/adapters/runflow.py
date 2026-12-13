@@ -503,7 +503,7 @@ class RequestBuilder:
         if op == "start":
             start = {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
                     "mode": r.get("mode", "START"), "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
-                    "context_bundle": dict(self._ctx(r, t)), "credentials_handle": self._cred(r),
+                    "context_bundle": dict(self._ctx({**r, "id": run_id}, {**t, "id": task.entity_id})), "credentials_handle": self._cred(r),
                     "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
                     "model_profile": profile, "budget": dict(t.get("budget") or {}),
                     "workspace": dict(self._ws({**t, "id": task.entity_id})),
