@@ -4341,10 +4341,12 @@
    ]
   },
   "S1.9.1": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-05.md",
-    "tests/dev/test_verify_service.py"
+    "tests/dev/test_verify_service.py",
+    "tests/dev/test_verify_composed.py",
+    "governance/handoffs/phase1-ws-d-batch-20.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -4370,13 +4372,17 @@
     "tests/dev/test_verify_service.py::test_builder_cannot_verify_own_run",
     "tests/dev/test_verify_service.py::test_every_protected_exposure_is_logged",
     "tests/dev/test_verify_service.py::test_reports_that_do_not_bind_to_the_exact_protected_ids_are_refused",
-    "tests/dev/test_verify_flow.py::test_stop_waits_for_the_job_refuses_its_late_result_and_lets_t19_cancel"
+    "tests/dev/test_verify_flow.py::test_stop_waits_for_the_job_refuses_its_late_result_and_lets_t19_cancel",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-17",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
+    "branch": "phase1/ws-d-batch-20",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-20.md"
    },
-   "note": "signed evidence per criterion through WS-B EvidenceProducer pending (after B and A reach main)",
+   "note": "batch 20: ControlPlane.verification() is the T12 producer end to end (real Docker verifier, black-box CONTROLLER_OBSERVED evidence signed into B's store, composed T12/T13/T19 guards); candidate commit + CI to be recorded",
    "integration_pending": [
     {
      "with": "B",
@@ -4392,12 +4398,21 @@
        "tests/dev/test_signed_evidence.py"
       ],
       "note": "one signed K5 record per obligation; in-process results carry CANARY_AND_COUNT (canaries now planted)"
-     }
+     },
+     "exercised": [
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence",
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report",
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
+     ]
     },
     {
      "with": "A",
      "item": "verify_candidate as the minimal-flow entry point on the checkpoint-2 base",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence",
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report"
+     ]
     },
     {
      "with": "A",
@@ -4411,7 +4426,12 @@
       "tests": [
        "tests/dev/test_verify_flow.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence",
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report",
+      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
+     ]
     },
     {
      "with": "C",
@@ -4439,8 +4459,16 @@
       "tests": [
        "tests/dev/test_verify_flow.py"
       ]
-     }
+     },
+     "exercised_note": "controller stop + composed run_cancelled + T19 run by tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results; A's own cancel path must still call stop before T19"
     }
+   ],
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence"
    ]
   },
   "S1.9.2": {
@@ -4597,7 +4625,11 @@
     {
      "with": "A",
      "item": "RECOVERY_GUARDS (recovery_allows_retry, replan_class, attempts_exhausted) on T14-T16 incl. the bounded UNKNOWN re-diagnosis",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates",
+      "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification"
+     ]
     }
    ]
   },
