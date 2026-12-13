@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "design" / "baselin
 from asmh_ref import product_validation as RPV  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_product_runtime import SAMPLE, SERVICES, git, needs_grader  # noqa: E402
+from test_product_runtime import SAMPLE, SERVICES, ensure_browser_image, git, needs_grader  # noqa: E402
 
 PROJECT = "prj_01J00000000000000000000001"
 REQ = "req_01J00000000000000000000001"
@@ -305,13 +305,14 @@ def real_sample(tmp: Path, variant: str | None = None):
     return freeze(repo, git(repo, "rev-parse", "HEAD"), tmp / "snap")
 
 
-def real_service():
+def real_service(**kw):
+    ensure_browser_image()
     m = real_manifest()
     reg = RuntimeManifestRegistry(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
     reg.attest_obligations(m["journeys"] + m["checks"], QA)
     reg.register(m, REQV, produced_by=AGENT)
     store = ProductEvidenceStore(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
-    return ProductValidationService(PROJECT, CLOCK, reg, store, SERVICES, human_roles=lambda i: ROLES.get(i, ()))
+    return ProductValidationService(PROJECT, CLOCK, reg, store, SERVICES, human_roles=lambda i: ROLES.get(i, ()), **kw)
 
 
 @needs_grader

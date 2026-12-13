@@ -29,7 +29,7 @@ from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILU
 from asmh.verify import oracles
 from asmh.verify.manifest import (RegisteredManifest, RequirementsView, RuntimeManifestRegistry, obligation_digest,
                                   require_active, runtime_manifest_current)
-from asmh.verify.product_runtime import (ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
+from asmh.verify.product_runtime import (BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, run_lifecycle, runtime_verdict,
                                          sandbox_isolated)
 from asmh.verify.product_store import ProductEvidenceStore, RuntimeSession, run_runtime_session
 from asmh.verify import journeys
@@ -62,7 +62,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
-           "runtime_manifest_current", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
+           "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
            "sandbox_isolated", "ProductEvidenceStore", "RuntimeSession", "run_runtime_session",
            "journeys", "ASSURANCE_KINDS", "ProductValidationService", "assurance_report", "defect_key",
            "CALIBRATED_JUDGE_FROM_PHASE", "POLICY", "POLICY_VERSION", "JudgeRecord", "JudgeRegistry", "derive_calibration",

@@ -6842,7 +6842,8 @@
     "governance/handoffs/phase1-ws-d-batch-07.md",
     "tests/dev/test_product_runtime.py",
     "tests/dev/test_test_interface.py",
-    "governance/handoffs/phase1-ws-d-batch-19.md"
+    "governance/handoffs/phase1-ws-d-batch-19.md",
+    "governance/handoffs/phase1-ws-d-batch-27.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6880,13 +6881,15 @@
      }
     }
    ],
-   "note": "batch 19: product test interface route (test_interface_only): controller-owned gateway serving only the registered manifest's declared operations; candidate commit + CI to be recorded"
+   "note": "batch 19: product test interface route (test_interface_only): controller-owned gateway serving only the registered manifest's declared operations; candidate commit + CI to be recorded | batch 27: product_runtime.py gains the browser adapter container (same hardening, checked by sandbox_isolated)"
   },
   "S1.18.3": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-08.md",
-    "tests/dev/test_product_validation.py"
+    "tests/dev/test_product_validation.py",
+    "governance/handoffs/phase1-ws-d-batch-27.md",
+    "tests/dev/test_product_browser.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -6896,7 +6899,8 @@
    "code_refs": [
     "asmh/verify/journeys.py",
     "asmh/verify/product_validation.py",
-    "asmh/verify/product_runtime.py"
+    "asmh/verify/product_runtime.py",
+    "asmh/verify/images/browser/Dockerfile"
    ],
    "acceptance_tests": [
     "tests/dev/test_product_validation.py::test_seeded_defect_caught_by_journey_and_exploration_on_real_product",
@@ -6906,17 +6910,23 @@
     "tests/dev/test_product_validation.py::test_defects_become_routed_tickets",
     "tests/dev/test_product_validation.py::test_ticket_closes_only_on_later_pass_of_same_subject_with_qa_decision",
     "tests/dev/test_product_validation.py::test_fixed_build_is_a_new_subject_and_defective_one_stays_blocked",
-    "tests/dev/test_product_validation.py::test_open_defect_not_replayed_makes_a_new_build_unverifiable"
+    "tests/dev/test_product_validation.py::test_open_defect_not_replayed_makes_a_new_build_unverifiable",
+    "tests/dev/test_product_browser.py::test_screenshots_of_every_page_are_bound_into_the_session_evidence",
+    "tests/dev/test_product_browser.py::test_seeded_dead_control_is_caught_with_screenshots_of_the_page",
+    "tests/dev/test_product_browser.py::test_without_a_browser_adapter_a_ui_product_session_cannot_pass",
+    "tests/dev/test_product_browser.py::test_every_rendered_page_needs_a_screenshot",
+    "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",
+    "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-08",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-08.md"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
-   "note": "evidence bundle has no screenshots yet: needs a real-browser adapter (BROWSER channel) in the runner image; journeys/exploration use the HTML form adapter (handoff batch 8)",
+   "note": "batch 27: BROWSER adapter (asmh/verify/images/browser: Playwright 1.59.0 base pinned by digest, hash-checked driver wheels, built with --network none) loads every observed page in headless Chromium on the session's internal network; full-page PNG screenshots (digest checked), browser requests, console errors and live DOM go into the evidence bundle the session's evidence_digest binds; a UI product session without screenshots cannot PASS. IMPLEMENTED until CI of the exact commit is recorded",
    "integration_pending": [
     {
      "with": "A",
-     "item": "CI build step for D's browser adapter image (screenshots)",
+     "item": "CI step `bash asmh/verify/images/browser/build.sh` before the python tests (tests build the image on demand otherwise); compose ProductValidationService with the default browser_image (asmh.verify.api.BROWSER_IMAGE)",
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
     }
    ]

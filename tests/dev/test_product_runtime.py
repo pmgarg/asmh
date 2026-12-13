@@ -37,6 +37,17 @@ def _grader_ready() -> bool:
         return False
 
 
+def ensure_browser_image() -> None:
+    """The browser adapter image (S1.18.3) is built from asmh/verify/images/browser when missing (pinned base, hash-checked wheels);
+    a failed build fails the test that needs it (never a skip)."""
+    from asmh.verify.product_runtime import BROWSER_IMAGE
+    if subprocess.run(["docker", "image", "inspect", BROWSER_IMAGE], capture_output=True).returncode == 0:
+        return
+    script = Path(__file__).resolve().parents[2] / "asmh" / "verify" / "images" / "browser" / "build.sh"
+    r = subprocess.run(["bash", str(script), BROWSER_IMAGE], capture_output=True, text=True, timeout=1800)
+    assert r.returncode == 0, f"browser adapter image build failed: {r.stderr[-2000:]}"
+
+
 needs_grader = pytest.mark.skipif(not _grader_ready() and os.environ.get("ASMH_REQUIRE_GRADER") != "1",
                                   reason="needs Docker and the runner image (required in CI)")
 
