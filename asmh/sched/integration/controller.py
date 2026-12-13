@@ -265,7 +265,7 @@ class IntegrationController:
                "evidence_digest": record_digest([thaw(e) for e in ev]), "target_branch": mr.target_branch,
                "target_revision": head, "policy_version": c.policy_version(), "tree": tree,
                "integration": {"digest": mr.integration.digest} if ok else None, "product_validation": pv_ref,
-               "merge_request": mr_id}
+               "isolation": t.get("isolation") or "UNDECLARED", "merge_request": mr_id}
         return E, ctx
 
     def authorise(self, mr_id: str) -> str:
@@ -446,6 +446,7 @@ class IntegrationController:
                 "build_artifacts": dict(src.build_artifacts(mr.task, b["commit"])),
                 "evidence": sorted(b["evidence"]), "integration": b.get("integration"),
                 "capability_register_digest": src.capability_register_digest(self.project_id),
+                "isolation": b.get("isolation") or "UNDECLARED",
                 "sequence": (latest["sequence"] + 1) if latest else 1}
         if not data["evidence"]:
             raise ValidationError("a verified baseline needs the evidence it rests on")

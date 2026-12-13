@@ -225,7 +225,11 @@ class VerificationController:
             if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
                 # what this run verified against (B's current_versions_of reads it back: verification_versions)
                 job_rec.update(candidate_digest=run.candidate.digest, environment_digest=record_digest(dict(run.executor)),
-                               suite=dict(suite), verified_at=obs["verified_at"])
+                               suite=dict(suite), verified_at=obs["verified_at"],
+                               # checkpoint 12 review D7: the isolation class the evidence was produced under, carried
+                               # into the merge binding and the verified baseline (CONTAINER_NOT_MICROVM until the
+                               # Firecracker executor of S1.9.7 exists; no reader may treat it as NFR-SE-01 met)
+                               isolation=str(dict(run.executor).get("isolation") or "UNDECLARED"))
             self.engine.record_data("task", task_id, {"obligation_set": obs, "verification_job": job_rec},
                                     expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
                                     note="verification controller: obligation set")

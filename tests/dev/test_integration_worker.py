@@ -150,7 +150,7 @@ def test_merge_checks_read_the_verified_task_from_committed_state(b):
     c = checks(b, undeclared_dependencies_of=lambda t, cand: [],
                product_validation_of=lambda pid: (lambda t, tree: (True, "", {"session": "s"})))
     assert c.missing() == []
-    assert c.task(b.task) == {"state": "SUCCEEDED", "candidate": b.sha}
+    assert c.task(b.task) == {"state": "SUCCEEDED", "candidate": b.sha, "isolation": "CONTAINER_NOT_MICROVM"}
     ob = c.obligations(b.task)
     assert ob.outcome == "PASS", ob.reasons
     ev = c.evidence(b.task)

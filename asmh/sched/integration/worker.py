@@ -94,8 +94,9 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         if d is None:
             return {}
         job = d.get("verification_job") or {}
-        cand = job.get("candidate") if job.get("by") == VERIFY_CONTROLLER["id"] else None
-        return {"state": d["_state"], "candidate": cand}
+        mine = job.get("by") == VERIFY_CONTROLLER["id"]
+        return {"state": d["_state"], "candidate": job.get("candidate") if mine else None,
+                "isolation": str(job.get("isolation") or "UNDECLARED") if mine else "UNDECLARED"}
 
     def resolved(d: Mapping) -> tuple[dict | None, list[dict], str | None]:
         obs = d.get("obligation_set")

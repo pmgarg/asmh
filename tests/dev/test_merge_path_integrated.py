@@ -132,6 +132,8 @@ def test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_cur
     (bl,) = m.baselines()
     assert bl["commit"] == head and bl["verified_commit"] == m.b.sha and bl["tree"] == tested
     assert sorted(bl["evidence"]) == sorted(r.binding["evidence"])
+    # review D7: the isolation class is carried, honestly, from the verification job to the binding and the baseline
+    assert r.binding["isolation"] == bl["isolation"] == "CONTAINER_NOT_MICROVM"
     assert m.round() == []
 
 
