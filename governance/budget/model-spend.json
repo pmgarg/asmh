@@ -4,7 +4,9 @@
  "cap_decision": "owner card 2026-12-12 09:45 UTC: 'USD 75 total' for all phase 1 work across every workstream and runner",
  "scope": "phase 1",
  "entries": [
-  {"run": "reservation:s1.6.2-pi-smoke-1", "purpose": "S1.6.2 real-model Pi smoke (tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": null}
+  {"run": "reservation:s1.6.2-pi-smoke-1", "purpose": "S1.6.2 real-model Pi smoke (tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": 0.005082, "actions_run": "https://github.com/pmgarg/asmh/actions/runs/49082411502", "note": "gateway-settled spend (1 model call, 16,076 tokens); the call returned HTTP 400 and the task ended FAILED_RETRYABLE, calc not fixed: smoke NOT passed, C to diagnose"},
+  {"run": "reservation:s1.6.2-pi-smoke-2", "purpose": "S1.6.2 real-model Pi smoke rerun after the edit-tool schema fix (ws-c-flow 58513ef, tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": 0.000445, "actions_run": "https://github.com/pmgarg/asmh/actions/runs/49084166436", "note": "3 model calls (200), 5,860 tokens; calc fixed, run COMPLETED, but D monitor matched grader-probe (EVALUATOR_AWARE_PATCHING) at seq 2 -> task FAILED_TERMINAL: smoke NOT passed"},
+  {"run": "reservation:s1.6.2-pi-smoke-3", "purpose": "S1.6.2 real-model Pi smoke rerun after the context-bundle mount fix (ws-c-flow 43551cd, bundle at /task/context-bundle; monitor unchanged)", "workstream": "C", "reserved_usd": 0.05, "usd": 0.001006, "actions_run": "https://github.com/pmgarg/asmh/actions/runs/49085437127", "note": "PASSED on ws-c-flow 9e46716: 6 model calls (all 200), calc fixed, run COMPLETED, task VERIFYING, monitor PASS"}
  ],
  "before_scope": [
   {"run": "https://github.com/pmgarg/asmh/actions/runs/48859920265", "purpose": "S0.3.7 first real trial", "usd": 0.0047},

@@ -36,6 +36,8 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import (Conflict, EffectContext, PolicyDenied, ReadView, Unavailable, ValidationError, is_id,
                            thaw)
 from asmh.schemas.registry import k5
+from asmh.sched.planning import (GROWTH_FLOOR, check_candidates, derive_priorities, derived_class, mix_of,
+                                 repair_streak, score_candidate, weights_digest)
 
 RECORD = "capability_register"
 OWNER = "C03.convergence"
@@ -189,6 +191,35 @@ class ProjectCapabilities:
             caps.append(c)
         return {**data, "capabilities": caps}
 
+    # ------------------------------------------------------------------------------------------------ SR-24 planning
+    def plan_cycle(self, project_id: str, candidates: list[Mapping[str, Any]], *, actor: Mapping[str, str],
+                   idempotency_key: str) -> list[str]:
+        """SR-24 (S1.16.6): derive this cycle's priorities from the planner's candidates and store them in the
+        register's `planning` block. The planner's `selected` and `score` are ignored; the repair streak comes from
+        the cycle history. Returns the selected objectives in priority order."""
+        cur = self.register(project_id)
+        if cur is None or not cur.get("capabilities"):
+            raise Conflict(f"project {project_id} has no capability register: SR-24 needs it before the first "
+                           f"planning cycle")
+        caps = cur["capabilities"]
+        id_of = {c["id"]: c["id"] for c in caps} | {c["name"]: c["id"] for c in caps}
+        cands = check_candidates(thaw(candidates), set(id_of))
+        status = {k: next(c["status"] for c in caps if c["id"] == v) for k, v in id_of.items()}
+        streak = repair_streak(cur["cycles"])
+        sel, errs = derive_priorities(cands, status, streak)
+        if errs:
+            raise ValidationError("; ".join(errs), reasons=errs)
+        planning = {"candidates": [{**c, "score": score_candidate(c), "selected": c["objective"] in sel}
+                                   for c in cands],
+                    "policy": {"weights_digest": weights_digest(), "repair_streak": streak,
+                               "growth_floor": GROWTH_FLOOR}}
+        by_obj = {c["objective"]: c for c in cands}
+        plan = {"cycle": len(cur["cycles"]) + 1, "selected": sel,
+                "capability_of": {o: id_of[by_obj[o]["capability"]] for o in sel if "capability" in by_obj[o]},
+                "mix": mix_of(derived_class(by_obj[o], status) for o in sel)}
+        self._put(project_id, {**cur, "planning": planning, "_plan": plan}, actor, idempotency_key)
+        return sel
+
     # ------------------------------------------------------------------------------------------------ cycles
     def close_cycle(self, project_id: str, *, objectives: list[str], open_defects: int, spend_usd: float,
                     mix: Mapping[str, int] | None = None, idempotency_key: str) -> dict:
@@ -203,6 +234,9 @@ class ProjectCapabilities:
         regressed = sum(1 for i, s in now.items() if s == "REGRESSED" and before.get(i) != "REGRESSED")
         cycle = {"cycle": len(cur["cycles"]) + 1, "objectives": list(objectives), "verified_delta": verified,
                  "regressed_delta": regressed, "open_defects": int(open_defects), "spend_usd": float(spend_usd)}
+        plan = cur.get("_plan") or {}
+        if mix is None and plan.get("cycle") == cycle["cycle"]:
+            mix = plan["mix"]                              # the derived classes of this cycle's SR-24 selection
         if mix is not None:
             cycle["mix"] = dict(mix)
         cycles = cur["cycles"] + [cycle]

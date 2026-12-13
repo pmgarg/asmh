@@ -22,8 +22,11 @@ are recorded as cancel requests right after (the scheduler cancels them with T18
    may raise it, never lower it: the stored class is max(declared, project), because verification depth (D's
    select_levels), gate applicability and model routes read it. A project without a known risk class admits nothing.
 
-Not here: SR-24 (objectives of build work must be the planning cycle's derived priorities) belongs to the capability
-register and planning cycle (C03.6, S1.6.x/S1.2.x), and K10 incident repairs to phase 6 (R31).
+8. SR-24 (S1.16.6, FR-TG-10, reviewer 3 AT3-05, reviewer 2 A8): IMPLEMENTATION and REPAIR tasks are admitted only
+   after a planning cycle derived the priorities (asmh.sched.planning, stored in the capability register); their
+   objective must be a derived priority and their criteria must belong to the selected capability.
+
+Not here: K10 incident repairs (phase 6, R31).
 """
 from __future__ import annotations
 
@@ -47,6 +50,8 @@ def effective_risk(declared: str, project_risk: str | None) -> str:
     if project_risk not in RISK_ORDER:
         raise ValidationError(f"project risk class {project_risk!r} is unknown: no task can be admitted")
     return max(declared, project_risk, key=RISK_ORDER.index)
+from asmh.sched.convergence import RECORD as CAPABILITY_REGISTER
+from asmh.sched.planning import build_task_errors
 from asmh.sched.project import approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
 
@@ -148,6 +153,8 @@ class PlannerAdmission:
             errs.append("FR-TG-01: duplicate client_ref")
         for a in body["add_tasks"]:
             errs += self._task_errors(view, a, objectives, approved, request_ok)
+        reg = view.projection(f"record:{CAPABILITY_REGISTER}", pid)
+        errs += build_task_errors(view, None if reg is None else thaw(reg.data), body["add_tasks"])   # 8. SR-24
         existing = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}
         removed = set(body.get("remove_task_ids", []))
         for rid in sorted(removed):

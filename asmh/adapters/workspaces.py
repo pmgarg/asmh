@@ -1,0 +1,124 @@
+"""Increment workspaces: RequestBuilder's `workspace` port on the composed control plane (S1.17.8, FR-CX-05).
+
+A task's run starts in a workspace warm-started from the project's latest VERIFIED baseline, never from a fresh
+checkout of whatever a branch points at:
+
+* the first start of a task calls the control plane's increment port (`ControlPlane.increment_workspace`: D's
+  record:verified_baseline written once by the integration controller, its evidence re-verified against B's store
+  and the versions in force, the merge commit checked out with the integration-verified tree, as a self-contained
+  repository with no link back to the project repository) into a staging directory, records
+  `record:increment_workspace` for the task (ref, staging name, mode, baseline digest, workspace commit), then
+  renames the staging directory to `<root>/inc/<task id>`;
+* later starts of the same task (a retry, a redelivered start) reuse that workspace only while it is still a git
+  repository whose history contains the recorded baseline commit; anything else is refused. A crash between the
+  record and the rename is finished by the next start (the recorded staging directory is renamed);
+* no verified baseline, a forged or rewritten baseline, or evidence that no longer verifies: the increment port
+  raises PreconditionFailed and the start is refused (no fallback checkout);
+* the mount mode is the trust-zone profile's (B's role matrix): builder rw, planner ro; a role whose profile has no
+  workspace mount gets no workspace at all (PolicyDenied).
+
+A staging directory left by a crash before the record (no record: no run ever received it) is ours by name and is
+removed before the next checkout. A directory at the task's ref with no record is not ours: refused, never deleted.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import uuid
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from asmh.core.api import PolicyDenied, PreconditionFailed, thaw
+
+RECORD = "increment_workspace"
+ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
+
+
+def _git(cwd: Path, *args: str) -> tuple[int, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env, check=False)
+    return r.returncode, r.stdout.strip()
+
+
+def workspace_mode(role: Any) -> str:
+    """The workspace mount mode of a role's trust-zone profile (B's role matrix); PolicyDenied if it has none."""
+    from asmh.security.api import role_matrix
+    row = role_matrix().get(role) if isinstance(role, str) else None
+    mode = None if row is None else row["stores"].get("workspace")
+    if mode not in ("ro", "rw"):
+        raise PolicyDenied(f"role {role!r} has no workspace mount in its trust-zone profile (fail closed)")
+    return mode
+
+
+class IncrementWorkspaces:
+    """`workspace(task) -> {ref, mode}` for RequestBuilder. `increment(task_id, *, repo, workspace)` is the control
+    plane's increment port (returns an IncrementStart); `engine.put_record` / `store.read` persist the per-task
+    workspace so a restarted control plane reuses it."""
+
+    def __init__(self, engine: Any, increment: Callable[..., Any], *, repo: str | os.PathLike,
+                 root: str | os.PathLike):
+        self.engine, self.increment = engine, increment
+        self.repo, self.root = Path(repo).resolve(), Path(root).resolve()
+
+    def ref_of(self, task_id: str) -> str:
+        if not isinstance(task_id, str) or not task_id or "/" in task_id or task_id.startswith("."):
+            raise PolicyDenied(f"not a task id: {task_id!r}")
+        return f"inc/{task_id}"
+
+    def ref_for_run(self, run_id: str) -> str:
+        """The run's task's workspace ref, for ContainerSandboxBackend(workspace_ref_of=...): deterministic, so B's
+        sandbox.create can plan the mount before runtime.start has checked the workspace out."""
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+        if run is None:
+            raise PreconditionFailed(f"no run {run_id}")
+        return self.ref_of(run.data.get("task_id"))
+
+    def record(self, task_id: str) -> dict[str, Any] | None:
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RECORD}", task_id)
+        return None if p is None else thaw(p.data)
+
+    def __call__(self, task: Mapping[str, Any]) -> dict[str, str]:
+        task_id = task.get("id")
+        mode = workspace_mode(task.get("role"))
+        ref = self.ref_of(task_id)
+        path = self.root / ref
+        rec = self.record(task_id)
+        if rec is not None:
+            self._finish_or_check(rec, path)
+            return {"ref": rec["ref"], "mode": rec["mode"]}
+        if path.exists() or path.is_symlink():
+            raise PreconditionFailed(f"{path} exists but no increment workspace was recorded for {task_id}: "
+                                     "refusing to use or remove it")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for old in path.parent.glob(f".staging-{task_id}-*"):          # ours by name, never handed to a run
+            shutil.rmtree(old)
+        staging = f".staging-{task_id}-{uuid.uuid4().hex[:12]}"
+        start = self.increment(task_id, repo=self.repo, workspace=path.parent / staging)
+        self.engine.put_record(RECORD, task_id, {
+            "task_id": task_id, "ref": ref, "staging": staging, "mode": mode,
+            "baseline_digest": start.baseline_digest, "workspace_commit": start.workspace_commit,
+            "evidence": list(start.evidence)},
+            project_id=task.get("project_id"), actor=ACTOR, idempotency_key=f"checkout:{task_id}")
+        os.rename(path.parent / staging, path)
+        return {"ref": ref, "mode": mode}
+
+    def _finish_or_check(self, rec: Mapping[str, Any], path: Path) -> None:
+        if rec.get("ref") != self.ref_of(rec.get("task_id")):
+            raise PreconditionFailed(f"increment workspace record of {rec.get('task_id')} names another ref")
+        staged = path.parent / str(rec.get("staging"))
+        if not path.exists() and not path.is_symlink() and staged.is_dir():
+            os.rename(staged, path)                          # crash between record and rename: finish it
+        if path.is_symlink() or not (path / ".git").is_dir():
+            raise PreconditionFailed(f"increment workspace of {rec['task_id']} is gone or not a self-contained "
+                                     "repository: not checked out again")
+        rc, _ = _git(path, "merge-base", "--is-ancestor", rec["workspace_commit"], "HEAD")
+        if rc != 0:
+            raise PreconditionFailed(f"increment workspace of {rec['task_id']} no longer descends from its "
+                                     f"verified baseline {rec['workspace_commit']}")
+
+
+__all__ = ["ACTOR", "RECORD", "IncrementWorkspaces", "workspace_mode"]

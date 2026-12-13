@@ -2577,7 +2577,7 @@
    ]
   },
   "S1.1.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_event_log_isolation.py",
     "tests/dev/test_store_placement.py",
@@ -2587,7 +2587,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-19.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-19.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "requirements": [
     "FR-CP-03"
@@ -2649,7 +2651,7 @@
    ]
   },
   "S1.2.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-a-batch-10.md",
     "governance/handoffs/phase1-ws-a-batch-11.md",
@@ -2694,7 +2696,9 @@
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    }
   },
   "S1.2.2": {
@@ -2756,7 +2760,7 @@
    "note": "Batch 11 (S1.2.1) adds the FAILED_RETRYABLE recovery pass to tick(); the S1.2.3 acceptance tests still pass on it."
   },
   "S1.2.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_planner_admission.py",
     "governance/handoffs/phase1-ws-a-batch-07.md"
@@ -2765,8 +2769,8 @@
    "candidate": {
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-07.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "requirements": [
     "FR-TG-01",
@@ -2823,7 +2827,7 @@
    "note": "Engine gained EffectContext.transition (nested K2 transition in the same transaction) and put_record(then=) for the four non-machine dependency types."
   },
   "S1.2.6": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_cancellation.py",
     "governance/handoffs/phase1-ws-a-batch-17.md"
@@ -2846,7 +2850,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-17.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-17.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "evidence_scope": "INTEGRATED",
    "integration_pending": [
@@ -2863,7 +2869,7 @@
    ]
   },
   "S1.2.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_scheduler.py",
     "tests/dev/test_planner_admission.py",
@@ -2874,8 +2880,8 @@
    "candidate": {
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-07.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "requirements": [
     "FR-TG-07"
@@ -2918,7 +2924,7 @@
    ]
   },
   "S1.2.9": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_combined_machines.py",
     "governance/handoffs/phase1-ws-a-batch-18.md"
@@ -2944,7 +2950,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-18.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-18.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "evidence_scope": "COMPONENT"
   },
@@ -2981,7 +2989,7 @@
    ]
   },
   "S1.3.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_checkpoints.py",
     "governance/handoffs/phase1-ws-a-batch-15.md",
@@ -3009,7 +3017,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3143,7 +3153,7 @@
    ]
   },
   "S1.3.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_task_run_machines.py",
     "governance/handoffs/phase1-ws-a-batch-21.md"
@@ -3172,7 +3182,9 @@
    "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq comes from the S1.3.1 checkpoints written for the run (0 when none)",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    }
   },
   "S1.4.1": {
@@ -3360,17 +3372,17 @@
     "tests/dev/test_role_sandbox.py",
     "tests/dev/test_identity_tools.py",
     "governance/handoffs/phase1-ws-b-batch-10.md",
-    "https://github.com/pmgarg/asmh/actions/runs/49070003224"
+    "https://github.com/pmgarg/asmh/actions/runs/49082553179"
    ],
    "independent_review": null,
    "evidence_scope": "COMPONENT",
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "4f7a3e2bec96eef35347daa813a523bb5489c7c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49070003225",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49070003224"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3386,12 +3398,13 @@
     "tests/dev/test_role_sandbox.py::test_run_api_cells_against_the_real_api",
     "tests/dev/test_role_sandbox.py::test_run_api_cell_fails_on_a_wrong_status",
     "tests/dev/test_role_sandbox.py::test_controller_drives_the_product_through_the_vsock_handshake",
-    "tests/dev/test_role_sandbox.py::test_judge_relay_joins_only_through_the_controller",
+    "tests/dev/test_role_sandbox.py::test_judge_reaches_the_candidate_only_through_the_gateway_and_the_controller",
     "tests/dev/test_role_sandbox.py::test_vsock_cells_fail_closed_without_vsock",
     "tests/dev/test_role_sandbox.py::test_frozen_candidate_store_holds_the_installed_product",
     "tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation",
     "tests/dev/test_identity_tools.py::test_api_token_verifier_run_human_stale_and_unknown",
-    "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only"
+    "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only",
+    "tests/dev/test_role_sandbox.py::test_guest_classifies_a_non_gateway_answer"
    ],
    "code_refs": [
     "asmh/security/roles.py",
@@ -3400,8 +3413,7 @@
     "tools/role_sandbox.py"
    ],
    "limitations": [
-    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage",
-    "judge-to-candidate path is a raw controller relay until D's TestInterfaceGateway (ws-d-batch-19) is in main"
+    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage"
    ]
   },
   "S1.4.5": {
@@ -3477,16 +3489,17 @@
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
-    "https://github.com/pmgarg/asmh/actions/runs/48968116586"
+    "https://github.com/pmgarg/asmh/actions/runs/48968116586",
+    "tests/dev/test_run_effects.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
-    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/48976802689"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3510,13 +3523,19 @@
     "tests/dev/test_roles.py::test_builder_research_and_verifier_rows",
     "tests/dev/test_roles.py::test_plan_vm_refuses_outside_the_profile",
     "tests/dev/test_roles.py::test_verification_roles_need_the_mount_plan_check",
-    "tests/dev/test_roles.py::test_role_probe_checks_cells"
+    "tests/dev/test_roles.py::test_role_probe_checks_cells",
+    "tests/dev/test_run_effects.py::test_handlers_register_under_the_k2_owners",
+    "tests/dev/test_run_effects.py::test_sandbox_create_plans_the_profile_and_is_idempotent",
+    "tests/dev/test_run_effects.py::test_destroy_without_create_still_tears_down_and_records",
+    "tests/dev/test_run_effects.py::test_no_profile_or_verification_profile_without_mount_check_fails_closed",
+    "tests/dev/test_run_effects.py::test_state_directories_are_never_mounted"
    ],
    "code_refs": [
     "asmh/security/roles.py",
     "asmh/security/sandbox.py",
     "asmh/security/probes/role_probe.py",
-    "tools/role_sandbox.py"
+    "tools/role_sandbox.py",
+    "asmh/security/run_effects.py"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -3525,16 +3544,17 @@
    "evidence": [
     "tests/dev/test_egress_proxy.py",
     "tests/dev/test_role_sandbox.py",
-    "governance/handoffs/phase1-ws-b-batch-05c.md"
+    "governance/handoffs/phase1-ws-b-batch-05c.md",
+    "tests/dev/test_run_effects.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-05c.md",
-    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/48971128764"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3553,13 +3573,17 @@
     "tests/dev/test_egress_proxy.py::test_credential_injected_at_proxy_and_never_returned",
     "tests/dev/test_egress_proxy.py::test_credential_misuse_is_refused_before_the_vault_is_read",
     "tests/dev/test_egress_proxy.py::test_redirect_is_returned_not_followed",
-    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm"
+    "tests/dev/test_role_sandbox.py::test_probe_proxy_cells_against_the_real_proxy_without_a_vm",
+    "tests/dev/test_run_effects.py::test_handlers_register_under_the_k2_owners",
+    "tests/dev/test_run_effects.py::test_credentials_revoke_waits_for_the_lease_then_refuses_injection",
+    "tests/dev/test_run_effects.py::test_revocations_survive_a_restart"
    ],
    "code_refs": [
     "asmh/security/egress_proxy.py",
     "asmh/security/broker.py",
     "tools/role_sandbox.py",
-    "asmh/security/probes/role_probe.py"
+    "asmh/security/probes/role_probe.py",
+    "asmh/security/run_effects.py"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -3731,7 +3755,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
@@ -3745,7 +3769,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-RT-01",
@@ -3845,7 +3871,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md"
    },
    "requirements": [
     "FR-AD-03",
@@ -3871,7 +3897,8 @@
     "tests/dev/test_pi_adapter.py::test_pi_adapter_has_no_model_path_but_the_runs_gateway",
     "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway",
     "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
-    "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model"
+    "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model",
+    "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -3960,7 +3987,7 @@
    ]
   },
   "S1.6.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md"
@@ -3968,7 +3995,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "NFR-PT-01"
@@ -4100,17 +4129,15 @@
    }
   },
   "S1.6.7": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
-    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md"
    },
    "requirements": [
     "FR-RT-15"
@@ -4124,7 +4151,8 @@
     "tests/dev/test_pi_adapter.py::test_tool_probe_fails_a_runtime_whose_edit_guard_is_off",
     "tests/dev/test_pi_adapter.py::test_edit_guard_fails_closed_without_the_linter",
     "tests/dev/test_pi_adapter.py::test_language_detection_keeps_the_guard_on",
-    "tests/dev/test_pi_adapter.py::test_e111_and_write_guard"
+    "tests/dev/test_pi_adapter.py::test_e111_and_write_guard",
+    "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -4286,7 +4314,7 @@
    ]
   },
   "S1.7.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
@@ -4294,7 +4322,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-RQ-06"
@@ -5637,7 +5667,7 @@
    }
   },
   "S1.14.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "tests/dev/test_telemetry.py",
@@ -5645,10 +5675,8 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-api",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-07.md",
-    "commit": "995dfe8ba03020d87f4dfc5762b9d8e907d36b55",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48986580659"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-14.md"
    },
    "requirements": [
     "FR-RT-09",
@@ -5668,9 +5696,10 @@
     "tests/dev/test_telemetry.py::test_completeness_finds_every_gap",
     "tests/dev/test_telemetry.py::test_overhead_is_control_plane_time_over_run_wall_time",
     "tests/dev/test_telemetry.py::test_otlp_json_export_shape",
-    "tests/dev/test_telemetry.py::test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes"
+    "tests/dev/test_telemetry.py::test_model_tap_reads_usage_from_streamed_responses_without_changing_bytes",
+    "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "component": [
@@ -5684,17 +5713,23 @@
      ],
      "runtime": [
       "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+      "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)"
+     "item": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)",
+     "exercised": "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api (A composes the collector in checkpoint 8; the Pi trace tree is the integrated test below)"
     }
    ],
    "integrated_tests": [
-    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+    "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
    ]
   },
   "S1.14.3": {
@@ -5861,12 +5896,52 @@
    "independent_review": null
   },
   "S1.16.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "CANDIDATE_READY",
+   "evidence": [
+    "tests/dev/test_sr24_planning.py",
+    "governance/handoffs/phase1-ws-a-batch-26.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-TG-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_sr24_planning.py::test_derivation_equals_the_reference_kernel",
+    "tests/dev/test_sr24_planning.py::test_change_scenario_repairs_the_regressed_capability_before_the_new_feature",
+    "tests/dev/test_sr24_planning.py::test_budget_fit_zero_is_never_selected_and_at_most_three",
+    "tests/dev/test_sr24_planning.py::test_growth_slot_is_reserved_after_three_repair_only_cycles",
+    "tests/dev/test_sr24_planning.py::test_the_repair_streak_is_derived_from_the_cycle_history",
+    "tests/dev/test_sr24_planning.py::test_no_build_work_before_a_planning_cycle_at3_05",
+    "tests/dev/test_sr24_planning.py::test_only_derived_priorities_are_admitted",
+    "tests/dev/test_sr24_planning.py::test_build_criteria_must_belong_to_the_selected_capability_rx2_a8"
+   ],
+   "code_refs": [
+    "asmh/sched/planning.py",
+    "asmh/sched/convergence.py",
+    "asmh/sched/admission.py",
+    "asmh/sched/composition.py",
+    "tests/dev/test_sr24_planning.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-26.md",
+    "commit": "4c89046e569d7615852f323aad7aa9fe4b3f44eb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49083492522"
+   },
+   "evidence_scope": "INTEGRATED",
+   "integration_pending": [
+    {
+     "item": "A: composed capability evidence (ControlPlane criterion_results from B's EvidenceStore) and SR-24 on the composed plane: T12 VERIFIED, stale evidence REGRESSED, repair planned first",
+     "exercised": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth"
+    }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth",
+    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
+   ]
   },
   "S1.16.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
@@ -5874,7 +5949,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
+    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
    },
    "requirements": [
     "FR-RT-16"
@@ -6001,7 +6078,9 @@
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
     "governance/handoffs/phase1-ws-d-batch-19.md",
-    "governance/handoffs/phase1-ws-d-batch-21.md"
+    "governance/handoffs/phase1-ws-d-batch-21.md",
+    "tests/dev/test_intake_baseline.py",
+    "governance/handoffs/phase1-ws-d-batch-22.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6019,11 +6098,16 @@
     "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
     "tests/dev/test_integration_controller.py::test_any_merge_check_failing_after_authorisation_stops_the_call",
     "tests/dev/test_integration_controller.py::test_only_builders_request_and_checks_are_required",
-    "tests/dev/test_integration_controller.py::test_reconciled_merge_records_the_projects_verified_baseline_once"
+    "tests/dev/test_integration_controller.py::test_reconciled_merge_records_the_projects_verified_baseline_once",
+    "tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval",
+    "tests/dev/test_intake_baseline.py::test_baseline_0_is_refused_once_a_verified_increment_baseline_exists",
+    "tests/dev/test_intake_baseline.py::test_baseline_0_needs_this_projects_granted_human_discovery_approval_of_the_current_report",
+    "tests/dev/test_intake_baseline.py::test_baseline_0_refused_when_the_approval_is_not_current_or_the_greenfield_head_is_not_empty",
+    "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-21",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-21.md"
+    "branch": "phase1/ws-d-batch-22",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md"
    },
    "integration_pending": [
     {
@@ -6055,13 +6139,18 @@
      "with": "A+C",
      "item": "compose IntegrationController(..., baseline=BaselineSources(config_digest, capability_register_digest, build_artifacts)); C's increment start reads latest_verified_baseline(engine, pid) and checks evidence against verified_commit and the checkout tree against tree",
      "exercise": "checkpoint flow before phase 1 exit"
+    },
+    {
+     "with": "A+C",
+     "item": "CR-0010: compose IntegrationController.record_intake_baseline(approval_id, approvals=cp.approvals, approval_problems=<B currency check of a GRANTED approval>) after P02; C's start_increment accepts evidence [] only for sequence 0 with basis OWNER_ACCEPTED_INTAKE and checks approval_current(DISCOVERY)",
+     "exercise": "checkpoint 9 integrated test"
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 21: a reconciled merge records record:verified_baseline for C's warm start (S1.17.8); back to IMPLEMENTED until this commit's CI is recorded"
+   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded"
   },
   "S1.17.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_checkpoints.py",
     "governance/handoffs/phase1-ws-a-batch-20.md",
@@ -6090,7 +6179,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "evidence_scope": "INTEGRATED",
    "integration_pending": [
@@ -6333,25 +6424,39 @@
    "evidence": [
     "tests/dev/test_context_manager.py",
     "governance/handoffs/phase1-ws-c-batch-03.md",
-    "governance/handoffs/phase1-ws-c-batch-09.md"
+    "governance/handoffs/phase1-ws-c-batch-09.md",
+    "tests/dev/test_increment_workspace.py"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md"
    },
    "requirements": [
     "FR-CX-05"
    ],
    "code_refs": [
-    "asmh/context/warmstart.py"
+    "asmh/context/warmstart.py",
+    "asmh/adapters/workspaces.py",
+    "asmh/adapters/runflow.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
     "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
     "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused",
     "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_checks_evidence_on_the_candidate_and_checks_out_the_verified_tree",
-    "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused"
+    "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused",
+    "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+    "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+    "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+    "tests/dev/test_increment_workspace.py::test_the_task_workspace_is_reused_only_while_it_descends_from_its_baseline",
+    "tests/dev/test_increment_workspace.py::test_the_mount_mode_is_the_trust_zone_profiles",
+    "tests/dev/test_increment_workspace.py::test_crashes_around_the_checkout_are_recovered_and_a_foreign_directory_is_refused",
+    "tests/dev/test_increment_workspace.py::test_the_increment_workspace_is_self_contained",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline",
+    "tests/dev/test_context_manager.py::test_baseline_0_starts_from_the_owner_accepted_intake_commit_while_its_approval_is_current",
+    "tests/dev/test_context_manager.py::test_an_intake_basis_is_never_accepted_with_evidence_at_another_sequence_or_as_a_merge",
+    "tests/dev/test_context_manager.py::test_without_the_intake_basis_an_evidence_free_baseline_stays_refused_even_with_a_current_approval"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -6360,14 +6465,37 @@
       "tests/dev/test_context_manager.py::test_new_increment_starts_from_the_verified_baseline_with_an_empty_conversation",
       "tests/dev/test_context_manager.py::test_revoked_stale_foreign_or_unknown_evidence_refuses_the_warm_start",
       "tests/dev/test_context_manager.py::test_evidence_free_or_malformed_baseline_and_reused_workspace_are_refused"
+     ],
+     "composed": [
+      "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+      "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+      "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+      "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+      "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
+     ],
+     "runtime": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "baseline evidence is signed and verified through B's store and checked out with git; the ControlPlane does not yet call start_increment for a new increment (A's scheduler)"
+     "item": "baseline evidence is signed and verified through B's store and checked out with git; the ControlPlane does not yet call start_increment for a new increment (A's scheduler)",
+     "exercised": "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline (RequestBuilder workspace port = IncrementWorkspaces over ControlPlane.increment_workspace on the real runtime path); A: tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline; real Pi container: tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
+    },
+    {
+     "item": "CR-0010 baseline 0: A composes approval_current and passes sequence/basis in ControlPlane.increment_workspace; D writes the sequence-0 record (checkpoint 9 integrated test)"
     }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+    "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+    "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+    "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+    "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
    ]
   },
   "S1.17.9": {
@@ -6406,7 +6534,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.17.11": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_structural_conformance.py",
     "governance/handoffs/phase1-ws-a-batch-22.md"
@@ -6441,7 +6569,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-22.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-25.md",
+    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -6631,7 +6761,13 @@
     {
      "with": "B",
      "item": "S1.4.4 test_interface_only cells: tools/role_sandbox.py boots candidate_blackbox/semantic_judge with asmh.verify.test_interface.TestInterfaceGateway on the helper's allowed port (upstream = the candidate's declared interface) and runs interface_cells(declared_routes(manifest)) from inside the VM; host checks cell_problems",
-     "exercise": "KVM role-sandbox run before phase 1 exit"
+     "exercise": "KVM role-sandbox run before phase 1 exit",
+     "exercised": {
+      "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553179",
+      "branch": "phase1/ws-b-policy",
+      "commit": "eb6e8dd",
+      "result": "KVM role sandbox: semantic_judge VM reached the candidate VM only through TestInterfaceGateway (declared_routes of the sample manifest, upstream = controller forwarder to candidate vsock); all interface_cells as expected in the guest; host cell_problems == []"
+     }
     }
    ],
    "note": "batch 19: product test interface route (test_interface_only): controller-owned gateway serving only the registered manifest's declared operations; candidate commit + CI to be recorded"
