@@ -3640,7 +3640,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
@@ -3654,9 +3654,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-10.md",
-    "commit": "3090d84f40d9cac5e2668ee299657ef56745c222",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49025574509"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
    },
    "requirements": [
     "FR-RT-01",
@@ -3692,7 +3690,12 @@
     "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
     "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease",
     "tests/dev/test_runflow.py::test_recovery_relaunches_requested_runs_once",
-    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record"
+    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record",
+    "tests/dev/test_runflow.py::test_heartbeat_before_expiry_renews_the_lease_and_keeps_authority_past_the_old_expiry",
+    "tests/dev/test_runflow.py::test_heartbeat_at_expiry_is_refused_and_renews_nothing",
+    "tests/dev/test_runflow.py::test_heartbeat_with_an_old_token_is_refused_and_renews_nothing",
+    "tests/dev/test_runflow.py::test_a_replayed_heartbeat_renews_once",
+    "tests/dev/test_runflow.py::test_renewal_refused_by_the_lease_manager_answers_409_with_its_reason"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -3738,7 +3741,7 @@
    ]
   },
   "S1.6.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md",
@@ -3747,9 +3750,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-11.md",
-    "commit": "3090d84f40d9cac5e2668ee299657ef56745c222",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49025574509"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
    },
    "requirements": [
     "FR-AD-03",
@@ -3758,12 +3759,13 @@
    ],
    "code_refs": [
     "asmh/adapters/pi/adapter.py",
-    "asmh/adapters/pi/runtime.py",
     "asmh/adapters/pi/asmh_extension.ts",
     "asmh/adapters/pi/channel.py",
     "asmh/adapters/pi/image/Dockerfile",
-    "tools/build_pi_image.sh",
-    "asmh/adapters/pi/model_channel.py"
+    "asmh/adapters/pi/model_channel.py",
+    "asmh/adapters/pi/runtime.py",
+    "asmh/adapters/runflow.py",
+    "tools/build_pi_image.sh"
    ],
    "acceptance_tests": [
     "tests/dev/test_pi_adapter.py::test_pi_run_end_to_end_with_harness_tools",
@@ -3772,9 +3774,11 @@
     "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest",
     "tests/dev/test_pi_adapter.py::test_exhausted_budget_refuses_the_model_call_before_it_is_made",
     "tests/dev/test_pi_adapter.py::test_pi_adapter_has_no_model_path_but_the_runs_gateway",
-    "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway"
+    "tests/dev/test_pi_adapter.py::test_start_refused_when_the_control_plane_builds_no_gateway",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+    "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "runtime": [
@@ -3790,14 +3794,17 @@
      ],
      "composed": [
       "tests/dev/test_runflow.py::test_model_channel_reserves_on_the_control_planes_budget_before_any_call",
-      "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
+      "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+      "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "Pi runs in a real container against the B2 endpoints, but run state comes from the K1 test double; the composed path is shown with the process adapter (test_runflow)"
+     "item": "Pi runs in a real container against the B2 endpoints, but run state comes from the K1 test double; the composed path is shown with the process adapter (test_runflow)",
+     "exercised": "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
     },
     {
      "item": "Composition root must build PiAdapter(model_gateway_for=...) with B's RoutedGateway(run_budget=cp.budget, run_id=run) per run (workstream A, asmh/sched/composition.py)",
@@ -3805,7 +3812,9 @@
     }
    ],
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
+    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
+    "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
    ]
   },
   "S1.6.3": {
@@ -4165,17 +4174,15 @@
    ]
   },
   "S1.7.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-requirements",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md",
-    "commit": "633e31de8f14baef89c1412c8d1cb47010557e88",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958205820"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
    },
    "requirements": [
     "FR-RQ-06"
@@ -4188,9 +4195,11 @@
     "tests/dev/test_requirements.py::test_child_within_scope_waits_for_independent_review_then_q06",
     "tests/dev/test_requirements.py::test_child_within_scope_confirmed_by_qa_reaches_approved",
     "tests/dev/test_requirements.py::test_derive_needs_the_current_approved_parent",
-    "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel"
+    "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel",
+    "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
+    "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "engine": [
@@ -4199,14 +4208,23 @@
       "tests/dev/test_requirements.py::test_child_within_scope_confirmed_by_qa_reaches_approved",
       "tests/dev/test_requirements.py::test_derive_needs_the_current_approved_parent",
       "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel"
+     ],
+     "composed": [
+      "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
+      "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "consultation suspension is a persisted T07 on the real engine with C's guards; approvals are a test double, not B's ApprovalService"
+     "item": "consultation suspension is a persisted T07 on the real engine with C's guards; approvals are a test double, not B's ApprovalService",
+     "exercised": "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval"
     }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
+    "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
    ]
   },
   "S1.7.4": {
@@ -5515,6 +5533,9 @@
     {
      "item": "trace tree and overhead measured on a real Pi container run; telemetry is not yet ingested by the composed ControlPlane (A composes the collector)"
     }
+   ],
+   "integrated_tests": [
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
    ]
   },
   "S1.14.3": {
@@ -5686,17 +5707,15 @@
    "independent_review": null
   },
   "S1.16.7": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-pi",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-06.md",
-    "commit": "786e71598863dbe520a0a14540b1f4a18a6d8870",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48965896914"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md"
    },
    "requirements": [
     "FR-RT-16"
@@ -5709,9 +5728,10 @@
     "tests/dev/test_pi_adapter.py::test_packaged_baseline_is_the_frozen_contract",
     "tests/dev/test_pi_adapter.py::test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel",
     "tests/dev/test_pi_adapter.py::test_sr23_rejects_changes_to_mandatory_implementation_paths",
-    "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
+    "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "component": [
@@ -5721,10 +5741,16 @@
      ],
      "runtime": [
       "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
+   ]
   },
   "S1.16.8": {
    "status": "CANDIDATE_READY",

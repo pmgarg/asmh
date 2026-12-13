@@ -9,6 +9,7 @@ conformance tests. Only the predicates and effects no owner implements yet are s
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -49,11 +50,12 @@ class AllowAll:
 class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
-    def __init__(self, store, clock, workspace=None, *, probes_for=None):
+    def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
+                 context=None, telemetry=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.clock_dt = lambda: self.clock.at
-        self.adapter = ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
-                                      bundles={"bundle/1": BUNDLE})
+        self.adapter = adapter or ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
+                                                 bundles={"bundle/1": BUNDLE})
         decl = self.adapter.declare()
         self.probes = ProbeLedger([_rec(decl, c) for c in (probes_for if probes_for is not None else CAPS)])
         self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock_dt)
@@ -68,7 +70,8 @@ class RunPlatform(Platform):
         self.owners, self.standins = self.cp.owners, self.cp.standins
         self.prj = None
         self.sandbox = Sandbox(self.adapter)
-        builder = RequestBuilder(store, context=lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST},
+        builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
+                                 tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
                                  model=lambda t: (MODEL, PROFILE),
                                  workspace=lambda t: {"ref": "wt/1", "mode": "rw"}, clock=self.clock_dt)
@@ -79,7 +82,8 @@ class RunPlatform(Platform):
         self.launcher = RunLauncher(self.eng, self.catalogue)
         self.tokens: dict[str, str] = {}
         self.trajectory = TrajectoryRecorder(self.eng)
-        self.sink = EngineRunSink(self.eng, monitor=self.cp.monitor, trajectory=self.trajectory)
+        self.sink = EngineRunSink(self.eng, monitor=self.cp.monitor, trajectory=self.trajectory, telemetry=telemetry,
+                                  renew=self.cp.leases.renew)
         self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
             run_id=run, context_bundle_digest=BUNDLE_DIGEST))
         self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(AllowAll(), self.monitor,
@@ -367,3 +371,70 @@ def test_model_channel_reserves_on_the_control_planes_budget_before_any_call(pla
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ------------------------------------------------------------------------------------- heartbeat renewal (S1.17.2)
+
+def heartbeat(p, run, key=None, token=None, ts=None):
+    t = p.proj("task", p.proj("execution_run", run).data["task_id"])
+    body = {"run_id": run, "lease_id": t.data["lease_id"], "ts": ts or p.clock.iso(),
+            "fencing_token": t.data["lease_token"] if token is None else token,
+            "idempotency_key": key or "hb-" + new_id("evt")}
+    return p.b2.handle("heartbeat", run, token="wl-" + run, idempotency_key=body["idempotency_key"], body=body)
+
+
+def _exp(p, impl):
+    return p.proj("task", impl).data["lease_expires"]
+
+
+def test_heartbeat_before_expiry_renews_the_lease_and_keeps_authority_past_the_old_expiry(plat):
+    """FR-CP-15 through the real run API: a heartbeat 1 s before expiry renews the task's lease (A's lease manager,
+    policy TTL) and the ack carries the RENEWED expiry; a proposal 5 s after the old expiry is then accepted."""
+    impl, run, tok = started(plat)
+    old = _exp(plat, impl)
+    plat.clock.advance(seconds=old - plat.clock.ts() - 1)
+    r = heartbeat(plat, run)
+    new = _exp(plat, impl)
+    assert r.status == 200 and r.body["status"] == "OK" and new > old
+    assert r.body["expires_at"] == datetime.fromtimestamp(new, timezone.utc).isoformat().replace("+00:00", "Z")
+    plat.clock.advance(seconds=6)                                              # old expiry + 5 s
+    assert post(plat, run, "proposals", proposal(impl)).status == 202
+
+
+def test_heartbeat_at_expiry_is_refused_and_renews_nothing(plat):
+    impl, run, tok = started(plat)
+    old = _exp(plat, impl)
+    plat.clock.advance(seconds=old - plat.clock.ts())
+    r = heartbeat(plat, run)
+    assert r.status == 409 and r.body["reason"] == "LEASE_EXPIRED" and _exp(plat, impl) == old
+
+
+def test_heartbeat_with_an_old_token_is_refused_and_renews_nothing(plat):
+    impl, run, tok = started(plat)
+    old = _exp(plat, impl)
+    r = heartbeat(plat, run, token=tok + 1)
+    assert r.status == 409 and r.body["reason"] == "STALE_FENCING_TOKEN" and _exp(plat, impl) == old
+
+
+def test_a_replayed_heartbeat_renews_once(plat):
+    impl, run, tok = started(plat)
+    sent = plat.clock.iso()
+    first = heartbeat(plat, run, key="hb-replay-0001", ts=sent)
+    v = plat.proj("task", impl).version
+    plat.clock.advance(seconds=10)
+    again = heartbeat(plat, run, key="hb-replay-0001", ts=sent)                # the same request, resent
+    assert again.status == 200 and again.body == first.body and plat.proj("task", impl).version == v
+
+
+def test_renewal_refused_by_the_lease_manager_answers_409_with_its_reason(plat):
+    """The endpoint and the lease manager judge the same committed lease; if the manager still refuses (for example
+    a lease that changed between the endpoint's read and the renewal), the heartbeat is a 409, never an OK."""
+    from asmh.core.api import Conflict
+
+    impl, run, tok = started(plat)
+
+    def refuse(task_id, token):
+        raise Conflict("lease expired: worker authority has ended", task_id=task_id)
+    plat.sink._renew = refuse
+    r = heartbeat(plat, run)
+    assert r.status == 409 and r.body["reason"] == "LEASE_EXPIRED"
