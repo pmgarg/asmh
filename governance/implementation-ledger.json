@@ -5825,9 +5825,38 @@
    ]
   },
   "S1.16.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_side_effects.py",
+    "tests/dev/test_crash_recovery.py",
+    "governance/handoffs/phase1-ws-a-batch-29.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-14"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_side_effects.py::test_absence_is_confirmed_only_after_the_settle_window_and_two_agreeing_lookups",
+    "tests/dev/test_side_effects.py::test_a_present_observation_between_absences_resets_nothing_and_confirms",
+    "tests/dev/test_side_effects.py::test_absence_on_a_target_without_lookup_is_never_confirmed",
+    "tests/dev/test_side_effects.py::test_an_unknown_intent_blocks_a_new_claim_on_the_same_target",
+    "tests/dev/test_side_effects.py::test_a_mismatch_is_resolved_only_by_an_authenticated_owner_with_a_current_escalation",
+    "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated",
+    "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence"
+   ],
+   "code_refs": [
+    "asmh/core/intents.py",
+    "asmh/core/contracts/external-operations.yaml",
+    "asmh/core/api.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-29.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "The duplicate_effects and interrupted_deployment variants act on release deploy intents, which are runtime-disabled until phase 4; INV-13 after injected crashes is exercised on MERGE intents (test_crash_recovery). Composition (intent guards and the intent binds provider for ESCALATION approvals on the ControlPlane, reconcile_pending in the maintenance slot) lands at checkpoint 10."
+   ]
   },
   "S1.16.3": {
    "status": "CANDIDATE_READY",
