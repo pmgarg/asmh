@@ -1459,6 +1459,40 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     assert p.state("requirement", r.body["committed"]["id"]) == "DRAFT"
 
 
+def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_with_no_hand_fired_step(store):
+    """K2 condition triggers on the composed plane (asmh/sched/triggers.py): after each human or agent act the router
+    fires exactly the transitions whose guards now pass, and nothing earlier: discovery.approved (P02), the SPEC
+    grant (Q02) then spec.approved to RESEARCH for a new product (P03, never P04), research.concluded (P05) and
+    design.compiled (P07). Between the acts it fires nothing."""
+    p = Platform(store)
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    p.prj = new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")                 # request.accepted: the intake act
+    p.tick()
+    assert adv() == []
+    disc = p.task_of("DISCOVERY")
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
+    assert adv() == []                                                       # not granted yet
+    p.grant(apr)
+    assert adv() == ["P02"] and p.state("project", p.prj) == "REQUIREMENTS"
+    p.tick()
+    rid, spec = approved_requirement(p, p.task_of("ELICITATION"))
+    assert adv() == []
+    p.grant(spec, OWNER)
+    assert adv() == ["Q02", "P03"] and p.state("project", p.prj) == "RESEARCH"
+    assert adv() == []
+    expert_reviewed_research(p)
+    assert adv() == ["P05"] and p.state("project", p.prj) == "DESIGN"
+    p.tick()
+    assert adv() == []                                                       # no reviewed design record yet
+    manual_design(p)
+    assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
+    assert adv() == []
+
+
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
     p = Platform(store)
     with pytest.raises(ValidationError, match="offered twice"):
