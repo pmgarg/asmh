@@ -6051,7 +6051,9 @@
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
     "governance/handoffs/phase1-ws-d-batch-19.md",
-    "governance/handoffs/phase1-ws-d-batch-21.md"
+    "governance/handoffs/phase1-ws-d-batch-21.md",
+    "tests/dev/test_intake_baseline.py",
+    "governance/handoffs/phase1-ws-d-batch-22.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6069,11 +6071,16 @@
     "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
     "tests/dev/test_integration_controller.py::test_any_merge_check_failing_after_authorisation_stops_the_call",
     "tests/dev/test_integration_controller.py::test_only_builders_request_and_checks_are_required",
-    "tests/dev/test_integration_controller.py::test_reconciled_merge_records_the_projects_verified_baseline_once"
+    "tests/dev/test_integration_controller.py::test_reconciled_merge_records_the_projects_verified_baseline_once",
+    "tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval",
+    "tests/dev/test_intake_baseline.py::test_baseline_0_is_refused_once_a_verified_increment_baseline_exists",
+    "tests/dev/test_intake_baseline.py::test_baseline_0_needs_this_projects_granted_human_discovery_approval_of_the_current_report",
+    "tests/dev/test_intake_baseline.py::test_baseline_0_refused_when_the_approval_is_not_current_or_the_greenfield_head_is_not_empty",
+    "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-21",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-21.md"
+    "branch": "phase1/ws-d-batch-22",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md"
    },
    "integration_pending": [
     {
@@ -6105,10 +6112,15 @@
      "with": "A+C",
      "item": "compose IntegrationController(..., baseline=BaselineSources(config_digest, capability_register_digest, build_artifacts)); C's increment start reads latest_verified_baseline(engine, pid) and checks evidence against verified_commit and the checkout tree against tree",
      "exercise": "checkpoint flow before phase 1 exit"
+    },
+    {
+     "with": "A+C",
+     "item": "CR-0010: compose IntegrationController.record_intake_baseline(approval_id, approvals=cp.approvals, approval_problems=<B currency check of a GRANTED approval>) after P02; C's start_increment accepts evidence [] only for sequence 0 with basis OWNER_ACCEPTED_INTAKE and checks approval_current(DISCOVERY)",
+     "exercise": "checkpoint 9 integrated test"
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 21: a reconciled merge records record:verified_baseline for C's warm start (S1.17.8); back to IMPLEMENTED until this commit's CI is recorded"
+   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",

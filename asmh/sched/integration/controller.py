@@ -89,6 +89,7 @@ class MergeRequest:
 
 
 BASELINE_RECORD = "verified_baseline"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"           # git's empty tree (sha1)
 
 
 @dataclass(frozen=True)
@@ -289,6 +290,75 @@ class IntegrationController:
         if mr.status == "MERGED" and self.baseline is not None and self.engine is not None:
             self.record_baseline(mr)
         return rc
+
+    def record_intake_baseline(self, approval_id: str, *, approvals: Any, approval_problems: Callable[[Mapping], list],
+                               target_branch: str = "main") -> dict:
+        """CR-0010 baseline 0: the repository state the OWNER accepted at intake, recorded as `record:verified_baseline`
+        with sequence 0 (the first increment's warm start, FR-CX-05), as the integration controller.
+
+        `approval_id` names the project's DISCOVERY approval; `approvals.record(id)` returns it (B's K5 approval view) and
+        `approval_problems(record)` is B's currency check (composed by A; any problem refuses). The approval must be a
+        GRANTED DISCOVERY approval of THIS project, decided by a human, whose binds hold the digest of the project's
+        current discovery report. The commit is the brownfield report's `brownfield_baseline.repo_commit` (bound through
+        the report digest) or, for greenfield, the head of `target_branch` in the project repository, which must be the
+        control plane's empty initial commit (no parents, empty tree). evidence = [], basis = {kind OWNER_ACCEPTED_INTAKE,
+        approval_id}. Idempotent (one sequence-0 record per project); refused once any baseline with sequence >= 1 exists."""
+        from asmh.policy.api import binds_digest
+        with self.engine.store.read() as u:
+            mine = [thaw(p.data) | {"id": p.entity_id} for p in u.projections.list(f"record:{BASELINE_RECORD}")
+                    if p.data.get("project_id") == self.project_id]
+            pj = u.projections.get("project", self.project_id)
+        if any(int(d.get("sequence", 0)) >= 1 for d in mine):
+            raise Conflict("a verified increment baseline exists: baseline 0 can no longer be written (CR-0010)")
+        zero = [d for d in mine if d.get("sequence") == 0]
+        if zero:
+            return zero[0]
+        if pj is None:
+            raise ValidationError(f"project {self.project_id} not found")
+        rec = thaw(approvals.record(approval_id))
+        report, rdigest = thaw(pj.data.get("discovery_report")), pj.data.get("discovery_report_digest")
+        E = []
+        if rec.get("kind") != "DISCOVERY" or rec.get("state") != "GRANTED":
+            E.append(f"approval {approval_id} is not a GRANTED DISCOVERY approval ({rec.get('kind')}, {rec.get('state')})")
+        if rec.get("project_id") != self.project_id or (rec.get("scope") or {}).get("target") != f"project/{self.project_id}":
+            E.append("the DISCOVERY approval is for another project")
+        if (rec.get("approver") or {}).get("kind") != "human":
+            E.append("the DISCOVERY approval was not decided by a human")
+        b = rec.get("binds") if isinstance(rec.get("binds"), Mapping) else {}
+        if not isinstance(report, Mapping) or rdigest != record_digest(report):
+            E.append("the project has no intact discovery report")
+        elif rdigest not in (b.get("artifact_digests") or []):
+            E.append("the DISCOVERY approval does not bind the current discovery report")
+        if rec.get("binds_digest") != binds_digest(b):
+            E.append("the DISCOVERY approval's binds_digest does not match its binds")
+        E += [f"approval not current: {x}" for x in approval_problems(rec)]
+        if E:
+            raise PolicyDenied("baseline 0 refused (CR-0010)", issues=E)
+        bf = report.get("brownfield_baseline") if isinstance(report, Mapping) else None
+        if bf:
+            commit, kind = bf["repo_commit"], "BROWNFIELD_BASELINE_INDEX"
+            try:
+                tree = self.host.tree_of(commit)
+            except Exception as e:                    # not in the project repository: fail closed
+                raise PolicyDenied(f"baseline 0 refused: repository baseline commit {commit} not found ({e})")
+        else:
+            commit, kind = self.host.head(target_branch), "GREENFIELD_EMPTY_INITIAL_COMMIT"
+            if commit is None:
+                raise PolicyDenied(f"baseline 0 refused: {target_branch} has no initial commit")
+            tree = self.host.tree_of(commit)
+            if self.host.parents_of(commit) or tree != EMPTY_TREE:
+                raise PolicyDenied("baseline 0 refused: greenfield head is not the empty initial commit")
+        data = {"commit": commit, "tree": tree, "verified_commit": commit, "target_branch": target_branch,
+                "evidence": [], "sequence": 0, "intake": kind,
+                **({"config_digest": self.baseline.config_digest(self.project_id),
+                    "capability_register_digest": self.baseline.capability_register_digest(self.project_id),
+                    "build_artifacts": {}} if self.baseline is not None else {}),
+                "basis": {"kind": "OWNER_ACCEPTED_INTAKE", "approval_id": approval_id,
+                          "binds_digest": rec["binds_digest"], "discovery_report_digest": rdigest}}
+        rid = "art_" + approval_id.split("_", 1)[-1]
+        p = self.engine.put_record(BASELINE_RECORD, rid, data, project_id=self.project_id, actor=INTEGRATION_CONTROLLER,
+                                   idempotency_key=f"baseline0:{approval_id}")
+        return thaw(p.data) | {"id": rid}
 
     def record_baseline(self, mr: MergeRequest) -> dict:
         """After a reconciled (MATCH) merge onto the protected branch: the project's verified baseline for the next
