@@ -55,3 +55,22 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
   need a non-empty set). It now follows the reference.
 * Tests: `tests/dev/test_verify_worker.py` (6) on A's composed plane (to_requirements -> ELICITATION -> VERIFYING ->
   verification.enqueue drained -> work -> SUCCEEDED).
+
+## Protected-test authoring orders for P07 (S1.16.3, S1.9.2; asked by A)
+
+* `asmh.verify.api.ProtectedTestJobs(engine, clock, budget, protected_store_of).order_missing(project_id) -> [actions]`,
+  idempotent, one call per conductor round. For each tier-2 test obligation of the CURRENT design record (C's
+  `current_design_record`, K5 design-compilation checked) without a usable protected test it orders ONE
+  VERIFICATION_JOB (assurance type TEST_AUTHORING, role verifier, created by the verification controller, ASSURANCE_ORDER
+  basis, objective "author the protected test for obligation X", completion check `protected_test.submit` accepted,
+  requirement_refs = the requirements of the obligation's criteria at their current versions). Order key = obligation +
+  design record digest + those requirement versions: a new design record or requirement version orders again, the same
+  key never does.
+* Actions: ORDERED, JOB_OPEN, JOB_ENDED_TEST_MISSING (the job ended and the test is still missing: reported, not
+  re-ordered), AWAITING_TEST_REVIEW (a critical requirement's test only lacks its human TEST_REVIEW, FR-VR-06), WAITING
+  (criteria name no requirement of the project), NO_COMPILATION, NO_STORE (fail closed).
+* `ProtectedTestStore.obligation_status(principal, *, purpose, obligation_ids)` -> READY | AWAITING_TEST_REVIEW | MISSING
+  per obligation (controller only, logged, no bodies).
+* Approval kinds on this path: only TEST_REVIEW, and only for tests of critical requirements (requested by D's
+  `protected_test.submit` committer). It is a human decision.
+* Tests: `tests/dev/test_verify_test_jobs.py` (7) on A's Platform with C's manual design record.

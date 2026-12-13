@@ -280,6 +280,24 @@ class ProtectedTestStore:
             out[oid] = out.get(oid, False) or self.usable_for_pass(h)
         return dict(sorted(out.items()))
 
+    def obligation_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:
+        """Per named obligation, for the controller's authoring orders (no bodies): READY (a usable test, as P07 counts it),
+        AWAITING_TEST_REVIEW (a critical requirement's test is admitted, current or re-proposed after a requirement change,
+        and only lacks its human TEST_REVIEW), or MISSING (nothing usable and nothing awaiting review: a test must be
+        authored). Controller only; logged like every other access."""
+        wanted = sorted(set(obligation_ids))
+        self._gate(principal, "obligation_status", purpose, ",".join(wanted) if wanted else "*", {"controller"})
+        out = {o: "MISSING" for o in wanted}
+        for h, e in self._tests.items():
+            oid = e.record.get("obligation_id")
+            if oid not in out or out[oid] == "READY":
+                continue
+            if self.usable_for_pass(h):
+                out[oid] = "READY"
+            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+                out[oid] = "AWAITING_TEST_REVIEW"
+        return out
+
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
 
