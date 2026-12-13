@@ -181,3 +181,29 @@ resolution (`store_dir(store, run_id)`). Start check, `expected_workspace`, `k1_
 any `store:` form, a store-name ref from a workspace profile, other stores (frozen_candidate, protected_test_store)
 and `<store>/<run>` are refused. test_cr0014_workdir (24), test_scripted_agent, test_pi_greenfield, test_pi_trial,
 test_container_sandbox, test_increment_workspace: 56 passed.
+
+## cp14f: registered tool names in K6 requests; workspace port on every plane (A, 13:22 and 13:26 UTC)
+
+- The Pi runtime's permission request (mw.policy, before_tool_call) names the tool of B's registry
+  (asmh/security/contracts/builtin-tools.yaml), never Pi's own name: `asmh.adapters.tools.permission_requests`.
+  view -> read_file {path}; write -> write_file {path, content}; edit -> edit_file {path, old, new}, one request per
+  replaced span (a line-range edit names the exact lines it replaces, as the earlier spans of the same call leave
+  them); search -> search {pattern[, path]}; shell -> shell {argv: ["bash", "-c", cmd]} (the argv the shim runs).
+  Every request must be allowed before the call runs; a call that cannot be described in registered terms is refused
+  and never run. Pi-facing names and shapes are unchanged; propose / proposal_schema stay outside.
+- write_file / edit_file also carry `workspace_root` (the run's working directory; for `outputs/...` the outputs dir
+  and the absolute path), because B's deny floor refuses every write without one (write_outside_workspace). The
+  registry's input_schema does not list it (additionalProperties false): B to reconcile (floor contract vs schema).
+- Open for B (not mappable in C): (1) the floor scans shlex.join(argv) with a quote-unaware splitter, so any compound
+  shell command (`a && b`, `;`) is DENY unparseable_command; simple commands pass. (2) the floor forbids writes for
+  NO_EFFECT_KINDS (VERIFICATION_JOB, RESEARCH, ...), which includes a test author's write to its own run outputs
+  (CR-0014), not a workspace write.
+- PiTrial.bind sets workspace_of / candidate_roots on B's manager when the plane's cp.sandboxes predates those ports;
+  test_pi_composed's sandbox manager gets k1_workspace_of over the increment port and the mount-plan check.
+- Tests: test_pi_tool_permissions (19: mapping, schema-valid params, B's real decider on the signed base bundle
+  ALLOWs them and DENYs Pi's names / a write without root); test_scripted_agent real-decider run (write, exact and
+  line-range edit, view, shell through PolicyEngine + run_permission_decider in a real container; policy.decided log
+  shows the registered names and params). With origin/phase1/ws-b-cp23 merged locally: Pi suites incl.
+  test_pi_greenfield and test_pi_composed 188 passed before this change, 2 CR-0014 runs then fixed by the port.
+- cp14f merges origin/phase1/ws-b-cp23 (5c95271: run_permission_decider, the composed sandbox ports). With it:
+  Pi suites + test_run_permissions + test_pi_tool_permissions 190 passed, lint-imports kept, check_phase_plan PASS.

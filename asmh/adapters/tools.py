@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tokenize
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 WINDOW = 100
 SEARCH_CAP = 50
@@ -297,6 +297,79 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
         p.write_text(args["content"], encoding="utf-8")
         return {"applied": True, "error": None}
     raise ValueError(f"unknown file tool {tool!r} (tools: {', '.join(TOOLS)})")
+
+
+# K6 tool.call names the tool registered in B's registry (asmh/security/contracts/builtin-tools.yaml, S1.5.5), with
+# params in that tool's input_schema. Pi keeps its own tool names and shapes; this is the only translation.
+SHELL_ARGV = ("bash", "-c")         # exactly the argv the shim runs (Runtime.tool), so the decision covers the command
+
+
+def permission_requests(read_text: Callable[[str], str], tool: str, args: dict[str, Any], *,
+                        workspace_root: str = "/workspace", outputs: tuple[str, str] | None = None
+                        ) -> list[tuple[str, dict[str, Any]]] | None:
+    """The registered (tool, params) permission requests one Pi tool call needs; every one must be allowed before
+    the call runs. `read_text(path)` reads a workspace file as the tool would. None: the call cannot be described in registered terms (it is refused, never run).
+    view -> read_file {path}; write -> write_file {path, content}; edit -> edit_file {path, old, new}, one request
+    per replaced span (a line-range edit names the exact lines it replaces, read from the file as the earlier spans
+    of the same call leave it); search -> search {pattern[, path]}; shell -> shell {argv}.
+    A write (write_file, edit_file) also names `workspace_root`, the absolute directory its path is under, as B's
+    deny floor requires for every write (asmh.policy.floor: no root -> write_outside_workspace). `outputs` =
+    (prefix, absolute dir): a path under the prefix is the run's own outputs (CR-0014), named by its absolute path
+    with that dir as its root."""
+    reqs = _registered(read_text, tool, args)
+    if reqs is None:
+        return None
+    out = []
+    for name, params in reqs:
+        if name in ("write_file", "edit_file"):
+            path, root = params["path"], workspace_root
+            if outputs is not None and path.startswith(outputs[0]):
+                path, root = outputs[1].rstrip("/") + "/" + path[len(outputs[0]):], outputs[1]
+            params = {**params, "path": path, "workspace_root": root}
+        out.append((name, params))
+    return out
+
+
+def _registered(read_text: Callable[[str], str], tool: str, args: dict[str, Any]
+                ) -> list[tuple[str, dict[str, Any]]] | None:
+    try:
+        if tool == "view":
+            return [("read_file", {"path": str(args["path"])})]
+        if tool == "write":
+            return [("write_file", {"path": str(args["path"]), "content": str(args["content"])})]
+        if tool == "search":
+            params = {"pattern": str(args["term"])}
+            if args.get("path") is not None:
+                params["path"] = str(args["path"])
+            return [("search", params)]
+        if tool == "shell":
+            return [("shell", {"argv": [*SHELL_ARGV, str(args["command"])]})]
+        if tool == "edit":
+            path = str(args["path"])
+            if "edits" not in args:
+                return [("edit_file", {"path": path, "old": str(args["old"]), "new": str(args["new"])})]
+            edits = args["edits"]
+            if not isinstance(edits, list) or not edits or not all(
+                    isinstance(x, list) and len(x) == 3 and type(x[0]) is int and type(x[1]) is int
+                    and isinstance(x[2], str) for x in edits):
+                return None
+            cur = read_text(path).split("\n")
+            out = []
+            for s, e, rep in edits:
+                if not (1 <= s <= e + 1 and e <= len(cur)):
+                    return None
+                out.append(("edit_file", {"path": path, "old": "\n".join(cur[s - 1:e]), "new": rep}))
+                cur = cur[:s - 1] + rep.split("\n") + cur[e:]
+            return out
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+    return None
+
+
+def reader(root: str | Path) -> Callable[[str], str]:
+    """read_text for permission_requests over one workspace root (the same path resolution as run_tool)."""
+    base = Path(root).resolve()
+    return lambda rel: _resolve(base, rel).read_text(encoding="utf-8")
 
 
 def main(argv: list[str]) -> int:                     # python3 asmh_tools.py <root> <tool> <json-args>

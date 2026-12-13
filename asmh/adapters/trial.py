@@ -107,14 +107,16 @@ class PiTrial:
         self._workspace = workspace or self._project_workspace
         self._repo_of = repo_of          # project id -> the project's (bare) repository; the workspace is its clone
         import inspect
-        extra: dict[str, Any] = {}
+        # CR-0014: B's manager checks the K1 workspace independently, and that no test-author mount reaches a
+        # project workspace. A plane whose cp.sandboxes predates those ports gets them set on the manager B built.
+        wanted = {"workspace_of": self.workspace_of, "candidate_roots": (str(self.root / "projects"),)}
         params = inspect.signature(cp.sandboxes).parameters
-        if "workspace_of" in params:          # CR-0014: B's manager checks the K1 workspace independently
-            extra["workspace_of"] = self.workspace_of
-        if "candidate_roots" in params:       # ... and that no test-author mount reaches a project workspace
-            extra["candidate_roots"] = (str(self.root / "projects"),)
+        extra = {k: v for k, v in wanted.items() if k in params}
         sandbox = cp.sandboxes(ContainerSandboxBackend(self.adapter, workspace_ref_of=self._ref_of_run),
                                state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check, **extra)
+        for k, v in wanted.items():
+            if k not in extra and hasattr(sandbox, k):
+                setattr(sandbox, k, v)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=kinds_for)
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),

@@ -28,6 +28,8 @@ from asmh.api.telemetry import Collector, completeness
 from asmh.core.api import InMemoryStateStore, ReadView, SqliteStateStore, budget_account, bytes_digest, thaw
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.workspaces import IncrementWorkspaces
+from asmh.adapters.api import k1_workspace_of
+from asmh.adapters.trial import mount_plan_check
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -92,7 +94,15 @@ class PiPlatform(RunPlatform):
         carries), else the seeded worktree."""
         def ref_of(run):                           # the RequestBuilder (and its port) is composed after the sandbox
             return plat.workspaces.ref_for_run(run) if plat.workspaces is not None else "wt/1"
-        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=ref_of))
+        import inspect
+        kw = {}
+        params = inspect.signature(SandboxManager).parameters
+        if "workspace_of" in params:   # CR-0014: B checks the K1 workspace (the same {ref, mode} RequestBuilder sends)
+            kw["workspace_of"] = k1_workspace_of(plat.cp.store, workspace=lambda t: plat._ws_port(t))
+        if "candidate_roots" in params:
+            kw["candidate_roots"] = (str(plat.root / "piws"),)
+        return SandboxManager(plat.cp.engine, ContainerSandboxBackend(plat.adapter, workspace_ref_of=ref_of),
+                              mount_plan_check=mount_plan_check, **kw)
 
     def close(self):
         for rid in list(self.adapter._runs):
