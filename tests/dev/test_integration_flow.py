@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import (BudgetExhausted, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
+from asmh.core.api import (BudgetExhausted, bytes_digest, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
@@ -2062,6 +2062,11 @@ class ScriptedAgents:
 
     def __init__(self, p, b2, ids, script):
         self.p, self.b2, self.ids, self.script, self.done, self.acks = p, b2, ids, script, set(), []
+        self.outputs: dict = {}
+
+    def output(self, ctx, digest):
+        """D's test_body_of port for the scripted runs: the run's own output with that content digest."""
+        return self.outputs.get((ctx.run.run_id, digest))
 
     def launch_all(self, pid):
         out = []
@@ -2075,11 +2080,13 @@ class ScriptedAgents:
             tok = run_task(self.p, t.entity_id)
             bearer = self.ids.issue(run_id=run, task_id=t.entity_id, project_id=pid, fencing_token=tok,
                                     audience="control_plane_run_api").token
-            for kind, target, body in self.script.get(t.data.get("kind"), lambda p: [])(self.p):
+            for kind, target, body, *files in self.script.get(t.data.get("kind"), lambda p, t: [])(self.p, t):
+                for blob in (files[0] if files else ()):                   # the run's outputs, by content digest
+                    self.outputs[(run, bytes_digest(blob))] = blob
                 r = _b2_call(self.p, self.b2, "proposals", run, bearer,
                              {"task_id": t.entity_id, "proposal_id": new_id("prp"), "kind": kind,
                               "target": {"entity": target}, "body": body})
-                self.acks.append((t.data.get("kind"), kind, r.body.get("status"), r.body.get("errors")))
+                self.acks.append((t.data.get("kind"), kind, r.body.get("status"), r.body.get("errors") or r.body.get("detail")))
             res = {"task_id": t.entity_id, "status": "COMPLETED", "commit": "0" * 40, "changed_files": [],
                    "artifacts": [], "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
                    "usage": {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}}
@@ -2095,26 +2102,68 @@ def _research_plan(p):
     return {"plan": plan}
 
 
+def _planning(p, t):
+    """The planner's task graph with its capability list and SR-24 candidates (CR-0013)."""
+    refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
+    item = dict(build_item(refs[0]["id"]), requirement_refs=refs)
+    sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
+           "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
+    return [("task_graph.update", "task", {
+        "objectives": ["o1"], "add_tasks": [item], "remove_task_ids": [],
+        "capabilities": [{"id": "CAP-1", "name": "approve expense", "requirement_refs": refs}],
+        "planning_cycle": {"candidates": [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1", "signals": sig}]}})]
+
+
+def _protected_test(p, t):
+    """The TEST_AUTHORING job's agent: one protected test for the ordered obligation, its body a run output."""
+    from tests.dev.test_verify_protected_store import BODY, ptest
+    d = thaw(t.data)
+    o = p.cp._obligation(p.prj, d["test_order"]["obligation"])
+    c = o["criteria"][0]
+    req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
+    test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
+    test["requirement"]["version"] = req["version"]
+    test["authoring"]["job_task_id"] = t.entity_id
+    return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
+
+
 TRIAL_SCRIPT = {
-    "DISCOVERY": lambda p: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
-    "ELICITATION": lambda p: [("requirement.draft", "artifact",
-                               {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
-                                "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
-                                "assumption_ids": []})],
-    "RESEARCH": lambda p: [("research_plan.update", "artifact", _research_plan(p))],
-    "DESIGN": lambda p: [("design_compilation.submit", "artifact", {"compilation": compilation(p)})],
+    "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
+    "ELICITATION": lambda p, t: [("requirement.draft", "artifact",
+                                  {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                                   "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                                   "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                   "assumption_ids": []})],
+    "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
+    "DESIGN": lambda p, t: [("design_compilation.submit", "artifact", {"compilation": compilation(p)})],
+    "PLANNING": _planning,
+    "VERIFICATION_JOB": _protected_test,
 }
 
 
-def trial(store, *, script=TRIAL_SCRIPT, rounds=40):
+def _test_review_port(p):
+    """request_test_review for the scripted trial until D composes its port: a TEST_REVIEW approval for the critical
+    test, bound to its body digest and its requirement version, decided by a human reviewer (FR-VR-06)."""
+    def request(pid, handle, test, task):
+        return p.approvals.request(project_id=pid, kind="TEST_REVIEW", scope={"action": "approve.TEST_REVIEW",
+                                   "target": f"protected_test/{handle}"},
+                                   binds={"artifact_digests": [test["body"]["content_digest"]],
+                                          "requirement_versions": [dict(test["requirement"])]},
+                                   subject=("protected_test", handle), requested_by=SVC, required_role="reviewer")
+    return request
+
+
+def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None):
+    """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
+    (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator, RuleCheck
     from tests.dev.k1_support import POLICY_BUNDLE
     proto, review = _eval_protocol()
     rule = RuleCheck(proto, review)
-    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence)
+    store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = new_id("prj")
     from asmh.evals.api import protocol_digest
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
@@ -2123,12 +2172,24 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40):
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     ids = p.cp.run_identity(RUN_KEYS, "k1")
+    agents: list = []
+    ports = {"test_body_of": lambda ctx, d: agents[0].output(ctx, d), "request_test_review": _test_review_port(p)}
     b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
-                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
-    agents = ScriptedAgents(p, b2, ids, script)
+                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider(), verify_ports=ports))
+    agents.append(ScriptedAgents(p, b2, ids, script))
     op = EvaluationOperator(store, rule)
-    rec = Conductor(p.cp, p.prj, human=op, launcher=agents, max_rounds=rounds, wait=lambda s: None).run()
-    return p, rec, op, agents
+    vc = p.cp.verification(None, None)
+    jobs = p.cp.protected_test_jobs(BUDGET)
+
+    def said(acts):
+        return [" ".join(str(x) for x in (a.get("action"), a.get("task") or a.get("obligation"),
+                                          a.get("failed") or a.get("reason") or "") if x) for a in acts
+                if a.get("action") not in ("JOB_OPEN",)]
+    workers = {"protected_tests": lambda pid: said(jobs.order_missing(pid)), "verification": lambda pid: said(vc.work(pid))}
+    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
+                            max_rounds=rounds, wait=lambda s: None)
+    rec = p.conductor.run()
+    return p, rec, op, agents[0]
 
 
 def test_trial_conductor_drives_an_evaluation_project_with_the_operator_and_scripted_agents(store):

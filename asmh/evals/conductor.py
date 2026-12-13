@@ -119,12 +119,20 @@ class Conductor:
                 continue
             rec.final_state = self._project_state()
             rec.outcome = "STALLED"
-            rec.blockers = self.blockers()
+            rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
+                                              if a["round"] == rec.rounds and a["actor"] in self.workers]
             return rec
 
+    def _seq(self) -> int:
+        with self.cp.store.read() as u:
+            return u.events.last_seq()
+
     def round(self, rec: TrialRecord) -> int:
-        """One turn for every actor, in the fixed order. Returns how many actions were taken."""
-        n0 = len(rec.actions)
+        """One turn for every actor, in the fixed order. Returns the progress made: committed events plus effects
+        dispatched, runs launched and approvals answered. A worker that only reports the same wait again (a refused
+        T12, a request it cannot serve yet) is not progress, so a stuck trial STALLS with its blockers instead of
+        running into the round limit."""
+        n0, seq0 = len(rec.actions), self._seq()
         pid = self.project_id
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
@@ -139,7 +147,8 @@ class Conductor:
         if self.jobs is not None:
             self._turn(rec, "jobs", lambda: [f"{k} {v}" for k, v in (self.jobs.run_due() or {}).items()
                                             if v not in ("not_due", "NOT_DUE")])
-        return len(rec.actions) - n0
+        moved = self._seq() - seq0
+        return moved + sum(1 for a in rec.actions[n0:] if a["actor"] in ("dispatcher", "launcher", "human"))
 
     def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
         try:
@@ -203,9 +212,17 @@ class Conductor:
             out.append({"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                         "subject": thaw(a.get("subject"))})
         for t in tasks:
-            if t.state not in ("DONE", "CANCELLED"):
-                out.append({"task": t.entity_id, "kind": t.data.get("kind"), "state": t.state})
+            if t.state in TASK_ENDED:
+                continue
+            b = {"task": t.entity_id, "kind": t.data.get("kind"), "state": t.state}
+            if t.state in ("PENDING", "BLOCKED"):        # why the scheduler does not make it READY (T01 dry run)
+                cmd = Command("task", t.entity_id, "T01", t.version, CONDUCTOR, f"probe:T01:{t.version}", self.project_id)
+                b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]
+            out.append(b)
         return out
+
+
+TASK_ENDED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
 
 
 def _dispatched(n: Any) -> list[str]:

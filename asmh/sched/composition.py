@@ -75,7 +75,8 @@ from asmh.verify.api import CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
-                             MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
+                             MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
+                             resolved_observations,
                              threat_model, verification_outcome)
 
 K2 = k2()
@@ -649,10 +650,11 @@ class ControlPlane:
         `decide` is B's PolicyEngine.decide (K6 proposal.commit). A kind offered twice is refused; a kind nobody
         offers stays refused at run time (fail closed). `owners` adds test-only parts."""
         ports = {"protected_store_of": self.protected_store_of, "obligation_of": self._obligation,
-                 "approved_criteria_of": self._approved_criteria, **dict(verify_ports or {})}
+                 "approved_criteria_of": self._approved_criteria, "critical_of": self._critical,
+                 **dict(verify_ports or {})}
         committers: dict[str, Callable] = {}
         offered: dict[str, str] = {}
-        for owner, part in (("A", planner_committers(self.engine, self.leases)),
+        for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities)),
                             ("A", design_committers(self.engine, self.clock.dt)),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             ("C", req_committers(self.requirements)),
@@ -684,6 +686,22 @@ class ControlPlane:
             if o.get("id") == obligation_id:
                 return o
         return None
+
+    def _critical(self, project_id: str, ref: Mapping[str, Any]) -> bool:
+        """D's critical_of port: the requirement's K5 ``critical`` (C sets it for MANDATORY requirements) at the
+        referenced version; an unknown requirement, another project's, a version not in force or a missing flag count
+        as critical, so the test needs its human TEST_REVIEW (FR-VR-06, fail closed)."""
+        with self.store.read() as u:
+            r = u.projections.get("requirement", str((ref or {}).get("id")))
+        if r is None or r.data.get("project_id") != project_id or r.data.get("version", 1) != (ref or {}).get("version"):
+            return True
+        return r.data.get("critical") is not False
+
+    def protected_test_jobs(self, budget: Mapping[str, Any]) -> ProtectedTestJobs:
+        """D's protected-test authoring orders (P07 protected_suite_ready, SR-15) on this plane's protected stores: a
+        worker turn per round (order_missing) orders one TEST_AUTHORING verification job per tier-2 obligation of the
+        current design record without a usable protected test."""
+        return ProtectedTestJobs(self.engine, self.clock.iso, dict(budget), self.protected_store_of)
 
     def _approved_criteria(self, project_id: str) -> list[str]:
         with self.store.read() as u:
