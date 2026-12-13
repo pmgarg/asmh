@@ -4867,7 +4867,8 @@
     "governance/handoffs/phase1-ws-d-batch-25.md",
     "governance/handoffs/phase1-ws-d-batch-26.md",
     "tests/dev/test_verify_test_jobs.py",
-    "tests/dev/test_protected_review_operator.py"
+    "tests/dev/test_protected_review_operator.py",
+    "governance/handoffs/phase1-ws-d-batch-29.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -4877,38 +4878,48 @@
     "FR-VR-12"
    ],
    "code_refs": [
-    "asmh/verify/protected_store.py",
-    "asmh/verify/proposals.py"
+    "asmh/verify/proposals.py",
+    "asmh/verify/protected_persist.py",
+    "asmh/verify/protected_store.py"
    ],
    "acceptance_tests": [
-    "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
-    "tests/dev/test_verify_protected_store.py::test_agents_judges_and_unapproved_humans_never_read",
-    "tests/dev/test_verify_protected_store.py::test_in_process_runner_gets_one_criterion_only",
-    "tests/dev/test_verify_protected_store.py::test_every_access_logged_with_principal_purpose_digest_time",
-    "tests/dev/test_verify_protected_store.py::test_log_tampering_detected",
-    "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
-    "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
-    "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview",
-    "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version",
-    "tests/dev/test_protected_readiness.py::test_readiness_per_obligation_without_bodies_and_logged",
     "tests/dev/test_protected_readiness.py::test_readiness_is_controller_only_and_needs_a_purpose",
-    "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
+    "tests/dev/test_protected_readiness.py::test_readiness_per_obligation_without_bodies_and_logged",
+    "tests/dev/test_protected_review_operator.py::test_human_review_is_accepted_as_before",
+    "tests/dev/test_protected_review_operator.py::test_operator_review_is_accepted_only_in_an_evaluation_project_and_still_bound",
+    "tests/dev/test_protected_review_operator.py::test_operator_review_is_refused_outside_an_evaluation_project_or_without_the_port",
+    "tests/dev/test_protected_store_persistent.py::test_a_failed_write_restores_memory_from_disk",
+    "tests/dev/test_protected_store_persistent.py::test_a_keyed_seal_refuses_a_consistently_rewritten_file",
+    "tests/dev/test_protected_store_persistent.py::test_a_kill_between_admit_and_record_review_leaves_the_admitted_state",
+    "tests/dev/test_protected_store_persistent.py::test_a_kill_inside_the_write_leaves_the_previous_state",
+    "tests/dev/test_protected_store_persistent.py::test_a_restart_restores_identical_state_and_the_log_chain_continues",
+    "tests/dev/test_protected_store_persistent.py::test_a_second_writer_is_detected",
+    "tests/dev/test_protected_store_persistent.py::test_a_tampered_file_is_refused_not_reset",
+    "tests/dev/test_protected_store_persistent.py::test_a_truncated_or_foreign_file_is_refused",
+    "tests/dev/test_protected_store_persistent.py::test_the_location_must_be_controller_only_and_outside_every_sandbox",
     "tests/dev/test_verify_proposals.py::test_a_critical_test_stays_proposed_and_requests_a_test_review",
+    "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
     "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals",
-    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review",
-    "tests/dev/test_verify_test_jobs.py::test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement",
+    "tests/dev/test_verify_protected_store.py::test_agents_judges_and_unapproved_humans_never_read",
+    "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
+    "tests/dev/test_verify_protected_store.py::test_every_access_logged_with_principal_purpose_digest_time",
+    "tests/dev/test_verify_protected_store.py::test_in_process_runner_gets_one_criterion_only",
+    "tests/dev/test_verify_protected_store.py::test_log_tampering_detected",
+    "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview",
+    "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
+    "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
+    "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version",
     "tests/dev/test_verify_test_jobs.py::test_a_requirement_change_needs_a_new_review_and_a_denial_is_not_asked_again",
     "tests/dev/test_verify_test_jobs.py::test_a_review_granted_by_a_non_human_is_refused_by_the_store",
-    "tests/dev/test_protected_review_operator.py::test_operator_review_is_refused_outside_an_evaluation_project_or_without_the_port",
-    "tests/dev/test_protected_review_operator.py::test_operator_review_is_accepted_only_in_an_evaluation_project_and_still_bound",
-    "tests/dev/test_protected_review_operator.py::test_human_review_is_accepted_as_before"
+    "tests/dev/test_verify_test_jobs.py::test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement",
+    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-27",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
+    "branch": "phase1/ws-d-batch-29",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-29.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded | batch 27: CR-0012 amendment 2 (owner 2026-12-13 10:53 UTC): EVAL_OPERATOR may decide TEST_REVIEW only where operator_allowed(project) is True (default never); review_facts read-only, no body",
+   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); IMPLEMENTED until CI of the exact commit",
    "integration_pending": [
     {
      "with": "A",
@@ -4924,6 +4935,11 @@
      "with": "A",
      "item": "compose review_request_port(cp.approvals, protected_store_of) as proposal_committers(request_test_review=...), subject_binds['protected_test'] = protected_test_binds(protected_store_of), ProtectedTestJobs(..., approvals=cp.approvals).bind_reviews(pid) per conductor round; register asmh/verify/test_jobs.py::bind_reviews in GRANTED_USES (STR-08)",
      "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)"
+    },
+    {
+     "with": "A",
+     "item": "compose ControlPlane.protected_store_of from asmh.verify.api.persistent_protected_store(root, project_id, clock, human_roles=, operator_allowed=, sandbox_roots=<every sandbox/workspace root>, seal_key=<controller secret, optional>) under a controller-only state root; whole-loop restart drill (stop the composed trial at several rounds, recompose on the same files, resume to DONE)",
+     "exercise": "A restart drill (checkpoint 12 review RC3/A4)"
     }
    ]
   },
