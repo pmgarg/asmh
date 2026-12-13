@@ -37,7 +37,7 @@ from typing import Any, Callable, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            PreconditionFailed, Unavailable, ValidationError,
                            k2, record_digest, thaw)
 
@@ -47,11 +47,18 @@ from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDir
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
                              make_effects)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
+from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria, artifact_binds,
+                                    compilation_of)
+from asmh.arch.api import current_design_record
+from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
+from asmh.sched.trace_nodes import trace_node_versions
+from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
 from asmh.sched.replanner import Replanner
@@ -62,7 +69,11 @@ from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
                                api_token_verifier, broker_effects, sandbox_effects)
-from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
+from asmh.thread.api import (CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_guards,
+                             trace_impact)
+from asmh.verify.api import CONTROLLER as PROTECTED_CONTROLLER
+from asmh.verify.api import proposal_committers as verify_committers
+from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
                              threat_model, verification_outcome)
@@ -101,6 +112,18 @@ class _NoReviewJobs:
 
     def order_review(self, subject, *, rubric_family, project_id=None):
         raise Unavailable("no review budget configured: review jobs are not composed; the review cannot be ordered")
+
+
+def _first_binds(*providers: Callable) -> Callable:
+    """One binds provider per subject type: the first provider that knows the artifact answers (C's manual design
+    record, then A's design-stage artifacts)."""
+    def binds(view, artifact_id):
+        for p in providers:
+            b = p(view, artifact_id)
+            if b is not None:
+                return b
+        return None
+    return binds
 
 
 class ApprovalsPort:
@@ -143,9 +166,12 @@ class ControlPlane:
     system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
     runtime_manifest: Callable[[Any, str], Any] | None = None       # P12: D RuntimeManifestRegistry.active(...)
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
+    protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
+    trace_extra: Callable[[str, str, str], Any] | None = None       # (project, node type, id) -> version: TEST, EVIDENCE
 
     def __post_init__(self):
-        self.subject_binds = {"project": project_binds, "artifact": design_binds, "task": task_binds,
+        self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
+                              "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
                               "requirement": compose_binds(requirement_binds,
                                                            threat_model.spec_binds_provider(self.profiles_of)),
@@ -177,8 +203,11 @@ class ControlPlane:
                                          system_evidence=self.system_evidence, runtime_manifest=self.runtime_manifest,
                                          retirement_evidence=self.retirement_evidence).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
+                 ("A", DesignStagePredicates(clock=self.clock.dt,
+                                             protected_readiness=self._protected_readiness).predicates()),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
+                 ("B", trace_guards(self._trace_versions)),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
                                        self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
                  ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
@@ -212,6 +241,8 @@ class ControlPlane:
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
         self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
+        self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
+        self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt)   # reviews, ADRs, checks
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
@@ -276,6 +307,18 @@ class ControlPlane:
                                            current_versions_of=self.current_versions_of
                                            or (lambda _pid, _d: CurrentVersions()),
                                            evidence_status=evidence_status)}
+
+    def _trace_versions(self, view, project_id: str):
+        """B's P10 trace report reads node versions from the guard's own view (A's resolver)."""
+        extra = (lambda t, i: self.trace_extra(project_id, t, i)) if self.trace_extra else None
+        return trace_node_versions(view, project_id, extra=extra)
+
+    def _protected_readiness(self, project_id: str, obligation_ids):
+        """D's obligation_readiness for P07 protected_suite_ready; no store composed = None (the guard refuses)."""
+        store = self.protected_store_of(project_id) if self.protected_store_of else None
+        if store is None:
+            return None
+        return store.obligation_readiness(PROTECTED_CONTROLLER, purpose="P07", obligation_ids=list(obligation_ids))
 
     def _approval_ok(self, ctx: Any, kind: str):
         """B's approval_current(KIND) on the guard's subject (A's predicates: ASK resolves a consultation suspension,
@@ -589,6 +632,58 @@ class ControlPlane:
         log and protected-branch guard (S1.17.1 with S1.17.10)."""
         return MergeAdapter(host, source=SourceTrack.for_host(host, self.engine, project_id=project_id, repo=repo,
                                                               protected=protected, clock=self.clock.iso))
+
+    # ------------------------------------------------------------------------------------------- C02.9
+    def proposal_pipeline(self, *, decide: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+                          verify_ports: Mapping[str, Callable] | None = None,
+                          owners: Mapping[str, Mapping[str, Callable]] | None = None) -> ProposalPipeline:
+        """The proposal validation pipeline (C02.9) for C's run sink, with every owner's committers: A (task graph,
+        design-stage records), B (memory.propose, trace_link.propose over this plane's node versions), C (requirement
+        drafts, derivations, clarifications, discovery and elicitation reports, constraints, consultations) and D
+        (protected tests, merge requests, rubric scores: each only when all its ports are supplied in `verify_ports`;
+        the protected store, the current design's obligations and the approved criteria come from this plane).
+        `decide` is B's PolicyEngine.decide (K6 proposal.commit). A kind offered twice is refused; a kind nobody
+        offers stays refused at run time (fail closed). `owners` adds test-only parts."""
+        ports = {"protected_store_of": self.protected_store_of, "obligation_of": self._obligation,
+                 "approved_criteria_of": self._approved_criteria, **dict(verify_ports or {})}
+        committers: dict[str, Callable] = {}
+        offered: dict[str, str] = {}
+        for owner, part in (("A", planner_committers(self.engine, self.leases)),
+                            ("A", design_committers(self.engine, self.clock.dt)),
+                            ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
+                            ("C", req_committers(self.requirements)),
+                            ("D", verify_committers(**ports)),
+                            *sorted((owners or {}).items())):
+            for kind, fn in part.items():
+                if kind in committers:
+                    raise ValidationError(f"proposal kind {kind} offered twice ({offered[kind]}, then {owner})")
+                committers[kind], offered[kind] = fn, owner
+        self.proposal_owners = offered
+
+        def budget_of(view: ReadView, run_id: str) -> float | None:
+            acc = budget_account(view, "run", run_id)
+            if not acc:
+                return None
+            lim, spent, res = (acc.get(k) or {} for k in ("limits", "spent", "reserved"))
+            if "cost_usd" not in lim:
+                return None
+            return max(0.0, float(lim["cost_usd"]) - float(spent.get("cost_usd", 0)) - float(res.get("cost_usd", 0)))
+
+        return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
+                                profiles_of=self.profiles_of, budget_of=budget_of)
+
+    def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
+        """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
+        with self.store.read() as u:
+            content, _ = compilation_of(current_design_record(ReadView(u), project_id))
+        for o in (content or {}).get("test_obligations") or ():
+            if o.get("id") == obligation_id:
+                return o
+        return None
+
+    def _approved_criteria(self, project_id: str) -> list[str]:
+        with self.store.read() as u:
+            return approved_criteria(ReadView(u), project_id)
 
     # ------------------------------------------------------------------------------------------- K4 API
     def run_endpoints(self, *, policy: Any, policy_bundle: Callable[[str], Any], run_identity: WorkloadIdentityIssuer,

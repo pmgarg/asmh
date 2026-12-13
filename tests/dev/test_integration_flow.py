@@ -31,6 +31,9 @@ from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
 from asmh.policy.api import Directory, HumanToken, canonical_binds
 from asmh.arch.api import design_record_digest
+from asmh.core.transitions import ReadView
+from asmh.sched import design_stage as DS
+from asmh.verify.protected_store import CONTROLLER as PROTECTED_CONTROLLER, ProtectedTestStore
 from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
 from asmh.sched.composition import ControlPlane
 from asmh.sched.integration.githost import MergeAdapter
@@ -58,11 +61,7 @@ MAX_ATTEMPTS = 3
 # Predicates with no owning implementation on any workstream branch yet get a stand-in that returns True and records
 # that it was used; the checkpoint report lists them (they shrink as owners deliver). The flow below may rely only
 # on the stand-ins in FLOW_STANDINS: test_flow_relies_only_on_the_declared_standins keeps that list honest.
-FLOW_STANDINS = frozenset({
-    "adrs_accepted", "arch_checks_registered", "architecture_selected",
-    "design_coverage_complete",
-    "interface_reviews_resolved", "research_resolved",
-    "proposals_settled", "protected_suite_ready", "run_result_valid", "runtime_negotiable"})
+FLOW_STANDINS = frozenset({"proposals_settled", "run_result_valid", "runtime_negotiable"})
 
 
 # ------------------------------------------------------------------ test-only checkpoint composition (review A08)
@@ -94,7 +93,14 @@ class CheckpointControlPlane(ControlPlane):
                  standin_effects: Mapping[str, Callable] | None = None, **kw):
         self._standin_guards = dict(standin_guards or {})
         self._standin_effects = dict(standin_effects or {})
+        self.protected_stores: dict[str, ProtectedTestStore] = {}
+        kw.setdefault("protected_store_of", self._protected_store)   # D's real store, one per project (not a stand-in)
         super().__init__(store, directory, clock, **kw)
+
+    def _protected_store(self, project_id):
+        if project_id not in self.protected_stores:
+            self.protected_stores[project_id] = ProtectedTestStore(project_id, self.clock.iso)
+        return self.protected_stores[project_id]
 
     def _standin_parts(self):
         return self._standin_guards, self._standin_effects
@@ -195,6 +201,14 @@ class Platform:
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
         self.prj = None
+
+    def protected_store(self, project_id):
+        """D's protected test store of the project (in memory, one per project; S1.9.2), held by the plane."""
+        return self.cp.protected_store_of(project_id)
+
+    def criteria(self):
+        with self.store.read() as u:
+            return DS.approved_criteria(ReadView(u), self.prj)
 
     @property
     def book(self):
@@ -325,10 +339,45 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     return new
 
 
-def manual_design(p, content, *, rid=None, version=0, review=True):
+def compilation(p, interfaces=("IF-APPROVE",)):
+    """A K5 design-compilation for the project's APPROVED criteria: every interface realises every criterion and has
+    its own tier-2 obligation (each realiser covered, SR-01 JOINT), in one implementation step."""
+    base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
+    crits = p.criteria()
+    iface, ob = base["interfaces"][0], base["test_obligations"][0]
+    base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits) for i in interfaces],
+                test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
+                                  for i in interfaces],
+                implementation_order=[{"interfaces": list(interfaces), "layer": "api", "step": 1}])
+    return base
+
+
+def protected_tests(p, content):
+    """D's protected store admits one test per tier-2 obligation (SR-15, authored without the candidate)."""
+    from tests.dev.test_verify_protected_store import BODY, ptest
+    s = p.protected_store(p.prj)
+    with p.store.read() as u:
+        reqs = {r.entity_id: r for r in u.projections.list("requirement") if r.state == "APPROVED"}
+    have = s.obligation_readiness(PROTECTED_CONTROLLER, purpose="fixture",
+                                  obligation_ids=[o["id"] for o in content["test_obligations"]])
+    for o in content["test_obligations"]:
+        if o.get("tier") != 2 or have[o["id"]]:
+            continue
+        c = o["criteria"][0]
+        req = reqs[c.split(".")[0]]
+        t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
+        t["requirement"]["version"] = req.data.get("version", 1)
+        s.admit(PROTECTED_CONTROLLER, t, BODY, obligation=o, approved_criteria=p.criteria(),
+                critical=False)
+
+
+def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
     """Before phase 2 the design compiler is not deployed: a human writes the design-compilation record (A's
-    put_record) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's capability_available reads."""
+    put_record, K5 content) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's
+    capability_available reads. The controller registers the architecture checks for that record (A) and D's
+    protected store holds a usable test for each tier-2 obligation (SR-15)."""
     rid = rid or new_id("art")
+    content = content or compilation(p, interfaces)
     rec = p.eng.put_record("design_compilation", rid, {"project_id": p.prj, "content": content}, project_id=p.prj,
                            actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=version)
     if review:
@@ -336,23 +385,45 @@ def manual_design(p, content, *, rid=None, version=0, review=True):
                                   "target": f"artifact/{rid}"}, binds={"artifact_digests": [design_record_digest(rec.data)]},
                                   subject=("artifact", rid), requested_by=SVC, required_role="reviewer")
         p.grant(apr, REVIEWER)
+    DS.register_arch_checks(p.eng, p.prj, idempotency_key=new_id("evt"))
+    protected_tests(p, content)
     return rid
+
+
+def expert_reviewed_research(p):
+    """EXPERT_REVIEW_ROUTE (research_level2 before phase 5): a human expert writes the research plan and a reviewer
+    GRANTS a REVIEW bound to its digest (B binds it through A's artifact_binds)."""
+    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
+    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
+    rec = DS.put_artifact(p.eng, DS.RESEARCH_PLAN, plan, project_id=p.prj, actor=DESIGNER,
+                          idempotency_key=new_id("evt"))
+    apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                              "target": f"artifact/{rec.entity_id}"},
+                              binds={"artifact_digests": [DS.content_digest(rec.data)]},
+                              subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
+    p.grant(apr, REVIEWER)
+    return rec.entity_id
 
 
 def to_design(p):
     """REQUIREMENTS -> DESIGN by the research branch. The project is new (A's C09.1 depth selector: no verified
-    brownfield baseline), so P04 is refused and P03 opens RESEARCH. Research resolution (P05: research_resolved,
-    adrs_accepted) is not implemented yet: stand-ins."""
+    brownfield baseline), so P04 is refused and P03 opens RESEARCH. P05 needs every research plan reviewed by an
+    expert (A's research_resolved on the EXPERT_REVIEW_ROUTE fallback) and every ADR accepted (none here)."""
     with pytest.raises(PreconditionFailed) as exc:
         fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
     assert any("level 2 research required (new_product)" in f for f in exc.value.extensions["failed"])
     fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")
     assert p.state("project", p.prj) == "RESEARCH"
+    with pytest.raises(PreconditionFailed) as exc:
+        fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05-early")
+    assert any("no research plan" in f for f in exc.value.extensions["failed"])
+    expert_reviewed_research(p)
     fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")
     assert p.state("project", p.prj) == "DESIGN"
 
 
-def to_implementation(p, budget=BUDGET):
+def to_planning(p):
+    """Request to a LEASED PLANNING task whose planning cycle derived objective o1 (SR-24)."""
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)                 # B's Q01 effect asks for the owner (required_role); product_owner is refused
@@ -363,8 +434,8 @@ def to_implementation(p, budget=BUDGET):
     assert design.state == "LEASED" and thaw(design.data["requirement_refs"]) == [{"id": rid, "version": 1}]
     with pytest.raises(PreconditionFailed, match="P07"):                       # C: no reviewed manual design yet
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-early")
-    manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
-    fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")    # C capability register (MANUAL_DESIGN_RECORD) + stand-ins
+    manual_design(p)
+    fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")    # C MANUAL_DESIGN_RECORD + A design-stage predicates
     p.tick()
     planner = p.task_of("PLANNING")
     assert planner.state == "LEASED"
@@ -374,13 +445,22 @@ def to_implementation(p, budget=BUDGET):
            "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
     assert p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1",
                                                  "signals": sig}], actor=SVC, idempotency_key="plan-1") == ["o1"]
-    adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
-    item = {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
+    return rid, planner
+
+
+def build_item(rid, budget=BUDGET):
+    return {"client_ref": "impl-1", "objective": "o1", "completion_check": "approve endpoint tests pass",
             "kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": [{"id": rid, "version": 1}],
             "acceptance_criteria_refs": [f"{rid}.AC1"], "depends_on": [], "required_policies": ["egress_control"],
             "risk_class": "LOW", "budget": dict(budget)}
+
+
+def to_implementation(p, budget=BUDGET):
+    rid, planner = to_planning(p)
+    adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
     (impl,) = adm.submit(planner.entity_id, planner.data["lease_token"],
-                         {"objectives": ["o1"], "add_tasks": [item], "remove_task_ids": []}, idempotency_key="g1")
+                         {"objectives": ["o1"], "add_tasks": [build_item(rid, budget)], "remove_task_ids": []},
+                         idempotency_key="g1")
     return rid, impl
 
 
@@ -772,11 +852,11 @@ def test_design_changed_after_review_does_not_compile_without_a_new_review(store
     p.grant(apr, OWNER)
     p.fire("requirement", rid, "Q02")
     to_design(p)
-    d = manual_design(p, {"interfaces": ["POST /expenses"]})
-    manual_design(p, {"interfaces": ["POST /expenses", "DELETE /expenses"]}, rid=d, version=1, review=False)
+    d = manual_design(p, interfaces=("IF-SUBMIT",))
+    manual_design(p, interfaces=("IF-SUBMIT", "IF-DELETE"), rid=d, version=1, review=False)
     with pytest.raises(PreconditionFailed, match="P07"):
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-stale")
-    manual_design(p, {"interfaces": ["POST /expenses", "DELETE /expenses"]}, rid=d, version=2)
+    manual_design(p, interfaces=("IF-SUBMIT", "IF-DELETE"), rid=d, version=2)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     assert p.state("project", p.prj) == "IMPLEMENTATION"
 
@@ -1275,6 +1355,192 @@ def test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_
     assert r.status == 401 and len(col.spans) == n                               # forged bearer
 
 
+class ProposalDecider:                  # B's PolicyEngine.decide port: the base bundle's asmh.proposals rule
+    def __init__(self):
+        self.inputs = []
+
+    def __call__(self, inp):
+        from asmh.sched.admission import proposal_kinds
+        self.inputs.append(inp)
+        k = proposal_kinds()[inp["action"]["params"]["kind"]]
+        ok = inp["subject"]["role"] in k["roles"] and inp["subject"]["task_kind"] in k["task_kinds"]
+        return {"decision": "ALLOW" if ok else "DENY", "reasons": ["proposal_kind_permitted" if ok else "not listed"]}
+
+
+def test_a_planner_run_commits_its_task_graph_only_through_the_composed_proposal_pipeline(store):
+    """C02.9 on the composed plane (S1.1.2 FR-CP-01): the planner's run posts task_graph.update on its B2 proposals
+    endpoint. Without a pipeline C's sink rejects it (fail closed); with ControlPlane.proposal_pipeline the proposal
+    passes the run, lease and kind checks and the K6 decision and A's PlannerAdmission commits the build task, which
+    the scheduler then leases. A kind the planner may not submit, or a superseded fencing token, commits nothing."""
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    tid = planner.entity_id
+    tok = run_task(p, tid)
+    run = p.proj("task", tid).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=tid, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    graph = {"task_id": tid, "proposal_id": new_id("prp"), "kind": "task_graph.update", "target": {"entity": "task"},
+             "body": {"objectives": ["o1"], "add_tasks": [build_item(rid)], "remove_task_ids": []}}
+    r = _b2_call(p, _b2(p, ids), "proposals", run, bearer, graph)
+    assert r.status == 202 and r.body["status"] == "REJECTED" and not p.tasks("IMPLEMENTATION")   # no pipeline
+    decide = ProposalDecider()
+    from tests.dev.k1_support import POLICY_BUNDLE
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=decide))
+    assert p.cp.proposal_owners["task_graph.update"] == "A"
+    design = {"task_id": tid, "proposal_id": new_id("prp"), "kind": "design_compilation.submit",
+              "target": {"entity": "artifact"}, "body": {"compilation": compilation(p)}}
+    r = _b2_call(p, b2, "proposals", run, bearer, design)
+    assert r.body["status"] == "REJECTED" and "not permitted" in r.body["errors"][0]["message"]
+    r = _b2_call(p, b2, "proposals", run, bearer, {**graph, "proposal_id": new_id("prp")}, token=tok + 1)
+    assert r.status == 409 and not p.tasks("IMPLEMENTATION")
+    r = _b2_call(p, b2, "proposals", run, bearer, {**graph, "proposal_id": new_id("prp")})
+    assert r.body["status"] == "ACCEPTED", r.body
+    (impl,) = p.tasks("IMPLEMENTATION")
+    assert r.body["committed"] == {"entity": "task", "id": impl.entity_id, "version": impl.version}
+    assert impl.data["created_by"] == tid and [i["action"]["type"] for i in decide.inputs] == ["proposal.commit"]
+    p.tick()
+    assert p.state("task", impl.entity_id) == "LEASED"
+
+
+def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane(store):
+    """Pre-specification tasks (S1.2.7 AUTH-1, S1.7.x) produce their artifacts only as proposals through the composed
+    pipeline: the DISCOVERY run's discovery report (C) requests the DISCOVERY approval, its memory entry (B) is
+    recorded with the run as origin, and after P02 the ELICITATION run's requirement draft (C) creates a DRAFT
+    requirement. Every owner's kinds are composed once."""
+    from tests.dev.k1_support import POLICY_BUNDLE
+    p = Platform(store)
+    p.prj = new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+    p.tick()
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
+    owners = p.cp.proposal_owners
+    assert {owners[k] for k in ("discovery_report.submit", "requirement.draft", "constraint.add")} == {"C"}
+    assert {owners[k] for k in ("memory.propose", "trace_link.propose")} == {"B"}
+    assert owners["design_compilation.submit"] == "A" and "protected_test.submit" not in owners   # D: no ports
+
+    def post(task_id, kind, body):
+        tok = run_task(p, task_id)
+        run = p.proj("task", task_id).data["current_run_id"]
+        bearer = ids.issue(run_id=run, task_id=task_id, project_id=p.prj, fencing_token=tok,
+                           audience="control_plane_run_api").token
+        return _b2_call(p, b2, "proposals", run, bearer, {"task_id": task_id, "proposal_id": new_id("prp"),
+                                                          "kind": kind, "target": {"entity": "artifact"},
+                                                          "body": body}), run, bearer
+
+    disc = p.task_of("DISCOVERY").entity_id
+    r, run, bearer = post(disc, "discovery_report.submit", discovery_report(p.prj))
+    assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"] == "project", r.body
+    pj = p.proj("project", p.prj)
+    assert pj.data["discovery_report_digest"]
+    mem = {"data_class": "SPEC", "entry_kind": "DECISION", "origin_run": run, "text": "managers approve in the app"}
+    t = p.proj("task", disc)
+    r = b2.handle("proposals", run, token=bearer, idempotency_key="k-mem-0001",
+                  body={"run_id": run, "lease_id": t.data["lease_id"], "fencing_token": t.data["lease_token"],
+                        "idempotency_key": "k-mem-0001", "task_id": disc, "proposal_id": new_id("prp"),
+                        "kind": "memory.propose", "target": {"entity": "memory"}, "body": mem})
+    assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"].startswith("record:"), r.body
+    (apr,) = [a for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
+    p.grant(apr.entity_id)
+    fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02")
+    p.tick()
+    elic = p.task_of("ELICITATION").entity_id
+    body = {"title": "Approve expense", "statement": "A manager can approve a pending expense.", "kind": "FUNCTIONAL",
+            "priority": "MANDATORY", "acceptance_criteria": [crit()],
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}], "assumption_ids": []}
+    r, _, _ = post(elic, "requirement.draft", body)
+    assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"] == "requirement", r.body
+    assert p.state("requirement", r.body["committed"]["id"]) == "DRAFT"
+
+
+def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_with_no_hand_fired_step(store):
+    """K2 condition triggers on the composed plane (asmh/sched/triggers.py): after each human or agent act the router
+    fires exactly the transitions whose guards now pass, and nothing earlier: discovery.approved (P02), the SPEC
+    grant (Q02) then spec.approved to RESEARCH for a new product (P03, never P04), research.concluded (P05) and
+    design.compiled (P07). Between the acts it fires nothing."""
+    p = Platform(store)
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    p.prj = new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")                 # request.accepted: the intake act
+    p.tick()
+    assert adv() == []
+    disc = p.task_of("DISCOVERY")
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
+    assert adv() == []                                                       # not granted yet
+    p.grant(apr)
+    assert adv() == ["P02"] and p.state("project", p.prj) == "REQUIREMENTS"
+    p.tick()
+    rid, spec = approved_requirement(p, p.task_of("ELICITATION"))
+    assert adv() == []
+    p.grant(spec, OWNER)
+    assert adv() == ["Q02", "P03"] and p.state("project", p.prj) == "RESEARCH"
+    assert adv() == []
+    expert_reviewed_research(p)
+    assert adv() == ["P05"] and p.state("project", p.prj) == "DESIGN"
+    p.tick()
+    assert adv() == []                                                       # no reviewed design record yet
+    manual_design(p)
+    assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
+    assert adv() == []
+
+
+def test_agent_design_records_reach_implementation_only_through_an_independent_review(store):
+    """Phase 1 fallbacks with agent-drafted records (EXPERT_REVIEW_ROUTE, MANUAL_DESIGN_RECORD): a research plan and
+    a design compilation submitted by agent runs (A's committers stamp the run as submitter) get one REVIEW request
+    each from the design-stage controller, with the run listed as author (separation of duties). Only after a
+    reviewer grants them does the router fire P05 and, with the architecture checks the controller then registers
+    and D's protected tests, P07. A new design version needs a new review."""
+    from asmh.sched import design_stage as DSM
+    p = Platform(store)
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    elic = to_requirements(p)
+    rid, spec = approved_requirement(p, elic)
+    p.grant(spec, OWNER)
+    assert adv() == ["Q02", "P03"]
+    agent = {"id": "research:run_01J00000000000000000000001", "kind": "agent_role"}
+    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
+    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
+    rec = DSM.put_artifact(p.eng, DSM.RESEARCH_PLAN, plan, project_id=p.prj, actor=agent, idempotency_key="rp-1")
+    assert adv() == []
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {rec.entity_id}"]
+    assert p.cp.design_stage.step(p.prj) == []                              # one request per digest
+    (review,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]
+    assert thaw(review.data["authors"]) == [agent["id"]]
+    p.grant(review.entity_id, REVIEWER)
+    assert adv() == ["P05"]
+    p.tick()
+    planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+    did = new_id("art")
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": compilation(p),
+                                                 "submitted_by": planner},
+                     project_id=p.prj, actor=planner, idempotency_key="dc-1")
+    protected_tests(p, compilation(p))
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
+    assert adv() == []                                                       # not reviewed: P07 refused
+    (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
+    assert thaw(dr.data["authors"]) == [planner["id"]]
+    p.grant(dr.entity_id, REVIEWER)
+    assert adv() == []                                                       # architecture checks not registered
+    assert p.cp.design_stage.step(p.prj) == [f"architecture checks registered {did}"]
+    assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
+
+
+def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
+    p = Platform(store)
+    with pytest.raises(ValidationError, match="offered twice"):
+        p.cp.proposal_pipeline(decide=ProposalDecider(),
+                               owners={"C": {"task_graph.update": lambda ctx: None}})
+
+
 def _baseline_repo(root):
     import os
     import subprocess
@@ -1555,14 +1821,6 @@ NOT_YET_IMPLEMENTED = {
                      "product_validation_pass", "release_admissible", "release_authorization_stale",
                      "release_digests_unchanged", "release_requirements_current", "staging_authorization_current",
                      "staging_evidence_current"), "RELEASE_PHASE_4"),
-    # research and design stage (P05, P07): S1.16.1 part 2 (A), on the phase 1 fallbacks (EXPERT_REVIEW_ROUTE,
-    # MANUAL_DESIGN_RECORD)
-    **dict.fromkeys(("research_resolved", "adrs_accepted", "interface_reviews_resolved", "architecture_selected",
-                     "design_coverage_complete", "arch_checks_registered", "protected_suite_ready"), "S1.16.1_PART_2"),
-    # P10 (SR-11): B's guard asmh.thread.api.trace_guards is delivered (ws-b 6abf355); A composes it once the
-    # control plane has a node-version resolver for every trace node type (requirement, criterion, interface and
-    # decision from the design record, code, test), with S1.16.1 part 2. Until then P10 fails closed.
-    "trace_report_complete": "TRACE_NODE_RESOLVER_S1.16.1_PART_2",
 }
 
 
@@ -1581,7 +1839,7 @@ def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
         f"implemented but still listed: {sorted(set(NOT_YET_IMPLEMENTED) - unowned)}; "
         f"unowned and unlisted: {sorted(unowned - set(NOT_YET_IMPLEMENTED))}")
     implemented = used - unowned
-    assert len(implemented) == 73 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
+    assert len(implemented) == 81 and {cp.owners[n] for n in implemented} <= {"A", "B", "C", "D", "A+B"}
 
 
 def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
@@ -1640,3 +1898,145 @@ def test_external_operations_are_composed_once_with_the_control_plane_clock(stor
 def ReadViewOf(u):
     from asmh.core.api import ReadView
     return ReadView(u)
+
+
+def test_design_stage_guards_hold_p07_on_the_composed_plane(store):
+    """S1.16.1 part 2 on the production composition: a reviewed manual design record alone does not reach
+    IMPLEMENTATION. P07 also needs SR-01 coverage derived from its K5 content, the architecture checks registered for
+    THIS record (A) and a usable protected test for every tier-2 obligation in D's store (SR-15)."""
+    p = Platform(store)
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr, OWNER)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    content = compilation(p, ("IF-APPROVE", "IF-AUDIT"))
+    lost = dict(content, test_obligations=content["test_obligations"][:1])          # IF-AUDIT has no obligation
+    d = new_id("art")
+    rec = p.eng.put_record("design_compilation", d, {"project_id": p.prj, "content": lost}, project_id=p.prj,
+                           actor=DESIGNER, idempotency_key="d1")
+    apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                              "target": f"artifact/{d}"}, binds={"artifact_digests": [design_record_digest(rec.data)]},
+                              subject=("artifact", d), requested_by=SVC, required_role="reviewer")
+    p.grant(apr, REVIEWER)
+
+    def refused():
+        with pytest.raises(PreconditionFailed) as exc:
+            fire_project(p.eng, p.prj, "P07", actor=SVC, key=new_id("evt"))
+        return set(failed_guards(exc))
+    assert refused() == {"design_coverage_complete", "arch_checks_registered", "protected_suite_ready"}
+    manual_design(p, content, rid=d, version=rec.version)                     # complete, reviewed, checks, tests
+    assert p.owners["protected_suite_ready"] == p.owners["design_coverage_complete"] == "A"
+    fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
+    assert p.state("project", p.prj) == "IMPLEMENTATION"
+    log = [r for r in p.protected_store(p.prj).access_log() if r.purpose == "P07"]
+    assert log and all(r.allowed and r.principal == "service:asmh-verification-controller" for r in log)
+
+
+def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
+    """S1.16.1 + B S1.12.1 (SR-11, G13): B's trace_report_complete on the production composition with A's node-version
+    resolver. With no links the report is INCOMPLETE; with the interface realising the criterion (human semantic
+    check), the merged commit implementing it and a protected test verifying it (behavioural PASS) it is COMPLETE;
+    a new reviewed version of the interface makes every link to the old version stale."""
+    from asmh.core.transitions import GuardContext
+    from asmh.thread.trace import VALIDATOR_ID, TraceGraph
+    commit = "c" * 40
+    p = Platform(store, trace_extra=lambda pid, t, i: "1" if (t, i) == ("TEST", "t_approve") else None)
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr, OWNER)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    d = manual_design(p)
+    fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
+    p.eng.put_record("verified_baseline", new_id("art"), {"commit": commit, "verified_commit": commit},
+                     project_id=p.prj, actor={"id": "asmh-integration-controller", "kind": "service"},
+                     idempotency_key="b1")
+
+    def guard():
+        with p.store.read() as u:
+            view = ReadView(u)
+            ent = view.projection("project", p.prj)
+            ctx = GuardContext(view, Command("project", p.prj, "P10", ent.version, SVC, "k", p.prj), "project", ent,
+                               K2.transition("P10"), None)
+            return p.eng.guards["trace_report_complete"](ctx)
+
+    def current(t, i):
+        with p.store.read() as u:
+            return p.cp._trace_versions(ReadView(u), p.prj)(t, i)
+    assert p.owners["trace_report_complete"] == "B" and guard()[0] is False
+    graph = TraceGraph(p.eng, current)
+    (c1,) = p.criteria()
+    iface = ("INTERFACE", "IF-APPROVE", current("INTERFACE", "IF-APPROVE"))
+    agent = {"id": "planner-1", "kind": "agent_role"}
+
+    def link(f, edge, t):
+        lk = {"artifact_type": "TraceLink", "schema_version": "1.0.0-draft.3", "project_id": p.prj, "version": 1,
+              "created_at": "2026-12-13T00:00:00.000Z", "produced_by": {"principal": agent}, "link_id": new_id("art"),
+              "from": {"type": f[0], "id": f[1], "version": f[2]}, "to": {"type": t[0], "id": t[1], "version": t[2]},
+              "edge": edge, "origin": "AGENT_PROPOSED",
+              "artifact_version": {"source_commit": commit, "artifact_digest": "sha256:" + "ab" * 32},
+              "evidence": [{"method": "EXPLICIT_ANNOTATION", "ref": "design record"}],
+              "validation": {"status": "PROPOSED"}}
+        graph.propose(lk, actor=agent, idempotency_key=lk["link_id"])
+        return lk["link_id"]
+    crit = ("CRITERION", c1, current("CRITERION", c1))
+    l1 = link(iface, "realises", crit)
+    l2 = link(("COMMIT", commit, commit), "implements", iface)
+    l3 = link(("TEST", "t_approve", "1"), "verifies", crit)
+    at = "2026-12-13T01:00:00.000Z"
+    graph.validate(l1, by=REVIEWER, at=at, assurance={"semantic": "PASS"})
+    graph.validate(l2, by={"id": VALIDATOR_ID, "kind": "service"}, at=at, assurance={})
+    assert guard()[0] is False                                               # no behavioural evidence yet
+    graph.validate(l3, by={"id": VALIDATOR_ID, "kind": "service"}, at=at, assurance={"behavioural": "PASS"})
+    ok, why = guard()
+    assert ok, why
+    rec = p.proj("record:design_compilation", d)
+    content = thaw(rec.data)["content"]
+    content["interfaces"][0]["semantics"]["postconditions"] = ["the expense is APPROVED and audited"]
+    manual_design(p, content, rid=d, version=rec.version)                    # reviewed new version of IF-APPROVE
+    ok, why = guard()
+    assert not ok and f"'unrealised_criteria': ['{c1}']" in why             # the realises link is stale now
+
+
+def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_ready(store):
+    """S1.16.1 acceptance, negative variant expired_lease (reference negatives.expired_lease) on the composed engine:
+    a result reported after lease expiry is refused (R12 coupled with T06, lease_token_current), the reaper returns
+    the task to READY (T08 with R14), the next lease has a higher fencing token and the old token stays refused."""
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    p.clock.advance(seconds=301)                                                # past lease_expires
+    with pytest.raises(PreconditionFailed, match=r"guards of \['T06'\] fail"):     # lease_token_current
+        p.fire("execution_run", run, "R12", RUNTIME, token=tok)
+    assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
+    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    p.tick()
+    new_tok = lease_of(p.proj("task", impl).data).token
+    assert new_tok > tok
+    with pytest.raises(Conflict, match="stale"):
+        PlannerAdmission(p.eng, p.leases).submit(impl, tok, {"objectives": [], "add_tasks": [],
+                                                              "remove_task_ids": []}, idempotency_key="late")
+
+
+def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store):
+    """S1.16.1 acceptance, negative variant stale_approval (the phase 1 parts of reference negatives.stale_approval;
+    the release parts are runtime-disabled until phase 4): Q04 is refused until an APPROVED version supersedes the
+    requirement; once it does, the READY build task bound to the old version is never leased (task_authorized is
+    re-checked at T03; A's replanner invalidates it in the same transaction), and a SPEC grant bound to an older
+    digest is refused (test_approval_bound_to_old_content_does_not_approve_the_new_content)."""
+    p = Platform(store)
+    rid, impl = to_implementation(p)
+    assert p.state("task", impl) in ("PENDING", "READY")                       # not leased yet
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("requirement", rid, "Q04", OWNER)
+    assert failed_guards(exc) == ["new_version_approved"]
+    approved_new_version(p, rid)
+    p.fire("requirement", rid, "Q04", OWNER)
+    assert p.state("task", impl) == "INVALIDATED"
+    p.tick()
+    assert lease_of(p.proj("task", impl).data).lease_id is None
+    with pytest.raises((PreconditionFailed, Conflict)):
+        p.fire("task", impl, "T03")

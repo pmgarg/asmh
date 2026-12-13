@@ -9,13 +9,15 @@
   "FR-CP-01": {
    "status": "IN_PROGRESS",
    "code_refs": [
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/proposals.py"
    ],
    "evidence": [
-    "tests/dev/test_transitions.py"
+    "tests/dev/test_transitions.py",
+    "tests/dev/test_proposals.py"
    ],
    "independent_review": null,
-   "note": "transition function is the only writer of projections (S1.1.2); proposal validation pipeline (C02.9) not yet"
+   "note": "transition function is the only writer of projections (S1.1.2); proposal validation pipeline (C02.9) asmh/sched/proposals.py with A's committers; owners' committers composed at the integration checkpoint"
   },
   "FR-CP-02": {
    "status": "IN_PROGRESS",
@@ -2515,17 +2517,17 @@
    ]
   },
   "S1.1.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_transitions.py",
-    "governance/handoffs/phase1-ws-a-batch-02.md"
+    "governance/handoffs/phase1-ws-a-batch-02.md",
+    "tests/dev/test_proposals.py",
+    "governance/handoffs/phase1-ws-a-batch-32.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-02.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-32.md"
    },
    "requirements": [
     "FR-CP-01",
@@ -2534,7 +2536,8 @@
     "FR-SM-03"
    ],
    "code_refs": [
-    "asmh/core/transitions.py"
+    "asmh/core/transitions.py",
+    "asmh/sched/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically",
@@ -2543,7 +2546,18 @@
     "tests/dev/test_transitions.py::test_failed_guard_blocks_and_unregistered_guard_fails_closed",
     "tests/dev/test_transitions.py::test_random_walk_keeps_inv_01_06_and_rebuild_equals_live",
     "tests/dev/test_transitions.py::test_a_run_is_fenced_by_the_current_lease_of_its_task",
-    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events"
+    "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events",
+    "tests/dev/test_proposals.py::test_an_accepted_task_graph_commits_through_the_planner_admission_and_names_what_it_committed",
+    "tests/dev/test_proposals.py::test_a_schema_invalid_envelope_or_body_is_rejected_before_anything_else",
+    "tests/dev/test_proposals.py::test_a_proposal_that_is_not_the_runs_own_is_rejected",
+    "tests/dev/test_proposals.py::test_a_revoked_run_a_dead_run_or_a_superseded_lease_token_commits_nothing",
+    "tests/dev/test_proposals.py::test_a_kind_not_listed_for_the_role_and_task_kind_is_rejected",
+    "tests/dev/test_proposals.py::test_a_kind_without_a_composed_committer_is_rejected_never_accepted_as_a_no_op",
+    "tests/dev/test_proposals.py::test_only_a_policy_allow_commits",
+    "tests/dev/test_proposals.py::test_the_owners_semantic_refusal_is_the_rejection_and_commits_nothing"
+   ],
+   "limitations": [
+    "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."
    ]
   },
   "S1.1.3": {
@@ -2897,30 +2911,35 @@
    ]
   },
   "S1.2.8": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_project_lifecycle.py",
     "tests/dev/test_scheduler.py",
-    "governance/handoffs/phase1-ws-a-batch-06.md"
+    "governance/handoffs/phase1-ws-a-batch-06.md",
+    "tests/dev/test_triggers.py",
+    "governance/handoffs/phase1-ws-a-batch-33.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-06.md",
-    "commit": "283a3cd3fd8b10de3e12607eb1f7e2f48d01ee7e",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-33.md"
    },
    "requirements": [
     "FR-CP-12"
    ],
    "code_refs": [
     "asmh/sched/project.py",
-    "asmh/sched/scheduler.py"
+    "asmh/sched/scheduler.py",
+    "asmh/sched/triggers.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
     "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state",
-    "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing"
+    "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+    "tests/dev/test_triggers.py::test_event_triggers_are_never_polled",
+    "tests/dev/test_triggers.py::test_q03_fires_only_on_a_denied_spec_approval",
+    "tests/dev/test_triggers.py::test_advance_follows_enabled_transitions_until_none_is_enabled",
+    "tests/dev/test_triggers.py::test_states_left_to_acts_or_later_phases_are_never_advanced"
    ]
   },
   "S1.2.9": {
@@ -3296,14 +3315,15 @@
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md",
     "governance/handoffs/phase1-ws-b-batch-08.md",
-    "governance/handoffs/phase1-ws-b-batch-09.md"
+    "governance/handoffs/phase1-ws-b-batch-09.md",
+    "governance/handoffs/phase1-ws-b-batch-10.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-09.md",
-    "commit": "07b5dff9417190fe808e0d4e6e2be07294eddca5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49030008720"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "6abf355d75f103d2c9fa0ff65fed43d3ae05dd5e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49090344702"
    },
    "requirements": [
     "FR-POL-05",
@@ -3350,7 +3370,8 @@
     "tests/dev/test_approvals.py::test_waiver_grant_needs_owner_authorization_in_force_and_trusted_c14_records",
     "tests/dev/test_approvals.py::test_owner_authorization_is_verified",
     "tests/dev/test_approvals.py::test_production_register_has_no_owner_key_so_waivers_stay_off",
-    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use"
+    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use",
+    "tests/dev/test_approvals.py::test_escalation_on_an_indeterminate_side_effect_intent"
    ],
    "code_refs": [
     "asmh/policy/approvals.py",
@@ -3755,7 +3776,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.6.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_contract.py",
     "tests/dev/test_k1_parity.py",
@@ -3769,7 +3790,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-batch-16",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-16.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-16.md",
+    "commit": "925b80ac4b6c07c44064e5aaf962749f1d8061ed",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49088406271"
    },
    "requirements": [
     "FR-RT-01",
@@ -4220,17 +4243,15 @@
    }
   },
   "S1.7.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-requirements",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md",
-    "commit": "633e31de8f14baef89c1412c8d1cb47010557e88",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958205820"
+    "branch": "phase1/ws-c-batch-18",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
    },
    "requirements": [
     "FR-RQ-01",
@@ -4240,7 +4261,8 @@
    "code_refs": [
     "asmh/req/linter.py",
     "asmh/req/records.py",
-    "asmh/req/service.py"
+    "asmh/req/service.py",
+    "asmh/req/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_requirements.py::test_linter_rejects",
@@ -4248,7 +4270,11 @@
     "tests/dev/test_requirements.py::test_draft_gets_stable_criterion_ids_and_lint_results",
     "tests/dev/test_requirements.py::test_unsourced_values_are_rejected",
     "tests/dev/test_requirements.py::test_draft_submit_and_approve_binds_the_version",
-    "tests/dev/test_requirements.py::test_build_tasks_reference_only_approved_versions"
+    "tests/dev/test_requirements.py::test_build_tasks_reference_only_approved_versions",
+    "tests/dev/test_req_proposals.py::test_every_committer_returns_what_it_committed_and_kinds_match_proposal_kinds",
+    "tests/dev/test_req_proposals.py::test_elicitation_report_then_a_draft_sourced_from_its_assumption",
+    "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
+    "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -4320,23 +4346,22 @@
    ]
   },
   "S1.7.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-12.md",
-    "commit": "006799e322d8efbee2508aabe0e4011dc60d6b8a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49077751284"
+    "branch": "phase1/ws-c-batch-18",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
    },
    "requirements": [
     "FR-RQ-06"
    ],
    "code_refs": [
-    "asmh/req/records.py"
+    "asmh/req/records.py",
+    "asmh/req/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_requirements.py::test_behaviour_adding_child_needs_spec_approval",
@@ -4345,7 +4370,8 @@
     "tests/dev/test_requirements.py::test_derive_needs_the_current_approved_parent",
     "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel",
     "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
-    "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
+    "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
+    "tests/dev/test_req_proposals.py::test_consultation_suspends_the_task_once_and_the_answer_clarifies_the_requirement"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -4410,7 +4436,7 @@
    }
   },
   "S1.7.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md",
@@ -4418,23 +4444,23 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-09.md",
-    "commit": "3090d84f40d9cac5e2668ee299657ef56745c222",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49025574509"
+    "branch": "phase1/ws-c-batch-18",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
    },
    "requirements": [
     "FR-RQ-10"
    ],
    "code_refs": [
-    "asmh/req/intake.py"
+    "asmh/req/intake.py",
+    "asmh/req/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_requirements.py::test_minimal_discovery_report_checks",
     "tests/dev/test_requirements.py::test_project_reaches_requirements_only_after_discovery_approval",
     "tests/dev/test_requirements.py::test_stakeholder_map",
     "tests/dev/test_requirements.py::test_simulated_answers_are_not_stakeholder_statements",
-    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
+    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
+    "tests/dev/test_req_proposals.py::test_discovery_is_judged_brownfield_from_committed_project_data"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -4749,7 +4775,9 @@
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py",
-    "governance/handoffs/phase1-ws-d-batch-20.md"
+    "governance/handoffs/phase1-ws-d-batch-20.md",
+    "governance/handoffs/phase1-ws-d-batch-25.md",
+    "governance/handoffs/phase1-ws-d-batch-26.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -4759,7 +4787,8 @@
     "FR-VR-12"
    ],
    "code_refs": [
-    "asmh/verify/protected_store.py"
+    "asmh/verify/protected_store.py",
+    "asmh/verify/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
@@ -4770,14 +4799,31 @@
     "tests/dev/test_verify_protected_store.py::test_sr15_equals_reference_kernel",
     "tests/dev/test_verify_protected_store.py::test_critical_needs_granted_human_test_review",
     "tests/dev/test_verify_protected_store.py::test_new_requirement_version_makes_tests_stale_until_rereview",
-    "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version"
+    "tests/dev/test_verify_protected_store.py::test_test_review_must_bind_this_tests_body_and_current_requirement_version",
+    "tests/dev/test_protected_readiness.py::test_readiness_per_obligation_without_bodies_and_logged",
+    "tests/dev/test_protected_readiness.py::test_readiness_is_controller_only_and_needs_a_purpose",
+    "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
+    "tests/dev/test_verify_proposals.py::test_a_critical_test_stays_proposed_and_requests_a_test_review",
+    "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-20",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-20.md"
+    "branch": "phase1/ws-d-batch-26",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded"
+   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "S1.16.1 P07 protected_suite_ready: ControlPlane port protected_store_of(project_id) composing D's ProtectedTestStore; guard reads obligation_readiness(CONTROLLER, purpose='P07', obligation_ids=<tier-2 test obligations of the current design compilation>) and requires all True",
+     "exercise": "checkpoint flow P07 before phase 1 exit"
+    },
+    {
+     "with": "A",
+     "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
+     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
+    }
+   ]
   },
   "S1.9.3": {
    "status": "CANDIDATE_READY",
@@ -5366,19 +5412,21 @@
    ]
   },
   "S1.12.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_trace_graph.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
     "tests/dev/test_thread_invalidation.py",
-    "governance/handoffs/phase1-ws-b-batch-08.md"
+    "governance/handoffs/phase1-ws-b-batch-08.md",
+    "tests/dev/test_trace_report.py",
+    "governance/handoffs/phase1-ws-b-batch-10.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-08.md",
-    "commit": "07b5dff9417190fe808e0d4e6e2be07294eddca5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49030008720"
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "6abf355d75f103d2c9fa0ff65fed43d3ae05dd5e",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49090344702"
    },
    "requirements": [
     "FR-DT-01",
@@ -5395,14 +5443,27 @@
     "tests/dev/test_trace_graph.py::test_endpoint_version_change_makes_links_stale_and_drops_them_from_queries",
     "tests/dev/test_trace_graph.py::test_every_write_is_an_event_and_rebuilds",
     "tests/dev/test_thread_invalidation.py::test_trace_impact_reads_the_view_and_follows_old_version_links",
-    "tests/dev/test_thread_invalidation.py::test_rejected_links_are_not_followed"
+    "tests/dev/test_thread_invalidation.py::test_rejected_links_are_not_followed",
+    "tests/dev/test_trace_report.py::test_complete_in_phase_1_without_semantic_assurance",
+    "tests/dev/test_trace_report.py::test_each_gap_blocks",
+    "tests/dev/test_trace_report.py::test_stale_endpoint_never_counts",
+    "tests/dev/test_trace_report.py::test_discovered_only_links_are_reported_not_blocking",
+    "tests/dev/test_trace_report.py::test_guard_reads_approved_criteria_from_the_view_and_fails_closed",
+    "tests/dev/test_thread_proposals.py::test_trace_link_commits_as_proposed_and_replays",
+    "tests/dev/test_thread_proposals.py::test_trace_link_refusals",
+    "tests/dev/test_thread_proposals.py::test_trace_link_unknown_endpoint_and_bad_body"
    ],
    "code_refs": [
     "asmh/thread/trace.py",
     "asmh/thread/contracts/trace-edge-rules.yaml",
-    "asmh/thread/invalidation.py"
+    "asmh/thread/invalidation.py",
+    "asmh/thread/trace_report.py",
+    "asmh/thread/proposals.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "trace_report_complete (P10) guard is not composed by the control plane yet (WS-A S1.16.1 part 2 provides the node-version resolver); P10 stays fail-closed until then"
+   ]
   },
   "S1.12.2": {
    "status": "CANDIDATE_READY",
@@ -5453,7 +5514,7 @@
    ]
   },
   "S1.12.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_project_memory.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -5473,10 +5534,14 @@
     "tests/dev/test_project_memory.py::test_writes_only_through_validated_proposals",
     "tests/dev/test_project_memory.py::test_poisoned_corpus_is_rejected_and_audited",
     "tests/dev/test_project_memory.py::test_refused_data_classes",
-    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen"
+    "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen",
+    "tests/dev/test_thread_proposals.py::test_derived_ids_are_well_formed_and_deterministic",
+    "tests/dev/test_thread_proposals.py::test_memory_commit_and_retry_return_the_same_record",
+    "tests/dev/test_thread_proposals.py::test_memory_refusals_are_recorded_and_stay_refused_on_retry"
    ],
    "code_refs": [
-    "asmh/thread/memory.py"
+    "asmh/thread/memory.py",
+    "asmh/thread/proposals.py"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -5830,7 +5895,11 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "tests/dev/test_control_predicates.py",
-    "governance/handoffs/phase1-ws-a-batch-28.md"
+    "tests/dev/test_design_stage.py",
+    "governance/handoffs/phase1-ws-a-batch-28.md",
+    "governance/handoffs/phase1-ws-a-batch-30.md",
+    "tests/dev/test_trace_nodes.py",
+    "governance/handoffs/phase1-ws-a-batch-34.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -5845,22 +5914,42 @@
     "tests/dev/test_control_predicates.py::test_new_version_approved_needs_an_approved_successor",
     "tests/dev/test_control_predicates.py::test_depth_selector_c09_1",
     "tests/dev/test_control_predicates.py::test_trigger_facts_come_only_from_a_service_identity",
-    "tests/dev/test_control_predicates.py::test_capabilities_verified_is_rederived_from_current_evidence_in_the_transaction"
+    "tests/dev/test_control_predicates.py::test_capabilities_verified_is_rederived_from_current_evidence_in_the_transaction",
+    "tests/dev/test_design_stage.py::test_sr01_coverage_matches_the_reference_kernel",
+    "tests/dev/test_design_stage.py::test_schema_comparator_matches_the_reference_kernel",
+    "tests/dev/test_design_stage.py::test_research_is_resolved_only_by_an_expert_review_of_every_current_plan",
+    "tests/dev/test_design_stage.py::test_research_fails_closed_once_the_pipeline_phase_is_reached",
+    "tests/dev/test_design_stage.py::test_artifacts_are_validated_against_k5_and_bound_by_their_content_digest",
+    "tests/dev/test_design_stage.py::test_an_adr_is_accepted_only_by_the_controller_against_reviewed_supported_claims",
+    "tests/dev/test_design_stage.py::test_unresolved_limitations_at_level_2_need_a_risk_acceptance_bound_to_the_adr",
+    "tests/dev/test_design_stage.py::test_design_coverage_is_derived_from_the_current_manual_record_never_claimed",
+    "tests/dev/test_design_stage.py::test_arch_checks_are_registered_for_the_current_design_record_only",
+    "tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation",
+    "tests/dev/test_design_stage.py::test_an_interface_redefinition_needs_review_unless_identical",
+    "tests/dev/test_design_stage.py::test_architecture_selection_is_rederived_for_medium_risk_and_reviewed",
+    "tests/dev/test_trace_nodes.py::test_each_node_type_resolves_from_the_transaction_view",
+    "tests/dev/test_trace_nodes.py::test_an_edit_changes_the_version_so_old_links_go_stale"
    ],
    "code_refs": [
     "asmh/sched/predicates.py",
     "asmh/sched/convergence.py",
     "asmh/core/transitions.py",
     "tests/dev/test_control_predicates.py",
-    "asmh/core/budget.py"
+    "asmh/core/budget.py",
+    "asmh/sched/design_stage.py",
+    "asmh/sched/schema_compat.py",
+    "tests/dev/test_design_stage.py",
+    "asmh/core/claims.py",
+    "asmh/sched/trace_nodes.py",
+    "tests/dev/test_trace_nodes.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-28.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-30.md"
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
-    "Part 1 of S1.16.1: 12 control-plane predicates. Still open: composition of these with their ports and a coverage test over guard-predicates.yaml on the integration branch; design-stage predicates (P05, P07); side_effect_intent predicates (S1.16.2); release predicates (phase 4, runtime-disabled); D's no_unresolved_gap, candidate_current and gate guards; stale_approval and expired_lease variants against the composed engine."
+    "Parts 1-2 of S1.16.1: 12 control-plane predicates (batch 28) and 7 research/design-stage predicates on the phase 1 fallbacks (batch 30). Batch 31 adds the trace node-version resolver for B's trace_report_complete (P10). Still open: composition of the design-stage predicates on the integration branch; release predicates (phase 4, runtime-disabled); gate machine G01-G06 unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2)."
    ]
   },
   "S1.16.2": {
@@ -5968,7 +6057,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.16.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_kernel_conformance.py",
     "governance/handoffs/phase1-ws-a-batch-27.md",
@@ -5992,7 +6081,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-27.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-27.md",
+    "commit": "39268680d7d99f70584cc16c94f7ab765d9fa5ba",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49091052855"
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
@@ -6143,27 +6234,27 @@
    }
   },
   "S1.16.9": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-requirements",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-05.md",
-    "commit": "633e31de8f14baef89c1412c8d1cb47010557e88",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48958205820"
+    "branch": "phase1/ws-c-batch-18",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
    },
    "requirements": [
     "FR-RQ-11"
    ],
    "code_refs": [
-    "asmh/req/records.py"
+    "asmh/req/records.py",
+    "asmh/req/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_requirements.py::test_proposal_kind_rules_fr_rq_11",
-    "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft"
+    "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft",
+    "tests/dev/test_req_proposals.py::test_draft_and_derive_keep_fr_rq_11_and_sr_14"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -6184,7 +6275,8 @@
     "governance/handoffs/phase1-ws-d-batch-19.md",
     "governance/handoffs/phase1-ws-d-batch-21.md",
     "tests/dev/test_intake_baseline.py",
-    "governance/handoffs/phase1-ws-d-batch-22.md"
+    "governance/handoffs/phase1-ws-d-batch-22.md",
+    "governance/handoffs/phase1-ws-d-batch-26.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6192,7 +6284,8 @@
    ],
    "code_refs": [
     "asmh/sched/integration/controller.py",
-    "asmh/sched/integration/githost.py"
+    "asmh/sched/integration/githost.py",
+    "asmh/verify/proposals.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
@@ -6207,11 +6300,12 @@
     "tests/dev/test_intake_baseline.py::test_baseline_0_is_refused_once_a_verified_increment_baseline_exists",
     "tests/dev/test_intake_baseline.py::test_baseline_0_needs_this_projects_granted_human_discovery_approval_of_the_current_report",
     "tests/dev/test_intake_baseline.py::test_baseline_0_refused_when_the_approval_is_not_current_or_the_greenfield_head_is_not_empty",
-    "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit"
+    "tests/dev/test_intake_baseline.py::test_brownfield_baseline_0_is_the_bound_repository_baseline_commit",
+    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-22",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md"
+    "branch": "phase1/ws-d-batch-26",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
    },
    "integration_pending": [
     {
@@ -6248,6 +6342,11 @@
      "with": "A+C",
      "item": "CR-0010: compose IntegrationController.record_intake_baseline(approval_id, approvals=cp.approvals, approval_problems=<B currency check of a GRANTED approval>) after P02; C's start_increment accepts evidence [] only for sequence 0 with basis OWNER_ACCEPTED_INTAKE and checks approval_current(DISCOVERY)",
      "exercise": "checkpoint 9 integrated test"
+    },
+    {
+     "with": "A",
+     "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
+     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
     }
    ],
    "evidence_scope": "COMPONENT",

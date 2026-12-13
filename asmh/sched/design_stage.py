@@ -1,0 +1,616 @@
+"""Research and design-stage guard predicates (S1.16.1 part 2; K2 P05, P07; SR-01, SR-04, SR-08, SR-15, SR-25;
+LLD C09.10, C10).
+
+Phase 1 runs these on the fallbacks of the capability register (asmh/arch/contracts/capability-availability.yaml):
+
+* research_level2 -> EXPERT_REVIEW_ROUTE: a human expert answers the research question. `research_resolved` holds
+  when the project has at least one research plan (record:research_plan, a K5 research-plan) and EVERY plan has a
+  GRANTED, unexpired REVIEW approval whose binds hold the plan's CURRENT digest. The automated C09 pipeline
+  (claim-ledger audit, SR-09 outcome derivation) is not composed before its phase: with the capability available
+  and no pipeline the predicate refuses (fail closed), it never falls back to the expert route silently.
+* design_compiler -> MANUAL_DESIGN_RECORD: the current design compilation is C's manual record
+  (record:design_compilation, asmh.arch.api.current_design_record). Its `content` must be a K5 design-compilation;
+  `design_coverage_complete` re-derives SR-01 coverage from it (reference semantic.derive_coverage, ported here and
+  checked differentially) against the project's APPROVED, non-stale criteria. An agent's coverage claim is never
+  read.
+
+ADRs (record:architecture_decision, K5 entities/architecture-decision) are submitted PROPOSED; ACCEPTED is never
+taken from the record. `accept_adr` (a controller operation, A13) checks SR-04 against the CURRENT claim ledgers
+and writes record:adr_acceptance bound to the ADR's digest; `adrs_accepted` re-checks both at evaluation time, so a
+changed ADR, a claim that stopped being SUPPORTED, or a withdrawn RISK_ACCEPTANCE makes it fail again (INV-16).
+
+Interface contracts (record:interface_contract, K5 interface-contract) that redefine an interface of the current
+design compilation: until the C10.5 comparator of the design compiler is composed, every definition that is not
+identical to the current one is UNDECIDED and needs a GRANTED REVIEW approval bound to the contract's digest
+(`interface_reviews_resolved`). This can only ask for more reviews than the full comparator, never fewer.
+
+Architecture checks (C10.8) are registered by the controller (`register_arch_checks`) bound to the current design
+record digest; a new design record needs them registered again. `protected_suite_ready` asks the project's
+protected test store (D, SR-15) whether every tier-2 obligation of the current compilation has a usable test.
+
+`architecture_selected` (SR-25): risk class LOW passes. MEDIUM and above need the LATEST record:architecture_
+comparison that assessed the current compilation to select it: the selection is re-derived with B's
+select_architecture, the satisfaction of each alternative is recomputed here from its own compilation (SR-01), the
+basis is the project's current approved criteria, and an architect's GRANTED REVIEW binds the comparison digest.
+Coverage and requirement satisfaction are recomputed against the criteria approved NOW, so a changed basis shows up
+at evaluation. Limitation (phase 1): feasibility verdicts and the architecture basis (constraints) are read from the
+reviewed comparison; their re-derivation from constraint evaluations (J02) arrives with the design compiler.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.arch.api import current_design_record, design_record_digest, register as capability_register
+from asmh.core.api import (RUNTIME_PHASE, Conflict, GuardContext, NotFound, PolicyDenied, ValidationError, new_id,
+                           record_digest, thaw)
+from asmh.policy.api import binds_digest, select_architecture
+from asmh.sched.schema_compat import compare as schema_compare
+from asmh.schemas.registry import k5
+
+RESEARCH_PLAN = "research_plan"
+CLAIM_LEDGER = "claim_ledger"
+ADR = "architecture_decision"
+ADR_ACCEPTANCE = "adr_acceptance"
+INTERFACE_CONTRACT = "interface_contract"
+COMPARISON = "architecture_comparison"
+ARCH_CHECKS_RECORD = "architecture_checks"
+ARCH_CHECKS = ("no-cycles", "layering")          # C10.8 fitness checks the compiler registers with C13
+DESIGN_CONTROLLER = {"id": "asmh-design-controller", "kind": "service"}
+HIGH_RISK = ("MEDIUM", "HIGH", "CRITICAL")
+
+
+# ------------------------------------------------------------------------------------------------ SR-01 coverage
+def derive_flow_compat(comp: Mapping[str, Any], f: Mapping[str, Any]) -> str:
+    """C10.5 data-flow compatibility (reference semantic.derive_flow_compat)."""
+    ifs = {i["id"]: i for i in comp.get("interfaces", [])}
+    ps = ((ifs.get(f["producer"]) or {}).get("signature") or {}).get("event_schemas", {}).get(f["event"])
+    cs = ((ifs.get(f["consumer"]) or {}).get("signature") or {}).get("event_schemas", {}).get(f["event"])
+    if isinstance(ps, dict) and isinstance(cs, dict):
+        return schema_compare(ps, cs, "INPUT")[0]
+    ev = next((e for e in comp.get("events", []) if e.get("name") == f["event"]), {})
+    return "COMPATIBLE" if isinstance(ev.get("payload_schema"), dict) and ps is None and cs is None else "UNKNOWN"
+
+
+def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
+                    alternatives_approved: bool = False) -> dict[str, Any]:
+    """SR-01 design coverage, ported from the reference kernel (semantic.derive_coverage) without behaviour change."""
+    approved_criteria = list(approved_criteria)
+    ifs = comp["interfaces"]
+    obls = comp["test_obligations"]
+    iid = {i["id"] for i in ifs}
+    crit_if = {c for i in ifs for c in i.get("realises", [])}
+    crit_t2 = {c for o in obls if o.get("tier") == 2 for c in o.get("criteria", [])}
+    if_tested = {i for o in obls for i in o.get("interfaces", [])}
+    prod: dict[str, list] = {}
+    cons: dict[str, list] = {}
+    for i in ifs:
+        for e in i.get("produces", []):
+            prod.setdefault(e, []).append(i["id"])
+        for e in i.get("consumes", []):
+            cons.setdefault(e, []).append(i["id"])
+    dangling = [{"event": e["name"], "problem": "NO_PRODUCER"} for e in comp.get("events", []) if e["name"] not in prod]
+    dangling += [{"event": e["name"], "problem": "NO_CONSUMER"} for e in comp.get("events", [])
+                 if e["name"] not in cons and not any(i.get("external_consumer") for i in ifs
+                                                      if e["name"] in i.get("produces", []))]
+    order = [x for s in comp.get("implementation_order", []) for x in s["interfaces"]]
+    pos = {x: n for n, x in enumerate(order)}
+    viol = [f"{a}->{b}" for a, b in comp.get("call_edges", []) if a in pos and b in pos and pos[a] < pos[b]]
+    flows = [dict(f, compatibility=derive_flow_compat(comp, f)) for f in comp.get("data_flows", [])]
+    unknown = [f"{f['event']}:{f['producer']}->{f['consumer']}" for f in flows if f["compatibility"] != "COMPATIBLE"]
+    contract_tested = {(tuple(sorted(o["interfaces"]))) for o in obls if o.get("level") == "CONTRACT"}
+    unknown_untested = [u for u, f in zip(unknown, [f for f in flows if f["compatibility"] != "COMPATIBLE"])
+                        if tuple(sorted([f["producer"], f["consumer"]])) not in contract_tested]
+    no_contract = [o["id"] for o in obls if not o.get("contract") or not o["contract"].get("assertions")]
+    realisers: dict[str, set] = {}
+    for i in ifs:
+        for c in i.get("realises", []):
+            realisers.setdefault(c, set()).add(i["id"])
+    mismatch = sorted(c for c in approved_criteria if c in realisers and c in crit_t2 and not any(
+        o.get("tier") == 2 and c in o.get("criteria", []) and set(o.get("interfaces", [])) & realisers[c] for o in obls))
+    decl = {d.get("criterion"): d for d in comp.get("realisation_modes", []) if isinstance(d, dict)}
+    t2 = [o for o in obls if o.get("tier") == 2]
+
+    def _covers(c, rs):
+        rs = set(rs)
+        return any(c in o.get("criteria", []) and rs <= set(o.get("interfaces", []))
+                   and (str(o.get("level", "")).strip().upper() in ("CONTRACT", "INTEGRATION", "E2E")
+                        or (len(rs) == 1 and set(o.get("interfaces", [])) == rs))
+                   for o in t2)
+    resp_gap = []
+    for c in sorted(set(approved_criteria) & set(realisers)):
+        rs = realisers[c]
+        d = decl.get(c) or {}
+        if d.get("mode") == "ALTERNATIVE" and alternatives_approved and d.get("selected") and set(d["selected"]) <= rs:
+            need = set(d["selected"])
+        else:
+            need = rs
+        if _covers(c, need):
+            continue
+        resp_gap += [f"{c}:{r}" for r in sorted(need) if not _covers(c, [r])]
+    ac = set(approved_criteria)
+    dangling_refs = sorted({f"{o['id']}->{x}" for o in obls for x in o.get("interfaces", []) if x not in iid}
+                           | {f"{o['id']}->{c}" for o in obls for c in o.get("criteria", []) if approved_criteria and c not in ac}
+                           | {f"{i['id']}->{c}" for i in ifs for c in i.get("realises", []) if approved_criteria and c not in ac}
+                           | {f"{a}->{b}" for a, b in comp.get("call_edges", []) if a not in iid or b not in iid}
+                           | {f"order->{x}" for x in order if x not in iid})
+    if_ids = [i["id"] for i in ifs]
+    ob_ids = [o["id"] for o in obls]
+    dup = sorted({x for x in if_ids if if_ids.count(x) > 1} | {x for x in ob_ids if ob_ids.count(x) > 1}
+                 | {x for x in order if order.count(x) > 1})
+    missing_order = sorted(iid - set(order)) if ifs else []
+    d = {"criteria_without_interface": sorted(ac - crit_if),
+         "criteria_without_test_obligation": sorted(ac - crit_t2),
+         "interfaces_without_criterion": sorted(i["id"] for i in ifs if not i.get("realises")),
+         "interfaces_without_test": sorted(iid - if_tested),
+         "dangling_events": dangling, "order_violations": viol,
+         "unresolved_low_confidence": [x["source_id"] for x in comp.get("low_confidence_extractions", [])],
+         "dataflow_unknown": unknown, "dataflow_unknown_without_contract_test": unknown_untested,
+         "obligations_without_executable_contract": no_contract, "criterion_test_interface_mismatch": mismatch,
+         "criterion_responsibility_uncovered": resp_gap, "dangling_references": dangling_refs,
+         "duplicate_ids": dup, "interfaces_missing_from_order": missing_order}
+    d["verdict"] = "INCOMPLETE" if any(v for v in d.values()) else "COMPLETE"
+    return d
+
+
+# ------------------------------------------------------------------------------------------------ SR-04 ADR
+def sr04_adr(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None,
+             risk_approval_granted: bool = False) -> list[str]:
+    """SR-04 (reference semantic.sr04_adr), evaluated as if the ADR were ACCEPTED."""
+    e = []
+    names = [o["name"] for o in adr.get("options", [])]
+    if len(names) < 2:
+        e.append("SR-04: fewer than two options")
+    if len(set(names)) != len(names):
+        e.append("SR-04: duplicate option names")
+    if adr.get("choice") not in names:
+        e.append(f"SR-04: choice {adr.get('choice')!r} is not one of the options")
+    if adr.get("status") == "ACCEPTED":
+        if not adr.get("evidence_refs"):
+            e.append("SR-04: ACCEPTED without evidence_refs")
+        cited = [c for o in adr.get("options", []) for c in o.get("evidence_claims", [])]
+        if not cited:
+            e.append("SR-04: ACCEPTED but no option cites a claim")
+        if claims is not None:
+            bad = [c for c in cited if claims.get(c) not in ("SUPPORTED", "CONTESTED")]
+            if bad:
+                e.append(f"SR-04: cited claims not SUPPORTED: {bad}")
+        if adr.get("unresolved_limitations") and not risk_approval_granted and adr.get("research_level", 0) >= 2:
+            e.append("SR-04: unresolved limitations without a GRANTED RISK_ACCEPTANCE approval")
+    return e
+
+
+# ------------------------------------------------------------------------------------------------ reads
+def _records(view, record_type: str, project_id: str) -> list:
+    return sorted((p for p in view.projections(f"record:{record_type}") if p.data.get("project_id") == project_id),
+                  key=lambda p: (p.last_seq, p.entity_id))
+
+
+def content_digest(data: Mapping[str, Any]) -> str:
+    """Digest of a record's content (project_id is the record's address, not its content)."""
+    return record_digest({k: v for k, v in thaw(data).items() if k != "project_id"})
+
+
+def artifact_binds(view, artifact_id: str) -> dict[str, Any] | None:
+    """Binds provider for approvals whose subject is a design-stage artifact (research plan, ADR, interface
+    contract, architecture comparison, claim ledger): one artifact digest of its current content (B's bind keys). None for any
+    other artifact, so the composition can chain it with C's design_binds."""
+    for rt in (RESEARCH_PLAN, CLAIM_LEDGER, ADR, INTERFACE_CONTRACT, COMPARISON):
+        p = view.projection(f"record:{rt}", artifact_id)
+        if p is not None:
+            return {"artifact_digests": [content_digest(p.data)]}
+    return None
+
+
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def granted_on(view, project_id: str, kind: str, artifact_id: str, digest: str, now: datetime) -> str | None:
+    """A GRANTED, unexpired approval of `kind` for this artifact of this project whose binds hold `digest` and whose
+    binds_digest is the digest of those binds (B's canonical form). Returns its id."""
+    for a in view.projections("approval"):
+        d = thaw(a.data)
+        b = d.get("binds") or {}
+        if (a.state == "GRANTED" and d.get("kind") == kind and d.get("project_id") == project_id
+                and (d.get("subject") or {}).get("id") == artifact_id
+                and digest in (b.get("artifact_digests") or [])
+                and d.get("binds_digest") == binds_digest(b)
+                and d.get("expires_at") and _parse(d["expires_at"]) > now):
+            return a.entity_id
+    return None
+
+
+def approved_criteria(view, project_id: str) -> list[str]:
+    out: set[str] = set()
+    for r in view.projections("requirement"):
+        d = thaw(r.data)
+        if d.get("project_id") == project_id and r.state == "APPROVED" and not d.get("stale"):
+            out.update(c for c in d.get("criteria") or [] if isinstance(c, str))
+    return sorted(out)
+
+
+def compilation_of(rec) -> tuple[dict | None, str]:
+    """(K5 design-compilation content, problem) of a design record."""
+    if rec is None:
+        return None, "no design compilation"
+    content = thaw(rec.data).get("content")
+    if not isinstance(content, dict):
+        return None, "the design record has no design-compilation content"
+    errs = sorted(e.message for e in k5().validator("artifacts/design-compilation.schema.json").iter_errors(content))
+    if errs:
+        return None, f"the design record is not a K5 design-compilation: {errs[:3]}"
+    return content, ""
+
+
+def _available(capability: str, phase: int) -> bool:
+    for c in capability_register().get("capabilities") or []:
+        if c.get("capability") == capability:
+            return phase >= int(c.get("available_from_phase", 99))
+    return False
+
+
+def _project_of(ctx: GuardContext) -> str:
+    return ctx.entity.entity_id if ctx.machine == "project" else ctx.command.project_id
+
+
+def _claims(view, project_id: str, now: datetime) -> dict[str, str]:
+    """Claim statuses are derived (SR-12; agents may set only PROPOSED). Before the C09 pipeline derives them, a
+    ledger's statuses count only when an expert's GRANTED REVIEW binds the ledger's current digest; otherwise every
+    claim in it is PROPOSED."""
+    out: dict[str, str] = {}
+    for led in _records(view, CLAIM_LEDGER, project_id):
+        reviewed = granted_on(view, project_id, "REVIEW", led.entity_id, content_digest(led.data), now) is not None
+        for c in thaw(led.data).get("ledger", {}).get("claims", []):
+            out[c.get("id")] = c.get("status") if reviewed else "PROPOSED"
+    return out
+
+
+def _adr_body(p) -> dict:
+    return {k: v for k, v in thaw(p.data).items() if k != "project_id"}
+
+
+def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
+    """SR-04 for this ADR as ACCEPTED, against the CURRENT claim ledgers and approvals of the project."""
+    body = _adr_body(adr)
+    plans = _records(view, RESEARCH_PLAN, project_id)
+    level = max([int(thaw(p.data).get("plan", {}).get("level", 0) or 0) for p in plans] or [0])
+    risk = granted_on(view, project_id, "RISK_ACCEPTANCE", adr.entity_id, content_digest(adr.data), now) is not None
+    errs = sr04_adr(dict(body, status="ACCEPTED", research_level=level), _claims(view, project_id, now), risk)
+    for r in body.get("evidence_refs") or []:
+        found = None
+        for rt in (RESEARCH_PLAN, CLAIM_LEDGER, INTERFACE_CONTRACT, COMPARISON):
+            found = found or view.projection(f"record:{rt}", r.get("id", ""))
+        if found is None or found.data.get("project_id") != project_id or found.version < int(r.get("version", 0) or 0):
+            errs.append(f"SR-04: evidence_ref {r.get('id')} v{r.get('version')} is not a stored artifact version")
+    return errs
+
+
+# ------------------------------------------------------------------------------------------------ predicates
+class DesignStagePredicates:
+    """The P05/P07 design-stage predicates. Ports: clock() -> datetime (UTC); protected_readiness(project_id, obligation_ids)
+    -> {obligation_id: usable} from the project's protected test store (D's obligation_readiness), or None when no
+    store is composed (then protected_suite_ready refuses)."""
+
+    def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
+                 phase: int = RUNTIME_PHASE):
+        self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
+
+    def predicates(self) -> dict[str, Callable[[GuardContext], Any]]:
+        return {"research_resolved": self.research_resolved, "adrs_accepted": self.adrs_accepted,
+                "interface_reviews_resolved": self.interface_reviews_resolved,
+                "design_coverage_complete": self.design_coverage_complete,
+                "arch_checks_registered": self.arch_checks_registered,
+                "protected_suite_ready": self.protected_suite_ready,
+                "architecture_selected": self.architecture_selected}
+
+    # ---- P05
+    def research_resolved(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        plans = _records(ctx.view, RESEARCH_PLAN, pid)
+        if not plans:
+            return False, "no research plan"
+        if _available("research_level2", self.phase):
+            return False, "the C09 research pipeline is not composed (fail closed)"
+        now = self.clock()
+        for p in plans:
+            if granted_on(ctx.view, pid, "REVIEW", p.entity_id, content_digest(p.data), now) is None:
+                return False, (f"research plan {p.entity_id} on the expert-review route needs a GRANTED REVIEW "
+                               "approval bound to its current digest")
+        return True, ""
+
+    def adrs_accepted(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        now = self.clock()
+        bad = []
+        for adr in _records(ctx.view, ADR, pid):
+            acc = ctx.view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(adr.entity_id))
+            if acc is None or acc.data.get("adr_digest") != content_digest(adr.data) \
+                    or adr_problems(ctx.view, pid, adr, now):
+                bad.append(adr.entity_id)
+        return not bad, f"ADRs not ACCEPTED: {bad}"
+
+    def interface_reviews_resolved(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        comp, _ = compilation_of(current_design_record(ctx.view, pid))
+        current = {i["id"]: i for i in (comp or {}).get("interfaces", [])}
+        now = self.clock()
+        bad = []
+        for c in _records(ctx.view, INTERFACE_CONTRACT, pid):
+            iface = thaw(c.data).get("contract", {}).get("interface") or {}
+            old = current.get(iface.get("id"))
+            if old is None or record_digest(old) == record_digest(iface):
+                continue                                     # a new interface, or no change
+            if granted_on(ctx.view, pid, "REVIEW", c.entity_id, content_digest(c.data), now) is None:
+                bad.append(c.entity_id)
+        return not bad, f"interface changes awaiting REVIEW: {bad}"
+
+    def design_coverage_complete(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        rec = current_design_record(ctx.view, pid)
+        comp, why = compilation_of(rec)
+        if comp is None:
+            return False, why if rec is not None else "no accepted design compilation"
+        crit = approved_criteria(ctx.view, pid)
+        if not crit:
+            return False, "no APPROVED requirement criteria"
+        alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
+        d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
+        return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
+            k for k, v in d.items() if v and k != "verdict")
+
+    def arch_checks_registered(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        rec = current_design_record(ctx.view, pid)
+        if rec is None:
+            return False, "no architecture checks registered"
+        reg = ctx.view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(rec.entity_id))
+        ok = (reg is not None and reg.data.get("design_digest") == design_record_digest(rec.data)
+              and set(ARCH_CHECKS) <= set(reg.data.get("checks") or []))
+        return ok, "no architecture checks registered for the current design compilation"
+
+    def protected_suite_ready(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        comp, why = compilation_of(current_design_record(ctx.view, pid))
+        if comp is None:
+            return False, "no compilation"
+        tier2 = [o["id"] for o in comp["test_obligations"] if o.get("tier") == 2]
+        ready = self.protected_readiness(pid, tier2) if self.protected_readiness else None
+        if ready is None:
+            return False, "no protected test store composed for the project (fail closed)"
+        missing = [o for o in tier2 if ready.get(o) is not True]
+        return not missing, f"protected tests missing or unreviewed: {missing}"
+
+    def architecture_selected(self, ctx: GuardContext):
+        pid = _project_of(ctx)
+        project = ctx.view.projection("project", pid)
+        risk = thaw(project.data).get("risk_class", "LOW") if project is not None else None
+        if risk not in HIGH_RISK:
+            return risk is not None, "no project"
+        rec = current_design_record(ctx.view, pid)
+        comp, why = compilation_of(rec)
+        if comp is None:
+            return False, "no current compilation"
+        cid, problem = self._selected_comparison(ctx.view, pid, rec, comp, approved_criteria(ctx.view, pid))
+        if cid is None:
+            return False, problem
+        p = ctx.view.projection(f"record:{COMPARISON}", cid)
+        if granted_on(ctx.view, pid, "REVIEW", cid, content_digest(p.data), self.clock()) is None:
+            return False, "architecture comparison not REVIEWED by an architect"
+        return True, ""
+
+    def _selected_comparison(self, view, pid, rec, comp, criteria) -> tuple[str | None, str]:
+        """The LATEST comparison that assessed the current compilation decides (a newer one that selected nothing is
+        never skipped). Returns (comparison id, "") when it selects the current compilation, else (None, why)."""
+        digest = design_record_digest(rec.data)
+        latest = None
+        for p in _records(view, COMPARISON, pid):
+            c = thaw(p.data).get("comparison") or {}
+            if any((a.get("compilation") or {}).get("digest") == digest for a in c.get("alternatives") or []):
+                latest = (p, c)
+        if latest is None:
+            return None, "no controller-derived architecture selection for the current compilation (SR-25)"
+        p, c = latest
+        if not criteria:
+            return None, "no APPROVED requirement criteria to compare against"
+        sat: dict[str, float] = {}
+        complete = []
+        for a in c.get("alternatives") or []:
+            ref = a.get("compilation") or {}
+            other = view.projection("record:design_compilation", ref.get("artifact_id", ""))
+            oc, _ = compilation_of(other)
+            if oc is None or design_record_digest(other.data) != ref.get("digest"):
+                continue                                     # an alternative that is not a stored compilation
+            cov = derive_coverage(oc, criteria)
+            sat[a["name"]] = round(1 - len(cov["criteria_without_interface"]) / max(len(criteria), 1), 6)
+            if cov["verdict"] == "COMPLETE":                 # incomplete coverage is INELIGIBLE whatever its score
+                complete.append(a)
+        c = dict(c, alternatives=complete)
+        try:
+            sel = select_architecture(c, sat)
+        except ValidationError as e:
+            return None, f"architecture comparison invalid: {e}"
+        chosen = next((a for a in c.get("alternatives") or [] if a.get("name") == sel.get("selected")), None)
+        if chosen is None or (chosen.get("compilation") or {}).get("digest") != digest:
+            return None, f"the latest architecture comparison selected {sel.get('selected')}, not the current compilation"
+        return p.entity_id, ""
+
+
+# ------------------------------------------------------------------------------------------------ operations
+def acceptance_id(adr_id: str) -> str:
+    return "art_" + record_digest({"adr_acceptance": adr_id}).split(":", 1)[1][:26].upper()
+
+
+def checks_id(design_id: str) -> str:
+    return "art_" + record_digest({"architecture_checks": design_id}).split(":", 1)[1][:26].upper()
+
+
+def submit_adr(engine, adr: Mapping[str, Any], *, project_id: str, actor: Mapping[str, str],
+               idempotency_key: str, expected_version: int = 0):
+    """An ADR (K5 architecture-decision) is submitted PROPOSED; only accept_adr accepts it."""
+    adr = thaw(adr)
+    if adr.get("status") != "PROPOSED":
+        raise PolicyDenied("an ADR is submitted PROPOSED; ACCEPTED comes only from accept_adr (A13)")
+    errs = sorted(e.message for e in k5().validator("entities/architecture-decision.schema.json").iter_errors(adr))
+    if errs:
+        raise ValidationError(f"ADR violates K5: {errs[:3]}")
+    if adr.get("project_id") != project_id:
+        raise ValidationError("the ADR names another project")
+    return engine.put_record(ADR, adr["id"], adr, project_id=project_id, actor=actor,
+                             idempotency_key=idempotency_key, expected_version=expected_version)
+
+
+def accept_adr(engine, adr_id: str, *, now: datetime, idempotency_key: str):
+    """The controller's ADR acceptance (A13): SR-04 against the current claim ledgers; the acceptance binds the
+    ADR's digest, so any later edit needs a new acceptance."""
+    with engine.store.read() as u:
+        from asmh.core.api import ReadView
+        view = ReadView(u)
+        adr = view.projection(f"record:{ADR}", adr_id)
+        if adr is None:
+            raise NotFound(f"no ADR {adr_id}")
+        pid = adr.data["project_id"]
+        errs = adr_problems(view, pid, adr, now)
+        if errs:
+            raise PolicyDenied("SR-04: " + "; ".join(errs))
+        aid = acceptance_id(adr_id)
+        prior = view.projection(f"record:{ADR_ACCEPTANCE}", aid)
+        digest = content_digest(adr.data)
+    if prior is not None and prior.data.get("adr_digest") == digest:
+        return prior
+    return engine.put_record(ADR_ACCEPTANCE, aid, {"adr": adr_id, "adr_digest": digest,
+                                                   "accepted_at": now.isoformat().replace("+00:00", "Z")},
+                             project_id=pid, actor=DESIGN_CONTROLLER, idempotency_key=idempotency_key,
+                             expected_version=prior.version if prior is not None else 0)
+
+
+def register_arch_checks(engine, project_id: str, *, checks: Iterable[str] = ARCH_CHECKS, idempotency_key: str):
+    """C10.8: register the architecture fitness checks for the CURRENT design record (bound to its digest)."""
+    checks = sorted(set(checks))
+    unknown = sorted(set(checks) - set(ARCH_CHECKS))
+    if unknown:
+        raise ValidationError(f"unknown architecture checks {unknown}")
+    with engine.store.read() as u:
+        from asmh.core.api import ReadView
+        view = ReadView(u)
+        rec = current_design_record(view, project_id)
+        if rec is None:
+            raise Conflict("no design compilation to register checks for")
+        cid = checks_id(rec.entity_id)
+        prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", cid)
+        digest = design_record_digest(rec.data)
+    return engine.put_record(ARCH_CHECKS_RECORD, cid, {"design": rec.entity_id, "design_digest": digest,
+                                                       "checks": checks},
+                             project_id=project_id, actor=DESIGN_CONTROLLER, idempotency_key=idempotency_key,
+                             expected_version=prior.version if prior is not None else 0)
+
+
+def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, project_id: str,
+                 actor: Mapping[str, str], idempotency_key: str, artifact_id: str | None = None,
+                 expected_version: int = 0):
+    """A research plan, claim ledger, interface contract or architecture comparison, validated against its K5
+    artifact schema and stored as record:<type> {<key>: artifact}. Derived fields are re-derived by the predicates,
+    never read from here as a decision."""
+    schema, key = {RESEARCH_PLAN: ("research-plan", "plan"), CLAIM_LEDGER: ("claim-ledger", "ledger"),
+                   INTERFACE_CONTRACT: ("interface-contract", "contract"),
+                   COMPARISON: ("architecture-comparison", "comparison")}[record_type]
+    artifact = thaw(artifact)
+    errs = sorted(e.message for e in k5().validator(f"artifacts/{schema}.schema.json").iter_errors(artifact))
+    if errs:
+        raise ValidationError(f"{schema} violates K5: {errs[:3]}")
+    if artifact.get("project_id") != project_id:
+        raise ValidationError("the artifact names another project")
+    aid = artifact_id or new_id("art")
+    return engine.put_record(record_type, aid, {key: artifact, "submitted_by": dict(actor)}, project_id=project_id,
+                             actor=actor, idempotency_key=idempotency_key, expected_version=expected_version)
+
+
+class DesignStageController:
+    """The controller's own steps of the design stage between agent proposals and human review (phase 1 fallbacks
+    EXPERT_REVIEW_ROUTE and MANUAL_DESIGN_RECORD; C09.10, C10). `step(project_id)` is idempotent and runs after every
+    step of the loop:
+
+    * requests ONE REVIEW approval (role reviewer) for each current research plan and for the current design record
+      whose current digest has no REQUESTED or GRANTED REVIEW yet; the record's author is listed in `authors`, so
+      separation of duties keeps an agent or human author from reviewing its own record. A new version gets a new
+      review; the old approval no longer binds the current digest;
+    * accepts a PROPOSED ADR when SR-04 passes against the current claim ledgers (accept_adr); a failing ADR stays
+      PROPOSED and blocks adrs_accepted;
+    * registers the architecture checks for the current design record once a GRANTED REVIEW binds its digest.
+
+    It decides nothing a guard decides: P05 and P07 still evaluate their own predicates."""
+
+    def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None):
+        self.engine, self.approvals, self.clock = engine, approvals, clock
+        self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
+
+    def step(self, project_id: str) -> list[str]:
+        from asmh.core.api import ReadView
+        done: list[str] = []
+        now = self.clock()
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            reviews = self._reviews(view, project_id, now)
+            todo_reviews = []
+            for rec in _records(view, RESEARCH_PLAN, project_id):
+                d = content_digest(rec.data)
+                if (rec.entity_id, d) not in reviews:
+                    todo_reviews.append((rec.entity_id, d, self._author(u, rec)))
+            design = current_design_record(view, project_id)
+            design_digest = design_record_digest(design.data) if design is not None else None
+            if design is not None and (design.entity_id, design_digest) not in reviews:
+                todo_reviews.append((design.entity_id, design_digest, self._author(u, design)))
+            accepted = {p.data.get("adr") for p in _records(view, ADR_ACCEPTANCE, project_id)}
+            adrs = [p.entity_id for p in _records(view, ADR, project_id)
+                    if p.data.get("status") == "PROPOSED" and p.entity_id not in accepted
+                    and not adr_problems(view, project_id, p, now)]
+            checks_due = False
+            if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
+                prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
+                checks_due = prior is None or prior.data.get("design_digest") != design_digest
+        for aid, digest, author in todo_reviews:
+            self.approvals.request(project_id=project_id, kind="REVIEW",
+                                   scope={"action": "approve.REVIEW", "target": f"artifact/{aid}"},
+                                   binds={"artifact_digests": [digest]}, subject=("artifact", aid),
+                                   requested_by=self.requested_by, required_role="reviewer",
+                                   authors=[author] if author else [],
+                                   idempotency_key=f"review:{aid}:{digest}")
+            done.append(f"review requested {aid}")
+        for adr_id in adrs:
+            accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
+            done.append(f"adr accepted {adr_id}")
+        if checks_due:
+            register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
+            done.append(f"architecture checks registered {design.entity_id}")
+        return done
+
+    @staticmethod
+    def _reviews(view, project_id: str, now: datetime) -> set[tuple[str, str]]:
+        """(artifact, digest) pairs with a live REVIEW: REQUESTED or GRANTED and not yet expired (an expired one
+        gets a new request)."""
+        out = set()
+        for a in view.projections("approval"):
+            d = thaw(a.data)
+            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id or a.state not in ("REQUESTED", "GRANTED"):
+                continue
+            if not d.get("expires_at") or _parse(d["expires_at"]) <= now:
+                continue
+            for dg in (d.get("binds") or {}).get("artifact_digests") or ():
+                out.add(((d.get("subject") or {}).get("id"), dg))
+        return out
+
+    @staticmethod
+    def _author(u, rec) -> str | None:
+        """The submitter stamped on the record by the controller (`submitted_by`; never taken from the content)."""
+        actor = thaw(rec.data).get("submitted_by")
+        if isinstance(actor, Mapping) and actor.get("id"):
+            return str(actor["id"])
+        return None
+
+
+__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+           "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
+           "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
+           "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
+           "register_arch_checks", "sr04_adr", "submit_adr"]

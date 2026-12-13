@@ -16,6 +16,7 @@ from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open,
 from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
                              quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems)
 from asmh.req.service import ApprovalPort, JobPort, RequirementsService
+from asmh.req.proposals import is_brownfield, proposal_committers
 
 __all__ = ["answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
            "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
@@ -24,4 +25,4 @@ __all__ = ["answer_consultation", "consultation_record", "discovery_problems", "
            "requirement_binds", "spec_approval_request", "spec_binding", "spec_grant_problems", "spec_submit_problems",
            "unvalidated_assumptions", "CHARACTERISTICS_29148", "STAKEHOLDER_CLASSES", "apply_quality_review",
            "check_set", "quality_items", "review_rounds", "stakeholder_map_digest", "stakeholder_map_problems",
-           "ApprovalPort", "JobPort", "RequirementsService"]
+           "ApprovalPort", "JobPort", "RequirementsService", "is_brownfield", "proposal_committers"]

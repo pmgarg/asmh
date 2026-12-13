@@ -48,8 +48,8 @@ class RequirementsService:
     # ------------------------------------------------------------------------------------------- requirements
     def draft(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
               elicitation_report: Mapping[str, Any] | None = None, elicitation_ref: Mapping[str, str] | None = None,
-              reports: tuple = ()) -> str:
-        rid = new_id("req")
+              reports: tuple = (), req_id: str | None = None) -> str:
+        rid = req_id or new_id("req")
         data = records.requirement_draft(req_id=rid, project_id=task["project_id"], task=task, body=body,
                                          reports=reports, elicitation_report=elicitation_report,
                                          elicitation_ref=elicitation_ref, created_at=self.now())
@@ -67,9 +67,10 @@ class RequirementsService:
                            idempotency_key=idempotency_key, data=data)
         return rid
 
-    def derive(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str) -> str:
+    def derive(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
+               req_id: str | None = None) -> str:
         parent = self.get("requirement", body["parent"]["id"])
-        rid = new_id("req")
+        rid = req_id or new_id("req")
         data = records.requirement_derive(req_id=rid, project_id=task["project_id"], task=task, body=body,
                                           parent=thaw(parent.data), parent_state=parent.state, created_at=self.now())
         if not data["needs_spec_approval"]:       # the agent's parent_criteria are not trusted (FR-RQ-11)
@@ -140,25 +141,29 @@ class RequirementsService:
 
     # ------------------------------------------------------------------------------------------- consultation
     def consult(self, task: Mapping[str, Any], run_id: str | None, body: Mapping[str, Any], *,
-                idempotency_key: str) -> str:
+                idempotency_key: str, consultation_id: str | None = None) -> str:
         """Record the consultation on the task, request the owner's ASK approval and, when blocking, suspend the run
         (T07 coupled with R05, reason CONSULTATION)."""
         ref = body.get("requirement_ref")
         req = self.get("requirement", ref["id"]) if ref else None
-        cid = new_id("evd")
+        cid = consultation_id or new_id("evd")
+        t0 = thaw(self.get("task", task["id"]).data).get("consultations") or {}
+        if cid in t0:                                 # redelivered proposal: already recorded
+            return cid
         rec = intake.consultation_record(consultation_id=cid, task=task, run_id=run_id, body=body,
                                          requirement=thaw(req.data) if req else None,
                                          requirement_state=req.state if req else None)
+        if rec["blocking"]:                       # suspend first: the run's checkpoint is current for the task as
+            t = self.get("task", task["id"])      # it is now (recording the consultation would put it behind)
+            self.engine.transition(Command("task", task["id"], "T07", t.version, ACTOR, idempotency_key,
+                                           task["project_id"], payload={"reason": "CONSULTATION",
+                                                                        "consultation_id": cid}))
         rec["approval"] = self.approvals.request("ASK", {"type": "task", "id": task["id"]},
                                                  binds_digest=record_digest(rec), requested_by=task["id"])
         t = self.get("task", task["id"])
         cons = thaw(t.data).get("consultations") or {}
         cons[cid] = rec
-        t = self._put("task", task["id"], {"consultations": cons}, "consultation requested")
-        if rec["blocking"]:
-            self.engine.transition(Command("task", task["id"], "T07", t.version, ACTOR, idempotency_key,
-                                           task["project_id"], payload={"reason": "CONSULTATION",
-                                                                        "consultation_id": cid}))
+        self._put("task", task["id"], {"consultations": cons}, "consultation requested")
         return cid
 
     def answer(self, task_id: str, consultation_id: str, *, choice: str, principal: Mapping[str, str],

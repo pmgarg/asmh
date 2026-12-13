@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.core.api import Command, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore, thaw
+from tests.dev import test_integration_flow as F
 from tests.dev.test_integration_flow import (OWNER, REVIEW, SVC, Platform, approved_requirement, crit, fire_project,
                                              to_requirements)
 
@@ -37,11 +38,14 @@ def design_task(p):
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
     p.fire("requirement", rid, "Q02")
-    try:                                    # A's C09.1 depth selector may require research for a new product
-        fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
-    except PreconditionFailed:
-        fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")
-        fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")
+    if hasattr(F, "to_design"):              # A's helper: P04, or P03 + expert-reviewed research plan + P05
+        F.to_design(p)
+    else:                                   # branches that predate it
+        try:
+            fire_project(p.eng, p.prj, "P04", actor=SVC, key="p04")
+        except PreconditionFailed:
+            fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")
+            fire_project(p.eng, p.prj, "P05", actor=SVC, key="p05")
     p.tick()
     d = p.task_of("DESIGN")
     assert d.state == "LEASED"
