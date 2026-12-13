@@ -74,3 +74,41 @@ Branch `phase1/ws-d-batch-27`, based on main af397b7 (checkpoint 10). No PR (bra
 * Approval kinds on this path: only TEST_REVIEW, and only for tests of critical requirements (requested by D's
   `protected_test.submit` committer). It is a human decision.
 * Tests: `tests/dev/test_verify_test_jobs.py` (7) on A's Platform with C's manual design record.
+
+## TEST_REVIEW port and binding step (S1.9.2; asked by A)
+
+* `asmh.verify.api.review_request_port(approvals, store_of, *, requested_by=CONTROLLER, required_role="reviewer")` ->
+  `request_test_review(pid, handle, test, task)` for `proposal_committers`: B's `ApprovalService.request(kind
+  TEST_REVIEW, subject ("protected_test", handle), scope approve.TEST_REVIEW / protected_test/<handle>, binds
+  {artifact_digests: [body digest], requirement_versions: [requirement at the version in force]}, required_role
+  reviewer, 7 days)`.
+* `asmh.verify.api.protected_test_binds(store_of)`: binds provider for subject type `protected_test` (A: add it to
+  `ControlPlane.subject_binds`), so B's `binds_digest_current` can check A01 against the test as it is now
+  (`ProtectedTestStore.review_binds_now`). Without it every grant fails closed.
+* `ProtectedTestJobs(..., approvals=cp.approvals).bind_reviews(project_id) -> [actions]`, idempotent: BOUND (GRANTED review
+  recorded with `store.record_review`, which re-checks binds and the human approver), REFUSED, REQUESTED (live request),
+  DENIED (reported, not asked again), REQUESTED_NEW (no request bound to the test as it is now: lost, expired or the
+  requirement changed), WAITING (no approval service), NO_STORE.
+* STR-08: `asmh/verify/test_jobs.py::bind_reviews` reads GRANTED approvals and hands them to `record_review`, which
+  compares the binding itself; A must register it in `asmh/core/claims.py` GRANTED_USES (the structural test fails
+  until then).
+
+## Proposal ack reference (fix, found by A on the trial)
+
+* `protected_test.submit` answered committed `{"entity": "protected_test", "id": <store handle t_...>}`, which is not a K5
+  id, so C's sink turned the ACCEPTED ack into REJECTED while the test was admitted. It now answers
+  `ProtectedTestStore.reference(handle)`: a stable `art_<ULID>` derived from project and handle, mapped back by
+  `handle_of(ref)`. Tests: `tests/dev/test_verify_proposals.py::test_every_committed_reference_is_a_k5_id_so_the_ack_validates`
+  (validates the K5 runtime/proposal-ack), merge.request ack validated too.
+
+## Evaluation operator and TEST_REVIEW (CR-0012 amendment 2, owner decision 2026-12-13 10:53 UTC, relayed by A)
+
+* `ProtectedTestStore(operator_allowed=...)`: port `(project_id) -> bool`, default `lambda pid: False`. `record_review`
+  accepts approver `asmh.verify.api.EVAL_OPERATOR` (`{"id": "asmh-eval-operator", "kind": "service"}`) only when the port
+  returns exactly True for the store's project; every other non-human approver, and the operator anywhere else, is
+  refused as before. The binding checks (body digest, requirement at its current version, binds_digest) are unchanged.
+* `review_facts(principal, handle, *, purpose)`: read-only, logged, no body; controller, and the operator where allowed:
+  obligation, criterion, requirement at the version in force, body digest, critical, status, reviewed, the binds a review
+  must carry, and `authored_by` as the committer recorded it (task, TEST_AUTHORING, profile test_author, its mounts,
+  `saw_candidate` False because that profile mounts no workspace, product snapshot or candidate store).
+* Tests: `tests/dev/test_protected_review_operator.py` (8).

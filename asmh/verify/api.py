@@ -16,7 +16,7 @@ from asmh.verify.diagnosis import (DIAG_CONFIDENCE, DIAG_MARGIN, DIAG_TABLE, MAS
                                    check_diagnosis, map_diagnosis, rule_label)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, SanitizedReport, leaks, sanitize
 from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, scan
-from asmh.verify.protected_store import AccessRecord, ProtectedTestStore, sr15_problems
+from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTestStore, sr15_problems
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
@@ -105,6 +105,7 @@ from asmh.verify.proposals import proposal_committers  # noqa: E402
 
 __all__ += ["proposal_committers"]
 # Protected-test authoring orders for P07 (batch 27)
-from asmh.verify.test_jobs import ProtectedTestJobs  # noqa: E402
+from asmh.verify.test_jobs import ProtectedTestJobs, protected_test_binds, review_request_port  # noqa: E402
 
-__all__ += ["ProtectedTestJobs"]
+__all__ += ["ProtectedTestJobs", "protected_test_binds", "review_request_port"]
+__all__ += ["EVAL_OPERATOR"]

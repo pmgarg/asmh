@@ -4811,7 +4811,8 @@
     "governance/handoffs/phase1-ws-d-batch-20.md",
     "governance/handoffs/phase1-ws-d-batch-25.md",
     "governance/handoffs/phase1-ws-d-batch-26.md",
-    "tests/dev/test_verify_test_jobs.py"
+    "tests/dev/test_verify_test_jobs.py",
+    "tests/dev/test_protected_review_operator.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4839,14 +4840,20 @@
     "tests/dev/test_verify_proposals.py::test_protected_test_submit_admits_into_the_staging_store_through_sr15",
     "tests/dev/test_verify_proposals.py::test_a_critical_test_stays_proposed_and_requests_a_test_review",
     "tests/dev/test_verify_proposals.py::test_protected_test_submit_refusals",
-    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review"
+    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review",
+    "tests/dev/test_verify_test_jobs.py::test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement",
+    "tests/dev/test_verify_test_jobs.py::test_a_requirement_change_needs_a_new_review_and_a_denial_is_not_asked_again",
+    "tests/dev/test_verify_test_jobs.py::test_a_review_granted_by_a_non_human_is_refused_by_the_store",
+    "tests/dev/test_protected_review_operator.py::test_operator_review_is_refused_outside_an_evaluation_project_or_without_the_port",
+    "tests/dev/test_protected_review_operator.py::test_operator_review_is_accepted_only_in_an_evaluation_project_and_still_bound",
+    "tests/dev/test_protected_review_operator.py::test_human_review_is_accepted_as_before"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded",
+   "note": "batch 20 (STR-08 from A's structural suite): record_review checks the TEST_REVIEW binding itself (body digest + requirement at the version in force, binds_digest intact); back to IMPLEMENTED until this commit's CI is recorded | batch 27: CR-0012 amendment 2 (owner 2026-12-13 10:53 UTC): EVAL_OPERATOR may decide TEST_REVIEW only where operator_allowed(project) is True (default never); review_facts read-only, no body",
    "integration_pending": [
     {
      "with": "A",
@@ -4857,6 +4864,11 @@
      "with": "A",
      "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
      "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
+    },
+    {
+     "with": "A",
+     "item": "compose review_request_port(cp.approvals, protected_store_of) as proposal_committers(request_test_review=...), subject_binds['protected_test'] = protected_test_binds(protected_store_of), ProtectedTestJobs(..., approvals=cp.approvals).bind_reviews(pid) per conductor round; register asmh/verify/test_jobs.py::bind_reviews in GRANTED_USES (STR-08)",
+     "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)"
     }
    ]
   },
@@ -6336,7 +6348,7 @@
    }
   },
   "S1.17.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -6372,8 +6384,10 @@
     "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-26",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-26.md"
+    "branch": "phase1/ws-d-batch-22",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-22.md",
+    "commit": "af397b7288bfdf9b647aca534db52d16dc206836",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49096781905"
    },
    "integration_pending": [
     {
@@ -6418,7 +6432,7 @@
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded"
+   "note": "batch 22: CR-0010 item 2 baseline 0 (record_intake_baseline); IMPLEMENTED until this commit's CI is recorded | candidate = main af397b7 (checkpoint 10, contains batches 21-22 and the CR-0010 intake baseline), CI run 49096781905 green"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",
