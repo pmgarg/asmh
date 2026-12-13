@@ -14,7 +14,8 @@ event log shows every sandbox the plane ever asked for. The manager is also the 
 `RunCredentials(engine, broker, clock)` serves `credentials.revoke`: run credentials are lease-bound run tokens
 (EngineRunLeases), so the handler first requires that no live lease remains for the run (otherwise it raises
 Conflict and the dispatcher retries), then tells the broker to refuse every further injection for that run, and
-records `record:credential_revocation` for the run. Delivery is at least once; both steps are idempotent.
+records `record:credential_revocation` for the run. On construction it re-applies every recorded revocation to the
+broker, so a restarted control plane keeps refusing runs revoked before a crash. Delivery is at least once; both steps are idempotent.
 
 `sandbox_effects(manager)` / `broker_effects(revoker)` return {effect: (owner, handler)} for
 OutboxDispatcher.register.
@@ -104,6 +105,16 @@ class RunCredentials:
     def __init__(self, engine: Any, broker: Any, *, clock: Callable[[], float] = time.time):
         self.engine, self.broker, self.clock = engine, broker, clock
         self.leases = EngineRunLeases(engine)
+        self.restored = self.restore()
+
+    def restore(self) -> int:
+        """Re-apply every durable revocation to the broker (startup after a crash: the broker's own set is in
+        memory). Returns how many runs were re-revoked."""
+        with self.engine.store.read() as u:
+            runs = [p.entity_id for p in u.projections.list("record:credential_revocation")]
+        for run_id in runs:
+            self.broker.revoke_run(run_id)
+        return len(runs)
 
     def revoke(self, run_id: str, *, reason: str) -> None:
         with self.engine.store.read() as u:
