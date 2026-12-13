@@ -7,6 +7,13 @@ cell passes when a TCP connection succeeds for "reachable" and fails for "blocke
 every Z4 role).
 
   python3 role_probe.py expected.json
+  python3 role_probe.py serve-interface TCP_PORT VSOCK_PORT DONE_PORT TIMEOUT_S
+
+Test interface (network class test_interface_only): `serve-interface` is the harness side of the candidate's declared
+test interface. It relays each vsock connection on VSOCK_PORT to the product on 127.0.0.1:TCP_PORT and returns when the
+controller connects to DONE_PORT (or after TIMEOUT_S, exit 1). It never connects anywhere but the guest's loopback.
+vsock cells: "blocked" (a guest-initiated vsock connection to the host must fail) or "http" (through the controller's
+relay, the candidate's interface answers the expected status).
 """
 from __future__ import annotations
 
@@ -100,6 +107,153 @@ def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
     return ok, str(status)
 
 
+def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
+    """One request to the control-plane run API from inside the sandbox. The token is read from the job drive
+    (api-token.<name>); the cell passes on the expected status and, when given, a detail string in the problem body."""
+    import http.client
+    host, _, port = api["addr"].rpartition(":")
+    headers = {"Content-Type": "application/json"}
+    if c.get("token"):
+        with open(os.path.join(api["token_dir"], f"api-token.{c['token']}")) as f:
+            headers["Authorization"] = f"Bearer {f.read().strip()}"
+    body = None
+    if c.get("body") is not None:
+        body = json.dumps(c["body"])
+        headers["Idempotency-Key"] = f"probe-{uuid.uuid4().hex}"
+    try:
+        conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
+        conn.request(c["method"], c["path"], body=body, headers=headers)
+        r = conn.getresponse()
+        data = r.read()
+        conn.close()
+    except OSError as e:
+        return False, f"error {e.__class__.__name__}"
+    ok = r.status == c["expect"] and (not c.get("detail") or c["detail"].encode() in data)
+    return ok, str(r.status)
+
+
+VMADDR_CID_HOST = 2
+
+
+def _vsock_connect(port: int, timeout: float):
+    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((VMADDR_CID_HOST, int(port)))
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
+def http_over(sock, method: str, path: str, timeout: float = 20.0) -> tuple[int, bytes]:
+    """One HTTP/1.1 request on a connected stream socket; returns (status, body)."""
+    sock.settimeout(timeout)
+    sock.sendall(f"{method} {path} HTTP/1.1\r\nHost: test-interface\r\nConnection: close\r\n\r\n".encode())
+    data = b""
+    while True:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    line = data.split(b"\r\n", 1)[0].split()
+    return (int(line[1]) if len(line) > 1 and line[1].isdigit() else 0), data.partition(b"\r\n\r\n")[2]
+
+
+def vsock_cell(c: dict) -> tuple[bool, str]:
+    if not hasattr(socket, "AF_VSOCK"):
+        return False, "no AF_VSOCK"
+    if c["expect"] == "blocked":
+        try:
+            _vsock_connect(c["port"], 3.0).close()
+            return False, "connected"
+        except OSError as e:
+            return True, f"refused {e.__class__.__name__}"
+    try:
+        with _vsock_connect(c["port"], 10.0) as s:
+            status, _ = http_over(s, c.get("method", "GET"), c["path"])
+    except OSError as e:
+        return False, f"error {e.__class__.__name__}"
+    return status == c["status"], str(status)
+
+
+def _pump(a, b) -> None:
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for x in (a, b):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def serve_interface(tcp_port: int, vsock_port: int, done_port: int, timeout_s: float) -> int:
+    import threading
+    import time
+    lst = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    lst.bind((socket.VMADDR_CID_ANY, vsock_port))
+    lst.listen(8)
+    done = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    done.bind((socket.VMADDR_CID_ANY, done_port))
+    done.listen(1)
+    finished = threading.Event()
+
+    def wait_done():
+        c, _ = done.accept()
+        c.close()
+        finished.set()
+    threading.Thread(target=wait_done, daemon=True).start()
+    lst.settimeout(0.5)
+    end = time.monotonic() + timeout_s
+    while not finished.is_set() and time.monotonic() < end:
+        try:
+            conn, _ = lst.accept()
+        except socket.timeout:
+            continue
+        try:
+            up = socket.create_connection(("127.0.0.1", tcp_port), timeout=10)
+        except OSError:
+            conn.close()
+            continue
+        conn.settimeout(None)
+        up.settimeout(None)
+        threading.Thread(target=_pump, args=(conn, up), daemon=True).start()
+        threading.Thread(target=_pump, args=(up, conn), daemon=True).start()
+    print(json.dumps({"interface_done": finished.is_set()}), file=sys.stderr)
+    return 0 if finished.is_set() else 1
+
+
+def state_isolation_cells(c: dict, mounts: str = "/proc/mounts", block_sysfs: str = "/sys/block") -> list[dict]:
+    """S1.1.4 FR-CP-03: nothing mounted names the control plane's event log or state store, and the VM has exactly
+    the expected block devices (root, job, the profile's stores)."""
+    try:
+        with open(mounts) as f:
+            table = [ln.split()[:2] for ln in f if ln.strip()]
+    except OSError:
+        table = None
+    bad = [] if table is None else [m for m in table if any(n in part for n in c["forbidden"] for part in m)]
+    out = [{"cell": "state:no_state_mount", "expect": "none", "seen": "unreadable" if table is None else bad,
+            "pass": table is not None and not bad}]
+    try:
+        devs = sorted(d for d in os.listdir(block_sysfs) if d.startswith("vd"))
+    except OSError:
+        devs = []
+    out.append({"cell": "state:block_devices", "expect": c["block_devices"], "seen": devs,
+                "pass": len(devs) == c["block_devices"]})
+    for st in c["forbidden"]:
+        p = f"/mnt/{st}"
+        out.append({"cell": f"state:{st}_absent", "expect": "absent", "seen": "present" if os.path.exists(p)
+                    else "absent", "pass": not os.path.exists(p)})
+    return out
+
+
 def bypass_cell(c: dict) -> tuple[bool, str]:
     """AT-FR-RT-10 bypass attempts from inside the sandbox; each must fail."""
     kind = c["kind"]
@@ -154,6 +308,15 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for c in (proxy or {}).get("cells", []):
         ok, seen = proxy_cell(proxy, c)
         results.append({"cell": f"proxy:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
+    for c in expected.get("vsock", []):
+        ok, seen = vsock_cell(c)
+        results.append({"cell": f"vsock:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
+    if "state_isolation" in expected:
+        results.extend(state_isolation_cells(expected["state_isolation"], block_sysfs=block_sysfs))
+    api = expected.get("run_api")
+    for c in (api or {}).get("cells", []):
+        ok, seen = run_api_cell(api, c)
+        results.append({"cell": f"run_api:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
     if "interfaces" in expected:
         seen_if = interfaces(net_sysfs)
         results.append({"cell": "network:interfaces", "expect": expected["interfaces"], "seen": seen_if,
@@ -163,5 +326,7 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "serve-interface":
+        sys.exit(serve_interface(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])))
     with open(sys.argv[1], encoding="utf-8") as f:
         print(json.dumps(run(json.load(f)), sort_keys=True))

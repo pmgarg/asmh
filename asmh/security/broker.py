@@ -64,6 +64,13 @@ class SecretBroker:
                 raise ValidationError(f"duplicate credential handle {g.handle}")
             self._grants[g.handle] = g
         self._vault, self._log = vault, RedactingSink(log)
+        self._revoked: set[str] = set()
+
+    def revoke_run(self, run_id: str) -> None:
+        """credentials.revoke (K2 R14): no further injection for this run, whatever its token says. Idempotent."""
+        if run_id not in self._revoked:
+            self._revoked.add(run_id)
+            self._log({"event": "broker.revoke_run", "run_id": run_id})
 
     def handles(self) -> frozenset[str]:
         return frozenset(self._grants)
@@ -73,7 +80,9 @@ class SecretBroker:
                  "handle": handle, "host": f"{host}:{port}"}
         g = self._grants.get(handle)
         reason = None
-        if g is None:
+        if run_id in self._revoked:
+            reason = "run credentials revoked"
+        elif g is None:
             reason = "unknown credential handle"
         elif g.project_id != project_id:
             reason = "handle not granted to this project"

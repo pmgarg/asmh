@@ -33,7 +33,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import ValidationError, bytes_digest, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
-from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, sign_envelope, verify_envelope
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
 
 SIGNATURE = "signatures/bundle.dsse.json"
 PREDICATE_TYPE = "https://asmh.local/attestations/policy-bundle/v1"
@@ -140,6 +140,72 @@ def sign_bundle(root: Path, *, author: str, author_signer: CosignKeySigner, revi
     return env
 
 
+def _write_envelope(root: Path, env: Mapping[str, Any]) -> None:
+    sig = Path(root, SIGNATURE)
+    sig.parent.mkdir(exist_ok=True)
+    sig.write_text(json.dumps(env, indent=1) + "\n", "utf-8")
+
+
+def author_sign(root: Path, *, author: str, reviewer: str, decision_ref: str, signer: CosignKeySigner) -> dict:
+    """Step 1 of the two-person signing ceremony, on the AUTHOR's own machine: the statement for the bundle as it is
+    now (naming the reviewer and the decision), signed by the author's key only. The bundle stays unloadable
+    (unreviewed) until the reviewer co-signs on their own machine (`review_sign`)."""
+    if not (isinstance(decision_ref, str) and decision_ref.strip()):
+        raise BundleRefused("a decision reference is required")
+    if author == reviewer:
+        raise BundleRefused("author and reviewer are the same principal (separation of duties)")
+    files = read_bundle_files(root)
+    meta = bundle_meta(files)
+    st = statement(meta["name"], meta["version"], bundle_digest(files), author=author, reviewer=reviewer,
+                   decision_ref=decision_ref)
+    env = sign_envelope(json.dumps(st, sort_keys=True).encode("utf-8"), IN_TOTO_PAYLOAD_TYPE, [signer])
+    _write_envelope(root, env)
+    return env
+
+
+def signed_statement(root: Path) -> tuple[dict, dict, str]:
+    """(envelope, statement, current digest) of a bundle with a signature file, WITHOUT verifying anything: for
+    display before review. `check_bundle_signature` is the verification."""
+    files = read_bundle_files(root)
+    try:
+        env = json.loads(Path(root, SIGNATURE).read_bytes())
+        import base64
+        st = json.loads(base64.b64decode(env["payload"], validate=True))
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        raise BundleRefused(f"no readable signature envelope: {e}") from e
+    return env, st, bundle_digest(files)
+
+
+def review_sign(root: Path, *, reviewer: str, signer: CosignKeySigner, trust: PolicyTrust) -> dict:
+    """Step 2, on the REVIEWER's own machine: co-sign the author's envelope after checking that (a) the author's
+    signature verifies against the register and is the named author's key, (b) the statement names THIS bundle's
+    current content and version, (c) the reviewer is the named reviewer, holds security_approver in the register,
+    and signs with the registered key. Then `check_bundle_signature` must pass."""
+    env, st, digest = signed_statement(root)
+    meta = bundle_meta(read_bundle_files(root))
+    pred = st.get("predicate") or {}
+    if st.get("predicateType") != PREDICATE_TYPE or pred.get("bundle_digest") != digest \
+            or pred.get("version") != meta["version"]:
+        raise BundleRefused("the signed statement does not name this bundle's current content and version")
+    if pred.get("reviewed_by") != reviewer:
+        raise BundleRefused(f"the statement names reviewer {pred.get('reviewed_by')!r}, not {reviewer!r}")
+    if pred.get("author") == reviewer:
+        raise BundleRefused("author and reviewer are the same principal (separation of duties)")
+    mine = trust.entries.get(signer.keyid)
+    if mine is None or mine.principal != reviewer or mine.kind != "human" or SECURITY_APPROVER not in mine.roles:
+        raise BundleRefused("the reviewer's key is not registered to this human with role security_approver")
+    try:
+        ver = verify_envelope(env, trust.keys())
+    except ValidationError as e:
+        raise BundleRefused(f"author signature does not verify: {e}") from e
+    if not any(trust.entries[k].principal == pred.get("author") for k in ver.keyids):
+        raise BundleRefused("no verified signature by the named author's registered key")
+    env = add_signature(env, signer)
+    _write_envelope(root, env)
+    check_bundle_signature(root, trust)
+    return env
+
+
 # ---------------------------------------------------------------------------------------------------- trust register
 @dataclass(frozen=True)
 class SignerEntry:
@@ -233,6 +299,14 @@ def _check_signature(files: Mapping[str, bytes], sig_bytes: bytes | None, meta: 
     if SECURITY_APPROVER not in r.roles:
         raise BundleRefused("reviewer does not hold role security_approver")
     return author, reviewer, ref
+
+
+def check_bundle_signature(root: Path, trust: PolicyTrust) -> tuple[str, str, str]:
+    """The registry's signature check alone (step 3 of a load, without OPA): (author, reviewer, decision_ref)."""
+    files = read_bundle_files(root)
+    meta = bundle_meta(files)
+    sig = Path(root, SIGNATURE)
+    return _check_signature(files, sig.read_bytes() if sig.is_file() else None, meta, bundle_digest(files), trust)
 
 
 class PolicyBundleRegistry:

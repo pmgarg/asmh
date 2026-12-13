@@ -8,7 +8,8 @@ S1.4.6: autonomy policy matrix per profile (tighten-only), compiled into the sig
 Implementation status is tracked per story in governance/implementation-ledger.json.
 """
 from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, LoadedBundle, PolicyBundleRegistry,  # noqa: F401
-                                PolicyTrust, SignerEntry, bundle_digest, read_bundle_files, sign_bundle)
+                                PolicyTrust, SignerEntry, author_sign, bundle_digest, check_bundle_signature,
+                                read_bundle_files, review_sign, sign_bundle, signed_statement)
 from asmh.policy.engine import PolicyEngine, redact, worst_of  # noqa: F401
 from asmh.policy.floor import deny_floor  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
@@ -27,7 +28,8 @@ BASE_BUNDLE = _Path(__file__).resolve().parent / "bundles" / "base"
 PROFILES = _Path(__file__).resolve().parent / "profiles"
 
 __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "LoadedBundle", "PolicyBundleRegistry", "PolicyTrust", "SignerEntry",
-           "bundle_digest", "read_bundle_files", "sign_bundle", "PolicyEngine", "redact", "worst_of", "deny_floor",
+           "bundle_digest", "read_bundle_files", "sign_bundle", "author_sign", "review_sign", "signed_statement",
+           "check_bundle_signature", "PolicyEngine", "redact", "worst_of", "deny_floor",
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
            "ASK_SUBJECT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
