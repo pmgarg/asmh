@@ -1,0 +1,147 @@
+"""Product validation inside the build loop (S1.18.2, S1.18.4 with S1.17.1; FR-VR-36, FR-VR-37; LLD C13.23, C13.24, K04).
+
+``ProductValidation(engine, clock, services_of=..., human_roles=...)`` is the verification controller's product validation for
+every project, built from committed state on each call so a restarted conductor reads the same facts:
+
+* ``registry(pid)``: the project's :class:`RuntimeManifestRegistry` on the engine (record:runtime_manifest). The manifest is
+  not a builder proposal: QA authors and ATTESTS the obligations (``attest_obligations`` by a human with the QA role) and
+  registers the manifest (LLD C13.23: "QA registers a manifest for the new requirements");
+* ``requirements(pid)``: the :class:`RequirementsView` from committed requirement and design records (digest = the threat
+  model's requirements digest; mandatory criteria of APPROVED MANDATORY requirements; known criteria; prohibitions of those
+  requirements; the CURRENT design compilation's interfaces);
+* ``environment(pid)``: the controller's product runtime configuration (images, dependency service specs) as a mapping;
+  sessions are current only while it is unchanged;
+* ``service(pid)``: a :class:`ProductValidationService` whose sessions and defect tickets persist on the engine; the browser
+  adapter runs only when the current design has a UI_VIEW interface (an API-only product needs none);
+* ``merge_check(pid)``: the integration controller's ``product_validation`` check for ``merge_checks(product_validation_of=)``;
+* ``validate_merge_tree(pid, host, ...)``: the MERGE_CANDIDATE session of the exact merge tree (subject = tree; compared with
+  the candidate alone), run by the integration worker before it authorises; nothing is run while a CURRENT session of that tree
+  exists.
+
+``runtime_interfaces(pid)``: the runtime interface kinds of the current design. With any, a merge needs an ACTIVE manifest
+bound to the current requirements (K04); the integration worker waits for QA's registration instead of refusing the request.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.arch.api import current_design_record
+from asmh.core.api import ReadView, thaw
+from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
+from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
+from asmh.verify.product_store import ProductEvidenceStore
+from asmh.verify.product_validation import ProductValidationService, Session, digest
+from asmh.verify.service import freeze
+from asmh.verify.test_jobs import _compilation
+from asmh.verify.threat_model import requirements_digest
+
+# interface kinds a running product exposes (what product validation exercises; the journey act steps ui/api/cli/device)
+RUNTIME_INTERFACE_KINDS = ("UI_VIEW", "API_OPERATION", "CLI_COMMAND", "JOB", "EVENT_MESSAGE", "PROTOCOL_MESSAGE",
+                           "HARDWARE_INTERFACE", "DATA_PIPELINE_STAGE")
+
+
+def requirements_view(view: Any, project_id: str) -> RequirementsView:
+    """The registry's RequirementsView from committed records (never from the manifest)."""
+    mand, known, prohib = set(), set(), []
+    for p in view.projections("requirement"):
+        d = p.data
+        if d.get("project_id") != project_id or p.state in ("SUPERSEDED", "WITHDRAWN"):
+            continue
+        crit = [c for c in d.get("criteria") or [] if isinstance(c, str)]
+        known.update(crit)
+        if p.state == "APPROVED" and not d.get("stale") and d.get("priority") == "MANDATORY":
+            mand.update(crit)
+            prohib += [x.get("id") for x in d.get("prohibitions") or [] if isinstance(x, Mapping) and x.get("id")]
+    comp, _why = _compilation(current_design_record(view, project_id))
+    return RequirementsView(digest=requirements_digest(view, project_id), mandatory_criteria=tuple(sorted(mand)),
+                            known_criteria=frozenset(known), mandatory_prohibitions=tuple(sorted(set(prohib))),
+                            approved_interfaces=tuple(thaw(comp["interfaces"])) if comp else None)
+
+
+def _rm(path: Path) -> None:
+    for dirpath, dirnames, _files in os.walk(path):
+        os.chmod(dirpath, 0o755)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+class ProductValidation:
+    def __init__(self, engine: Any, clock: Callable[[], str], *, services_of: Callable[[str], Mapping[str, ServiceSpec]],
+                 human_roles: Callable[[str], Iterable[str]] = lambda _id: (), image: str | None = None,
+                 browser_image: str = BROWSER_IMAGE, judge: Callable | None = None,
+                 store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
+                 runner: Callable | None = None):
+        self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
+        self.image, self.browser_image, self.judge, self.store_of = image, browser_image, judge, store_of
+        self.workdir, self.runner = workdir, runner      # runner: ProductValidationService's sandbox seam (default: Docker)
+
+    def _view(self, fn):
+        with self.engine.store.read() as u:
+            return fn(ReadView(u))
+
+    def registry(self, project_id: str) -> RuntimeManifestRegistry:
+        return RuntimeManifestRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
+
+    def requirements(self, project_id: str) -> RequirementsView:
+        return self._view(lambda v: requirements_view(v, project_id))
+
+    def runtime_interfaces(self, project_id: str) -> list[str] | None:
+        """Runtime interface kinds of the CURRENT design; None when no K5 design compilation is current."""
+        comp, _why = self._view(lambda v: _compilation(current_design_record(v, project_id)))
+        if comp is None:
+            return None
+        return sorted({i.get("kind") for i in comp.get("interfaces") or []} & set(RUNTIME_INTERFACE_KINDS))
+
+    def _browser(self, project_id: str) -> str | None:
+        kinds = self.runtime_interfaces(project_id)
+        return None if kinds is not None and "UI_VIEW" not in kinds else self.browser_image
+
+    def environment(self, project_id: str) -> dict:
+        svcs = self.services_of(project_id) or {}
+        return {"image": self.image, "browser_image": self._browser(project_id),
+                "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}}
+
+    def service(self, project_id: str) -> ProductValidationService:
+        store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)
+        return ProductValidationService(project_id, self.clock, self.registry(project_id), store,
+                                        dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
+                                        image=self.image, browser_image=self._browser(project_id), judge=self.judge,
+                                        runner=self.runner, engine=self.engine)
+
+    def manifest_ready(self, project_id: str) -> tuple[bool, str]:
+        req = self.requirements(project_id)
+        if self.registry(project_id).active(req.digest) is None:
+            return False, ("no ACTIVE runtime manifest bound to the current requirements: QA registers it (FR-VR-36, K04)")
+        return True, ""
+
+    def merge_check(self, project_id: str) -> Callable[[str, str], tuple]:
+        def check(task_id: str, tree: str) -> tuple:
+            svc = self.service(project_id)
+            return svc.merge_check(self.requirements(project_id), self.environment(project_id))(task_id, tree)
+        return check
+
+    def current_merge_session(self, project_id: str, tree: str) -> Session | None:
+        return self.service(project_id).current(tree, "MERGE_CANDIDATE", self.requirements(project_id),
+                                                self.environment(project_id))
+
+    def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
+        """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
+        svc, req, env = self.service(project_id), self.requirements(project_id), self.environment(project_id)
+        s = svc.current(tree, "MERGE_CANDIDATE", req, env)
+        if s is not None:
+            return s
+        mc = host.commit_tree(tree, [target_revision, candidate], f"prospective merge of {candidate[:12]} at "
+                              f"{target_revision[:12]} (product validation)\n")
+        work = Path(tempfile.mkdtemp(prefix="asmh-pv-", dir=self.workdir))
+        try:
+            snap = freeze(host.repo, mc, work / "merge")
+            alone = freeze(host.repo, candidate, work / "candidate")
+            return svc.validate(snap, "MERGE_CANDIDATE", req, environment=env, subject=tree, candidate_alone=alone)
+        finally:
+            _rm(work)
+
+
+__all__ = ["ProductValidation", "RUNTIME_INTERFACE_KINDS", "requirements_view"]

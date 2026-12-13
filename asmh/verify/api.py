@@ -117,3 +117,7 @@ __all__ += ["build_jobs", "verification_versions"]
 from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs  # noqa: E402
 
 __all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs"]
+# product validation inside the build loop (durable sessions, merge-tree session; batch 27)
+from asmh.verify.product_loop import RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
+
+__all__ += ["RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]

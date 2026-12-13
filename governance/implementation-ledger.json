@@ -6281,7 +6281,9 @@
     "tests/dev/test_integration_worker.py::test_merge_checks_read_the_verified_task_from_committed_state",
     "tests/dev/test_integration_worker.py::test_merge_checks_fail_closed_on_what_they_cannot_read",
     "tests/dev/test_integration_worker.py::test_merge_checks_report_monitor_findings_and_a_library_only_design",
-    "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task"
+    "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task",
+    "tests/dev/test_product_loop.py::test_the_worker_waits_for_the_manifest_then_validates_the_merge_tree_and_merges",
+    "tests/dev/test_product_loop.py::test_a_merge_tree_that_regresses_is_refused_with_its_session"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-27",
@@ -6848,11 +6850,12 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.17.14": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-09.md",
     "tests/dev/test_registers.py",
-    "governance/handoffs/phase1-ws-d-batch-19.md"
+    "governance/handoffs/phase1-ws-d-batch-19.md",
+    "governance/handoffs/phase1-ws-d-batch-27.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6873,12 +6876,11 @@
     "tests/dev/test_registers.py::test_every_registered_site_exists"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-19",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "note": "batch 27: integration worker sites registered as non-decisions; IMPLEMENTED until CI of the exact commit"
   },
   "S1.18.1": {
    "status": "CANDIDATE_READY",
@@ -7016,18 +7018,20 @@
    ]
   },
   "S1.18.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-08.md",
     "tests/dev/test_product_validation.py",
-    "governance/handoffs/phase1-ws-d-batch-19.md"
+    "governance/handoffs/phase1-ws-d-batch-19.md",
+    "governance/handoffs/phase1-ws-d-batch-27.md"
    ],
    "independent_review": null,
    "requirements": [
     "FR-VR-37"
    ],
    "code_refs": [
-    "asmh/verify/product_validation.py"
+    "asmh/verify/product_validation.py",
+    "asmh/verify/product_loop.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_product_validation.py::test_apv1_blocks_release_with_fun1_pass_and_failing_session",
@@ -7035,15 +7039,25 @@
     "tests/dev/test_product_validation.py::test_stale_manifest_requirements_or_environment_stop_counting",
     "tests/dev/test_product_validation.py::test_merge_check_needs_current_pass_merge_tree_session",
     "tests/dev/test_product_validation.py::test_apv16_and_disabled_stages_are_refused",
-    "tests/dev/test_product_validation.py::test_merge_candidate_compares_with_the_candidate_alone"
+    "tests/dev/test_product_validation.py::test_merge_candidate_compares_with_the_candidate_alone",
+    "tests/dev/test_product_loop.py::test_sessions_and_tickets_survive_a_restart_of_the_controller",
+    "tests/dev/test_product_loop.py::test_a_ticket_closed_after_a_restart_stays_closed",
+    "tests/dev/test_product_loop.py::test_requirements_view_and_environment_come_from_committed_records",
+    "tests/dev/test_product_loop.py::test_no_runtime_interface_means_no_session"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-19",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
+    "branch": "phase1/ws-d-batch-27",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "compose ProductValidation(engine, clock, services_of, human_roles=B role store) per control plane: merge_checks(product_validation_of=pv.merge_check), IntegrationWorker(product=pv); QA registers the runtime manifest through pv.registry(pid) (attest_obligations by a human with the qa role, register(manifest, pv.requirements(pid), produced_by=QA))",
+     "exercise": "checkpoint 12 trial: merge of the API-only trial product waits for the manifest, then a PASS MERGE_CANDIDATE session is bound into the MERGE"
+    }
+   ],
+   "note": "batch 27: durable product validation sessions/tickets (record:product_validation_session, record:defect_ticket), ProductValidation loop facade; IMPLEMENTED until CI of the exact commit"
   },
   "S2.1.1": {
    "status": "NOT_STARTED",

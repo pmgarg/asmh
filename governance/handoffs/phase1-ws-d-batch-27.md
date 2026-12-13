@@ -190,3 +190,26 @@ lambda t: build_jobs(...)({"subject": {"id": t}})`.
 Tests: `tests/dev/test_integration_worker.py` (10; real Git host, Docker executor, A's SideEffectExecutor; composed
 plane for merge_checks). Also green on A's draft origin/phase1/ws-exit-cp12c with these files (290 passed incl.
 test_integration_flow and the structural suite).
+
+## Product validation of the merge tree inside the loop (S1.18.4 with S1.17.1; FR-VR-36/37, K04; A's checkpoint 12 ask)
+
+- Runtime manifest source: K5 has no builder proposal kind for it and LLD C13.23 says QA registers it. In the loop QA
+  calls `pv.registry(pid).attest_obligations(journeys + checks, qa_human)` then
+  `register(manifest, pv.requirements(pid), produced_by=qa_human)`; versions persist as `record:runtime_manifest` (unchanged).
+- `ProductValidationService(engine=)`: sessions persist as `record:product_validation_session` and defect tickets as
+  `record:defect_ticket` (written by the verification controller, reloaded on construction; session numbering continues).
+  Evidence bundles stay in the ProductEvidenceStore (`store_of` port; in memory by default).
+- `asmh/verify/product_loop.py` `ProductValidation(engine, clock, *, services_of, human_roles, image, browser_image, judge,
+  store_of, workdir, runner)`: `registry`, `requirements` (`requirements_view(view, pid)`: threat-model requirements digest,
+  mandatory criteria of APPROVED MANDATORY requirements, known criteria, their prohibition ids, the current design's interfaces),
+  `environment` (images + dependency service specs), `service` (browser adapter only when the design has a UI_VIEW),
+  `runtime_interfaces`, `manifest_ready`, `merge_check(pid)` (for `merge_checks(product_validation_of=)`),
+  `validate_merge_tree(pid, host, tree=, target_revision=, candidate=)` (prospective merge commit + candidate frozen from the
+  host; subject = tree; nothing runs while a CURRENT session exists).
+- `IntegrationWorker(..., product=pv)`: after a PASS integration verification of a design with runtime interfaces, WAITING
+  until QA's manifest is ACTIVE for the current requirements, then the MERGE_CANDIDATE session; `authorise` reads the persisted
+  session (a FAIL refuses with K04; the binding names the session and I01 rechecks it).
+- `asmh/verify/registers.py`: the worker's three scan hits are non-decisions (reasons given); the monitor filter is the
+  module-level `monitor_findings` so the register entry resolves.
+- Tests: `tests/dev/test_product_loop.py` (6: restart durability, ticket closure after restart, requirements view, worker waits
+  for the manifest then merges, a regressing merge tree is refused). With these files on origin/phase1/ws-exit-cp12c: 350 passed.
