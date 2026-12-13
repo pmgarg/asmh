@@ -18,6 +18,7 @@ from asmh.core.api import (
     thaw,
 )
 from asmh.req.api import is_brownfield, proposal_committers
+from asmh.req.service import ACTOR as SVC_ACTOR
 from tests.dev.test_integration_flow import (
     OWNER,
     ROOT,
@@ -238,10 +239,34 @@ def test_the_owner_or_the_evaluation_operator_submits_on_the_attached_review_of_
     assert p.req.submit_attached_spec(a, actor=OPERATOR, idempotency_key="op-a") == "PROPOSED"
     q01 = [e.as_dict() for e in p.store.iter_events()]
     q01 = [e for e in q01 if (e.get("subject") or {}).get("id") == a and e.get("transition_id") == "Q01"]
-    assert q01 and q01[-1]["actor"] == OPERATOR, q01
+    assert q01 and q01[-1]["actor"] == SVC_ACTOR and q01[-1]["payload"]["command"]["payload"]["submitted_by"] == OPERATOR
+    assert thaw(p.proj("requirement", a).data)["spec_submitted_by"] == OPERATOR
     p.req._put("requirement", b, {"statement": "A manager can reject any expense."}, "test: content changed")
     assert p.req.attached_review(b) is None                                      # reviewed before the change
     with pytest.raises(ValidationError, match="current version"):
         p.req.submit_attached_spec(b, actor=OWNER, idempotency_key="own-b")
     p.req.attach_review(p.prj, report=rep)                                       # re-reviewed: current again
     assert p.req.submit_attached_spec(b, actor=OWNER, idempotency_key="own-b") == "PROPOSED"
+    assert thaw(p.proj("requirement", b).data)["spec_submitted_by"] == OWNER
+
+
+def test_whoever_submits_the_spec_can_still_grant_it(p):
+    """A single-owner project: Q01 runs as the requirements service, so B's approval.request does not make the
+    submitting owner (or the evaluation operator) the SPEC approval's requester, and separation of duties lets the
+    same owner grant it; the submitter stays on the record."""
+    elic = to_requirements(p).entity_id
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Reject expense",
+                                     statement="A manager can reject a pending expense."), key="d2"))["id"]
+    p.req.operator_allowed = lambda pid: pid == p.prj
+    assert p.req.submit_attached_spec(a, actor=OWNER, idempotency_key="own-a") == "PROPOSED"
+    assert p.req.submit_attached_spec(b, actor=OPERATOR, idempotency_key="op-b") == "PROPOSED"
+    for rid, who in ((a, OWNER), (b, OPERATOR)):
+        apr = p.proj("requirement", rid).data["pending_spec_approval"]
+        assert p.proj("approval", apr).data.get("created_by") != who
+        p.grant(apr, OWNER)                                                  # SoD: not the requester
+        p.fire("requirement", rid, "Q02")
+        assert p.state("requirement", rid) == "APPROVED", rid
+        assert thaw(p.proj("requirement", rid).data)["spec_submitted_by"] == who
