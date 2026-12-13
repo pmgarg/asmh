@@ -57,7 +57,8 @@ from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.security.api import EngineRunLeases, RoutedGateway, WorkloadIdentityIssuer, api_token_verifier
+from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, WorkloadIdentityIssuer, api_token_verifier,
+                               broker_effects)
 from asmh.thread.api import CurrentVersions, evidence_guards, evidence_status, thread_effects, trace_impact
 from asmh.verify.api import (DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              MonitorEnforcer, ReviewJobService, VerificationController, resolved_observations,
@@ -313,6 +314,16 @@ class ControlPlane:
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
 
+    def credentials(self, broker: Any) -> RunCredentials:
+        """K2 credentials.revoke (owner C19.broker = B): B's RunCredentials over the secret broker, registered on
+        the dispatcher. The broker refuses every later injection for an ended run; revocation is refused (Conflict,
+        retried by the dispatcher) while the run still holds a live lease. Composed once per control plane."""
+        revoker = RunCredentials(self.engine, broker, clock=self.clock.ts)
+        for effect, (owner, handler) in broker_effects(revoker).items():
+            self.dispatcher.register(effect, owner, handler)
+        self._credentials = revoker
+        return revoker
+
     def cancellation(self, project_id: str, *, sandbox: Any,
                      verification: VerificationController | None = None,
                      cancel_timeout_s: float = CANCEL_TIMEOUT_S) -> CancellationController:
@@ -322,9 +333,17 @@ class ControlPlane:
         `revoke_credentials` holds exactly when no lease is left for the run (B's EngineRunLeases view). A VERIFYING
         task is stopped through D's VerificationController.stop first."""
         leases = EngineRunLeases(self.engine)
+        revoker = getattr(self, "_credentials", None)
+
+        def revoke_credentials(run_id: str) -> bool:
+            if leases.lease(run_id) is not None:
+                return False
+            if revoker is not None:                 # broker composed: tell it now, not only when R11 commits
+                revoker.revoke(run_id, reason="cancel.timeout")
+            return True
         return CancellationController(
             self.engine, project_id, clock=self.clock.ts, cancel_timeout_s=cancel_timeout_s,
-            revoke_credentials=lambda run_id: leases.lease(run_id) is None,
+            revoke_credentials=revoke_credentials,
             destroy_sandbox=lambda run_id: sandbox.destroy(run_id, reason="cancel.timeout"),
             stop_verification=None if verification is None else (lambda task_id, _run: verification.stop(task_id)))
 
