@@ -148,6 +148,20 @@ class LeaseManager:
                                 expected_version=task.version, project_id=project, actor=REAPER, note="lease renewed")
         return lease_of({**thaw(task.data), "lease_expires": self.now() + want})
 
+    def lease(self, run_id: str) -> tuple[int, float] | None:
+        """B's identity LeaseView port (S1.5.3): (fencing token, expiry) of the run's current lease, or None when the
+        run is not its task's current run, the lease was released or revoked, or it has expired. Run tokens and
+        broker injections bound to the lease end with it (S1.2.6 cancel timeout, S1.17.2)."""
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id") or "") if run is not None else None
+        if task is None or task.data.get("current_run_id") != run_id:
+            return None
+        lease = lease_of(task.data)
+        if lease.lease_id is None or not lease.live(self.now()):
+            return None
+        return lease.token, float(lease.expires)
+
     # ----------------------------------------------------------------------------------------- reaper
     def reap(self) -> list[str]:
         """Expire every lease past its end: R14 on the current run, coupled with T05, T08 or T10 (LLD C03.3).

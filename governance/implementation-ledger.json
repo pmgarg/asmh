@@ -2577,17 +2577,41 @@
    ]
   },
   "S1.1.4": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
+    "tests/dev/test_event_log_isolation.py",
     "tests/dev/test_store_placement.py",
-    "governance/handoffs/phase1-ws-a-batch-03.md"
+    "tests/dev/test_sandbox_state_mounts.py",
+    "governance/handoffs/phase1-ws-a-batch-19.md"
    ],
    "independent_review": null,
-   "note": "control-plane placement audit done (WS-A); sandbox mount refusal done by WS-B on phase1/ws-b-policy 1be2a19 (asmh/security/sandbox.py check_firecracker_config, tests/dev/test_sandbox_state_mounts.py); becomes CANDIDATE_READY once both are on one branch",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-03.md"
-   }
+    "handoff": "governance/handoffs/phase1-ws-a-batch-19.md"
+   },
+   "requirements": [
+    "FR-CP-03"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_event_log_isolation.py::test_no_profile_outside_the_control_plane_mounts_the_log",
+    "tests/dev/test_event_log_isolation.py::test_untrusted_profiles_reach_the_control_plane_only_through_the_run_api",
+    "tests/dev/test_event_log_isolation.py::test_the_sandbox_identity_is_accepted_by_no_store_or_signing_service",
+    "tests/dev/test_event_log_isolation.py::test_every_untrusted_role_vm_refuses_any_host_path_reaching_the_state_dir",
+    "tests/dev/test_event_log_isolation.py::test_the_store_audit_reports_every_write_route_and_the_store_refuses_to_open_there",
+    "tests/dev/test_store_placement.py::test_store_inside_a_sandbox_or_workspace_root_is_refused",
+    "tests/dev/test_sandbox_state_mounts.py::test_state_dir_mounts_refused"
+   ],
+   "code_refs": [
+    "asmh/core/storage_guard.py",
+    "asmh/core/store.py",
+    "asmh/security/sandbox.py",
+    "asmh/security/roles.py",
+    "asmh/core/contracts/trust-zones.yaml"
+   ],
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "B: in-VM state:* cells per Z4 role (phase1/ws-b-policy 4f7a3e2, tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation); KVM run of 4f7a3e2 to be recorded"
+   ]
   },
   "S1.1.5": {
    "status": "CANDIDATE_READY",
@@ -2618,12 +2642,13 @@
    ]
   },
   "S1.2.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-a-batch-10.md",
     "governance/handoffs/phase1-ws-a-batch-11.md",
     "tests/dev/test_retry_backoff.py",
-    "tests/dev/test_task_run_machines.py"
+    "tests/dev/test_task_run_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-21.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -2655,14 +2680,14 @@
     "tests/dev/test_task_run_machines.py::test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verification_job",
     "tests/dev/test_task_binds.py::test_binds_are_fixed_inside_the_escalating_transaction",
     "tests/dev/test_task_binds.py::test_each_escalation_has_its_own_binds_even_when_everything_else_repeats",
-    "tests/dev/test_task_binds.py::test_a_changed_failure_budget_or_basis_makes_the_binds_differ"
+    "tests/dev/test_task_binds.py::test_a_changed_failure_budget_or_basis_makes_the_binds_differ",
+    "tests/dev/test_task_run_machines.py::test_every_k5_recovery_class_has_one_r13_route",
+    "tests/dev/test_task_run_machines.py::test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route"
    ],
    "note": "FR-SM-04 routing by failure class is D's S1.9.5 (RECOVERY_GUARDS). Batch 11: the scheduler's recovery pass (C03.5) fires T16/T15 at once and T14 only after min(2^attempt*30 s, 15 min) with full jitter, recorded as task retry_backoff.",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-13.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md"
    }
   },
   "S1.2.2": {
@@ -2791,9 +2816,34 @@
    "note": "Engine gained EffectContext.transition (nested K2 transition in the same transaction) and put_record(then=) for the four non-machine dependency types."
   },
   "S1.2.6": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_cancellation.py",
+    "governance/handoffs/phase1-ws-a-batch-17.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-05"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_cancellation.py::test_non_responsive_adapter_is_cancelled_by_revocation_at_the_timeout",
+    "tests/dev/test_cancellation.py::test_responsive_adapter_confirms_and_the_task_is_cancelled_with_dependants_blocked",
+    "tests/dev/test_cancellation.py::test_the_lease_is_revoked_before_anything_else_and_a_failing_port_never_records_r11"
+   ],
+   "code_refs": [
+    "asmh/sched/cancellation.py",
+    "asmh/sched/leases.py",
+    "asmh/sched/task_effects.py",
+    "tests/dev/test_cancellation.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-17.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose CancellationController in ControlPlane (revoke_credentials = no lease left for the run, destroy_sandbox = C sandbox manager, stop_verification = D VerificationController.stop) and exercise it with C's AdapterManager and a non-responsive adapter"
+   ]
   },
   "S1.2.7": {
    "status": "CANDIDATE_READY",
@@ -2851,9 +2901,35 @@
    ]
   },
   "S1.2.9": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_combined_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-18.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-10"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_combined_machines.py::test_the_product_graph_is_the_validators_and_has_no_invariant_violation",
+    "tests/dev/test_combined_machines.py::test_every_model_edge_is_one_engine_transaction_with_the_same_result",
+    "tests/dev/test_combined_machines.py::test_fault_cancel_during_an_external_operation_keeps_dependants_blocked_until_the_intent_ends",
+    "tests/dev/test_combined_machines.py::test_fault_invalidating_an_active_task_refuses_the_late_result",
+    "tests/dev/test_combined_machines.py::test_fault_verification_suspension_keeps_the_completed_run_and_resumes",
+    "tests/dev/test_combined_machines.py::test_fault_no_compliant_runtime_fails_terminal_with_escalation",
+    "tests/dev/test_combined_machines.py::test_fault_inside_the_coupled_transaction_applies_neither_machine"
+   ],
+   "code_refs": [
+    "asmh/core/transitions.py",
+    "asmh/sched/task_effects.py",
+    "tools/run_contract_validator.py",
+    "tests/dev/test_combined_machines.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-18.md"
+   },
+   "evidence_scope": "COMPONENT"
   },
   "S1.2.10": {
    "status": "CANDIDATE_READY",
@@ -2888,10 +2964,11 @@
    ]
   },
   "S1.3.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_checkpoints.py",
-    "governance/handoffs/phase1-ws-a-batch-15.md"
+    "governance/handoffs/phase1-ws-a-batch-15.md",
+    "governance/handoffs/phase1-ws-a-batch-20.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -2906,16 +2983,16 @@
     "tests/dev/test_checkpoints.py::test_only_the_current_live_run_is_checkpointed_and_a_workspace_is_required",
     "tests/dev/test_checkpoints.py::test_last_good_is_the_verified_runs_latest_checkpoint_and_restores",
     "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
-    "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest"
+    "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest",
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token"
    ],
    "code_refs": [
     "asmh/core/checkpoints.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3030,9 +3107,10 @@
    ]
   },
   "S1.3.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
-    "tests/dev/test_task_run_machines.py"
+    "tests/dev/test_task_run_machines.py",
+    "governance/handoffs/phase1-ws-a-batch-21.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -3051,14 +3129,14 @@
     "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
     "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
     "tests/dev/test_task_run_machines.py::test_nothing_to_restart_from_starts_a_fresh_run",
-    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint"
+    "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
+    "tests/dev/test_task_run_machines.py::test_every_k5_recovery_class_has_one_r13_route",
+    "tests/dev/test_task_run_machines.py::test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route"
    ],
    "note": "RESTART with restart_of + checkpoint_seq after EXPIRED, FAILED, SUPERSEDED or an unresumable SUSPENDED run (mid-phase review A01); checkpoint_seq comes from the S1.3.1 checkpoints written for the run (0 when none)",
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-15.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-21.md"
    }
   },
   "S1.4.1": {
@@ -5737,9 +5815,33 @@
    ]
   },
   "S1.17.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_checkpoints.py",
+    "governance/handoffs/phase1-ws-a-batch-20.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-15"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token",
+    "tests/dev/test_checkpoints.py::test_the_lease_is_rechecked_in_the_writing_transaction"
+   ],
+   "code_refs": [
+    "asmh/core/checkpoints.py",
+    "asmh/sched/leases.py",
+    "tests/dev/test_checkpoints.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose C's EngineRunSink(renew=cp.leases.renew) and B's run identity into ControlPlane.run_endpoints and run AU7-H09p/n/n2/n3/n4/p2 against the composed run API"
+   ]
   },
   "S1.17.3": {
    "status": "CANDIDATE_READY",
@@ -6031,9 +6133,44 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.17.11": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_structural_conformance.py",
+    "governance/handoffs/phase1-ws-a-batch-22.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-15"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_structural_conformance.py::test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2",
+    "tests/dev/test_structural_conformance.py::test_str01_an_unclassified_or_misclassified_operation_fails_the_build",
+    "tests/dev/test_structural_conformance.py::test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effect",
+    "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token",
+    "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry",
+    "tests/dev/test_structural_conformance.py::test_str04_every_query_leaves_the_state_unchanged",
+    "tests/dev/test_structural_conformance.py::test_str05_every_human_operation_refuses_forged_or_unentitled_callers_with_no_effect",
+    "tests/dev/test_structural_conformance.py::test_str06_spelling_variants_of_a_run_id_never_reach_the_run",
+    "tests/dev/test_structural_conformance.py::test_str07_every_agent_writable_claim_field_is_registered_with_its_control",
+    "tests/dev/test_structural_conformance.py::test_str07_an_unregistered_agent_status_field_fails_the_build",
+    "tests/dev/test_structural_conformance.py::test_str08_every_use_of_granted_is_registered",
+    "tests/dev/test_structural_conformance.py::test_str08_authority_uses_compare_the_binding",
+    "tests/dev/test_structural_conformance.py::test_str09_an_approval_bound_to_one_version_does_not_authorise_the_next",
+    "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants"
+   ],
+   "code_refs": [
+    "asmh/core/claims.py",
+    "tests/dev/test_structural_conformance.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-22.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "C: float fencing token accepted by RunEndpoints (strict xfail in STR-03 until fixed)",
+    "D: protected_store.record_review must compare the TEST_REVIEW binding (GRANTED_USES OPEN)"
+   ]
   },
   "S1.17.12": {
    "status": "IMPLEMENTED",

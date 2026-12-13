@@ -1,0 +1,165 @@
+"""Agent-claim register and GRANTED-use register of the durable control plane (LLD C02.23 items 3 and 4; FR-SM-15;
+S1.17.11 STR-07 and STR-08).
+
+Type 3 (decisions that read a field the agent can write). An agent writes the K1 runtime requests it sends to the
+B2 endpoints (heartbeat, telemetry batch, permission request, proposal envelope, run result) and the body of every
+proposal kind. `agent_claim_fields()` enumerates, from the packaged K5 schemas, every property of those documents
+whose name is status-like or identity-bearing (CLAIM_NAMES, IDENTITY_NAMES: the reference kernel's lists, the oracle
+in design/baseline/tools/asmh_ref/structural_tests.py, checked by a test). CLAIM_CONTROLS must name each one with the
+control that keeps it from granting authority, so a new field fails the build (STR-07) until it is registered here.
+
+Controls (the reference kernel's kinds, plus NOT_ADMITTED for the durable engine's phase-1 scope):
+
+  RE_DERIVED        the controller recomputes the value and ignores or refuses the agent's
+  MUST_EQUAL        refused unless it equals the controller's committed value
+  BOUND_APPROVAL    takes effect only with a GRANTED approval bound to exactly this item
+  CONTROLLER_HISTORY the decision uses the controller's own history, not the agent's value
+  RESTRICTS_ONLY    any value the agent can write can only make the outcome stricter
+  ROLE_OUTPUT       the output of an independent assurance job, which is what the field is for
+  HUMAN_APPROVED    shown to a human who approves the record (the approval binds its digest)
+  CONST             the schema allows one value
+  UNUSED            no guard or controller decision reads the field
+  NOT_ADMITTED      the proposal kind is not admitted by the phase-1 control plane (the run sink rejects every
+                    proposal kind except task_graph.update, which only the planner's PlannerAdmission commits);
+                    the field must be registered with a real control before its kind is admitted
+  OPEN              no structural control yet (honest gap, not a pass)
+
+Type 4 (approvals not bound to what they authorise). GRANTED_USES lists every function in asmh/ that reads an
+approval's GRANTED state. AUTHORITY uses compare the approval's binding with the subject's current digest;
+NON_AUTHORITY uses only list, invalidate, expire or report.
+"""
+from __future__ import annotations
+
+from typing import Any, Iterator
+
+CONTROL_KINDS = frozenset({"OPEN", "UNUSED", "RE_DERIVED", "MUST_EQUAL", "BOUND_APPROVAL", "CONTROLLER_HISTORY",
+                           "RESTRICTS_ONLY", "ROLE_OUTPUT", "HUMAN_APPROVED", "CONST", "NOT_ADMITTED"})
+
+CLAIM_NAMES = frozenset({"status", "verdict", "outcome", "result", "decision", "approved", "accepted", "waiver",
+                         "frozen", "signed", "verified", "passed", "complete", "valid", "state", "descope_approval",
+                         "approval", "expert_review", "tolerances_approved", "materiality", "quality", "fresh",
+                         "route", "risk", "risk_class", "channel", "current"})
+IDENTITY_NAMES = frozenset({"tier", "subtask_id", "subtask_ids", "repository", "origin_experiment", "priority",
+                            "severity", "run_id", "task_id", "lease_id", "fencing_token", "project_id"})
+EXPLICIT_FIELDS = frozenset({"task-graph-update.add_tasks[].repairs_incident",
+                             "run-result.failure.class"})       # decides T09/T10 (C03.5)
+
+RUNTIME_REQUESTS = ("runtime/heartbeat", "runtime/telemetry-batch", "runtime/permission-request", "events/proposal",
+                    "runtime/run-result")
+ADMITTED_PROPOSALS = frozenset({"task-graph-update"})
+
+
+def _schemas() -> Iterator[tuple[str, dict[str, Any]]]:
+    from asmh.schemas.registry import k5
+    ks = k5()
+    for name in RUNTIME_REQUESTS:
+        yield name, ks.schema(name + ".schema.json")
+    for key in sorted(ks.keys()):
+        if key.startswith("proposals/"):
+            yield key.removesuffix(".schema.json"), ks.schema(key)
+
+
+def _resolve(ref: str, base: str) -> dict[str, Any] | None:
+    from asmh.schemas.registry import k5
+    try:
+        return k5().registry.resolver(base_uri=base).lookup(ref).contents
+    except Exception:                                   # noqa: BLE001 (unresolvable refs fail K5 loading already)
+        return None
+
+
+def agent_claim_fields() -> list[str]:
+    """`<schema>.<path>` of every agent-writable status-like or identity-bearing property."""
+    found: set[str] = set()
+
+    def walk(node: Any, path: str, base: str, seen: frozenset) -> None:
+        if not isinstance(node, dict):
+            return
+        ref = node.get("$ref")
+        if isinstance(ref, str) and (base, ref) not in seen:
+            target = _resolve(ref, base)
+            if isinstance(target, dict):
+                walk(target, path, target.get("$id", base), seen | {(base, ref)})
+        props = node.get("properties") if isinstance(node.get("properties"), dict) else {}
+        for k, v in props.items():
+            if path == "events/proposal" and k == "body":
+                continue                                # each kind's body is enumerated from proposals/<kind>
+            short = path.split("/", 1)[-1]
+            if ((k in CLAIM_NAMES or k in IDENTITY_NAMES or f"{short}.{k}" in EXPLICIT_FIELDS)
+                    and not (isinstance(v, dict) and v.get("x-asmh-derived"))):
+                found.add(f"{path}.{k}")
+            walk(v, f"{path}.{k}", base, seen)
+        for k in ("items", "oneOf", "anyOf", "allOf", "additionalProperties", "then", "else"):
+            x = node.get(k)
+            for y in (x if isinstance(x, list) else [x] if isinstance(x, dict) else []):
+                walk(y, path + "[]" if k in ("items", "additionalProperties") else path, base, seen)
+
+    for name, doc in _schemas():
+        walk(doc, name, doc.get("$id", ""), frozenset())
+    return sorted(found)
+
+
+_LEASE = ("MUST_EQUAL", "C's B2 gate (RunEndpoints._lease_problem): must equal the task's committed lease id and "
+          "fencing token, lease not expired, before any effect; A's run_result_valid re-reads the CURRENT lease")
+_RUN = ("MUST_EQUAL", "must equal the path run, and the bearer's run (EngineRunDirectory.authenticate); a token is "
+        "accepted only on its own run's endpoints")
+_TASK = ("MUST_EQUAL", "must equal the run's task (RunEndpoints: proposal/result task_id differs -> refused)")
+
+CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
+    # ---- K1 runtime requests (the RUNTIME class; S1.17.11 STR-03 tests the gate)
+    **{f"{doc}.{f}": c for doc in RUNTIME_REQUESTS for f, c in (("fencing_token", _LEASE), ("lease_id", _LEASE),
+                                                                 ("run_id", _RUN))},
+    "events/proposal.task_id": _TASK,
+    "runtime/run-result.task_id": _TASK,
+    "runtime/run-result.status": (
+        "RESTRICTS_ONLY", "COMPLETED only moves the task to VERIFYING (T06, R12 needs a schema-valid result under the "
+        "current lease); acceptance needs controller-observed signed evidence (T12, B evidence_current_signed, D's "
+        "verifier), never the agent's status; FAILED only ends the agent's own run"),
+    "runtime/run-result.failure.class": (
+        "RESTRICTS_ONLY", "every class ends the run FAILED; a retry is bounded by the controller's attempt counter "
+        "(attempts_remaining, max_attempts) and the route out of FAILED_RETRYABLE is D's diagnosis (RECOVERY_GUARDS), "
+        "a terminal class only ends the task with an escalation (LLD C03.5, A task_effects)"),
+    "runtime/run-result.local_tests[].passed": (
+        "UNUSED", "no guard reads the builder's local test report; verification re-runs tests in the verifier's "
+        "sandbox (D) and only controller-observed evidence counts"),
+    # ---- task_graph.update (the only proposal kind the phase-1 plane admits, through PlannerAdmission)
+    "proposals/task-graph-update.add_tasks[].repairs_incident": (
+        "RESTRICTS_ONLY", "PlannerAdmission refuses any task that names an incident (R31: incident repairs are "
+        "planned by the incident's OPERATIONS task, phase 6)"),
+    "proposals/task-graph-update.add_tasks[].risk_class": (
+        "OPEN", "planner-declared and stored on the task; in phase 1 it is read only as part of task_binds (so an "
+        "approval binds it) and by no guard; the gate inputs provider (S1.11.2/3) must derive applicability from the "
+        "change, not from this field, before it is composed"),
+}
+
+_NOT_ADMITTED = ("NOT_ADMITTED", "proposal kind not admitted by the phase-1 run sink (RejectAllProposals; C02.9 "
+                 "pipeline not composed); register a real control before admitting the kind")
+
+
+def _not_admitted() -> dict[str, tuple[str, str]]:
+    out = {}
+    for f in agent_claim_fields():
+        doc = f.split(".", 1)[0]
+        if doc.startswith("proposals/") and doc.removeprefix("proposals/") not in ADMITTED_PROPOSALS:
+            out[f] = _NOT_ADMITTED
+    return out
+
+
+CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
+
+GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/policy/approvals.py::approval_current": (
+        "AUTHORITY", "B's approval_current(KIND) guard: GRANTED, unexpired, subject = the transitioning entity, "
+        "binds_digest == the entity's CURRENT binds digest, no revoked bound evidence"),
+    "asmh/policy/approvals.py::find_grant": (
+        "AUTHORITY", "PEP ASK grant: scope exactly (action, target, params_digest) and binds_digest == current"),
+    "asmh/gates/approvals.py::approval_current": (
+        "AUTHORITY", "D's release-gate readiness: GRANTED, kind, target release, binding_problems(record, current)"),
+    "asmh/arch/capabilities.py::manual_design_reviewed": (
+        "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
+        "record digest"),
+    "asmh/gates/approvals.py::stale_on_change": (
+        "NON_AUTHORITY", "marks GRANTED or REQUESTED approvals STALE when a bound version changes (only invalidates)"),
+    "asmh/verify/protected_store.py::record_review": (
+        "OPEN", "binds a GRANTED TEST_REVIEW approval to a critical test and checks kind, human approver and subject, "
+        "but relies on its caller for currency (binding vs current digest); D to compare the binding here"),
+}
