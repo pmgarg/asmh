@@ -99,3 +99,8 @@ __all__ += ["ENQUEUE_EFFECT"]
 from asmh.verify.flow import task_verification_guards  # noqa: E402
 
 __all__ += ["task_verification_guards"]
+
+# Owner committers for A's C02.9 proposal pipeline (batch 26)
+from asmh.verify.proposals import proposal_committers  # noqa: E402
+
+__all__ += ["proposal_committers"]
