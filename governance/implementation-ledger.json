@@ -4557,7 +4557,8 @@
     "governance/handoffs/phase1-ws-d-batch-05.md",
     "tests/dev/test_verify_service.py",
     "tests/dev/test_verify_composed.py",
-    "governance/handoffs/phase1-ws-d-batch-20.md"
+    "governance/handoffs/phase1-ws-d-batch-20.md",
+    "governance/handoffs/phase1-ws-d-batch-24.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -4589,11 +4590,13 @@
     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12",
     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results",
     "tests/dev/test_verify_composed.py::test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once",
-    "tests/dev/test_verify_composed.py::test_verification_enqueue_for_a_subject_that_already_left_verification_queues_nothing"
+    "tests/dev/test_verify_composed.py::test_verification_enqueue_for_a_subject_that_already_left_verification_queues_nothing",
+    "tests/dev/test_verify_composed.py::test_no_unresolved_gap_reads_the_controllers_obligation_set_and_current_signed_evidence",
+    "tests/dev/test_verify_composed.py::test_candidate_current_for_t22_reads_the_controllers_frozen_candidate"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-20",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-20.md"
+    "branch": "phase1/ws-d-batch-24",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-24.md"
    },
    "note": "batch 20: ControlPlane.verification() is the T12 producer end to end (real Docker verifier, black-box CONTROLLER_OBSERVED evidence signed into B's store, composed T12/T13/T19 guards); candidate commit + CI to be recorded",
    "integration_pending": [
@@ -4690,6 +4693,11 @@
        "tests/dev/test_verify_composed.py"
       ]
      }
+    },
+    {
+     "with": "A",
+     "item": "S1.16.1: compose asmh.verify.api.task_verification_guards(evidence_store_of=, current_versions_of=, evidence_status=) into ControlPlane._verification_guards (no_unresolved_gap T12, candidate_current T22) and drop the no_unresolved_gap stand-in",
+     "exercise": "checkpoint flow T12/T22 before phase 1 exit"
     }
    ],
    "evidence_scope": "COMPONENT",
