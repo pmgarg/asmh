@@ -494,6 +494,10 @@ class TransitionEngine:
         data = thaw(cur.data)
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
+            reason = (cmd.payload or {}).get("reason") if cmd.transition_id == "T07" else None
+            data.pop("suspension_reason", None)        # S1.16.1: what resolves the suspension (T11/T22) is by reason
+            if isinstance(reason, str) and reason:
+                data["suspension_reason"] = reason
         if any(_split(call)[0] == "escalation.create" for call in tr.effects):
             # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
             # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier

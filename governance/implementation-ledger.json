@@ -5788,9 +5788,39 @@
    "independent_review": null
   },
   "S1.16.1": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_control_predicates.py",
+    "governance/handoffs/phase1-ws-a-batch-28.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-12"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_control_predicates.py::test_owner_action_needs_an_authenticated_human_holding_owner",
+    "tests/dev/test_control_predicates.py::test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again",
+    "tests/dev/test_control_predicates.py::test_consultation_suspension_needs_a_current_ask_approval",
+    "tests/dev/test_control_predicates.py::test_other_suspensions_are_resolved_by_a_human_resume_with_owner_or_operator",
+    "tests/dev/test_control_predicates.py::test_new_version_approved_needs_an_approved_successor",
+    "tests/dev/test_control_predicates.py::test_depth_selector_c09_1",
+    "tests/dev/test_control_predicates.py::test_trigger_facts_come_only_from_a_service_identity",
+    "tests/dev/test_control_predicates.py::test_capabilities_verified_is_rederived_from_current_evidence_in_the_transaction"
+   ],
+   "code_refs": [
+    "asmh/sched/predicates.py",
+    "asmh/sched/convergence.py",
+    "asmh/core/transitions.py",
+    "tests/dev/test_control_predicates.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-28.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "limitations": [
+    "Part 1 of S1.16.1: 12 control-plane predicates. Still open: composition of these with their ports and a coverage test over guard-predicates.yaml on the integration branch; design-stage predicates (P05, P07); side_effect_intent predicates (S1.16.2); release predicates (phase 4, runtime-disabled); D's no_unresolved_gap, candidate_current and gate guards; stale_approval and expired_lease variants against the composed engine."
+   ]
   },
   "S1.16.2": {
    "status": "NOT_STARTED",
