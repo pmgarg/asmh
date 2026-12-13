@@ -340,10 +340,24 @@ class ControlPlane:
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
         if store is None:
             raise Unavailable(f"capability register: no evidence store composed for {project_id} (fail closed)")
-        current = self.current_versions_of(project_id, {}) if self.current_versions_of else CurrentVersions()
         revoked = store.revoked_ids()
+        # The versions in force for a criterion are those of the build task that verifies it now: the latest
+        # SUCCEEDED IMPLEMENTATION/REPAIR task naming the criterion (its verification job binds candidate, suite,
+        # environment). No such task: the project's versions with no candidate (nothing is CURRENT, fail closed).
+        builds: dict[str, Any] = {}
+        for t in view.projections("task"):
+            d = t.data
+            if (d.get("project_id") != project_id or t.state != "SUCCEEDED"
+                    or d.get("kind") not in ("IMPLEMENTATION", "REPAIR")):
+                continue
+            at = str((d.get("verification_job") or {}).get("verified_at") or "")
+            for crit in d.get("acceptance_criteria_refs") or ():
+                if crit not in builds or at > builds[crit][0]:
+                    builds[crit] = (at, thaw(d))
         out: dict[str, tuple[str | None, list[str]]] = {}
         for crit in criteria:
+            task_data = builds.get(crit, (None, {}))[1]
+            current = self.current_versions_of(project_id, task_data) if self.current_versions_of else CurrentVersions()
             rid = criterion_requirement(crit)
             req = view.projection("requirement", rid)
             if req is None:

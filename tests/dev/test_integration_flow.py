@@ -194,8 +194,8 @@ class Platform:
         self.jobs = Jobs()
         self.evidence = evidence
         if evidence is not None:
-            cp_kw.update(evidence_store_of=evidence.store, current_versions_of=evidence.versions,
-                         revoked_evidence=evidence.revoked)
+            cp_kw.setdefault("current_versions_of", evidence.versions)
+            cp_kw.update(evidence_store_of=evidence.store, revoked_evidence=evidence.revoked)
         self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
@@ -2180,10 +2180,14 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     from tests.dev.k1_support import POLICY_BUNDLE
     proto, review = _eval_protocol()
     rule = RuleCheck(proto, review)
-    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence)
+    versions: list = []                      # D's committed-state provider, bound once the engine exists
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
+                 current_versions_of=lambda pid, d: versions[0](pid, d))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = new_id("prj")
     from asmh.evals.api import protocol_digest
+    from asmh.verify.api import verification_versions
+    versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL))
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET,
