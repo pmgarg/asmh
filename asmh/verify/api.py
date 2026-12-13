@@ -132,3 +132,7 @@ from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register
 
 __all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
             "verify_attestation"]
+# persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
+from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
+
+__all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
