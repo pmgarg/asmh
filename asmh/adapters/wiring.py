@@ -60,8 +60,14 @@ class EngineRuns:
         return p, ev
 
     def fencing_token(self, run_id: str) -> int | None:
+        """The run's fencing token while the run can still act, or None: an unknown run, or a run in a K2 terminal
+        state (EXPIRED, FAILED, COMPLETED, CANCELLED, REJECTED, SUPERSEDED). An effect queued for an ended run (for
+        example runtime.start left in the outbox by a crash, then the lease expired) is then STALE_DROPped instead of
+        being retried until it parks. A CANCELLING run keeps its token so runtime.cancel is still delivered."""
         p, _ = self._run(run_id)
-        return None if p is None else p.data.get("fencing_token")
+        if p is None or p.state in self._engine.k2.machine("execution_run").terminal:
+            return None
+        return p.data.get("fencing_token")
 
     def adapter_id(self, run_id: str) -> str:
         p, _ = self._run(run_id)

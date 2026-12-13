@@ -491,3 +491,17 @@ def test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint(plat, endpoi
     t2 = plat.proj("task", impl)
     assert (t2.version, plat.proj("execution_run", run).version, t2.data["lease_expires"]) == before
     assert plat.listing("record:proposal_ack") == [] and plat.state("task", impl) == "RUNNING"
+
+
+def test_an_effect_for_an_ended_run_is_dropped_not_retried(plat):
+    """Crash-drill finding (A, composed kill -9 drill): runtime.start left in the outbox for a run whose lease then
+    expired (T08, run EXPIRED) must be STALE_DROPped, not fail in build_request and retry until it parks."""
+    from asmh.adapters.manager import STALE_DROP
+    impl, run, tok = started(plat)
+    plat.clock.advance(seconds=_exp(plat, impl) - plat.clock.ts() + 1)
+    assert impl in plat.leases.reap()
+    assert plat.state("execution_run", run) == "EXPIRED"
+    launches = plat.adapter.launches
+    for effect in ("runtime.negotiate", "runtime.start", "runtime.resume"):
+        assert plat.manager.handle(effect, run, tok) == STALE_DROP
+    assert plat.adapter.launches == launches

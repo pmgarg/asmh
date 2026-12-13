@@ -79,3 +79,15 @@ S1.7.3 is now INTEGRATED.
   token, start/resume request and start-ack tokens) and in the run-wiring race check. A token of 1.0 or True is
   STALE_FENCING_TOKEN (409) or a schema refusal (400) on all five endpoints, with no effect
   (tests/dev/test_runflow.py::test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint, 20 cases).
+
+## Addendum 3: effects for ended runs (A's composed crash drill)
+
+`EngineRuns.fencing_token` now returns None for an unknown run or a run in a K2 terminal state. An effect queued
+for an ended run (for example runtime.start left in the outbox by a crash, after which the lease expired and the
+run is EXPIRED) is STALE_DROPped, not retried until it parks. A CANCELLING run keeps its token, so runtime.cancel
+is still delivered (tests/dev/test_runflow.py::test_an_effect_for_an_ended_run_is_dropped_not_retried).
+
+Regression: full suite on this branch (with ws-a-core 66b61ee merged): 7,441 passed. The only 10 failures were A's
+strict STR-03 xfail cases turning XPASS, which shows the float-token fix works. A removes the marker. After the
+last wiring change, the affected files (k1 wiring and conformance, runflow, integration flow, composed Pi) were
+rerun: 165 passed.
