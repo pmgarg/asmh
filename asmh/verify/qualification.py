@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -140,6 +141,23 @@ def candidates(root: Path, m: Mapping, executor: Any, work: Path) -> list[SuiteC
     return [SuiteCandidate(c["id"], c["kind"], c.get("method"), c.get("level"), runner(c)) for c in m["candidates"]]
 
 
+def remove_tree(path: Path, executor: Any) -> None:
+    """Remove a verification work tree completely: the executor first hands back what its sandbox identity wrote
+    (DockerExecutor.release), then the controller makes its own read-only copies writable and deletes everything.
+    Any file that still cannot be removed raises (nothing is left behind silently)."""
+    path = Path(path)
+    if not path.exists():
+        return
+    release = getattr(executor, "release", None)
+    if release is not None:
+        release(path)
+    for dirpath, dirnames, _files in os.walk(path):
+        for d in [dirpath, *(os.path.join(dirpath, n) for n in dirnames)]:
+            if not os.path.islink(d) and os.stat(d).st_uid == os.getuid():
+                os.chmod(d, 0o700)
+    shutil.rmtree(path)
+
+
 def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:00:00Z") -> dict:
     """Run the real verifier on the suite at ``root``; the result names the suite digest and the verifier version."""
     root = Path(root)
@@ -147,9 +165,12 @@ def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:
     m = load_manifest(root)
     digest_before = suite_digest(root)
     version = verifier_version(executor)
-    with tempfile.TemporaryDirectory(prefix="asmh-qualify-") as tmp:
+    tmp = Path(tempfile.mkdtemp(prefix="asmh-qualify-"))
+    try:
         rep, detail = VerifierValidation(QUALIFICATION_PROJECT, clock).validate(
-            version, candidates(root, m, executor, Path(tmp)))
+            version, candidates(root, m, executor, tmp))
+    finally:
+        remove_tree(tmp, executor)
     if suite_digest(root) != digest_before:
         raise ValidationError("the suite changed while it was being run")
     return {"format": RESULT_FORMAT, "report": rep, "verifier_version": version,

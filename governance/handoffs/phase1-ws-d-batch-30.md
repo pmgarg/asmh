@@ -47,3 +47,15 @@ Branch `phase1/ws-d-batch-30` on batch 29 (`phase1/ws-d-cp15`). Frozen ref `phas
 
 - Qualification results are files, not yet signed records (B's evidence signer could sign them; not wired).
 - Isolation is CONTAINER_NOT_MICROVM until the Firecracker executor (S1.9.7).
+
+## Batch 33 addendum (frozen ref phase1/ws-d-cp19): CI cleanup as a non-root user
+
+- PR 48 CI (run 49142015108) failed at teardown of `tests/dev/test_verifier_qualification.py::dev_result`: the sandbox
+  uid 10001 writes `__pycache__` into the bind-mounted build copy, and the non-root CI uid could not delete it.
+- Fix: `DockerExecutor.release(root)` (asmh/verify/service.py): a maintenance container (no network, no candidate code;
+  root holding only CAP_FOWNER and CAP_DAC_READ_SEARCH, read-only rootfs) makes files owned by uid 10001 writable for
+  removal; it raises if it cannot run. `qualification.remove_tree` releases, makes the controller's read-only copies
+  writable and removes the tree with no ignored errors. `run_suite` uses it instead of `TemporaryDirectory`.
+- Evidence: reproduced the CI failure locally as a non-root uid on cp18 (PermissionError on `__pycache__`); with the fix
+  `tests/dev/test_verifier_qualification.py` passes as that uid (5/5) and leaves no work tree; new test
+  `test_sandbox_written_files_are_released_and_the_work_tree_removed`.

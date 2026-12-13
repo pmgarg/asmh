@@ -294,6 +294,27 @@ class DockerExecutor:
     def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult:
         return self._run(["-v", f"{workspace}:/ws"], command, timeout_s, None, "candidate_build")
 
+    def release(self, root: Path) -> None:
+        """Hand back what the sandbox identity (uid 10001) wrote under ``root`` (e.g. a build's __pycache__) so the
+        controller's own uid can remove its work directory: a trusted maintenance container (no network, no candidate
+        code executed; root holding only CAP_FOWNER and CAP_DAC_READ_SEARCH) makes the files THAT uid owns
+        owner/group/other read-writable. Files the controller owns (the frozen candidate, read-only) are not touched.
+        Raises when it cannot run, so a caller never silently leaves sandbox-owned files behind."""
+        root = Path(root)
+        if not root.exists():
+            return
+        uid = ISOLATION_FLAGS[ISOLATION_FLAGS.index("--user") + 1].split(":")[0]
+        # root in the container holding ONLY CAP_FOWNER (chmod of files it does not own) and CAP_DAC_READ_SEARCH (walk
+        # the controller's 0700 work directories); it changes modes only of files the sandbox uid owns
+        r = subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "FOWNER",
+                            "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--user", "0:0",
+                            "--read-only", "--env-file", "/dev/null",
+                            "-v", f"{root}:/ws", self.image, "find", "/ws", "-user", uid, "-exec", "chmod",
+                            "u+rwX,go+rwX", "{}", ";"], capture_output=True, timeout=300)
+        if r.returncode != 0:
+            raise ExecutorUnavailable("could not release sandbox-written files under " + str(root) + ": "
+                                      + r.stderr.decode(errors="replace")[-300:])
+
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int) -> ExecResult:
         """candidate_blackbox: start the candidate's service, drive it with the protected test from a separate driver

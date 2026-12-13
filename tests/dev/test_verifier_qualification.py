@@ -105,3 +105,25 @@ def test_suite_digest_covers_every_file_and_malformed_suites_are_refused(tmp_pat
         (root / "suite.json").write_text(json.dumps(bad))
         with pytest.raises(ValidationError):
             Q.load_manifest(root)
+
+
+@needs_grader
+def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
+    """CI runs as a non-root uid: what the sandbox uid (10001) writes into a bind-mounted work tree (e.g. a build's
+    __pycache__) must be handed back before removal, never ignored (PR 48 CI, run 49142015108)."""
+    import os
+    ex = Q.DockerExecutor()
+    ws = tmp_path / "work" / "build"
+    (ws / "pkg").mkdir(parents=True)
+    (ws / "pkg" / "__init__.py").write_text("X = 1\n")
+    os.chmod(ws, 0o777)
+    os.chmod(ws / "pkg", 0o777)
+    r = ex.build(ws, ["python", "-m", "compileall", "-q", "."], 60)
+    assert r.exit_code == 0
+    made = [p for p in ws.rglob("*") if p.stat().st_uid == 10001]
+    assert made, "the build wrote nothing as the sandbox uid"
+    os.chmod(tmp_path / "work", 0o700)
+    ex.release(tmp_path / "work")
+    assert all(p.stat().st_mode & 0o002 for p in made)            # the controller's uid can now remove them
+    Q.remove_tree(tmp_path / "work", ex)
+    assert not (tmp_path / "work").exists()
