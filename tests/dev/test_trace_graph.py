@@ -148,6 +148,7 @@ def test_links_are_never_overwritten(g):
 
 def test_required_levels_decide_validation_and_abstain_never_validates(g):
     chain(g)
+    g.phase = 2                                                   # semantic assurance required from phase 2
     assert g.validate(lid_("l3"), by=VALIDATOR, at=AT, assurance={})["validation"]["status"] == "PROPOSED"
     assert g.validate(lid_("l3"), by=VALIDATOR, at=AT, assurance={"semantic": "ABSTAIN"})["validation"]["status"] == \
         "PROPOSED"
@@ -155,6 +156,16 @@ def test_required_levels_decide_validation_and_abstain_never_validates(g):
     assert g.validate(lid_("l6"), by=VALIDATOR, at=AT, assurance={})["validation"]["status"] == "PROPOSED"   # behavioural
     assert g.validate(lid_("l6"), by=VALIDATOR, at=AT, assurance={"behavioural": "PASS"})["validation"]["status"] == \
         "VALIDATED"
+
+
+def test_phase_1_validates_realises_structurally_but_an_assessed_semantic_level_still_decides(g):
+    chain(g)
+    assert g.phase == 1                                           # STRUCTURAL_ONLY fallback before phase 2
+    v = g.validate(lid_("l3"), by=VALIDATOR, at=AT, assurance={})["validation"]
+    assert v["status"] == "VALIDATED" and v["assurance"]["semantic"] == "NOT_ASSESSED"
+    assert g.validate(lid_("l3"), by=VALIDATOR, at=AT, assurance={"semantic": "ABSTAIN"})["validation"]["status"] == \
+        "PROPOSED"
+    assert g.validate(lid_("l3"), by=HUMAN, at=AT, assurance={"semantic": "FAIL"})["validation"]["status"] == "REJECTED"
 
 
 def test_endpoint_version_change_makes_links_stale_and_drops_them_from_queries(g):

@@ -34,3 +34,7 @@ __all__ += ["approved_criteria", "project_trace_report", "trace_guards", "trace_
 from asmh.thread.proposals import derived_id, proposal_committers, run_principal  # noqa: F401,E402
 
 __all__ += ["derived_id", "proposal_committers", "run_principal"]
+from asmh.thread.trace import SEMANTIC_FROM_PHASE, required_levels  # noqa: F401,E402
+from asmh.thread.trace_maintainer import DERIVER, TraceMaintainer, evidence_node_versions  # noqa: F401,E402
+
+__all__ += ["SEMANTIC_FROM_PHASE", "required_levels", "DERIVER", "TraceMaintainer", "evidence_node_versions"]
