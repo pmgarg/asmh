@@ -37,13 +37,14 @@ From committed state only it builds the bundle with `build_bundle` and stores it
 | DISCOVERY | none |
 | ELICITATION | discovery report; non-withdrawn requirements with their state |
 | DESIGN | discovery report, elicitation reports, constraints, APPROVED requirements, research plans, design records |
-| PLANNING | constraints, APPROVED requirements, design records |
+| PLANNING | constraints, APPROVED requirements, design records, capability register with this cycle's selected objectives, project parameters (risk class, budget, allowed required_policies) |
 | IMPLEMENTATION / REPAIR | constraints, the task's requirement_refs (else APPROVED ones), design records |
 
 The OBJECTIVE holds the task's objective and completion check and what to deliver (DISCOVERY: exactly one
 discovery_report.submit; ELICITATION: requirement.draft per requirement, constraint.add, then one
 elicitation_report.submit; DESIGN: one design_compilation.submit with interface_contract.update and adr.draft;
-PLANNING: one task_graph.update). Every item is labelled with its recorded state and capped (SI-01 minimal
+PLANNING: one task_graph.update). Requirements are cited with their K5 content version (`{"id", "version"}` as AUTH-2 checks it, not the projection
+version). Every item is labelled with its recorded state and capped (SI-01 minimal
 bundles); secret material and canaries are excluded by build_bundle. A task naming a requirement outside its
 project is refused. `RequestBuilder` now passes the run and task ids to the context port.
 
@@ -71,10 +72,26 @@ RequestBuilder(..., context=ctx, ...);  PiAdapter(..., bundle_resolver=bundles.r
   for an invalid body, then its discovery report is ACCEPTED through A's ProposalPipeline (K6 asked once) and C's
   committer, which records it and requests the DISCOVERY approval; the run COMPLETES read-only and the task is
   VERIFYING.
+* `tests/dev/test_pi_greenfield.py` (2): the four stages with a real Pi container per stage (section 3).
 * `tests/dev/test_req_proposals.py`: the `store` fixture import (batch 18 fix b2941a8).
+
+## 3. Greenfield driver and real-model smoke (`--flow greenfield`)
+
+`tests/dev/greenfield.py` runs DISCOVERY -> ELICITATION -> DESIGN -> PLANNING on the composed plane, one real Pi run
+per stage; every artifact arrives as a proposal (A's ProposalPipeline with A's planner/design committers and C's
+committers). Between stages the driver stands in for humans and uncomposed services and reports it: owner grants
+DISCOVERY and SPEC approvals and the design REVIEW (B's approval service), the integration-flow stand-in requirement
+review in submit_spec, capability register + plan_cycle from the approved requirements before PLANNING (A's SR-24),
+and a K6 `proposal.commit` stand-in that allows (B's PolicyEngine needs the signed bundle registry; A should compose
+the real one). `tests/dev/test_pi_greenfield.py` (memory + sqlite, scripted model) takes the request to project
+IMPLEMENTATION with one admitted IMPLEMENTATION task; each stage's model saw its own deliverable.
+
+`tools/pi_smoke.py --flow greenfield --budget-usd 0.50 [--request TEXT]` is the same flow with the real model on
+the self-hosted runner (each run's gateway capped at budget/4; project budget 1.5M tokens). It needs A to (a) add a
+`flow` input to .github/workflows/pi-smoke.yml passed as `--flow`, (b) open a model-spend reservation (0.50 USD
+suggested; estimate 0.05-0.20 USD on claude-haiku-5-5), then dispatch.
 
 ## Not done here
 
-The real-model run (claude-haiku-5-5 on the runner) through all four stages needs A's composition of
-ProposalPipeline + TaskContext on ControlPlane and a smoke driver; C can extend tools/pi_smoke.py once A names the
-composition entry point.
+A's ControlPlane does not compose ProposalPipeline or TaskContext yet; the driver composes them as A's tests do.
+B's PolicyEngine for K6 proposal.commit and D's requirement review job are stand-ins in the driver.

@@ -43,8 +43,10 @@ DELIVERABLES: dict[str, str] = {
               "architecture decision, and `requirement.derive` only for a requirement the design must add. Do not "
               "write product code.",
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
-                "implementation tasks with objectives, completion checks, requirement references and dependencies "
-                "(acyclic). Do not write code.",
+                "`objectives` are this cycle's selected objectives from the capability register (at most three), "
+                "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
+                "the approved requirement references of its capability and its dependencies (acyclic). Do not "
+                "write code.",
     "RESEARCH": "Answer the research question of this task. Keep `research_plan.update` current, add evidence with "
                 "`research_evidence.add`, and finish with one `research_report.submit`.",
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
@@ -61,13 +63,14 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "DISCOVERY": (),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
-    "PLANNING": ("constraints", "requirements", "design"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
     "RESEARCH": ("discovery", "requirements", "research_plan"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
     "VERIFICATION_JOB": ("task_requirements",),
 }
 DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_decision")
+CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
 def _cap(text: str, limit: int) -> str:
@@ -161,8 +164,10 @@ class TaskContext:
                 for p in self._records(u, "constraint", pid)]
 
     def _requirement_items(self, reqs) -> list[CandidateItem]:
-        return [self._item("REQUIREMENT", f"requirement/{p.entity_id}@{p.version}", f"Requirement {p.entity_id}",
-                           p.state, {k: v for k, v in dict(p.data).items() if k != "project_id"}) for p in reqs]
+        return [self._item("REQUIREMENT", f"requirement/{p.entity_id}@{p.data.get('version')}",
+                           f"Requirement {p.entity_id} version {p.data.get('version')} (cite as "
+                           f"{{\"id\": \"{p.entity_id}\", \"version\": {p.data.get('version')}}})", p.state,
+                           {k: v for k, v in dict(p.data).items() if k != "project_id"}) for p in reqs]
 
     def _project_requirements(self, u, pid) -> list:
         return sorted((p for p in u.projections.list("requirement") if p.data.get("project_id") == pid),
@@ -197,6 +202,27 @@ class TaskContext:
                                {k: v for k, v in dict(p.data).items() if k != "project_id"})
                     for p in self._records(u, rt, pid)]
         return out
+
+
+    def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
+        task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
+        view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
+                "planning_task_budget": task.get("budget"),
+                "required_policies_allowed": ["egress_control", "secret_isolation", "tool_policy_hook",
+                                              "fs_confinement", "subprocess_containment", "telemetry"]}
+        return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
+                           view)]
+
+    def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """The capability register (SR-24): capabilities and this cycle's selected objectives."""
+        p = u.projections.get(f"record:{CAPABILITY_REGISTER}", pid)
+        if p is None:
+            return []
+        d = dict(p.data)
+        view = {"capabilities": d.get("capabilities"), "this_cycle": d.get("_plan")}
+        return [self._item("HANDOFF_SUMMARY", "capability-register", "Capability register and this cycle's plan",
+                           p.state, view)]
 
 
 __all__ = ["CONSUMES", "DELIVERABLES", "TaskContext", "objective_text"]
