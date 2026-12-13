@@ -4222,7 +4222,7 @@
    }
   },
   "S1.7.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
@@ -4230,7 +4230,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-batch-18",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
+    "commit": "b2941a8f1a4e4e1489f155ac6e4254525cba23c7",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49097691296"
    },
    "requirements": [
     "FR-RQ-01",
@@ -4325,7 +4327,7 @@
    ]
   },
   "S1.7.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
@@ -4333,7 +4335,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-batch-18",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
+    "commit": "b2941a8f1a4e4e1489f155ac6e4254525cba23c7",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49097691296"
    },
    "requirements": [
     "FR-RQ-06"
@@ -4415,7 +4419,7 @@
    }
   },
   "S1.7.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md",
@@ -4424,7 +4428,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-batch-18",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
+    "commit": "b2941a8f1a4e4e1489f155ac6e4254525cba23c7",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49097691296"
    },
    "requirements": [
     "FR-RQ-10"
@@ -6052,7 +6058,7 @@
    }
   },
   "S1.16.9": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md"
@@ -6060,7 +6066,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-c-batch-18",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
+    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
+    "commit": "b2941a8f1a4e4e1489f155ac6e4254525cba23c7",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49097691296"
    },
    "requirements": [
     "FR-RQ-11"
