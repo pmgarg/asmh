@@ -198,7 +198,8 @@ class Platform:
             cp_kw.setdefault("current_versions_of", evidence.versions)
             cp_kw.update(evidence_store_of=evidence.store, revoked_evidence=evidence.revoked)
         self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
-                               standin_guards={n: standin(n) for n in UNOWNED_GUARDS},
+                               standin_guards={n: standin(n) for n in UNOWNED_GUARDS     # a runtime's own guards
+                                               if n not in (cp_kw.get("runtime_guards") or {})},  # are never stood in
                                standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
         self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
                                                            self.cp.requirements)
@@ -364,9 +365,10 @@ def protected_tests(p, content):
     s = p.protected_store(p.prj)
     with p.store.read() as u:
         reqs = {r.entity_id: r for r in u.projections.list("requirement") if r.state == "APPROVED"}
+    obligations = content.get("test_obligations") or []     # a free-form (non-K5) design has none: no tests
     have = s.obligation_readiness(PROTECTED_CONTROLLER, purpose="fixture",
-                                  obligation_ids=[o["id"] for o in content["test_obligations"]])
-    for o in content["test_obligations"]:
+                                  obligation_ids=[o["id"] for o in obligations])
+    for o in obligations:
         if o.get("tier") != 2 or have[o["id"]]:
             continue
         c = o["criteria"][0]
@@ -2120,7 +2122,7 @@ def _research_plan(p):
 def _planning(p, t):
     """The planner's task graph with its capability list and SR-24 candidates (CR-0013)."""
     refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
-    item = dict(build_item(refs[0]["id"]), requirement_refs=refs)
+    item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs)
     sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
            "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
     return [("task_graph.update", "task", {
@@ -2280,10 +2282,113 @@ class MergePolicy:                      # B's policy engine port for git.merge: 
         return kind == "MERGE" and branch == "main"
 
 
+class PiRuntime:
+    """The trial's agent side on C's real runtime: PiTrial (a real Pi container per run on the composed plane: C's
+    local negotiation and run guards, B's sandbox manager, B's K6 decision for every tool call, the budgeted model
+    gateway, the run endpoints into the proposal pipeline) with C's ScriptedAgent as the model behind the gateway,
+    the only double. A task kind's script becomes the agent's tool calls: proposals through `propose`, a build's files
+    through `write` and its commit through `shell`; the runtime itself submits the K1 result naming that commit.
+    Plans are fixed at launch from committed state (the model socket answers on its own thread)."""
+    TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
+    PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
+
+    def __init__(self, work, clock):
+        from asmh.adapters.api import PiTrial
+        from tests.dev.test_pi_adapter import PROFILE
+        self.work = Path(work)
+        (self.work / "model").mkdir(parents=True, exist_ok=True)
+        (self.work / "model").chmod(0o777)
+        self.sock = self.work / "model" / "model.sock"
+        self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at)
+        self.agent, self.p, self.plans = None, None, {}
+
+    def bind(self, p, ids, pipeline, script):
+        from asmh.adapters.api import ScriptedAgent
+        from asmh.adapters.pi.model_channel import unix_transport
+        from asmh.security.api import RunRequirements
+        from tests.dev.k1_support import POLICY_BUNDLE
+        from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
+        from tests.dev.test_runflow import MODEL
+        self.p, self.script = p, script
+        self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
+        self.trial.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
+                            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                            transports={ROUTE.name: unix_transport(self.sock)},
+                            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
+                        run_identity=ids, policy=p.cp.run_permissions(), policy_bundle=lambda r: POLICY_BUNDLE,
+                        model=lambda task: (MODEL, PROFILE),
+                        profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
+                                                                              "TEST_DATA"]},
+                        gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
+                        repo_of=lambda pid: p.product_repo)
+
+    # ---------------------------------------------------------------- the conductor's launcher port
+    def launch_all(self, pid):
+        for t in self.p.tasks():
+            run = t.data.get("current_run_id")
+            if t.state == "LEASED" and run and t.entity_id not in self.plans \
+                    and self.p.state("execution_run", run) == "REQUESTED":
+                self.plans[t.entity_id] = self.plan(t)
+        return self.trial.launch_all(pid)
+
+    def plan(self, t):
+        kind = t.data.get("kind")
+        if kind == "IMPLEMENTATION":
+            return _pi_build(self.p, t)
+        acts = [(k, {"entity": target} if target else None, body)
+                for k, target, body, *files in self.script.get(kind, lambda p, t: [])(self.p, t) if k != "result"]
+        return acts + [("text", f"{kind}: submitted.")]
+
+    # ---------------------------------------------------------------- ports for the owners' workers
+    def repo_of(self, task_data):
+        """D's build_jobs: the builder's workspace (a clone of the project repository holding the run's commit)."""
+        return self.trial.workspace_path(task_data["project_id"])
+
+    def candidate_source_of(self, task_id):
+        """D's IntegrationWorker fetches the requested commit from here (the sandbox never pushes)."""
+        ws = self.trial.workspace_path(self.p.prj)
+        return ws if (ws / ".git").is_dir() else None
+
+    def test_body_of(self, ctx, digest):
+        return None                      # C's run-output reader (asked for in C's next batch): no body, no admission
+
+    @property
+    def acks(self):
+        with self.p.store.read() as u:
+            out = []
+            for a in u.projections.list("record:proposal_ack"):
+                t = u.projections.get("task", a.data.get("task_id"))
+                out.append((t and t.data.get("kind"), a.data.get("kind"), a.data.get("status"),
+                            thaw(a.data.get("ack") or {}).get("errors")))
+            return out
+
+    def close(self):
+        self.trial.close()
+        if self.agent is not None:
+            self.agent.close()
+
+
+def _pi_build(p, t):
+    """The builder's run on the real runtime: the trial product written into the run's workspace (a clone of the
+    project repository), committed with the shell tool, and (with merges composed) the merge of that commit proposed;
+    the runtime's K1 result names the commit."""
+    from tests.dev import test_verify_service as TVS
+    files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE, **TRIAL_FILES}
+    acts = [("write", k, v) for k, v in files.items()] + [("commit", f"build {t.entity_id}")]
+    if getattr(p, "merges", False):
+        acts.append(("merge.request", None, {"source_branch": f"task/{t.entity_id}", "target_branch": "main",
+                                             "commit": "{{commit}}"}))
+    return acts + [("text", "Built the add service and committed it.")]
+
+
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
-          merges=False, merge_ports=None, policy_registry=None):
+          merges=False, merge_ports=None, policy_registry=None, pi=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
-    (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
+    (or `human(op)`), D's verification worker and protected-test orders as composed workers.
+
+    `pi`: run every agent task on C's real runtime instead (PiTrial: real Pi containers, C's three run guards, B's
+    sandbox manager, B's K6 permission decisions for every tool call, the budgeted model gateway) with C's
+    ScriptedAgent as the model behind the gateway: the model is the only double. Needs `policy_registry`."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator, RuleCheck
@@ -2292,10 +2397,14 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     rule = RuleCheck(proto, review)
     versions: list = []                      # D's committed-state provider, bound once the engine exists
     sysev: list = []                         # D's P12 reader, bound once the plane exists
-    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
+    clock = Clock()
+    work = work or Path(tempfile.mkdtemp())
+    runtime = PiRuntime(work, clock) if pi else None
+    p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
-                 **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}))
+                 **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
+                 **(runtime.trial.control_plane_kwargs() if runtime else {}))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = new_id("prj")
     from asmh.evals.api import protocol_digest
@@ -2306,20 +2415,28 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         from asmh.verify.api import system_evidence
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
+    p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET,
+                       "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
+                       **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     ids = p.cp.run_identity(RUN_KEYS, "k1")
     agents: list = []
-    ports = {"test_body_of": lambda ctx, d: agents[0].output(ctx, d)}      # the scripted runs' outputs
-    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
-                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider(), verify_ports=ports))
-    agents.append(ScriptedAgents(p, b2, ids, script))
-    op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts)
-    p.work, p.repos = (work or Path(tempfile.mkdtemp())), {}
+    p.work, p.repos = work, {}
     p.product_repo = _product_repo(p.work)
+    decide = p.cp.policy_engine.decide if policy_registry else ProposalDecider()   # K6 proposal.commit
+    if runtime:
+        ports = {"test_body_of": runtime.test_body_of}
+        runtime.bind(p, ids, p.cp.proposal_pipeline(decide=decide, verify_ports=ports), script)
+        agents.append(runtime)
+    else:
+        ports = {"test_body_of": lambda ctx, d: agents[0].output(ctx, d)}      # the scripted runs' outputs
+        b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                                pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
+        agents.append(ScriptedAgents(p, b2, ids, script))
+    op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts)
     build_job = None
     if evidence is not None:
         from asmh.adapters.api import run_result_of as c_run_result_of       # C: the durable K1 run result
@@ -2330,12 +2447,13 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
                                 {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
         vc = p.cp.verification(verifier, pub)
-        build_job = build_jobs(p.eng, repo_of=lambda d: p.repos.get(d.get("current_run_id")), product_of=lambda pid: TRIAL_PRODUCT,
+        build_job = build_jobs(p.eng, repo_of=(runtime.repo_of if runtime else lambda d: p.repos.get(d.get("current_run_id"))),
+                               product_of=lambda pid: TRIAL_PRODUCT,
                                protected_store_of=p.cp.protected_store_of,
                                run_result_of=c_run_result_of)
     else:
         vc = p.cp.verification(None, None)
-    jobs = p.cp.protected_test_jobs(BUDGET)
+    jobs = p.cp.protected_test_jobs(p.task_budget)
 
     def said(acts):
         return [" ".join(str(x) for x in (a.get("action"), a.get("task") or a.get("obligation"),
@@ -2371,7 +2489,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
             p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
                                                                   protected={"main"})})
             integ = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, verifier,
-                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso, product=pv)
+                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso, product=pv,
+                                      **({"candidate_source_of": runtime.candidate_source_of} if runtime else {}))
 
             def qa(pid):                    # the QA human's act (not the operator's): manifest attested and registered
                 if pv.manifest_ready(pid)[0] or not pv.requirements(pid).mandatory_criteria:
@@ -2389,8 +2508,13 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, wait=lambda s: None)
-    rec = p.conductor.run()
+                            max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
+                                                  else {"wait": lambda s: None}))
+    try:
+        rec = p.conductor.run()
+    finally:
+        if runtime:
+            runtime.close()
     return p, rec, op, agents[0]
 
 
