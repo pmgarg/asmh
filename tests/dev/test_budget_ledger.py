@@ -190,3 +190,29 @@ def test_only_running_or_verifying_tasks_are_suspended_for_budget(store):
     t = w.task("READY", budget=BUDGET)
     with pytest.raises(Conflict):
         ctl.exhausted(t, reasons=["x"])
+
+
+def test_a_reservation_left_open_by_a_crash_is_charged_at_its_maximum_on_recovery(store):
+    """Checkpoint 13 re-review A4/E09: a call reserved before the control plane died may or may not have been billed.
+    Recovery books it at the reserved maximum (never less spend than before the restart), frees the reservation,
+    marks the record as recovered, and does it once; a settled or released reservation is untouched."""
+    w, ctl = world(store)
+    t, r = running(w)
+    a = ctl.ledger.reserve(r, CALL, purpose="model", idempotency_key="c1")
+    ctl.ledger.settle(a, {"tokens": 100, "cost_usd": 0.05, "wall_seconds": 10})
+    b = ctl.ledger.reserve(r, CALL, purpose="model", idempotency_key="c2")          # in flight at the crash
+    c = ctl.ledger.reserve(r, CALL, purpose="tool", idempotency_key="c3")
+    ctl.ledger.release(c)
+    before = {k: acc(w, k, o)["spent"]["cost_usd"] for k, o in (("run", r), ("project", PRJ))}
+    from asmh.core.api import BudgetLedger
+    assert BudgetLedger(w.eng).settle_orphans() == [b]
+    assert BudgetLedger(w.eng).settle_orphans() == []
+    for kind, owner in (("run", r), ("project", PRJ)):
+        x = acc(w, kind, owner)
+        assert x["reserved"] == {d: 0 for d in x["reserved"]}
+        assert x["spent"]["tokens"] == 100 + 400 and x["spent"]["cost_usd"] == pytest.approx(before[kind] + 0.3)
+    with store.read() as u:
+        rec = u.projections.get("record:budget_reservation", b).data
+        live = u.projections.digest()
+    assert rec["state"] == "SETTLED" and "reserved maximum" in rec["recovered"]
+    assert rebuild(store) == live
