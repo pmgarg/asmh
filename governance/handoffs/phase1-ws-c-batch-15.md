@@ -26,3 +26,30 @@ meta-schema, not observed against the provider; the next smoke run confirms it.
   new `test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused` (real Pi container).
 
 Rerun: reservation:s1.6.2-pi-smoke-2, USD 0.05 (A dispatches pi-smoke.yml after the model_budget check).
+
+## 15b: CR-0010 item 3, baseline 0 in the warm start (S1.17.8)
+
+CR-0010 (APPROVED by the owner, 2026-12-13 07:34 UTC; governance/phase1-controls 8d48f93): a project's first
+increment starts from the owner-accepted intake commit.
+
+* `asmh/context/warmstart.py`:
+  * `VerifiedBaseline` gains `sequence: int | None` and `basis: Mapping | None` (both in `digest()` only when set)
+    and the `owner_intake` property. `INTAKE_BASIS = "OWNER_ACCEPTED_INTAKE"` is exported through
+    `asmh.context.api`.
+  * `start_increment(..., approval_current=None)`. For basis `{"kind": "OWNER_ACCEPTED_INTAKE", "approval_id"}`:
+    sequence must be 0, evidence empty, `verified_commit` absent or equal to `commit`, and
+    `approval_current(approval_id, commit)` must return exactly True (the composition answers True only for a
+    GRANTED, current DISCOVERY approval of this project whose binds name that commit). No port or any other answer:
+    refused, nothing checked out.
+  * Refused: an intake basis at any other sequence, with any evidence, without an approval id, or as a merge; any
+    other basis kind; a non-integer or negative sequence. Without the intake basis the evidence rule is unchanged
+    (signed, current PASS evidence; an evidence-free baseline is refused even if an approval is current).
+  * `verify_baseline_evidence` now reports "baseline has no signed evidence" for an empty list instead of an empty
+    problem list, so no caller can read baseline 0 as evidence-verified.
+* "No sequence-0 record after a sequence >= 1 record" stays with D (writer) and A (`latest_verified_baseline`).
+* A composes: `ControlPlane.increment_workspace` passes `sequence=rec["sequence"]`, `basis=rec.get("basis")` into
+  `VerifiedBaseline` and `approval_current=` into `start_increment`.
+* Tests (`tests/dev/test_context_manager.py`): baseline 0 starts while the approval is current and is refused with
+  no port, a non-current approval, an approval binding another commit or a non-True answer; every malformed intake
+  baseline is refused before the port is asked; an evidence-free baseline without the intake basis stays refused,
+  and later baselines keep the evidence rule.

@@ -14,10 +14,14 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from asmh.core.interfaces import PreconditionFailed, ValidationError, is_digest, record_digest
 from asmh.context.bundle import CandidateItem
+
+
+INTAKE_BASIS = "OWNER_ACCEPTED_INTAKE"
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,13 @@ class VerifiedBaseline:
     capability_register_digest: str
     verified_commit: str | None = None            # the candidate the signed evidence binds (defaults to commit)
     tree: str | None = None                       # the integration-verified tree of `commit`
+    sequence: int | None = None                   # the record's sequence (0 = baseline 0, CR-0010)
+    basis: Mapping[str, Any] | None = None        # {"kind": "OWNER_ACCEPTED_INTAKE", "approval_id"} for baseline 0
+
+    @property
+    def owner_intake(self) -> bool:
+        """CR-0010 baseline 0: the owner-accepted intake commit, made current by the DISCOVERY approval."""
+        return isinstance(self.basis, Mapping) and self.basis.get("kind") == INTAKE_BASIS
 
     @property
     def evidence_commit(self) -> str:
@@ -46,6 +57,8 @@ class VerifiedBaseline:
              "capability_register": self.capability_register_digest}
         if self.verified_commit is not None or self.tree is not None:
             d.update(verified_commit=self.verified_commit, tree=self.tree)
+        if self.sequence is not None or self.basis is not None:
+            d.update(sequence=self.sequence, basis=None if self.basis is None else dict(self.basis))
         return record_digest(d)
 
 
@@ -76,6 +89,22 @@ def _check_shape(b: VerifiedBaseline) -> None:
     for d in (b.config_digest, b.capability_register_digest, *b.build_artifacts.values()):
         if not is_digest(d):
             raise ValidationError(f"not a sha256 digest: {d!r}")
+    if b.sequence is not None and (type(b.sequence) is not int or b.sequence < 0):
+        raise ValidationError("sequence must be a non-negative integer")
+    if b.basis is not None and not b.owner_intake:
+        raise PreconditionFailed(f"unknown baseline basis {dict(b.basis) if isinstance(b.basis, Mapping) else b.basis!r}"
+                                 " (fail closed)")
+    if b.owner_intake:                            # CR-0010: baseline 0 only, never mixed with evidence
+        aid = b.basis.get("approval_id")
+        if b.sequence != 0:
+            raise PreconditionFailed("an owner-accepted intake basis is only valid for baseline 0 (sequence 0)")
+        if b.evidence:
+            raise PreconditionFailed("an owner-accepted intake baseline carries no evidence (CR-0010)")
+        if not isinstance(aid, str) or not aid:
+            raise ValidationError("an owner-accepted intake basis names its DISCOVERY approval_id")
+        if b.verified_commit not in (None, b.commit):
+            raise PreconditionFailed("an owner-accepted intake baseline is the intake commit itself, not a merge")
+        return
     if not b.evidence:
         raise PreconditionFailed("baseline has no evidence: it is not verified")
 
@@ -86,6 +115,8 @@ def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, curren
     bind exactly the baseline commit, be CURRENT against the versions in force (K3 s4: not STALE, not REVOKED) and
     PASS. Returns the problems; empty = verified. `current` is asmh.thread CurrentVersions."""
     from asmh.thread.api import evidence_status   # control-plane only: the runtime image imports this package
+    if not b.evidence:                            # nothing signed: never "verified" by evidence (CR-0010 is separate)
+        return ["baseline has no signed evidence"]
     problems: list[str] = []
     revoked = evidence_store.revoked_ids()
     for eid in b.evidence:
@@ -146,21 +177,36 @@ def checkout_baseline(repo: str | os.PathLike, commit: str, workspace: str | os.
 
 
 def start_increment(baseline: VerifiedBaseline, *, evidence_store: Any, current: Any,
-                    repo: str | os.PathLike, workspace: str | os.PathLike) -> IncrementStart:
+                    repo: str | os.PathLike, workspace: str | os.PathLike,
+                    approval_current: Callable[[str, str], bool] | None = None) -> IncrementStart:
     """Warm-start: verify the baseline's signed evidence (refused if any record is missing, tampered, of another
     project or of another commit than the verified candidate, STALE, REVOKED or not PASS), then check the baseline
     commit out in a fresh workspace (with the integration-verified tree when given). The conversation is always
-    empty."""
+    empty.
+
+    CR-0010 baseline 0 (sequence 0, basis OWNER_ACCEPTED_INTAKE, no evidence): instead of signed evidence,
+    `approval_current(approval_id, commit)` must hold, i.e. the owner's DISCOVERY approval is GRANTED, current and
+    binds exactly the intake commit. No port, or the port says no: refused. Every other baseline needs signed,
+    current PASS evidence; an intake basis is never accepted together with evidence or at another sequence."""
     _check_shape(baseline)
-    problems = verify_baseline_evidence(baseline, evidence_store=evidence_store, current=current)
-    if problems:
-        raise PreconditionFailed("baseline evidence does not verify", failed=problems)
+    if baseline.owner_intake:
+        aid = baseline.basis["approval_id"]
+        if approval_current is None:
+            raise PreconditionFailed("baseline 0 is owner-accepted intake but no approval_current port is composed")
+        if approval_current(aid, baseline.commit) is not True:
+            raise PreconditionFailed(f"DISCOVERY approval {aid} is not current for intake commit {baseline.commit}")
+    else:
+        problems = verify_baseline_evidence(baseline, evidence_store=evidence_store, current=current)
+        if problems:
+            raise PreconditionFailed("baseline evidence does not verify", failed=problems)
     head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
     summary = ("Verified baseline " + baseline.digest() + "\n" + f"commit {baseline.commit}\n"
                + (f"verified candidate {baseline.verified_commit}\ntree {baseline.tree}\n"
                   if baseline.verified_commit or baseline.tree else "")
                + f"config {baseline.config_digest}\ncapability register {baseline.capability_register_digest}\n"
                + "".join(f"build {r} {d}\n" for r, d in sorted(baseline.build_artifacts.items()))
-               + "".join(f"evidence {e} CURRENT PASS\n" for e in sorted(baseline.evidence)))
+               + "".join(f"evidence {e} CURRENT PASS\n" for e in sorted(baseline.evidence))
+               + (f"baseline 0: owner-accepted intake, DISCOVERY approval {baseline.basis['approval_id']} CURRENT\n"
+                  if baseline.owner_intake else ""))
     item = CandidateItem("EVIDENCE_SUMMARY", f"baseline/{baseline.digest()}", summary, "EVIDENCE_AUDIT", pinned=False)
     return IncrementStart(baseline.digest(), head, str(Path(workspace)), (item,), tuple(sorted(baseline.evidence)))

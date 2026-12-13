@@ -5,10 +5,10 @@ from asmh.context.bundle import (BUILDER_ROLES, KIND_ORDER, Bundle, BundleStore,
 from asmh.context.strategy import (STRATEGIES, Compaction, ContextGuard, Message, compact, estimate_tokens,
                                    handoff_summary, select_strategy)
 from asmh.context.loop import LoopDetector, LoopVerdict, RunLoopMonitor, fingerprint
-from asmh.context.warmstart import (IncrementStart, VerifiedBaseline, checkout_baseline, start_increment,
-                                   verify_baseline_evidence)
+from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, checkout_baseline,
+                                   start_increment, verify_baseline_evidence)
 
 __all__ = ["BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
            "SECRET_PATTERNS", "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
            "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "RunLoopMonitor", "fingerprint", "IncrementStart",
-           "VerifiedBaseline", "start_increment", "checkout_baseline", "verify_baseline_evidence"]
+           "VerifiedBaseline", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS"]
