@@ -112,3 +112,26 @@ def test_an_effect_patch_cannot_touch_it_either(eng):
 
 def test_only_project_writes_are_checked():
     assert evaluation_refusal("task", None, {"evaluation": "anything"}, OWNER) is None
+
+
+def test_the_trial_runner_accepts_the_request_only_of_the_evaluation_project_it_creates(eng):
+    """CR-0012 amendment 1: request_accepted by the trial runner at creation, with evaluation data only; it creates no
+    other project and never records request acceptance later (production: the owner's requests:accept, unchanged;
+    the K4 project-create body cannot carry request_accepted or evaluation)."""
+    pid = create(eng, request_accepted=True)
+    assert data(eng, pid).data["request_accepted"] is True
+    with pytest.raises(PolicyDenied, match="creates only evaluation projects"):
+        create(eng, evaluation=None, request_accepted=True)
+    with pytest.raises(PolicyDenied, match="creates only evaluation projects"):
+        create(eng, evaluation=None)
+    later = create(eng)
+    p = data(eng, later)
+    with pytest.raises(PolicyDenied, match="only when it creates the project"):
+        eng.record_data("project", later, {"request_accepted": True}, expected_version=p.version, project_id=later,
+                        actor=TRIAL_RUNNER, note="accept later")
+    normal = create(eng, actor=OWNER, evaluation=None)
+    p = data(eng, normal)
+    with pytest.raises(PolicyDenied, match="only when it creates the project"):
+        eng.record_data("project", normal, {"request_accepted": True}, expected_version=p.version, project_id=normal,
+                        actor=TRIAL_RUNNER, note="accept a production request")
+    assert "request_accepted" not in data(eng, normal).data

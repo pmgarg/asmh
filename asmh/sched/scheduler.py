@@ -28,7 +28,7 @@ import random
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 import yaml
 
@@ -153,7 +153,9 @@ class SchedulerGuards:
                         return False, f"AUTH-2: criterion {c} does not exist in the referenced version of {rid}"
             return True
         if kind in self.assurance:                                          # AUTH-4
-            if d.get("created_by") != VERIFICATION_CONTROLLER or basis.get("kind") != "ASSURANCE_ORDER":
+            by = d.get("created_by")                                        # K5 principal (common principal)
+            if (not isinstance(by, Mapping) or by.get("id") != VERIFICATION_CONTROLLER or by.get("kind") != "service"
+                    or basis.get("kind") != "ASSURANCE_ORDER"):
                 return False, "AUTH-4: job not ordered by the verification controller"
             if d.get("role") != "verifier":
                 return False, f"AUTH-4: role {d.get('role')} is not verifier"

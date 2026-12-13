@@ -174,5 +174,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/verify/protected_store.py::record_review": (
         "AUTHORITY", "binds a GRANTED TEST_REVIEW approval to a critical test: kind, human approver, subject, and "
         "review_binding_problems (the approval binds this exact test body digest and its requirement at the version "
-        "in force now, intact binds_digest; D 48b00ab)"),
+        "in force now, intact binds_digest; D 48b00ab). CR-0012 amendment 2: the evaluation operator's decision is "
+        "accepted only where the store's operator_allowed port says the project is an evaluation project (D 3a4349e)"),
+    "asmh/verify/test_jobs.py::bind_reviews": (
+        "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
+        "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
 }
