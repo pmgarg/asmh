@@ -2066,12 +2066,13 @@ OPERATOR_DIRECTORY = Directory({**{k: dict(v) for k, v in DIRECTORY.principals.i
 def _eval_protocol(qa=None):
     """The packaged protocol, with SLICE-1's QA pre-attested manifest bound when `qa` (the pre-attestation) is given
     (the revision the owner approves once a human QA attested the slice), and an owner review of exactly that digest."""
-    from asmh.evals.api import load_protocol, protocol_digest, ProtocolReview
+    from asmh.evals.api import load_protocol
+    from tests.dev.test_vertical_slice_protocol import approved     # owner-signed review, synthetic key (E07)
     p = thaw(load_protocol())
     if qa is not None:
         p["slices"][0]["qa_manifest"] = {"status": "QA_ATTESTED", "template_digest": qa["template_digest"],
                                          "obligation_digests": sorted(qa["obligations"].values())}
-    return p, ProtocolReview(protocol_digest(p), "Prateek (owner)", "APPROVED", "2026-12-13T12:00:00Z", ())
+    return p, approved(p)
 
 
 RUNTIME_GUARDS = ("proposals_settled", "run_result_valid", "runtime_negotiable")     # C's, real on PiTrial
@@ -2479,7 +2480,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                                 pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
         agents.append(ScriptedAgents(p, b2, ids, script))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
-                            qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed)
+                            qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
+                            record=p.cp.engine.put_record)
     build_job = None
     if evidence is not None:
         from asmh.adapters.api import run_result_of as c_run_result_of       # C: the durable K1 run result
@@ -2636,8 +2638,10 @@ def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
     from asmh.evals.operator import EvaluationOperator, RuleCheck
     proto, review = _eval_protocol()
     if not review_ok:
-        from asmh.evals.api import ProtocolReview
-        review = ProtocolReview("sha256:" + "0" * 64, "Prateek (owner)", "APPROVED", "t", ())
+        from asmh.evals.protocol import verify_protocol_review
+        from tests.dev.test_vertical_slice_protocol import signed_review, trust
+        review = verify_protocol_review(signed_review(proto, body_over={"protocol_digest": "sha256:" + "0" * 64}),
+                                        trust())
     rc = rule or RuleCheck(proto, review)
     p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
     p.prj = new_id("prj")
@@ -2647,7 +2651,7 @@ def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
         data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
                  idempotency_key="c", data=data)
-    return p, EvaluationOperator(store, rc)
+    return p, EvaluationOperator(store, rc, record=p.eng.put_record)
 
 
 def _discovery_request(p, report=None, **kw):
@@ -2763,23 +2767,96 @@ def test_operator_denies_when_a_check_fails_and_records_why(store):
     assert d.outcome == "DENY" and d.checks["discovery_report_has_journeys_and_seeds"]
 
 
-def test_operator_report_counts_decisions_charges_audit_minutes_and_blocks_on_material_disagreement():
-    """C3/C4: decisions by kind, the audit sample (10 percent, at least 3), audit cost at the protocol rate, and a
-    material unresolved disagreement blocks qualification of the trials it affects."""
-    from asmh.evals.operator import OperatorDecision, audit_sample, operator_report
-    log = [OperatorDecision(f"apr_{i}", "SPEC", "GRANT" if i % 4 else "DENY", {}, "sha256:x") for i in range(40)]
+def test_operator_writes_a_durable_decision_record_before_a_grant_and_fails_closed_without_one(store):
+    """E01: every operator decision is an event-log record (record:operator_decision keyed by approval id) carrying
+    the outcome, the checks, the rule digest, the approval's binds digest and the protocol digest, written before
+    the grant takes effect, so B's guard can bind the grant to it. Without a record port the operator decides
+    nothing (the approval stays open for a human), and a repeated decision does not write a second record."""
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.operator import DECISION_RECORD, OPERATOR, EvaluationOperator
+    p, op = _operator_world(store)
+    rid = _discovery_request(p)
+    d = op.decide(_open(p, rid))
+    assert d is not None and d.grant is True
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    assert rec.data["outcome"] == "GRANT" and rec.data["decided_by"] == OPERATOR["id"]
+    assert rec.data["binds_digest"] == p.proj("approval", rid).data["binds_digest"]
+    assert rec.data["protocol_digest"] == protocol_digest(_eval_protocol()[0])
+    assert rec.data["rule_digest"] == op.digest and rec.data["checks"] and not any(rec.data["checks"].values())
+    assert rec.data["required_role"] == "owner" and rec.data["content_digest"].startswith("sha256:")
+    v = rec.version
+    op.decide(_open(p, rid))
+    assert p.proj(f"record:{DECISION_RECORD}", rid).version == v            # idempotent per (approval, binds)
+    rid2 = _discovery_request(p)
+    bare = EvaluationOperator(store, op.rule_check)
+    assert bare.decide(_open(p, rid2)) is None and "no durable decision record" in bare.log[-1].reason
+    assert p.state("approval", rid2) == "REQUESTED"
+
+
+def test_operator_report_counts_every_outcome_and_audits_every_act():
+    """C4 / E02: decisions by kind for every outcome (SUBMIT and REGISTER included, no KeyError). C3 / E03: the audit
+    population is every act the operator took (approvals, SPEC_SUBMIT, REGISTER_MANIFEST), never LEFT_OPEN; the
+    sample (10 percent, at least 3) is fixed by the batch id and the population digest, not by a caller's seed."""
+    from asmh.evals.operator import OperatorDecision, audit_clearance, audit_sample, operator_report
+    from tests.dev.test_vertical_slice_protocol import trust
+    log = [OperatorDecision(f"apr_{i}", "SPEC", "GRANT" if i % 4 else "DENY", {}, "sha256:x") for i in range(30)]
+    log += [OperatorDecision(f"req_{i}", "SPEC_SUBMIT", "SUBMIT", {}, "sha256:x") for i in range(6)]
+    log += [OperatorDecision(f"prj_{i}", "REGISTER_MANIFEST", "REGISTER", {}, "sha256:x") for i in range(4)]
     log.append(OperatorDecision("apr_x", "ESCALATION", "LEFT_OPEN", {}, "sha256:x", "not an operator decision"))
-    s = audit_sample(log, seed="batch-1")
-    assert len(s) == 4 and all(d.outcome != "LEFT_OPEN" for d in s) and s == audit_sample(log, seed="batch-1")
-    assert len(audit_sample(log[:5], seed=1)) == 3 and len(audit_sample(log[:2], seed=1)) == 2
-    rep = operator_report(log, audit_minutes=24, human_review_rate=75,
-                          disagreements=[{"approval_id": "apr_3", "material": True, "trials": ["t1", "t2"]},
-                                         {"approval_id": "apr_5", "material": False, "trials": ["t3"]},
-                                         {"approval_id": "apr_7", "material": True, "trials": ["t4"],
-                                          "resolved_by": "independent reviewer"}])
-    assert rep["decisions"]["SPEC"] == {"GRANT": 30, "DENY": 10, "LEFT_OPEN": 0}
+    b = audit_sample(log, batch_id="batch-1")
+    assert b.population == 40 and len(b.sample) == 4 and all(d["outcome"] != "LEFT_OPEN" for d in b.sample)
+    assert b == audit_sample(list(reversed(log)), batch_id="batch-1")          # order-independent, reproducible
+    assert audit_sample(log, batch_id="batch-2").seed != b.seed
+    kinds = {d["kind"] for n in range(30) for d in audit_sample(log, batch_id=f"b{n}").sample}
+    assert {"SPEC_SUBMIT", "REGISTER_MANIFEST"} <= kinds                       # non-approval acts are sampled too
+    with pytest.raises(ValueError):
+        audit_sample(log, batch_id="")
+    rep = operator_report(log, audit=b, clearance=audit_clearance(b, [], {}, trust()), audit_minutes=24,
+                          human_review_rate=75)
+    assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0}
+    assert rep["decisions"]["SPEC_SUBMIT"]["SUBMIT"] == 6 and rep["decisions"]["REGISTER_MANIFEST"]["REGISTER"] == 4
     assert rep["decisions"]["ESCALATION"]["LEFT_OPEN"] == 1 and rep["audit_cost_usd"] == 30.0
-    assert rep["qualification_blocked_for"] == ["t1", "t2"] and "not by human" in rep["statement"]
+    assert rep["audit"]["population_digest"] == b.population_digest and rep["qualification_blocked_for"] == []
+    with pytest.raises(ValueError):
+        operator_report([*log, OperatorDecision("x", "SPEC", "MAYBE", {}, "s")], audit=b,
+                        clearance=audit_clearance(b, [], {}, trust()), audit_minutes=0, human_review_rate=75)
+
+
+def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
+    """C3 / E04: a material disagreement blocks its trials; a `resolved_by` label, an unsigned, altered, mismatched
+    or wrongly signed resolution keeps the block; an owner-signed OPERATOR_UPHELD clears it; OPERATOR_OVERRULED
+    clears only the trials it names as re-validated. The block reaches the result boundary (analyse)."""
+    from asmh.evals import reviewers as R
+    from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample, resolution_body
+    from tests.dev.test_vertical_slice_protocol import _cred, trust
+    b = audit_sample([], batch_id="batch-1")
+    d1 = AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True)
+    d2 = AuditDisagreement("batch-1", "apr_5", ("t3",), False)               # not material: never blocks
+
+    def resolution(dis, outcome="OPERATOR_UPHELD", revalidated=(), resolver="Prateek", signer=None, edit=None):
+        body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=resolver,
+                               resolved_at="2026-12-14T09:00:00Z")
+        entry, cred = _cred(signer or resolver, R.OWNER_APPROVER)
+        sig = cred.sign(body)
+        body = {**body, **(edit or {})}
+        return {"format": "asmh-audit-resolution/1", "body": body, "signature": sig,
+                "signer": {"identity": signer or resolver, "key_id": entry["key_id"]}}
+
+    t = trust(("mallory", R.OWNER_APPROVER))
+    assert audit_clearance(b, [d1, d2], {}, t).blocked_trials == {"t1", "t2"}
+    assert audit_clearance(b, [d1], {d1.digest: {"resolved_by": "someone"}}, t).blocked_trials == {"t1", "t2"}
+    assert audit_clearance(b, [d1], {d1.digest: resolution(d1)}, t).blocked_trials == frozenset()
+    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, edit={"outcome": "OPERATOR_UPHELD",
+                                                                     "decision": "apr_9"})}, t).blocked_trials
+    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, signer="mallory")}, t).blocked_trials   # not resolver
+    other = AuditDisagreement("batch-1", "apr_3", ("t1",), True)
+    assert audit_clearance(b, [d1], {d1.digest: resolution(other)}, t).blocked_trials == {"t1", "t2"}
+    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, "OPERATOR_OVERRULED", ["t1"])},
+                           t).blocked_trials == {"t2"}
+    unreg = trust()                                                          # resolver key not in the register
+    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, resolver="mallory")}, unreg).blocked_trials
+    with pytest.raises(ValueError):
+        audit_clearance(b, [AuditDisagreement("batch-9", "apr_1", ("t9",), True)], {}, t)
 
 
 # ------------------------------------------------------------------ CR-0012 amendment 3: REGISTER_MANIFEST by the operator
@@ -2802,7 +2879,7 @@ def _manifest_world(store, *, bound=True, evaluation=True, slice_id="SLICE-1", c
     pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {}, human_roles=OPERATOR_DIRECTORY.human_roles)
     qa = {"same": (template, pre), "none": None}.get(given, given) if isinstance(given, str) else given
     op = EvaluationOperator(store, rc, qa_manifests={"SLICE-1": qa} if qa else {},
-                            operator_allowed=p.cp.operator_allowed)
+                            operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
     return p, op, pv, rid
 
 

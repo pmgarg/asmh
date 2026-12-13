@@ -36,6 +36,9 @@ from asmh.sched.api import RESEARCH_PLAN, approved_criteria, compilation_of, cur
 
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 DESIGN_RECORD = "design_compilation"
+DECISION_RECORD = "operator_decision"        # record:operator_decision, one per approval id or act subject
+OUTCOMES = ("GRANT", "DENY", "LEFT_OPEN", "SUBMIT", "REGISTER")
+AUDITED_OUTCOMES = ("GRANT", "DENY", "SUBMIT", "REGISTER")      # E03: every act the operator took, approvals or not
 
 
 def load_rule() -> dict:
@@ -71,7 +74,9 @@ class RuleCheck:
         if ev.get("protocol_digest") != want:
             return False, "the project names another protocol digest than the approved protocol"
         r = self.review
-        if r is None or r.decision != "APPROVED" or r.protocol_digest != want:
+        if r is None or not r.verified:
+            return False, "the protocol review is not a verified owner-signed record (E07)"
+        if r.decision != "APPROVED" or r.protocol_digest != want:
             return False, "the protocol digest is not owner-approved (CR-0012 C2)"
         if not r.reviewer or r.reviewer == self.protocol.get("author"):
             return False, "the protocol review is not independent of its author"
@@ -86,7 +91,8 @@ class RuleCheck:
 class OperatorDecision:
     approval_id: str
     kind: str
-    outcome: str                 # GRANT | DENY | LEFT_OPEN; SUBMIT for the SPEC_SUBMIT act (approval_id = requirement)
+    outcome: str                 # OUTCOMES: GRANT | DENY | LEFT_OPEN; SUBMIT (SPEC_SUBMIT act, approval_id = requirement);
+    #                              REGISTER (REGISTER_MANIFEST act, approval_id = project)
     checks: dict[str, str]       # check -> "" (passed) or the reason it failed
     rule_digest: str
     reason: str = ""
@@ -103,8 +109,14 @@ class EvaluationOperator:
     def __init__(self, store: Any, rule_check: RuleCheck,
                  test_facts: Callable[[str, str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
                  qa_manifests: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]] | None = None,
-                 operator_allowed: Callable[[str], bool] | None = None):
+                 operator_allowed: Callable[[str], bool] | None = None,
+                 record: Callable[..., Any] | None = None):
         self.store, self.rule_check = store, rule_check
+        # E01/E03: the plane's TransitionEngine.put_record. Every decision and act is written as a durable
+        # record:operator_decision before it takes effect; B's approval guard accepts an operator GRANT only with
+        # the GRANT record bound to the approval's current binds digest and the current rule digest. None: the
+        # operator decides nothing (fail closed).
+        self.record = record
         self.test_facts = test_facts     # (project, test handle, approval) -> D's read-only facts of the admitted test
         # amendment 3: slice id -> (manifest template, the human QA's pre-attestation), read from the protected inputs
         # by the trial runner (the protocol carries only their digests); operator_allowed: the composition's port
@@ -127,12 +139,31 @@ class EvaluationOperator:
                 return self._leave(a, f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)")
             if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
                 return self._leave(a, "the operator is the requester or an author (separation of duties)")
+            if self.record is None:
+                return self._leave(a, "no durable decision record composed (fail closed, E01)")
             checks = getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data))
+            ev = evaluation_of(project.data) or {}
+            prior = u.projections.get(f"record:{DECISION_RECORD}", a["id"])
         failed = {k: v for k, v in checks.items() if v}
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
+        self._write(a["id"], pid, d, {"required_role": a.get("required_role"), "binds_digest": a.get("binds_digest"),
+                                      "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id")},
+                    key=f"{a['id']}:{a.get('binds_digest')}", prior=prior)
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason)
+
+    def _write(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *, key: str,
+               prior: Any = None) -> None:
+        """The durable decision record (E01, E03): written before the decision takes effect, so an approval guard
+        can bind a GRANT to it and the owner's audit population is the event log, not this process's memory."""
+        data = {**d.as_dict(), **{k: v for k, v in extra.items() if v is not None}, "decided_by": OPERATOR["id"],
+                "content_digest": record_digest({"checks": d.checks, **extra})}
+        if prior is not None and all(prior.data.get(k) == data[k] for k in ("outcome", "content_digest", "rule_digest")):
+            return                                   # the same decision over the same inputs is already durable
+        version = 0 if prior is None else prior.version
+        self.record(DECISION_RECORD, record_id, data, project_id=project_id, actor=dict(OPERATOR),
+                    idempotency_key=f"operator-decision:{key}:{version}", expected_version=version)
 
     def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
         """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
@@ -162,8 +193,14 @@ class EvaluationOperator:
                                                                     *(d.get("authors") or ())) else "")}
             failed = {k: v for k, v in checks.items() if v}
             self._acted.add(key)
-            self.log.append(OperatorDecision(p.entity_id, "SPEC_SUBMIT", "LEFT_OPEN" if failed else "SUBMIT", checks,
-                                             self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items())))
+            d = OperatorDecision(p.entity_id, "SPEC_SUBMIT", "LEFT_OPEN" if failed else "SUBMIT", checks,
+                                 self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items()))
+            if self.record is None:
+                out.append(f"left {p.entity_id} for a human: no durable decision record composed (fail closed)")
+                continue
+            self._write_act(p.entity_id, project_id, d, {"requirement_version": d_version(p),
+                                                         "review_binding_digest": key[1]}, key=f"{key[0]}:{key[1]}")
+            self.log.append(d)
             if failed:
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
@@ -206,7 +243,8 @@ class EvaluationOperator:
             else f"no QA pre-attested template of {slice_id} among the protected inputs",
             "first_registration_for_this_project": "" if not product_validation.registry(project_id).versions()
             else "the requirements changed since this project's manifest was registered: a fresh human QA review",
-            "registered_by_d": ""}
+            "registered_by_d": "",
+            "decision_recorded": "" if self.record is not None else "no durable decision record composed (fail closed)"}
         if not any(checks.values()):
             template, pre = given
             try:
@@ -217,11 +255,22 @@ class EvaluationOperator:
             except AsmhError as exc:     # D refused: forged/modified attestation, inexact coverage, stale, other project
                 checks["registered_by_d"] = str(exc)
         failed = {k: v for k, v in checks.items() if v}
-        self.log.append(OperatorDecision(project_id, "REGISTER_MANIFEST", "LEFT_OPEN" if failed else "REGISTER",
-                                         checks, self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items())))
+        d = OperatorDecision(project_id, "REGISTER_MANIFEST", "LEFT_OPEN" if failed else "REGISTER",
+                             checks, self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items()))
+        if self.record is not None:
+            self._write_act(project_id, project_id, d, {"requirements_digest": req.digest, "slice": slice_id,
+                                                         "protocol_digest": ev.get("protocol_digest")},
+                            key=f"register:{req.digest}")
+        self.log.append(d)
         if failed:
             return [f"left the runtime manifest of {project_id} for a human QA: {sorted(failed)}"]
         return [f"registered the QA pre-attested {slice_id} manifest"]
+
+    def _write_act(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *,
+                   key: str) -> None:
+        with self.store.read() as u:
+            prior = u.projections.get(f"record:{DECISION_RECORD}", record_id)
+        self._write(record_id, project_id, d, extra, key=key, prior=prior)
 
     def _leave(self, a: Mapping[str, Any], why: str) -> None:
         self.log.append(OperatorDecision(a.get("id", ""), str(a.get("kind")), "LEFT_OPEN", {}, self.digest, why))
@@ -315,35 +364,171 @@ class EvaluationOperator:
         return out
 
 
+def d_version(p: Any) -> Any:
+    return (thaw(p.data).get("version") if p is not None else None)
+
+
 # --------------------------------------------------------------------------------------------- audit and report
-def audit_sample(log: list[OperatorDecision], *, fraction: float | None = None, minimum: int | None = None,
-                 seed: int | str = 0) -> list[OperatorDecision]:
-    """The random sample of GRANT/DENY decisions the owner audits after a run batch (C3: 10 %, at least 3, or all
-    when fewer). The seed is recorded in the trial report so the sample is reproducible."""
+def decision_population(store: Any, project_ids: Any) -> list[dict]:
+    """E03: the owner's audit population, from the durable record:operator_decision records of the batch's trial
+    projects (every act the operator took: approvals, SPEC_SUBMIT and REGISTER_MANIFEST), never from a process's
+    in-memory log."""
+    pids = set(project_ids)
+    with store.read() as u:
+        return sorted((dict(thaw(r.data), record_id=r.entity_id, record_version=r.version)
+                       for r in u.projections.list(f"record:{DECISION_RECORD}") if r.data.get("project_id") in pids),
+                      key=lambda x: (x["record_id"], x["kind"]))
+
+
+def _as_entry(d: Any) -> dict:
+    return d.as_dict() if isinstance(d, OperatorDecision) else dict(thaw(d))
+
+
+@dataclass(frozen=True)
+class AuditBatch:
+    """The frozen audit sample of one run batch (CR-0012 C3, E03): the population digest, the seed derived from the
+    batch id and that digest (no caller-chosen seed) and the sampled decisions."""
+    batch_id: str
+    population_digest: str
+    seed: str
+    population: int
+    sample: tuple[dict, ...]
+
+
+def audit_sample(population: Any, *, batch_id: str, fraction: float | None = None,
+                 minimum: int | None = None) -> AuditBatch:
+    """C3: 10 % of every act the operator took in the batch, at least 3, or all when fewer. LEFT_OPEN entries are
+    not operator acts (a human decided). The sample is reproducible from the batch id and the population alone."""
+    if not isinstance(batch_id, str) or not batch_id.strip():
+        raise ValueError("audit_sample: a batch id is required")
     audit = load_rule()["audit"]
     fraction = audit["sample_fraction"] if fraction is None else fraction
     minimum = audit["sample_minimum"] if minimum is None else minimum
-    decided = [d for d in log if d.outcome in ("GRANT", "DENY")]
+    decided = sorted((_as_entry(d) for d in population if _as_entry(d).get("outcome") in AUDITED_OUTCOMES),
+                     key=lambda x: (str(x.get("record_id") or x.get("approval_id")), x.get("kind"),
+                                    str(x.get("record_version") or "")))
+    pop_digest = record_digest(decided)
+    seed = record_digest({"batch_id": batch_id, "population": pop_digest})
     n = min(len(decided), max(minimum, -(-len(decided) * fraction // 1)))
-    return random.Random(str(seed)).sample(decided, int(n))
+    return AuditBatch(batch_id, pop_digest, seed, len(decided), tuple(random.Random(seed).sample(decided, int(n))))
 
 
-def operator_report(log: list[OperatorDecision], *, audit_minutes: float, human_review_rate: float,
-                    disagreements: list[Mapping[str, Any]] = ()) -> dict:
-    """C4: the operator's decisions and the owner's audit cost, for the trial report. C3: a material disagreement
-    that affects trial validity blocks qualification of the affected trials until it is independently resolved."""
+# ---- material disagreements (C3, E04)
+RESOLUTION_FORMAT = "asmh-audit-resolution/1"
+RESOLUTION_OUTCOMES = ("OPERATOR_UPHELD", "OPERATOR_OVERRULED")
+
+
+@dataclass(frozen=True)
+class AuditDisagreement:
+    """The owner's audit disagrees with one operator decision. `trials`: the trials whose validity it affects."""
+    batch_id: str
+    decision: str                # record id of the operator decision
+    trials: tuple[str, ...]
+    material: bool
+    note: str = ""
+
+    @property
+    def digest(self) -> str:
+        return record_digest({"batch_id": self.batch_id, "decision": self.decision, "trials": sorted(self.trials),
+                              "material": self.material, "note": self.note})
+
+
+def resolution_body(dis: AuditDisagreement, *, outcome: str, revalidated_trials: Any, resolver: str,
+                    resolved_at: str) -> dict:
+    """What the resolver signs: the exact disagreement (by digest), the outcome, and, when the operator was
+    overruled, the trials whose evidence was corrected or re-validated since."""
+    return {"format_body": RESOLUTION_FORMAT, "disagreement": dis.digest, "batch_id": dis.batch_id,
+            "decision": dis.decision, "outcome": outcome, "revalidated_trials": sorted(revalidated_trials),
+            "resolver": resolver, "resolved_at": resolved_at}
+
+
+_CLEARED = object()
+
+
+@dataclass(frozen=True)
+class AuditClearance:
+    """Which trials of a batch may qualify after the owner's audit (E04). Built only by `audit_clearance`."""
+    batch_id: str
+    blocked_trials: frozenset[str]
+    reasons: tuple[str, ...]
+    _seal: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def verified(self) -> bool:
+        return self._seal is _CLEARED
+
+
+def audit_clearance(batch: AuditBatch, disagreements: Any, resolutions: Mapping[str, Mapping[str, Any]],
+                    trust: Any) -> AuditClearance:
+    """C3/E04: every MATERIAL disagreement blocks its trials until a resolution record signed by an ACTIVE
+    OWNER_APPROVER key of the reviewer register names that exact disagreement (by digest). OPERATOR_UPHELD clears
+    them; OPERATOR_OVERRULED clears only the trials it names as re-validated. A missing, unsigned, altered or
+    mismatched resolution keeps the block; a label like `resolved_by` counts for nothing."""
+    from asmh.evals.reviewers import OWNER_APPROVER
+    blocked: set[str] = set()
+    reasons = []
+    for dis in disagreements:
+        if dis.batch_id != batch.batch_id:
+            raise ValueError(f"disagreement {dis.decision} belongs to batch {dis.batch_id}, not {batch.batch_id}")
+        if not dis.material:
+            continue
+        rec = resolutions.get(dis.digest)
+        why = None
+        try:
+            r = thaw(rec) if isinstance(rec, Mapping) else None
+            if r is None:
+                raise PermissionError("no resolution record")
+            body, signer = r.get("body") or {}, r.get("signer") or {}
+            if r.get("format") != RESOLUTION_FORMAT or body.get("format_body") != RESOLUTION_FORMAT:
+                raise PermissionError("not an audit resolution record")
+            if body.get("disagreement") != dis.digest or body.get("batch_id") != dis.batch_id \
+                    or body.get("decision") != dis.decision:
+                raise PermissionError("the resolution names another disagreement")
+            if body.get("outcome") not in RESOLUTION_OUTCOMES or not body.get("resolved_at"):
+                raise PermissionError("malformed resolution")
+            if body.get("resolver") != signer.get("identity"):
+                raise PermissionError("the signer is not the resolver the record names")
+            trust.verify(signer.get("identity"), OWNER_APPROVER, signer.get("key_id"), body, r.get("signature"),
+                         "audit resolution")
+            if body["outcome"] == "OPERATOR_OVERRULED":
+                still = set(dis.trials) - set(body.get("revalidated_trials") or ())
+                if still:
+                    why = f"overruled; trials not re-validated: {sorted(still)}"
+                    blocked |= still
+            continue
+        except (PermissionError, AsmhError, ValueError) as e:
+            why = str(e)
+        finally:
+            if why:
+                reasons.append(f"{dis.decision}: {why}")
+        blocked |= set(dis.trials)
+    return AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons), _seal=_CLEARED)
+
+
+def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClearance, audit_minutes: float,
+                    human_review_rate: float) -> dict:
+    """C4: every operator act by kind and outcome (E02: all OUTCOMES, never a KeyError on SUBMIT or REGISTER), the
+    owner's audit sample and its cost, and the trials the audit blocks (C3)."""
+    if not clearance.verified or clearance.batch_id != audit.batch_id:
+        raise ValueError("operator_report needs the audit clearance of the same batch")
     by: dict[str, dict[str, int]] = {}
-    for d in log:
-        by.setdefault(d.kind, {"GRANT": 0, "DENY": 0, "LEFT_OPEN": 0})[d.outcome] += 1
-    blocking = [dict(x) for x in disagreements if x.get("material") and not x.get("resolved_by")]
+    for e in map(_as_entry, population):
+        if e.get("outcome") not in OUTCOMES:
+            raise ValueError(f"unknown operator outcome {e.get('outcome')!r}")
+        by.setdefault(str(e.get("kind")), dict.fromkeys(OUTCOMES, 0))[e["outcome"]] += 1
     return {"operator": dict(OPERATOR), "rule_digest": rule_digest(), "decisions": by,
-            "denied_checks": [d.as_dict() for d in log if d.outcome == "DENY"],
+            "denied_checks": [e for e in map(_as_entry, population) if e.get("outcome") == "DENY"],
+            "audit": {"batch_id": audit.batch_id, "population": audit.population,
+                      "population_digest": audit.population_digest, "seed": audit.seed,
+                      "sampled": [x.get("record_id") or x.get("approval_id") for x in audit.sample]},
             "audit_minutes": audit_minutes, "audit_cost_usd": round(audit_minutes / 60.0 * human_review_rate, 2),
-            "disagreements": [dict(x) for x in disagreements],
-            "qualification_blocked_for": sorted({t for x in blocking for t in x.get("trials", [])}),
+            "qualification_blocked_for": sorted(clearance.blocked_trials),
+            "blocking_reasons": list(clearance.reasons),
             "statement": "Arm F's human steps in these trials were decided by the frozen CR-0012 rule, not by human "
                          "judgment: the results do not measure the value of human review."}
 
 
-__all__ = ["DESIGN_RECORD", "EvaluationOperator", "OPERATOR", "OperatorDecision", "RuleCheck", "TRIAL_RUNNER",
-           "allowed_pairs", "audit_sample", "load_rule", "operator_report", "rule_digest"]
+__all__ = ["AUDITED_OUTCOMES", "AuditBatch", "AuditClearance", "AuditDisagreement", "DECISION_RECORD", "DESIGN_RECORD",
+           "EvaluationOperator", "OPERATOR", "OUTCOMES", "OperatorDecision", "RESOLUTION_FORMAT", "RuleCheck",
+           "TRIAL_RUNNER", "allowed_pairs", "audit_clearance", "audit_sample", "decision_population", "load_rule",
+           "operator_report", "resolution_body", "rule_digest"]

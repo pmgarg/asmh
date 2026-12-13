@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources
 from statistics import fmean
@@ -216,23 +216,111 @@ def total_tasks(p: Mapping[str, Any]) -> int:
     return sum(len(s.get("tasks") or []) for s in p.get("slices") or [])
 
 
+_VERIFIED = object()          # seal: only the verify_* functions below construct records that authorise anything
+
+
 @dataclass(frozen=True)
 class ProtocolReview:
+    """The owner's decision on one protocol digest. It authorises a run only when it came from
+    `verify_protocol_review` (checkpoint 12 E07): a record signed by an ACTIVE OWNER_APPROVER key of the reviewer
+    register, whose signer is the named reviewer. A ProtocolReview built any other way is data and authorises
+    nothing (run_authorised refuses it)."""
     protocol_digest: str
     reviewer: str
     decision: str            # APPROVED | CHANGES_REQUESTED
     reviewed_at: str
     closed_items: tuple[str, ...] = ()
+    signer_key_id: str = ""
+    _seal: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def verified(self) -> bool:
+        return self._seal is _VERIFIED
 
 
 @dataclass(frozen=True)
 class SliceQualification:
     """Runtime qualification of one slice under one protocol digest: for every registered item, its result
-    (PASS or FAIL) and a reference to the real evidence (CI run, report digest). Built from actual runs only; a
-    slice without one, or with any item missing, failed or without evidence, is not qualified."""
+    (PASS or FAIL) and a reference to the real evidence (CI run, report digest). It counts only when it came from
+    `verify_slice_qualification` (checkpoint 12 E07): a record signed by the EVALUATION_SERVICE key of the reviewer
+    register that ran the qualification; a slice without one, or with any item missing, failed or without
+    evidence, is not qualified."""
     protocol_digest: str
     slice_id: str
     items: Mapping[str, tuple[str, str]]     # item id -> (result, evidence ref)
+    signer_key_id: str = ""
+    _seal: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def verified(self) -> bool:
+        return self._seal is _VERIFIED
+
+
+PROTOCOL_REVIEW_FORMAT = "asmh-protocol-review/2"
+SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/1"
+REVIEW_DECISIONS = ("APPROVED", "CHANGES_REQUESTED")
+
+
+def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
+    r = thaw(record) if isinstance(record, Mapping) else None
+    if not isinstance(r, dict) or r.get("format") != fmt:
+        raise PolicyDenied(f"{what}: not a {fmt} record")
+    body, signer = r.get("body"), r.get("signer")
+    if not isinstance(body, dict) or not isinstance(signer, dict) or not r.get("signature"):
+        raise PolicyDenied(f"{what}: body, signer and signature are required")
+    return body, signer, r["signature"]
+
+
+def protocol_review_body(protocol: Mapping[str, Any], *, reviewer: str, decision: str, reviewed_at: str,
+                         decision_ref: str, closed_items: Sequence[str] = ()) -> dict:
+    """The exact body the owner signs to approve (or reject) one protocol digest."""
+    return {"format_body": PROTOCOL_REVIEW_FORMAT, "protocol_digest": protocol_digest(protocol),
+            "protocol_version": protocol.get("version"), "reviewer": reviewer, "decision": decision,
+            "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items)}
+
+
+def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolReview:
+    """E07: resolve the owner's protocol review from a signed governance record. `trust`: asmh.evals.reviewers
+    ReviewerTrust over governance/reviewers/register.json. Refused unless the body is complete, the signer holds an
+    ACTIVE OWNER_APPROVER key and is the reviewer the body names, and the signature verifies."""
+    from asmh.evals.reviewers import OWNER_APPROVER
+    body, signer, sig = _signed_parts(record, PROTOCOL_REVIEW_FORMAT, "protocol review")
+    if body.get("format_body") != PROTOCOL_REVIEW_FORMAT or body.get("decision") not in REVIEW_DECISIONS:
+        raise PolicyDenied("protocol review: malformed body")
+    if not _SHA.match(str(body.get("protocol_digest"))) or not body.get("reviewed_at") or not body.get("decision_ref"):
+        raise PolicyDenied("protocol review: digest, time and decision reference are required")
+    if not body.get("reviewer") or body.get("reviewer") != signer.get("identity"):
+        raise PolicyDenied("protocol review: the signer is not the reviewer the record names")
+    trust.verify(signer.get("identity"), OWNER_APPROVER, signer.get("key_id"), body, sig, "protocol review")
+    closed = body.get("closed_items") or []
+    if not isinstance(closed, list) or not all(isinstance(x, str) for x in closed):
+        raise PolicyDenied("protocol review: closed_items is a list of item ids")
+    return ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"], body["reviewed_at"],
+                          tuple(closed), signer_key_id=str(signer.get("key_id")), _seal=_VERIFIED)
+
+
+def slice_qualification_body(protocol: Mapping[str, Any], slice_id: str,
+                             items: Mapping[str, tuple[str, str]], *, qualified_at: str) -> dict:
+    return {"format_body": SLICE_QUALIFICATION_FORMAT, "protocol_digest": protocol_digest(protocol),
+            "slice_id": slice_id, "qualified_at": qualified_at,
+            "items": {k: dict(zip(("result", "evidence"), (tuple(v) + (None, None))[:2]))
+                      for k, v in sorted(items.items())}}
+
+
+def verify_slice_qualification(record: Mapping[str, Any], trust: Any) -> SliceQualification:
+    """E07: a slice's runtime qualification from a record signed by the EVALUATION_SERVICE key that ran it."""
+    from asmh.evals.reviewers import EVALUATION_SERVICE
+    body, signer, sig = _signed_parts(record, SLICE_QUALIFICATION_FORMAT, "slice qualification")
+    if body.get("format_body") != SLICE_QUALIFICATION_FORMAT or not isinstance(body.get("items"), dict):
+        raise PolicyDenied("slice qualification: malformed body")
+    trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig, "slice qualification")
+    items = {}
+    for k, v in body["items"].items():
+        if not isinstance(v, dict):
+            raise PolicyDenied(f"slice qualification: item {k} is malformed")
+        items[k] = (v.get("result"), v.get("evidence"))
+    return SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), items,
+                              signer_key_id=str(signer.get("key_id")), _seal=_VERIFIED)
 
 
 def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualification | None) -> list[str]:
@@ -241,6 +329,8 @@ def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualific
         return [f"unknown slice {slice_id}"]
     if q is None:
         return [f"{slice_id}: runtime qualification not done"]
+    if not q.verified:
+        return [f"{slice_id}: qualification is not a signed evaluation-service record (E07)"]
     if q.protocol_digest != protocol_digest(p) or q.slice_id != slice_id:
         return [f"{slice_id}: qualification is bound to another protocol digest or slice"]
     out = []
@@ -259,6 +349,8 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise PolicyDenied("protocol fails its own rules", issues=problems)
     if review is None:
         raise PolicyDenied("protocol not reviewed: no run before the pre-registration review (FR-EV-17)")
+    if not review.verified:
+        raise PolicyDenied("protocol review is not a verified owner-signed record (checkpoint 12 E07)")
     if review.protocol_digest != protocol_digest(p):
         raise PolicyDenied("review is bound to a different protocol digest (protocol changed after review)")
     if review.decision != "APPROVED":
@@ -347,9 +439,17 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
 
 
 def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_ids: Sequence[str],
-                   n_tasks: int, qualifications: Mapping[str, SliceQualification]) -> tuple[str, str]:
+                   n_tasks: int, qualifications: Mapping[str, SliceQualification],
+                   clearance: Any = None) -> tuple[str, str]:
     if n_tasks < p["analysis"]["acceptance_min_tasks"]:
         return "DESCRIPTIVE", f"{n_tasks} paired tasks < {p['analysis']['acceptance_min_tasks']}"
+    # CR-0012 C3 / E04: the authoritative result boundary. No owner-audit clearance of the batch (built only by
+    # asmh.evals.operator.audit_clearance from signed resolutions), or any trial it still blocks: not qualified.
+    if clearance is None or not getattr(clearance, "verified", False):
+        return "DESCRIPTIVE", "no owner audit clearance for this batch (CR-0012 C3)"
+    if clearance.blocked_trials:
+        return "DESCRIPTIVE", (f"owner audit disagreement blocks trials {sorted(clearance.blocked_trials)} until "
+                               f"independently resolved (CR-0012 C3)")
     try:
         for sid in slice_ids:
             run_authorised(p, review, sid, qualifications.get(sid))
@@ -361,7 +461,7 @@ def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
 def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[float | None]]],
             records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
             review: ProtocolReview | None = None,
-            qualifications: Mapping[str, SliceQualification] | None = None) -> dict:
+            qualifications: Mapping[str, SliceQualification] | None = None, clearance: Any = None) -> dict:
     """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
     (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
     authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
@@ -381,14 +481,14 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     if problems:
         raise PolicyDenied("analysis refused: arms not comparable", issues=problems)
     quals = qualifications or {}
-    qual, why = _qualification(p, review, ids, len(tasks), quals)
+    qual, why = _qualification(p, review, ids, len(tasks), quals, clearance)
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
     main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
                           mmi=a["mmi"], qualification=qual)
     ablations = []
     for ab_id, s in abl.items():
         st = list(s["tasks"])
-        q, _ = _qualification(p, review, [s["id"]], len(st), quals)
+        q, _ = _qualification(p, review, [s["id"]], len(st), quals, clearance)
         cand = {t: means[a["candidate"]][t] for t in st}
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)

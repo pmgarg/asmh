@@ -23,16 +23,65 @@ def proto() -> dict:
     return attested(copy.deepcopy(thaw(load_protocol())))
 
 
-def approved(p: dict, reviewer: str = "Prateek") -> ProtocolReview:
-    return ProtocolReview(protocol_digest(p), reviewer, "APPROVED", "2026-12-11T12:00:00Z",
-                          tuple(o["id"] for o in p.get("open_items") or []))
+# ---- the owner's signed records (E07), with synthetic HMAC credentials only
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+from asmh.evals import reviewers as R
+from asmh.evals.protocol import (protocol_review_body, slice_qualification_body, verify_protocol_review,
+                                 verify_slice_qualification)
+
+_DIR = _Path(_tempfile.mkdtemp(prefix="asmh-test-owner-"))
+_CREDS = {}
+
+
+def _cred(identity: str, role: str):
+    k = (identity, role)
+    if k not in _CREDS:
+        path = _DIR / f"{identity}-{role}.json"
+        entry = R.provision(path, identity, role, now="2026-12-13T00:00:00Z")
+        _CREDS[k] = (entry, R.load_credential(path))
+    return _CREDS[k]
+
+
+def trust(*extra) -> "R.ReviewerTrust":
+    pairs = [("Prateek", R.OWNER_APPROVER), ("asmh-evaluation-runner", R.EVALUATION_SERVICE), *extra]
+    got = [_cred(i, r) for i, r in pairs]
+    return R.ReviewerTrust(R.ReviewerRegister([e for e, _ in got]), [c for _, c in got])
+
+
+def signed_review(p: dict, reviewer: str = "Prateek", decision: str = "APPROVED", closed=None, signer=None,
+                  body_over=None) -> dict:
+    closed = [o["id"] for o in p.get("open_items") or []] if closed is None else list(closed)
+    body = protocol_review_body(p, reviewer=reviewer, decision=decision, reviewed_at="2026-12-13T18:00:00Z",
+                                decision_ref="owner card", closed_items=closed)
+    body.update(body_over or {})
+    entry, cred = _cred(signer or reviewer, R.OWNER_APPROVER)
+    return {"format": "asmh-protocol-review/2", "body": body,
+            "signer": {"identity": signer or reviewer, "key_id": entry["key_id"]}, "signature": cred.sign(body)}
+
+
+def approved(p: dict, reviewer: str = "Prateek", decision: str = "APPROVED", closed=None) -> ProtocolReview:
+    return verify_protocol_review(signed_review(p, reviewer, decision, closed), trust())
 
 
 def qualified(p: dict, sid: str, **over) -> SliceQualification:
     s = next(s for s in p["slices"] if s["id"] == sid)
     items = {i: ("PASS", f"https://github.com/pmgarg/asmh/actions/runs/1#{i}") for i in qualification_items(s)}
     items.update(over)
-    return SliceQualification(protocol_digest(p), sid, items)
+    body = slice_qualification_body(p, sid, items, qualified_at="2026-12-13T18:00:00Z")
+    entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
+    rec = {"format": "asmh-slice-qualification/1", "body": body,
+           "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
+    return verify_slice_qualification(rec, trust())
+
+
+def cleared(blocking: bool = False):
+    """The owner audit clearance of a batch (CR-0012 C3): none blocked, or one unresolved material disagreement."""
+    from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample
+    batch = audit_sample([], batch_id="batch-1")
+    dis = [AuditDisagreement("batch-1", "apr_1", ("trial-1",), True)] if blocking else []
+    return audit_clearance(batch, dis, {}, trust())
 
 
 def all_qualified(p: dict) -> dict:
@@ -103,11 +152,47 @@ def test_review_bound_to_digest_edit_voids_it():
 
 def test_author_cannot_review_and_rejection_blocks():
     p = proto()
-    with pytest.raises(PolicyDenied, match="author"):
-        run_authorised(p, approved(p, reviewer="builder"), "SLICE-1")
-    r = ProtocolReview(protocol_digest(p), "Prateek", "CHANGES_REQUESTED", "t", ())
+    with pytest.raises(PolicyDenied, match="builder identity"):
+        R.provision(_DIR / "builder-owner.json", "builder", R.OWNER_APPROVER)     # the author can never sign it
+    r = approved(p, decision="CHANGES_REQUESTED")
     with pytest.raises(PolicyDenied, match="CHANGES_REQUESTED"):
         run_authorised(p, r, "SLICE-1")
+
+
+def test_only_a_verified_owner_signed_review_authorises_a_run():
+    """Checkpoint 12 E07: a ProtocolReview or SliceQualification built from fields (a populated dataclass, a JSON
+    file) authorises nothing; tampered, unsigned, wrong-role, unregistered and mismatched-signer records are refused."""
+    p = proto()
+    raw = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", tuple(o["id"] for o in p.get("open_items")
+                                                                              or []))
+    with pytest.raises(PolicyDenied, match="not a verified owner-signed record"):
+        run_authorised(p, raw, "SLICE-1", qualified(p, "SLICE-1"))
+    s = next(s for s in p["slices"] if s["id"] == "SLICE-1")
+    raw_q = SliceQualification(protocol_digest(p), "SLICE-1",
+                               {i: ("PASS", "ci#1") for i in qualification_items(s)})
+    with pytest.raises(PolicyDenied, match="runtime qualification incomplete"):
+        run_authorised(p, approved(p), "SLICE-1", raw_q)
+    run_authorised(p, approved(p), "SLICE-1", qualified(p, "SLICE-1"))        # the signed pair authorises
+    rec = signed_review(p)
+    bad = {**rec, "body": {**rec["body"], "decision_ref": "edited"}}            # altered after signing
+    with pytest.raises(PolicyDenied, match="signature invalid"):
+        verify_protocol_review(bad, trust())
+    with pytest.raises(PolicyDenied, match="signer, signature|required"):
+        verify_protocol_review({**rec, "signature": ""}, trust())
+    other = signed_review(p, reviewer="Prateek", signer="mallory")             # signed by someone else
+    with pytest.raises(PolicyDenied, match="not the reviewer"):
+        verify_protocol_review(other, trust(("mallory", R.OWNER_APPROVER)))
+    unreg = signed_review(p, reviewer="mallory")                                # a key the register does not hold
+    with pytest.raises(PolicyDenied, match="not registered"):
+        verify_protocol_review(unreg, trust())
+    svc = R.EVALUATION_SERVICE                                                  # a service key cannot approve
+    entry, cred = _cred("asmh-evaluation-runner", svc)
+    body = rec["body"] | {"reviewer": "asmh-evaluation-runner"}
+    with pytest.raises(PolicyDenied, match="not registered as OWNER_APPROVER"):
+        verify_protocol_review({"format": rec["format"], "body": body, "signature": cred.sign(body),
+                                "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}}, trust())
+    with pytest.raises(PolicyDenied, match="operator or service|never the evaluation"):
+        R.provision(_DIR / "op-owner.json", "asmh-eval-operator", R.OWNER_APPROVER)
 
 
 def test_open_items_and_unselected_slices_block_runs():
@@ -117,7 +202,7 @@ def test_open_items_and_unselected_slices_block_runs():
         run_authorised(p, approved(p), "SLICE-1")
     p["budget"]["human_review_rate"] = 75
     p["open_items"] = [{"id": "OI-9", "question": "x"}]
-    r = ProtocolReview(protocol_digest(p), "Prateek", "APPROVED", "t", ())
+    r = approved(p, closed=[])
     with pytest.raises(PolicyDenied, match="open items"):
         run_authorised(p, r, "SLICE-1", qualified(p, "SLICE-1"))
     p["open_items"] = []
@@ -240,17 +325,23 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     p_for_select = dict(p)
     p_for_select["slices"] = [s for s in p["slices"] if s["id"] == "SLICE-1"]
     # no slice is runtime-qualified, so an approved review still cannot authorise them
-    r = analyse(p, sc, _records(p), review=approved(p))
+    r = analyse(p, sc, _records(p), review=approved(p), clearance=cleared())
     assert r["qualification"] == "DESCRIPTIVE" and "runtime qualification" in r["qualification_reason"]
     good = approved(p)
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p))
+    assert r["qualification"] == "DESCRIPTIVE" and "audit clearance" in r["qualification_reason"]     # C3/E04
+    r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared())
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
+    blocked = cleared(blocking=True)
+    r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=blocked)
+    assert r["qualification"] == "DESCRIPTIVE" and "blocks trials" in r["qualification_reason"]
     assert analyse(p, sc, _records(p), review=None, qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
-    stale = ProtocolReview("sha256:" + "0" * 64, "Prateek", "APPROVED", "t", good.closed_items)
+    stale = verify_protocol_review(signed_review(p, body_over={"protocol_digest": "sha256:" + "0" * 64}), trust())
     assert analyse(p, sc, _records(p), review=stale,
                    qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
     assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, _scores(p, f_score=0.52), _records(p), review=good,
-                                                            qualifications=all_qualified(p))["comparisons"])
+                                                            qualifications=all_qualified(p),
+                                                            clearance=cleared())["comparisons"])
 
 
 def test_infrastructure_failures_count_as_zero():
@@ -383,8 +474,12 @@ def test_recorded_v2_approval_does_not_authorise_version_3():
     r = ProtocolReview(rec["protocol_digest"], rec["reviewer"], rec["decision"], rec["reviewed_at"],
                        tuple(rec["closed_items"]))
     for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
+        with pytest.raises(PolicyDenied, match="not a verified owner-signed record"):
+            run_authorised(p, r, sid)        # an unsigned v2-format record authorises nothing (E07)
+    signed_v2 = verify_protocol_review(signed_review(p, body_over={"protocol_digest": rec["protocol_digest"]}), trust())
+    for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
         with pytest.raises(PolicyDenied, match="different protocol digest"):
-            run_authorised(p, r, sid)
+            run_authorised(p, signed_v2, sid)
 
 
 def test_version_3_binds_the_current_operator_rule_digest():
