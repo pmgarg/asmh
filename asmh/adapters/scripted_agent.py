@@ -9,6 +9,8 @@ The plan is `plan(task_kind, task_id) -> list of actions`, asked once per run on
 named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action is one model turn:
 
     ("write", path, content)          the `write` tool
+    ("edit", path, old, new)          the `edit` tool (exact span); ("edit", path, [[start, end, text], ...]) by lines
+    ("view", path)                    the `view` tool
     ("shell", command)                the `shell` tool; its output (exit line removed) becomes {{shell}}
     ("commit", message)               `git add -A`, commit and `git rev-parse HEAD` via `shell`; HEAD becomes {{commit}}
     (kind, target, body)              `propose` (target may be None); every string in body/target is expanded:
@@ -190,6 +192,11 @@ class ScriptedAgent:
             return {"tools": [{"id": tid, "name": "write", "input": {"path": f"outputs/{a[1]}", "content": a[2]}}]}
         if a[0] == "write":
             return {"tools": [{"id": tid, "name": "write", "input": {"path": a[1], "content": _expand(a[2], env)}}]}
+        if a[0] == "edit":          # ("edit", path, old, new) or ("edit", path, [[start, end, replacement], ...])
+            ed = {"edits": a[2]} if isinstance(a[2], list) else {"old": a[2], "new": _expand(a[3], env)}
+            return {"tools": [{"id": tid, "name": "edit", "input": {"path": a[1], **ed}}]}
+        if a[0] == "view":
+            return {"tools": [{"id": tid, "name": "view", "input": {"path": a[1]}}]}
         if a[0] == "shell":
             return {"tools": [{"id": tid, "name": "shell", "input": {"command": _expand(a[1], env)}}]}
         if a[0] == "commit":

@@ -73,13 +73,15 @@ class RunPlatform(Platform):
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
         self.prj = None
+        # the RequestBuilder's workspace port; the sandbox manager reads the same {ref, mode} (k1_workspace_of)
+        self._ws_port = (workspace_port(self) if workspace_port is not None
+                         else lambda t: {"ref": "wt/1", "mode": "rw"})
         self.sandbox = sandbox(self) if sandbox is not None else Sandbox(self.adapter)
         builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
                                  model=lambda t: (MODEL, PROFILE),
-                                 workspace=(workspace_port(self) if workspace_port is not None
-                                            else lambda t: {"ref": "wt/1", "mode": "rw"}), clock=self.clock_dt)
+                                 workspace=self._ws_port, clock=self.clock_dt)
         self.manager = AdapterManager(adapters=self.catalogue.adapters,
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)

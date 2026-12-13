@@ -178,6 +178,22 @@ class Runtime:
                 pass
 
     # ------------------------------------------------------------------------------------------- tool calls
+    def root_for(self, args: Mapping[str, Any]) -> Any:
+        """The directory a file tool's path is under: the run's outputs (CR-0014) or the working directory."""
+        if self.cfg.get("outputs") and str(args.get("path", "")).startswith("outputs/"):
+            return OUTPUTS
+        return self.ws
+
+    def permission_requests(self, name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]] | None:
+        outputs = ("outputs/", str(OUTPUTS)) if self.cfg.get("outputs") else None
+        return T.permission_requests(self.read_text, name, args, workspace_root=str(self.ws), outputs=outputs)
+
+    def read_text(self, path: str) -> str:
+        """A file as the file tools read it (outputs/... from the run's outputs): edit permission requests name it."""
+        if self.root_for({"path": path}) is OUTPUTS:
+            return T.reader(OUTPUTS)(path[len("outputs/"):])
+        return T.reader(self.ws)(path)
+
     def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """One tool call from Pi: policy, loop detector, execution, secret scan. Returns {text, isError}."""
         with self._lock:
@@ -192,7 +208,8 @@ class Runtime:
         if verdict.action == "SUSPEND":
             if verdict.reason == "LOOP_DETECTED":
                 try:        # the call still goes to the control plane, whose own monitor persists the suspension
-                    self.shim.request_permission(name, args)
+                    reqs = self.permission_requests(name, args) or [(name, args)]
+                    self.shim.request_permission(*reqs[0])
                 except Exception:       # noqa: BLE001 - never executed either way; the run is stopping
                     pass
             threading.Thread(target=self._kill_pi, daemon=True).start()
@@ -200,29 +217,39 @@ class Runtime:
         args_digest = "sha256:" + hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
         if name in PT.TOOL_NAMES:
             return self.proposal_tool(name, args, args_digest)
-        t0 = time.time()
-        try:
-            decision = self.shim.request_permission(name, args)
-        except RunRevoked as e:
-            return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
-        bundle = decision.get("bundle") or {}
-        self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
-                                                   "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
-                                                   "asmh.policy.action": f"tool.{name}"})
-        if not self.shim.allowed(decision):
-            rec = {"tool": name, "decision": decision.get("decision"), "executed": False}
-            self.calls.append(rec)
-            return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {decision.get('reason', '')}]"}
+        # K6 names the registered tool (B's registry), never Pi's own name: one request per registered action
+        reqs = self.permission_requests(name, args)
+        if reqs is None:
+            self.calls.append({"tool": name, "decision": "UNDESCRIBABLE", "executed": False})
+            hint = (" edits must be a list of [start_line, end_line, replacement] (integer, integer, string) inside"
+                    " the file's lines." if name == "edit" else "")
+            return {"isError": True, "text": f"[asmh: {name} call arguments are invalid; nothing was run.{hint}"
+                                             " The file has NOT been changed.]"}
+        for reg, params in reqs:
+            t0 = time.time()
+            try:
+                decision = self.shim.request_permission(reg, params)
+            except RunRevoked as e:
+                return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
+            bundle = decision.get("bundle") or {}
+            self.span("asmh.policy", t0, time.time(), {"asmh.policy.decision": decision.get("decision"),
+                                                       "asmh.policy.bundle_digest": bundle.get("digest", "unknown"),
+                                                       "asmh.policy.action": f"tool.{reg}"})
+            if not self.shim.allowed(decision):
+                rec = {"tool": name, "registered": reg, "decision": decision.get("decision"), "executed": False}
+                self.calls.append(rec)
+                why = decision.get("reason") or ", ".join(decision.get("reasons") or [])
+                return {"isError": True, "text": f"[asmh: policy {decision.get('decision')}: {why}]"}
         t1, code = time.time(), 0
         try:
             if name == "shell":
-                out = self.shim.run_command(["bash", "-c", str(args["command"])], cwd=self.ws)
+                out = self.shim.run_command([*T.SHELL_ARGV, str(args["command"])], cwd=self.ws)
                 text = f"{out.output}\n[exit code: {out.exit_code if out.exit_code is not None else out.killed}]"
                 err = out.exit_code != 0
                 code = out.exit_code if out.exit_code is not None else -9
             else:
                 root, a = self.ws, args
-                if self.cfg.get("outputs") and str(args.get("path", "")).startswith("outputs/"):
+                if self.root_for(args) is OUTPUTS:
                     OUTPUTS.mkdir(parents=True, exist_ok=True)   # CR-0014: the run's own outputs, never the store
                     root, a = OUTPUTS, {**args, "path": str(args["path"])[len("outputs/"):]}
                 res = T.run_tool(root, name, a)

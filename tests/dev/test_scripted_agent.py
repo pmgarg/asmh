@@ -63,6 +63,10 @@ def plan(kind, task_id):
 
 @pytest.fixture
 def trial(tmp_path, pi_image):  # noqa: F811
+    yield from _trial(tmp_path, lambda store: AllowAll())
+
+
+def _trial(tmp_path, policy_of):
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
@@ -90,7 +94,7 @@ def trial(tmp_path, pi_image):  # noqa: F811
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
                transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
-           run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE,
+           run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=policy_of(store), policy_bundle=lambda r: POLICY_BUNDLE,
            model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
@@ -150,3 +154,60 @@ def test_the_plan_is_per_task_and_expands_tool_outputs():
     assert a._turn(acts, 2, {}) == {"text": "done"}
     ev = turn_events(second, 1)
     assert ev[1]["content_block"]["id"] == "toolu_s1"
+
+
+# ---------------------------------------------------------------------------------------- B's real K6 decider
+def builder_context(run):
+    """The decider's context for a builder run of these tests (B's composition supplies it from the task)."""
+    return {"role": "builder", "task_kind": "IMPLEMENTATION",
+            "project": {"id": run.project_id, "profile": ["web_saas"], "risk_class": "LOW",
+                        "lifecycle_state": "IMPLEMENTATION"},
+            "data_classes": ["SOURCE_CODE"], "context": {"time": "2026-12-13T00:00:00Z"}, "budget": {"remaining_usd": 4.0}}
+
+
+@pytest.fixture
+def decided_trial(tmp_path, pi_image, base_registry):  # noqa: F811
+    from asmh.policy.api import PolicyEngine, run_permission_decider
+    yield from _trial(tmp_path, lambda store: run_permission_decider(PolicyEngine(base_registry, store),
+                                                                       context_of=builder_context))
+
+
+def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(decided_trial):
+    """Pi's view/write/edit/shell calls ask K6 for the REGISTERED tools (builtin-tools.yaml: read_file, write_file,
+    edit_file, shell) with params in their input_schema; the signed base bundle allows them, so the run completes.
+    A line-range edit asks once per replaced span, naming the exact lines it replaces."""
+    t, p, agent, merges = decided_trial
+    rid, impl = to_implementation(p, budget=BUDGET)
+    edited = APP.replace("'APPROVED'", "'APPROVED_BY_MANAGER'")
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        ("write", "app/approve.py", APP),
+        ("edit", "app/approve.py", "'APPROVED'", "'APPROVED_BY_MANAGER'"),
+        ("edit", "app/approve.py", [[1, 1, "def approve(expense):  # manager approval"]]),
+        ("view", "app/approve.py"),
+        ("shell", "git status --short"),
+        ("text", "done")]                    # the runtime commits the run's changes for its K1 result
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
+        _debug(p, agent, run, impl)
+    assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
+    with p.store.read() as u:
+        result = run_result_of(ReadView(u), thaw(u.projections.get("task", impl).data), run)
+    want = edited.replace("def approve(expense):", "def approve(expense):  # manager approval", 1)
+    shown = subprocess.run(["git", "-C", str(t.workspace_path(p.prj)), "show", f"{result['commit']}:app/approve.py"],
+                           capture_output=True, text=True)
+    assert shown.stdout == want, (shown.stderr, agent.tool_results(impl))
+    decided = [e.payload for e in p.store.iter_events() if e.type == "policy.decided"
+               and e.payload.get("run_id") == run]
+    asked = [(d["input_redacted"]["action"]["target"], d["decision"]) for d in decided]
+    assert asked == [("write_file", "ALLOW"), ("edit_file", "ALLOW"), ("edit_file", "ALLOW"), ("read_file", "ALLOW"),
+                     ("shell", "ALLOW")], asked
+    assert thaw(decided[4]["input_redacted"]["action"]["params"]) == {"argv": ["bash", "-c", "git status --short"]}
+    ws = decided[1]["input_redacted"]["action"]["params"]["workspace_root"]          # the run's working directory
+    assert [thaw(d["input_redacted"]["action"]["params"]) for d in decided[1:3]] == [
+        {"path": "app/approve.py", "old": "'APPROVED'", "new": "'APPROVED_BY_MANAGER'", "workspace_root": ws},
+        {"path": "app/approve.py", "old": "def approve(expense):", "new": "def approve(expense):  # manager approval",
+         "workspace_root": ws}]
+    assert ws.startswith("/")
