@@ -52,15 +52,27 @@ class ProbeRecord:
 class ProbeLedger:
     """Append-only probe results. Thread-safe; `digest()` identifies the evidence a negotiation used."""
 
-    def __init__(self, records: Iterable[ProbeRecord] = ()):
+    def __init__(self, records: Iterable[ProbeRecord] = (), *, sink: Callable[[ProbeRecord], None] | None = None):
         self._lock = threading.Lock()
         self._records: list[ProbeRecord] = list(records)
+        self.sink = sink
 
     def record(self, rec: ProbeRecord) -> None:
         if rec.capability not in POLICY_CAPABILITIES and not rec.capability.startswith("tool_behaviour:"):
             raise ValueError(f"unknown capability {rec.capability!r}")
+        if self.sink is not None:          # durable first (C1): a result the store refused is not evidence
+            self.sink(rec)
         with self._lock:
             self._records.append(rec)
+
+    def attach(self, sink: Callable[[ProbeRecord], None]) -> None:
+        """Make the ledger durable from now on: every record so far, then each new one, goes to `sink` (e.g. a
+        `record:runtime_probe` put_record), so the probe ids a negotiation names can be audited later."""
+        with self._lock:
+            done = list(self._records)
+        for rec in done:
+            sink(rec)
+        self.sink = sink
 
     def latest(self, adapter_digest: str, runtime_version: str, capability: str) -> ProbeRecord | None:
         with self._lock:
@@ -349,9 +361,13 @@ PROBED_CAPABILITIES = tuple(SANDBOX_PROBES) + ("cancel",)
 
 def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *, workdir: Path,
               cancel_request: Mapping[str, Any] | None = None, alive: Callable[[str], bool] | None = None,
-              now: datetime | None = None, destroy: Callable[[str], None] | None = None) -> list[ProbeRecord]:
+              now: datetime | None = None, destroy: Callable[[str], None] | None = None,
+              policy_hook: Callable[[], tuple[bool, str]] | None = None) -> list[ProbeRecord]:
     """Run the probe of every declared capability (registration, version change, weekly; C11.4) and record the
-    results. A declared capability with no implemented probe gets a failed record (treated as absent)."""
+    results. A declared capability with no implemented probe gets a failed record (treated as absent).
+    `cancel_request` + `alive` run the cancel probe (a real run started and cancelled); `policy_hook()` runs the
+    tool_policy_hook probe (a real run whose tool call the control plane DENIES: passes only if the call was asked
+    and did not run). Without them those capabilities are recorded FAILED (absent), never assumed."""
     now = now or utcnow()
     decl = adapter.declare()
     out = []
@@ -362,6 +378,8 @@ def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *,
                 ok, detail = SANDBOX_PROBES[cap](target, ws)
             elif cap == "cancel" and cancel_request is not None and alive is not None:
                 ok, detail = probe_cancel(adapter, cancel_request, alive, destroy)
+            elif cap == "tool_policy_hook" and policy_hook is not None:
+                ok, detail = policy_hook()
             else:
                 ok, detail = False, "NO_PROBE_IMPLEMENTED: capability treated as absent"
         except Exception as e:                # a crashing probe is a failed probe, never a pass
@@ -471,4 +489,22 @@ def run_tool_probes(adapter: AdapterBase, target: "ToolProbeTarget", ledger: Pro
                           decl["runtime"]["version"], ok, rfc3339(now), detail[:2000])
         ledger.record(rec)
         out.append(rec)
+    return out
+
+
+def subagent_problems(declaration: Mapping[str, Any], offered_tools: Iterable[str]) -> list[str]:
+    """FR-RT-13 qualification for a runtime that declares NO subagents: the declaration says so consistently and the
+    tools a real run actually offered its model (observed in the model request) are the declared tools plus the
+    proposal tools, so nothing can spawn a subagent. A runtime that declares subagents needs the inheritance probe,
+    which no runtime implements yet: its subagent capabilities stay absent (NO_PROBE_IMPLEMENTED)."""
+    subs = declaration.get("subagents") or {}
+    caps = set(declaration.get("capabilities") or ())
+    out = []
+    if subs.get("supported") is not False:
+        out.append("declares subagent support: needs the FR-RT-13 inheritance probe")
+    if caps & {"subagent_spawn", "subagent_inheritance"}:
+        out.append(f"declares subagent capabilities {sorted(caps & {'subagent_spawn', 'subagent_inheritance'})}")
+    extra = set(offered_tools) - set(declaration.get("tools") or ()) - {"propose", "proposal_schema"}
+    if extra:
+        out.append(f"the model was offered undeclared tools {sorted(extra)}")
     return out

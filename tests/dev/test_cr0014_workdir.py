@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import subprocess
 
 import pytest
@@ -129,7 +130,8 @@ PROBE = ("awk '{print $2}' /proc/self/mounts | grep -E '^/(workspace|task|candid
 def plan(kind, task_id):
     if kind == "RESEARCH":
         return [("shell", "pwd; ls -A; awk '{print $2}' /proc/self/mounts | grep -E '^/workspace' | sed 's/^/SEEN:/'; "
-                          "touch x 2>/dev/null && echo WROTE"),
+                          "touch x 2>/dev/null && echo WROTE; "
+                          "python3 -c \"open('/task/y', 'w')\" 2>/dev/null && echo WROTE"),
                 ("text", "research probe: {{shell}}")]
     if kind == "VERIFICATION_JOB":
         return [("shell", PROBE),
@@ -284,3 +286,46 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     assert p.state("execution_run", run) == "COMPLETED", result
     out = "\n".join(agent.tool_results(task.entity_id))
     assert "/task" in out and "context-bundle" in out and "SEEN:" not in out and "WROTE" not in out, out
+
+
+@pytest.mark.parametrize("hostile", [
+    lambda pid: {"ref": f"projects/{pid}", "mode": "ro"},          # the project workspace (candidate code)
+    lambda pid: {"ref": "context_bundle", "mode": "rw"},           # its own store, writable
+    lambda pid: {"ref": "protected_test_store", "mode": "ro"},     # another trust zone's store
+    lambda pid: {"ref": "context_bundle/../../etc", "mode": "ro"},  # traversal
+], ids=["project-workspace", "writable-store", "protected-store", "traversal"])
+def test_an_unauthorised_workspace_in_the_real_start_request_starts_nothing(trial, hostile):
+    """C2/C3 (checkpoint 12) in actual execution: the composed path (launcher, B's SandboxManager, the adapter) is
+    given a start request whose K1 workspace the run's profile does not allow (a hostile or broken workspace port).
+    The run never starts, no container exists for it and no store directory is filled."""
+    import subprocess as sp
+    t, p, agent, submitted, plans = trial
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr, OWNER)
+    p.fire("requirement", rid, "Q02")
+    fire_project(p.eng, p.prj, "P03", actor=SVC, key="p03")
+    p.tick()
+    task = p.task_of("RESEARCH")
+    run = task.data["current_run_id"]
+    t.request_builder._ws = lambda tk: hostile(p.prj)
+    acks, start = [], t.adapter.start
+
+    def recording_start(*a, **kw):
+        ack = start(*a, **kw)
+        acks.append(dict(ack))
+        return ack
+    t.adapter.start = recording_start
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    time.sleep(2)
+    assert p.state("execution_run", run) not in ("RUNNING", "COMPLETED"), p.state("execution_run", run)
+    errs = " ".join(str(e) for e in _outbox_errors(p))
+    # refused by the adapter's start check, or the start request never left the control plane (K5 schema: a
+    # pre-specification run is read-only, a ref has no traversal)
+    assert [a for a in acks if a["status"] == "REFUSED" and "WORKSPACE_REFUSED" in a["reason"]] \
+        or (not acks and "start-request fails" in errs), (acks, errs)
+    names = sp.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout
+    assert run.lower() not in names.lower(), names
+    assert not t.adapter.store_dir("context_bundle", run).exists()
+    assert not agent.requests                                          # no model call was ever made
