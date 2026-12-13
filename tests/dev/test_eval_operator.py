@@ -14,7 +14,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from asmh.core.interfaces import PreconditionFailed, ValidationError, new_id
+from asmh.core.interfaces import PolicyDenied, PreconditionFailed, ValidationError, new_id
 from asmh.core.transitions import Command
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 import hashlib
@@ -26,6 +26,7 @@ from tests.dev.test_approvals import DIRECTORY, SVC, World
 
 OP = dict(EVAL_OPERATOR_ACTOR)
 OTHER = new_id("prj")
+TRIAL_RUNNER = {"id": "asmh-trial-runner", "kind": "service"}             # asmh.core.api.TRIAL_RUNNER (WS-A)
 EVAL = {"protocol_digest": "sha256:" + "1" * 64, "trial_id": "trial-1", "arm": "F"}
 DIR = Directory({**DIRECTORY.principals, EVAL_OPERATOR_ID: {"kind": "evaluation_operator", "roles": []}})
 
@@ -51,7 +52,8 @@ def world(store, *, evaluation=EVAL, rule="default", directory=DIR):
     w = World(store, directory=directory, operator_rule_current=r)
     w.rule = r
     data = {"evaluation": dict(evaluation)} if evaluation is not None else {}
-    w.engine.create("project", PRJ, project_id=PRJ, actor=SVC, idempotency_key="p", data=data)
+    creator = TRIAL_RUNNER if evaluation is not None else SVC       # the engine lets only the trial runner set it
+    w.engine.create("project", PRJ, project_id=PRJ, actor=creator, idempotency_key="p", data=data)
     return w
 
 
@@ -163,7 +165,11 @@ def test_refused_on_a_non_evaluation_project(store):
 @pytest.mark.parametrize("bad", [{"protocol_digest": "", "trial_id": "t", "arm": "F"}, {"trial_id": "t", "arm": "F"},
                                  {"protocol_digest": "sha256:" + "1" * 64, "trial_id": "t"}])
 def test_refused_without_complete_evaluation_data(store, bad):
-    w = world(store, evaluation=bad)
+    # the engine (WS-A evaluation_refusal) may already refuse the malformed data at create; otherwise the guard does
+    try:
+        w = world(store, evaluation=bad)
+    except PolicyDenied:
+        return
     with pytest.raises(PreconditionFailed):
         grant(w, req(w))
 

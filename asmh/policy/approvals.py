@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -643,7 +643,8 @@ class ApprovalService:
         missing = sorted(set(p.data.get("required_acknowledgements", [])) - set(acks))
         if missing:
             raise ValidationError(f"the grant must acknowledge every UNVALIDATED assumption: missing {missing}")
-        self._precheck_decision(machine, rid, p, "GRANTED" if machine == "approval" else "ACTIVE", approver,
+        tid = "A01" if machine == "approval" else "W01"
+        self._precheck_decision(machine, rid, p, k2().transitions[tid].to, approver,
                                 {"acknowledged_assumptions": acks} if acks else {})
         res = self._transition(machine, rid, "A01" if machine == "approval" else "W01", approver,
                                {"approver": approver.get("id"), "expected_binds_digest": expected_binds_digest},
@@ -652,7 +653,8 @@ class ApprovalService:
         return res
 
     def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval") -> TransitionResult:
-        self._precheck_decision(machine, rid, self._get(machine, rid), "DENIED", approver, {})
+        self._precheck_decision(machine, rid, self._get(machine, rid),
+                                k2().transitions["A02" if machine == "approval" else "W02"].to, approver, {})
         res = self._transition(machine, rid, "A02" if machine == "approval" else "W02", approver,
                                {"approver": approver.get("id"), "session": True})
         self._decision_patch(machine, rid, approver, {})
