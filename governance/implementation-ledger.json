@@ -6107,9 +6107,44 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.17.11": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IN_PROGRESS",
+   "evidence": [
+    "tests/dev/test_structural_conformance.py",
+    "governance/handoffs/phase1-ws-a-batch-22.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-SM-15"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_structural_conformance.py::test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2",
+    "tests/dev/test_structural_conformance.py::test_str01_an_unclassified_or_misclassified_operation_fails_the_build",
+    "tests/dev/test_structural_conformance.py::test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effect",
+    "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token",
+    "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry",
+    "tests/dev/test_structural_conformance.py::test_str04_every_query_leaves_the_state_unchanged",
+    "tests/dev/test_structural_conformance.py::test_str05_every_human_operation_refuses_forged_or_unentitled_callers_with_no_effect",
+    "tests/dev/test_structural_conformance.py::test_str06_spelling_variants_of_a_run_id_never_reach_the_run",
+    "tests/dev/test_structural_conformance.py::test_str07_every_agent_writable_claim_field_is_registered_with_its_control",
+    "tests/dev/test_structural_conformance.py::test_str07_an_unregistered_agent_status_field_fails_the_build",
+    "tests/dev/test_structural_conformance.py::test_str08_every_use_of_granted_is_registered",
+    "tests/dev/test_structural_conformance.py::test_str08_authority_uses_compare_the_binding",
+    "tests/dev/test_structural_conformance.py::test_str09_an_approval_bound_to_one_version_does_not_authorise_the_next",
+    "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants"
+   ],
+   "code_refs": [
+    "asmh/core/claims.py",
+    "tests/dev/test_structural_conformance.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-22.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "C: float fencing token accepted by RunEndpoints (strict xfail in STR-03 until fixed)",
+    "D: protected_store.record_review must compare the TEST_REVIEW binding (GRANTED_USES OPEN)"
+   ]
   },
   "S1.17.12": {
    "status": "IMPLEMENTED",
