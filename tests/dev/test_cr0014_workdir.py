@@ -48,17 +48,22 @@ TEST_BODY = "def test_manager_approves():\n    assert True\n"
     ("test_author", {"ref": "store:frozen_candidate/" + RUN, "mode": "ro"}, "no workspace mount"),
     ("test_author", {"ref": "store:protected_test_store/" + RUN, "mode": "ro"}, "no workspace mount"),
     ("test_author", {"ref": "store:context_bundle/" + RUN, "mode": "ro"}, "no workspace mount"),
-    ("test_author", {"ref": "store:assurance_inputs/run_01OTHER", "mode": "ro"}, "no workspace mount"),
-    ("test_author", {"ref": "store:assurance_inputs/" + RUN, "mode": "rw"}, "works ro"),
-    ("research", {"ref": "store:context_bundle/" + RUN, "mode": "rw"}, "works ro"),
+    ("test_author", {"ref": "store:assurance_inputs/" + RUN, "mode": "ro"}, "no workspace mount"),
+    ("test_author", {"ref": "assurance_inputs/" + RUN, "mode": "ro"}, "no workspace mount"),
+    ("test_author", {"ref": "frozen_candidate", "mode": "ro"}, "no workspace mount"),
+    ("test_author", {"ref": "protected_test_store", "mode": "ro"}, "no workspace mount"),
+    ("test_author", {"ref": "assurance_inputs", "mode": "rw"}, "works ro"),
+    ("research", {"ref": "context_bundle", "mode": "rw"}, "works ro"),
+    ("research", {"ref": "assurance_inputs", "mode": "ro"}, "no workspace mount"),
     ("research", {"ref": "projects/prj_x", "mode": "ro"}, "no workspace mount"),
-    ("builder", {"ref": "store:context_bundle/" + RUN, "mode": "rw"}, "not in a store"),
+    ("builder", {"ref": "context_bundle", "mode": "rw"}, "not in a store"),
+    ("planner", {"ref": "assurance_inputs", "mode": "ro"}, "not in a store"),
     ("planner", {"ref": "projects/prj_x", "mode": "rw"}, "works ro"),
-    ("test_author", {"ref": "store:assurance_inputs/../../etc", "mode": "ro"}, "traversal"),
+    ("test_author", {"ref": "assurance_inputs/../../etc", "mode": "ro"}, "traversal"),
     ("builder", {"ref": "/etc", "mode": "rw"}, "traversal"),
     ("builder", {"ref": "projects\\..\\x", "mode": "rw"}, "traversal"),
-    ("verifier", {"ref": "store:assurance_inputs/" + RUN, "mode": "ro"}, "no Z4 execution profile"),
-    ("candidate_build", {"ref": "store:frozen_candidate/" + RUN, "mode": "ro"}, "no Z4 execution profile"),
+    ("verifier", {"ref": "assurance_inputs", "mode": "ro"}, "no Z4 execution profile"),
+    ("candidate_build", {"ref": "frozen_candidate", "mode": "ro"}, "no Z4 execution profile"),
     (None, {"ref": "projects/x", "mode": "ro"}, "no Z4 execution profile"),
 ])
 def test_the_start_check_refuses_every_workspace_the_profile_does_not_allow(profile, ws, why):
@@ -67,12 +72,12 @@ def test_the_start_check_refuses_every_workspace_the_profile_does_not_allow(prof
 
 
 def test_the_allowed_working_directories_follow_the_trust_zones():
-    assert expected_workspace("research", RUN) == {"ref": f"store:context_bundle/{RUN}", "mode": "ro"}
-    assert expected_workspace("test_author", RUN) == {"ref": f"store:assurance_inputs/{RUN}", "mode": "ro"}
-    assert expected_workspace("semantic_judge", RUN) == {"ref": f"store:context_bundle/{RUN}", "mode": "ro"}
+    assert expected_workspace("research", RUN) == {"ref": "context_bundle", "mode": "ro"}
+    assert expected_workspace("test_author", RUN) == {"ref": "assurance_inputs", "mode": "ro"}
+    assert expected_workspace("semantic_judge", RUN) == {"ref": "context_bundle", "mode": "ro"}
     assert expected_workspace("builder", RUN) == {"mode": "rw"} and expected_workspace("planner", RUN) == {"mode": "ro"}
-    for profile, ws in (("research", {"ref": f"store:context_bundle/{RUN}", "mode": "ro"}),
-                        ("test_author", {"ref": f"store:assurance_inputs/{RUN}", "mode": "ro"}),
+    for profile, ws in (("research", {"ref": "context_bundle", "mode": "ro"}),
+                        ("test_author", {"ref": "assurance_inputs", "mode": "ro"}),
                         ("builder", {"ref": "projects/prj_x", "mode": "rw"}),
                         ("planner", {"ref": "projects/prj_x", "mode": "ro"})):
         assert workspace_problems(profile, RUN, ws) == []
@@ -87,14 +92,15 @@ def test_the_adapter_refuses_before_anything_is_created(tmp_path, pi_image):  # 
     t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], probe=False)
     a = t.adapter
     a.profile_of = lambda req: "test_author"                    # what the composition derives from committed state
-    for ws in ({"ref": "projects/prj_x", "mode": "ro"}, {"ref": f"store:assurance_inputs/{RUN}", "mode": "rw"},
-               {"ref": "store:frozen_candidate/" + RUN, "mode": "ro"}, {"ref": "../../outside", "mode": "ro"}):
+    for ws in ({"ref": "projects/prj_x", "mode": "ro"}, {"ref": "assurance_inputs", "mode": "rw"},
+               {"ref": "frozen_candidate", "mode": "ro"}, {"ref": "context_bundle", "mode": "ro"},
+               {"ref": "../../outside", "mode": "ro"}):
         with pytest.raises(LaunchRefused, match="WORKSPACE_REFUSED"):
             a._launch(_request("verifier", ws), b"{}")
     assert not any(a._stores.rglob("*")) and not (a.root / "projects").exists()
     a.profile_of = None                                         # no composed profile: the role must name one
     with pytest.raises(LaunchRefused, match="no Z4 execution profile"):
-        a._launch(_request("verifier", {"ref": f"store:assurance_inputs/{RUN}", "mode": "ro"}), b"{}")
+        a._launch(_request("verifier", {"ref": "assurance_inputs", "mode": "ro"}), b"{}")
 
 
 def test_a_symlink_in_the_store_directory_is_refused(tmp_path, pi_image):  # noqa: F811
@@ -231,7 +237,7 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
                for e in u.events.since(0) if e.subject_id == tid]
     assert task.state == "LEASED", (task.state, why, failed, p.state("project", p.prj))
     run = task.data["current_run_id"]
-    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": f"store:assurance_inputs/{run}", "mode": "ro"}
+    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "assurance_inputs", "mode": "ro"}
     if not p.proj("execution_run", run).data.get("profile"):
         # B's SandboxManager reads the job run's profile (the role "verifier" names none): A records it when the
         # verification controller's job is leased (asked of A); here the controller records it the same way
@@ -268,7 +274,7 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     task = p.task_of("RESEARCH")
     assert task.state == "LEASED", task.state
     run = task.data["current_run_id"]
-    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": f"store:context_bundle/{run}", "mode": "ro"}
+    assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "context_bundle", "mode": "ro"}
     t.launcher.launch(run)
     p.cp.dispatcher.drain()
     result = _finish(p, agent, run, task.entity_id)

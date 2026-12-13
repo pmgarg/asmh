@@ -121,7 +121,7 @@ Branch now also merges ws-a-core `1f882ca` and governance/phase1-controls `953f0
 
 **Working directory per profile** (`asmh/adapters/container/stores.py`): a profile with a `workspace` mount (planner
 ro, builder rw) works in its workspace as before; a profile without one works in its own input store,
-`workspace.ref = store:<store>/<run id>`, mode `ro` (research, semantic_judge -> context_bundle; test_author,
+`workspace.ref = <store name>` (cp14e; was `store:<store>/<run>` in cp14d), mode `ro` (research, semantic_judge -> context_bundle; test_author,
 trace_discovery -> assurance_inputs). The **adapter enforces it on its own** before anything is created
 (`ContainerAdapter._launch` -> `workspace_problems`; the run's profile from the composition's `profile_of(request)`,
 PiTrial derives it from committed state: run.profile, else D's assurance table for a VERIFICATION_JOB, else the
@@ -164,7 +164,7 @@ For A: B's SandboxManager.profile_of reads run.profile or the task role; `verifi
 job's run needs `profile` = ASSURANCE[assurance_type][0] when it is leased (the test records it as the controller).
 
 `asmh.adapters.api.k1_workspace_of(store, *, workspace=None) -> (run_id -> {ref, mode})`: runtime-independent, for
-every plane's `cp.sandboxes(workspace_of=...)`; store profiles get their `store:` ref, workspace profiles get the
+every plane's `cp.sandboxes(workspace_of=...)`; store profiles get the bare store name as ref, workspace profiles get the
 plane's RequestBuilder workspace port result (default `projects/<project>` at the profile's mode). `run_profile(task,
 run)` is the profile rule. PiTrial.workspace_of uses it.
 
@@ -172,3 +172,12 @@ Checks (cp14d at a3c9b98 + the k1_workspace_of commit): full regression 7,934 pa
 `test_str08_every_use_of_granted_is_registered` (A's GRANTED_USES names D's asmh/verify/test_jobs.py, which is not
 on this branch; passes once D is composed). Files touched after the run: 38 passed. lint-imports kept,
 check_phase_plan PASS.
+
+## cp14e: CR-0014 ref = the store name (A's reading as integration owner, 13:16 UTC)
+
+K1 `workspace.ref` for a profile without a workspace mount is the bare primary store name (`context_bundle`,
+`assurance_inputs`), mode `ro`, as B's SandboxManager checks; the run-specific directory is the adapter's host-side
+resolution (`store_dir(store, run_id)`). Start check, `expected_workspace`, `k1_workspace_of` and the adapter use it;
+any `store:` form, a store-name ref from a workspace profile, other stores (frozen_candidate, protected_test_store)
+and `<store>/<run>` are refused. test_cr0014_workdir (24), test_scripted_agent, test_pi_greenfield, test_pi_trial,
+test_container_sandbox, test_increment_workspace: 56 passed.

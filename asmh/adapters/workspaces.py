@@ -67,7 +67,7 @@ def k1_workspace_of(store: Any, *, workspace: Callable[[Mapping[str, Any]], Mapp
                     ) -> Callable[[str], dict[str, str]]:
     """`run_id -> {ref, mode}`: the K1 workspace RequestBuilder puts in a run's start request, for any plane (B's
     SandboxManager workspace_of). A profile without a workspace mount gets its own input store (CR-0014,
-    `store:<store>/<run>`, ro); a workspace profile gets `workspace(task)` (the plane's RequestBuilder workspace
+    the bare store name, ro); a workspace profile gets `workspace(task)` (the plane's RequestBuilder workspace
     port; without one, the default per-project layout `projects/<project id>` at the profile's mode). Unknown run,
     task or profile: PolicyDenied (fail closed)."""
     from asmh.adapters.container.stores import expected_workspace
