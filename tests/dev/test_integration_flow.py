@@ -341,12 +341,13 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     return new
 
 
-def compilation(p, interfaces=("IF-APPROVE",)):
+def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     """A K5 design-compilation for the project's APPROVED criteria: every interface realises every criterion and has
     its own tier-2 obligation (each realiser covered, SR-01 JOINT), in one implementation step."""
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     crits = p.criteria()
     iface, ob = base["interfaces"][0], base["test_obligations"][0]
+    iface = dict(iface, kind=kind) if kind else iface
     base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits) for i in interfaces],
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
@@ -2140,34 +2141,39 @@ def _protected_test(p, t):
 
 
 def _product_repo(root):
-    """The evaluation project's repository: `main` holds the control plane's empty initial commit (CR-0010 greenfield
-    intake); every build commits on its own task branch and merges only through D's integration controller."""
+    """The evaluation project's repository host (bare): `main` holds the control plane's empty initial commit
+    (CR-0010 greenfield intake); every build works in its own clone, pushes its task branch, and reaches `main` only
+    through D's integration controller."""
+    from asmh.sched.integration.githost import init_bare
     from tests.dev import test_verify_service as TVS
-    repo = root / "product"
-    repo.mkdir(parents=True, exist_ok=True)
-    TVS.git(repo.parent, "init", "-q", "-b", "main", str(repo))
-    TVS.git(repo, "-c", "user.name=c", "-c", "user.email=c@x", "commit", "-q", "--allow-empty", "-m", "intake")
-    return repo
+    host = root / "product.git"
+    init_bare(host)
+    seed = root / "intake"
+    TVS.git(root, "clone", "-q", str(host), str(seed))
+    TVS.git(seed, "-c", "user.name=c", "-c", "user.email=c@x", "commit", "-q", "--allow-empty", "-m", "intake")
+    TVS.git(seed, "push", "-q", "origin", "HEAD:main")
+    return host
 
 
 def _build(p, t):
-    """The builder's run: the product (an add service over HTTP) committed on the task's branch of the project
-    repository; the result names its commit and claims the one criterion it implements; the run proposes the merge
-    of that branch into main (D's merge.request, decided later by the integration controller)."""
+    """The builder's run: the product (an add service over HTTP) committed on the task's branch in its own clone of
+    the project repository and pushed; the result names its commit and claims the one criterion it implements; with
+    merges composed the run also proposes the merge of that branch into main (D's merge.request)."""
     from tests.dev import test_verify_isolation as TVI
     from tests.dev import test_verify_service as TVS
-    repo, branch = p.product_repo, f"task/{t.entity_id}"
+    ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
+    TVS.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
+    TVS.git(ws, "checkout", "-q", "-B", branch, "origin/main")
     files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE,
              "server.py": TVI.SERVER % {"probes": [], "skew": 0}}
-    TVS.git(repo, "checkout", "-q", "-B", branch, "main")
     for k, v in files.items():
-        (repo / k).parent.mkdir(parents=True, exist_ok=True)
-        (repo / k).write_text(v)
-    TVS.git(repo, "add", "-A")
-    TVS.git(repo, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", f"build {t.entity_id}")
-    sha = TVS.git(repo, "rev-parse", "HEAD")
-    TVS.git(repo, "checkout", "-q", "main")
-    p.repos[t.data["current_run_id"]] = repo
+        (ws / k).parent.mkdir(parents=True, exist_ok=True)
+        (ws / k).write_text(v)
+    TVS.git(ws, "add", "-A")
+    TVS.git(ws, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", f"build {t.entity_id}")
+    TVS.git(ws, "push", "-q", "origin", branch)
+    sha = TVS.git(ws, "rev-parse", "HEAD")
+    p.repos[t.data["current_run_id"]] = ws
     crit = thaw(t.data["acceptance_criteria_refs"])[0]
     out = [("result", None, {"commit": sha, "claims": [f"{crit}: a manager can approve a pending expense"]})]
     if getattr(p, "merges", False):
@@ -2187,7 +2193,8 @@ TRIAL_SCRIPT = {
                                    "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
                                    "assumption_ids": []})],
     "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
-    "DESIGN": lambda p, t: [("design_compilation.submit", "artifact", {"compilation": compilation(p)})],
+    "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
+                             {"compilation": compilation(p, kind="API_OPERATION")})],
     "PLANNING": _planning,
     "VERIFICATION_JOB": _protected_test,
     "IMPLEMENTATION": _build,
@@ -2204,7 +2211,14 @@ def _latest_build_repo(p, pid):
     return p.repos.get(last.data.get("current_run_id"))
 
 
-def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None, run_result_of=None):
+class MergePolicy:                      # B's policy engine port for git.merge: the base bundle's asmh.merge rule
+    """Only the integration controller merges (it is the only caller); protected `main` is the only target."""
+    def __call__(self, kind, branch):
+        return kind == "MERGE" and branch == "main"
+
+
+def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None, run_result_of=None,
+          merges=False, merge_ports=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers."""
     from asmh.core.api import TRIAL_RUNNER
@@ -2272,6 +2286,24 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         system_job = system_jobs(p.eng, repo_of=lambda pid: _latest_build_repo(p, pid),
                                  product_of=lambda pid: TRIAL_PRODUCT, protected_store_of=p.cp.protected_store_of)
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
+        if merges:
+            from asmh.sched.integration.githost import GitHost
+            from asmh.sched.integration.worker import IntegrationWorker, merge_checks
+            from asmh.thread.api import evidence_status
+            host = GitHost(p.product_repo)
+            checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
+                                  current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
+                                  policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
+                                  host_of=lambda pid: host, **(merge_ports or {}))
+            ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
+            p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
+                                                                  protected={"main"})})
+            integ = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, verifier,
+                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso)
+            p.merges = True
+            workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
+                                                  + (f" {a['reasons']}" if a.get("reasons") else "")
+                                                  for a in integ.work(pid)]
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,

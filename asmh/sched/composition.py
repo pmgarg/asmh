@@ -195,7 +195,8 @@ class ControlPlane:
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
-                                              operator_rule_current=self.operator_rule_current)
+                                              operator_rule_current=self.operator_rule_current,
+                                              merge_binding_current=self._merge_binding_current)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
@@ -612,6 +613,14 @@ class ControlPlane:
         if job.get("candidate") != commit or not job.get("candidate_digest"):
             return {}
         return {f"candidate:{commit}": job["candidate_digest"]}
+
+    def _merge_binding_current(self, ctx: Any):
+        """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""
+        pid = ctx.command.project_id or ctx.entity.data.get("project_id")
+        ctl = self._integration.get(pid) if isinstance(pid, str) else None
+        if ctl is None:
+            return False, f"no integration controller composed for project {pid} (fail closed)"
+        return ctl.intent_authorization_guard()(ctx)
 
     def integration_controller(self, host: Any, checks: Any, *, project_id: str) -> IntegrationController:
         """D's integration controller of the project (S1.17.1), once per project: merge requests (D's merge.request
