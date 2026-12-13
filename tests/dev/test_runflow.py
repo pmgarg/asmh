@@ -323,3 +323,47 @@ def test_recovery_relaunches_requested_runs_once(plat):
     assert run in out.relaunched                                                 # R01, then the outbox re-dispatch
     assert plat.state("execution_run", run) == "RUNNING" and plat.state("task", impl) == "RUNNING"
     assert plat.launcher.relaunch_requested() == [] and run in plat.adapter.procs      # nothing left REQUESTED
+
+
+def test_model_channel_reserves_on_the_control_planes_budget_before_any_call(plat, tmp_path):
+    """S1.6.2 model path on the composed control plane: the run's model.sock serves the gateway the control plane
+    builds for the run (B's RoutedGateway with run_budget = A's BudgetControl). The task's budget (1,000 tokens)
+    cannot take the call's maximum, so the call is refused with 429 before it reaches the model; without a current
+    checkpoint the task stays RUNNING and every retry stays refused; once a checkpoint exists the refusal suspends
+    the task through T07 (run R05 coupled). The adapter has no other model path (tests/dev/test_pi_adapter.py)."""
+    from asmh.adapters.pi.channel import _UnixConn
+    from asmh.adapters.pi.model_channel import serve_model_channel
+    from asmh.security.model_routes import RoutedGateway, RunRequirements
+    from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
+
+    impl, run, tok = started(plat)
+    calls = []
+
+    def upstream(path, headers, body):
+        calls.append(body)
+        return 200, "application/json", json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
+    gw = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (ROUTE,), LEDGER,
+                       {"public": upstream}, run_budget=plat.cp.budget, run_id=run)
+    srv = serve_model_channel(tmp_path / "model.sock", gw.handle)
+
+    def call(n):
+        conn = _UnixConn(str(tmp_path / "model.sock"), 10)
+        try:
+            body = json.dumps({"model": "claude-haiku-5-5", "max_tokens": 64,
+                               "messages": [{"role": "user", "content": f"call {n}"}]})
+            conn.request("POST", "/v1/messages", body=body, headers={"Content-Type": "application/json"})
+            r = conn.getresponse()
+            return r.status, json.loads(r.read())
+        finally:
+            conn.close()
+    try:
+        status, body = call(1)
+        assert status == 429 and body["error"]["type"] == "budget_exhausted" and calls == []
+        assert plat.state("task", impl) == "RUNNING"                       # no checkpoint: T07 refused, call refused
+        assert call(2)[0] == 429 and calls == []
+        plat.cp.checkpoints.write(run_id=run, context_bundle_digest=BUNDLE_DIGEST)
+        assert call(3)[0] == 429 and calls == []
+        assert plat.state("task", impl) == "SUSPENDED" and plat.state("execution_run", run) == "SUSPENDED"
+    finally:
+        srv.shutdown()
+        srv.server_close()

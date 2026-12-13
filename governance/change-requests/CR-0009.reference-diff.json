@@ -1,0 +1,159 @@
+{
+ "rev7_attacks": {
+  "cases": 49,
+  "changed": {}
+ },
+ "rev8_attacks": {
+  "cases": 48,
+  "changed": {}
+ },
+ "rev9_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev10_attacks": {
+  "cases": 43,
+  "changed": {}
+ },
+ "rev11_attacks": {
+  "cases": 49,
+  "changed": {}
+ },
+ "rev12_attacks": {
+  "cases": 29,
+  "changed": {}
+ },
+ "rev13_attacks": {
+  "cases": 26,
+  "changed": {}
+ },
+ "rev14_attacks": {
+  "cases": 21,
+  "changed": {}
+ },
+ "rev15_attacks": {
+  "cases": 21,
+  "changed": {}
+ },
+ "rev16_attacks": {
+  "cases": 26,
+  "changed": {}
+ },
+ "rev17_attacks": {
+  "cases": 25,
+  "changed": {}
+ },
+ "rev18_attacks": {
+  "cases": 24,
+  "changed": {}
+ },
+ "rev19_attacks": {
+  "cases": 13,
+  "changed": {}
+ },
+ "rev20_attacks": {
+  "cases": 18,
+  "changed": {}
+ },
+ "rev21_attacks": {
+  "cases": 18,
+  "changed": {}
+ },
+ "rev23_attacks": {
+  "cases": 46,
+  "changed": {}
+ },
+ "rev24_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev25_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev26_attacks": {
+  "cases": 27,
+  "changed": {}
+ },
+ "rev27_attacks": {
+  "cases": 19,
+  "changed": {}
+ },
+ "rev28_attacks": {
+  "cases": 14,
+  "changed": {}
+ },
+ "rev29_attacks": {
+  "cases": 17,
+  "changed": {}
+ },
+ "rev30_attacks": {
+  "cases": 15,
+  "changed": {}
+ },
+ "lifecycle": {
+  "cases": 74,
+  "changed": {
+   "task and run lifecycle#0:T02 BLOCKED while the dependency is not SUCCEEDED": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#10:R16 cancels a run that never started": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#11:T03 refused when no runtime supports the profile": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#12:T22 returns a suspended verification to VERIFYING": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#13:T03 refused while another task holds the write lease": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#1:T01 refused while blocked": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#2:T07 refused without a checkpoint written through mw.checkpoint at the current ta": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#3:suspended run resumed (T07, R05, T11, T03+R06, R07+T04)": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#4:R08 superseded the old run and a new run was created": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#5:R10 RESUMING -> SUPERSEDED with a restart run": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#6:T14 refused when attempts are exhausted": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#7:T17 reopen refused without an ESCALATION approval": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#8:T17 reopened to READY with attempts reset": [
+    "pass",
+    null
+   ],
+   "task and run lifecycle#9:T16 needs a replanning class": [
+    "pass",
+    null
+   ],
+   "task_and_run#0:excursion ran": [
+    null,
+    "FAIL"
+   ]
+  }
+ }
+}
