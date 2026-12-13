@@ -36,7 +36,6 @@ import pytest  # noqa: E402
 
 from asmh.core.api import PolicyDenied, SqliteStateStore  # noqa: E402
 from asmh.core.transitions import rebuild  # noqa: E402
-from asmh.security.api import RunCredentials, SecretBroker  # noqa: E402
 from tests.dev.test_crash_recovery import KillStore, Killer  # noqa: E402
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation  # noqa: E402
 from tests.dev.test_runflow import RunPlatform, post, result, started  # noqa: E402
@@ -44,9 +43,12 @@ from tests.dev.test_runflow import RunPlatform, post, result, started  # noqa: E
 KILLS = int(os.environ.get("ASMH_COMPOSED_CRASH_KILLS", "20"))
 # K2 outbox effects that no owner's handler serves in the composed plane yet (they stay PENDING, even without a
 # crash). Pinned so that a new unowned effect fails the drill; each is an open composition item in the handoff.
-# credentials.revoke (B's broker) and verification.enqueue (D's controller) are composed since checkpoint 8; sandbox.*
-# wait for C's SandboxBackend under B's SandboxManager.
+# sandbox.* wait for C's SandboxBackend under B's SandboxManager.
 UNOWNED_OUTBOX = {"sandbox.create", "sandbox.destroy"}
+# Composed from checkpoint 8 (ControlPlane.credentials = B's broker, ControlPlane.verification registers D's
+# controller); a control plane without ControlPlane.credentials predates that and may leave them unowned. That the
+# checkpoint-8 plane owns both is asserted in test_integration_flow.py (integration owner's file).
+COMPOSED_FROM_CP8 = {"credentials.revoke", "verification.enqueue"}
 # C's EngineRuns.fencing_token returns the run's own token for an ended run, so runtime.* rows of a run that expired
 # while its effect was in flight are retried instead of dropped (reported to C, 2026-12-13); counted, not hidden.
 RETRIED_FOR_ENDED_RUNS = {"runtime.start", "runtime.negotiate", "runtime.resume", "runtime.cancel"}
@@ -59,7 +61,9 @@ def _platform(db: Path, ws: Path, *, killer: Killer | None = None):
     store = KillStore(db, clock=clock.dt)
     store.killer = killer
     p = RunPlatform(store, clock, ws)
-    p.cp.credentials(SecretBroker([], vault=lambda ref: "", log=lambda entry: None))
+    if hasattr(p.cp, "credentials"):
+        from asmh.security.api import SecretBroker
+        p.cp.credentials(SecretBroker([], vault=lambda ref: "", log=lambda entry: None))
     p.cp.verification(None, None)               # only its verification.enqueue owner is exercised here
     return p, store, clock
 
@@ -114,6 +118,28 @@ def _projections(store, machine):
         return list(u.projections.list(machine))
 
 
+def _credential_problems(p, store) -> list[str]:
+    """B's broker (composed from checkpoint 8): every EXPIRED run has a durable record:credential_revocation, and the
+    broker of the NEXT restart refuses each revoked run (RunCredentials re-applies the records)."""
+    from asmh.security.api import RunCredentials, SecretBroker
+    problems = []
+    revoked = {r.entity_id for r in _projections(store, "record:credential_revocation")}
+    expired = sorted(r.entity_id for r in _projections(store, "execution_run")
+                     if r.state == "EXPIRED" and r.entity_id not in revoked)
+    if expired:
+        problems.append(f"expired runs whose broker credentials were never revoked: {expired}")
+    restarted = SecretBroker([], vault=lambda ref: "", log=lambda entry: None)
+    RunCredentials(p.cp.engine, restarted)
+    for rid in sorted(revoked):
+        try:
+            restarted.inject(run_id=rid, project_id="prj_x", role="builder", handle="cred:none", host="h", port=1)
+            problems.append(f"broker injected for revoked run {rid} after restart")
+        except PolicyDenied as e:
+            if "revoked" not in str(e):
+                problems.append(f"broker refused revoked run {rid} for another reason: {e}")
+    return problems
+
+
 def drill(tmp: Path, kill_at: int) -> dict:
     got = _spawn(tmp, f"kill-{kill_at}", kill_at)
     problems: list[str] = []
@@ -148,8 +174,9 @@ def drill(tmp: Path, kill_at: int) -> dict:
         with store.read() as u:
             rows = u.outbox.due(float("inf"), 500)
         unowned = sorted({o.effect for o in rows if o.effect not in owned})
-        if set(unowned) - UNOWNED_OUTBOX:
-            problems.append(f"new unowned outbox effects: {sorted(set(unowned) - UNOWNED_OUTBOX)}")
+        allowed = UNOWNED_OUTBOX | (set() if hasattr(p.cp, "credentials") else COMPOSED_FROM_CP8)
+        if set(unowned) - allowed:
+            problems.append(f"new unowned outbox effects: {sorted(set(unowned) - allowed)}")
         ended = ("EXPIRED", "FAILED", "CANCELLED", "SUPERSEDED", "REJECTED", "COMPLETED")
         retried = [o for o in rows if o.effect in owned and o.effect in RETRIED_FOR_ENDED_RUNS
                    and runs.get(o.args.get("entity_id")) is not None
@@ -166,20 +193,8 @@ def drill(tmp: Path, kill_at: int) -> dict:
             resumed = [e.subject_id for e in u.events.since(0) if e.envelope.get("transition_id") in ("R06", "R07")]
         if resumed:
             problems.append(f"runs resumed after a crash: {resumed}")
-        revoked = {r.entity_id for r in _projections(store, "record:credential_revocation")}
-        expired = sorted(r.entity_id for r in _projections(store, "execution_run")
-                         if r.state == "EXPIRED" and r.entity_id not in revoked)
-        if expired:
-            problems.append(f"expired runs whose broker credentials were never revoked: {expired}")
-        restarted = SecretBroker([], vault=lambda ref: "", log=lambda entry: None)    # the next restart's broker
-        RunCredentials(p.cp.engine, restarted)
-        for rid in sorted(revoked):
-            try:
-                restarted.inject(run_id=rid, project_id="prj_x", role="builder", handle="cred:none", host="h", port=1)
-                problems.append(f"broker injected for revoked run {rid} after restart")
-            except PolicyDenied as e:
-                if "revoked" not in str(e):
-                    problems.append(f"broker refused revoked run {rid} for another reason: {e}")
+        if hasattr(p.cp, "credentials"):
+            problems += _credential_problems(p, store)
         # progress: the plane continues from what the log says
         builds = [t for t in tasks.values() if t.data.get("kind") == "IMPLEMENTATION"]
         if builds and builds[0].state not in ("VERIFYING",):
