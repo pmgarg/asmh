@@ -3222,7 +3222,7 @@
    }
   },
   "S1.4.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3231,7 +3231,8 @@
     "tests/dev/test_policy_floor_runs.py",
     "tests/dev/test_policy_review12.py",
     "governance/handoffs/phase1-ws-b-review-12.md",
-    "tests/dev/test_policy_floor_credentials.py"
+    "tests/dev/test_policy_floor_credentials.py",
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -3300,7 +3301,10 @@
     "tests/dev/test_policy_floor_credentials.py::test_path_parameters_naming_credentials_are_denied",
     "tests/dev/test_policy_floor_credentials.py::test_the_whole_credential_directory_is_refused_not_only_private_keys",
     "tests/dev/test_policy_floor_credentials.py::test_ordinary_commands_are_not_mistaken_for_credential_reads",
-    "tests/dev/test_policy_floor_credentials.py::test_write_content_mentioning_a_credential_path_is_not_a_credential_access"
+    "tests/dev/test_policy_floor_credentials.py::test_write_content_mentioning_a_credential_path_is_not_a_credential_access",
+    "tests/dev/test_dep_install_hashes.py::test_agent_installs_without_recorded_hashes_are_denied",
+    "tests/dev/test_dep_install_hashes.py::test_hash_or_lockfile_installs_and_local_builds_pass_the_floor",
+    "tests/dev/test_dep_install_hashes.py::test_remote_direct_references_are_not_local"
    ],
    "code_refs": [
     "asmh/policy/engine.py",
@@ -3312,7 +3316,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.4.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3322,7 +3326,8 @@
     "tests/dev/test_policy_toolchain_platforms.py",
     "governance/handoffs/phase1-ws-b-review-12.md",
     "tests/dev/test_policy_high_water.py",
-    "tests/dev/test_policy_mandatory.py"
+    "tests/dev/test_policy_mandatory.py",
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -3378,7 +3383,9 @@
     "tests/dev/test_policy_mandatory.py::test_every_case_is_a_valid_k6_input_with_trusted_identities",
     "tests/dev/test_policy_mandatory.py::test_a_query_that_allows_or_fails_flags_every_case",
     "tests/dev/test_policy_mandatory.py::test_weakened_bundle_with_rewritten_tests_is_refused",
-    "tests/dev/test_policy_floor.py::test_a_bundle_that_allows_everything_is_refused_at_load"
+    "tests/dev/test_policy_floor.py::test_a_bundle_that_allows_everything_is_refused_at_load",
+    "tests/dev/test_policy_high_water.py::test_activation_checks_and_advances_the_high_water_atomically",
+    "tests/dev/test_policy_high_water.py::test_advance_revalidates_against_the_state_it_writes_over"
    ],
    "code_refs": [
     "asmh/policy/bundle.py",
@@ -3497,13 +3504,14 @@
    ]
   },
   "S1.4.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
     "tests/dev/test_identity_tools.py",
     "governance/handoffs/phase1-ws-b-batch-10.md",
-    "https://github.com/pmgarg/asmh/actions/runs/49082553179"
+    "https://github.com/pmgarg/asmh/actions/runs/49082553179",
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "evidence_scope": "COMPONENT",
@@ -3535,7 +3543,9 @@
     "tests/dev/test_role_sandbox.py::test_every_role_probe_checks_event_log_isolation",
     "tests/dev/test_identity_tools.py::test_api_token_verifier_run_human_stale_and_unknown",
     "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only",
-    "tests/dev/test_role_sandbox.py::test_guest_classifies_a_non_gateway_answer"
+    "tests/dev/test_role_sandbox.py::test_guest_classifies_a_non_gateway_answer",
+    "tests/dev/test_sandbox_program_cells.py::test_d7_the_guest_finds_and_reaches_no_signer_or_kms_socket",
+    "tests/dev/test_sandbox_program_cells.py::test_a_refused_tee_write_is_scored_by_the_write_not_by_tee_copying_stdin"
    ],
    "code_refs": [
     "asmh/security/roles.py",
@@ -3682,13 +3692,14 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_egress_proxy.py",
     "tests/dev/test_role_sandbox.py",
     "governance/handoffs/phase1-ws-b-batch-05c.md",
     "tests/dev/test_run_effects.py",
-    "governance/handoffs/phase1-ws-b-review-12.md"
+    "governance/handoffs/phase1-ws-b-review-12.md",
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -3724,7 +3735,9 @@
     "tests/dev/test_egress_proxy.py::test_p09_tunnel_sni_must_name_the_checked_destination",
     "tests/dev/test_egress_proxy.py::test_p09_tunnel_without_tls_is_refused",
     "tests/dev/test_egress_proxy.py::test_p09_forwarded_host_header_cannot_redirect_the_request",
-    "tests/dev/test_egress_proxy.py::test_p09_sni_parser_refuses_malformed_and_ech"
+    "tests/dev/test_egress_proxy.py::test_p09_sni_parser_refuses_malformed_and_ech",
+    "tests/dev/test_egress_proxy.py::test_p09_guest_tunnel_cells_score_the_real_proxy",
+    "tests/dev/test_role_sandbox.py::test_proxy_cells_cover_both_proxy_classes"
    ],
    "code_refs": [
     "asmh/security/egress_proxy.py",
@@ -5340,11 +5353,12 @@
    "evidence_scope": "INTEGRATED"
   },
   "S1.10.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
-    "governance/handoffs/phase1-ws-b-batch-02.md"
+    "governance/handoffs/phase1-ws-b-batch-02.md",
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -5367,7 +5381,8 @@
     "tests/dev/test_evidence.py::test_rfc8785_section_3_2_2_example_both_implementations",
     "tests/dev/test_evidence.py::test_cross_implementation_canonicalisation",
     "tests/dev/test_evidence.py::test_evidence_payload_is_canonical_and_round_trips",
-    "tests/dev/test_evidence.py::test_revocation_signers"
+    "tests/dev/test_evidence.py::test_revocation_signers",
+    "tests/dev/test_signer_endpoint.py::test_d7_verification_results_are_signed_only_with_their_execution_claims"
    ],
    "code_refs": [
     "asmh/thread/evidence.py",
@@ -5862,10 +5877,11 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
-    "governance/handoffs/phase1-ws-b-batch-06.md"
+    "governance/handoffs/phase1-ws-b-batch-06.md",
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -5885,10 +5901,16 @@
     "tests/dev/test_dependency_admission.py::test_young_legitimate_package_is_ask_not_deny",
     "tests/dev/test_dependency_admission.py::test_scoped_script_approval_and_profiles",
     "tests/dev/test_dependency_admission.py::test_transitive_closure_takes_the_worst",
-    "tests/dev/test_dependency_admission.py::test_only_the_active_digest_verified_policy_is_accepted"
+    "tests/dev/test_dependency_admission.py::test_only_the_active_digest_verified_policy_is_accepted",
+    "tests/dev/test_dep_install_hashes.py::test_the_admitted_closure_is_installed_by_its_recorded_hashes",
+    "tests/dev/test_dep_install_hashes.py::test_an_artifact_whose_bytes_differ_from_the_recorded_hash_is_refused_by_the_installer",
+    "tests/dev/test_dep_install_hashes.py::test_a_requirement_outside_the_admitted_closure_is_refused",
+    "tests/dev/test_dep_install_hashes.py::test_nothing_runs_without_a_full_allow_and_a_recorded_hash",
+    "tests/dev/test_dep_install_hashes.py::test_a_hash_mismatch_is_refused_at_admission_before_any_install"
    ],
    "code_refs": [
-    "asmh/security/admission.py"
+    "asmh/security/admission.py",
+    "asmh/security/dep_install.py"
    ],
    "evidence_scope": "COMPONENT"
   },
