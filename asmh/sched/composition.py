@@ -53,7 +53,8 @@ from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
-from asmh.sched.design_stage import DesignStagePredicates, approved_criteria, artifact_binds, compilation_of
+from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria, artifact_binds,
+                                    compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
@@ -241,6 +242,7 @@ class ControlPlane:
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
         self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
+        self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt)   # reviews, ADRs, checks
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),

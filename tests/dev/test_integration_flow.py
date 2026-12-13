@@ -1493,6 +1493,47 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     assert adv() == []
 
 
+def test_agent_design_records_reach_implementation_only_through_an_independent_review(store):
+    """Phase 1 fallbacks with agent-drafted records (EXPERT_REVIEW_ROUTE, MANUAL_DESIGN_RECORD): a research plan and
+    a design compilation submitted by agent runs (A's committers stamp the run as submitter) get one REVIEW request
+    each from the design-stage controller, with the run listed as author (separation of duties). Only after a
+    reviewer grants them does the router fire P05 and, with the architecture checks the controller then registers
+    and D's protected tests, P07. A new design version needs a new review."""
+    from asmh.sched import design_stage as DSM
+    p = Platform(store)
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    elic = to_requirements(p)
+    rid, spec = approved_requirement(p, elic)
+    p.grant(spec, OWNER)
+    assert adv() == ["Q02", "P03"]
+    agent = {"id": "research:run_01J00000000000000000000001", "kind": "agent_role"}
+    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
+    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
+    rec = DSM.put_artifact(p.eng, DSM.RESEARCH_PLAN, plan, project_id=p.prj, actor=agent, idempotency_key="rp-1")
+    assert adv() == []
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {rec.entity_id}"]
+    assert p.cp.design_stage.step(p.prj) == []                              # one request per digest
+    (review,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]
+    assert thaw(review.data["authors"]) == [agent["id"]]
+    p.grant(review.entity_id, REVIEWER)
+    assert adv() == ["P05"]
+    p.tick()
+    planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+    did = new_id("art")
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": compilation(p),
+                                                 "submitted_by": planner},
+                     project_id=p.prj, actor=planner, idempotency_key="dc-1")
+    protected_tests(p, compilation(p))
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
+    assert adv() == []                                                       # not reviewed: P07 refused
+    (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
+    assert thaw(dr.data["authors"]) == [planner["id"]]
+    p.grant(dr.entity_id, REVIEWER)
+    assert adv() == []                                                       # architecture checks not registered
+    assert p.cp.design_stage.step(p.prj) == [f"architecture checks registered {did}"]
+    assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
+
+
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
     p = Platform(store)
     with pytest.raises(ValidationError, match="offered twice"):
