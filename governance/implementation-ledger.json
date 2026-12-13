@@ -3222,12 +3222,13 @@
    }
   },
   "S1.4.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
     "tests/dev/test_policy_bundles.py",
-    "governance/handoffs/phase1-ws-b-batch-01.md"
+    "governance/handoffs/phase1-ws-b-batch-01.md",
+    "tests/dev/test_policy_floor_runs.py"
    ],
    "independent_review": null,
    "candidate": {
@@ -3269,7 +3270,17 @@
     "tests/dev/test_run_permissions.py::test_no_verified_bundle_denies_every_call",
     "tests/dev/test_run_permissions.py::test_ask_requests_once_then_a_grant_allows",
     "tests/dev/test_run_permissions.py::test_ask_denied_or_expired_answers_deny",
-    "tests/dev/test_run_permissions.py::test_without_an_approval_service_ask_is_returned_as_is"
+    "tests/dev/test_run_permissions.py::test_without_an_approval_service_ask_is_returned_as_is",
+    "tests/dev/test_policy_floor_runs.py::test_compound_commands_whose_every_part_is_allowed_pass_the_floor",
+    "tests/dev/test_policy_floor_runs.py::test_a_compound_with_one_floor_part_or_unparseable_is_denied",
+    "tests/dev/test_policy_floor_runs.py::test_deeply_nested_shells_are_denied_not_followed_forever",
+    "tests/dev/test_policy_floor_runs.py::test_write_root_comes_only_from_the_trusted_confinement",
+    "tests/dev/test_policy_floor_runs.py::test_writes_outside_the_trusted_workspace_are_denied",
+    "tests/dev/test_policy_floor_runs.py::test_no_effect_kinds_write_only_their_outputs",
+    "tests/dev/test_policy_floor_runs.py::test_other_kinds_cannot_use_outputs_to_escape_the_workspace",
+    "tests/dev/test_policy_floor_runs.py::test_real_decider_on_the_base_bundle",
+    "tests/dev/test_policy_floor_runs.py::test_real_decider_without_confinement_denies_every_write",
+    "tests/dev/test_policy_floor_runs.py::test_real_decider_test_author_writes_only_outputs"
    ],
    "code_refs": [
     "asmh/policy/engine.py",

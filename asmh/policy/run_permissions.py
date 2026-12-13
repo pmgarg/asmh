@@ -12,8 +12,11 @@ logged as a `policy.decided` event (decide(), never recheck()).
 * subject: the run as an agent role: `{principal: <run_id>, kind: agent_role, role, run_id, task_id, task_kind,
   fencing_token}`; role and task kind come from committed state through `context_of(run)`.
 * `context_of(run)` -> `{"role", "task_kind", "project": {id, profile[], risk_class, lifecycle_state},
-  "data_classes": [...], "context": {"time", ...}, "budget": {"remaining_usd"}?}` (the K6 input parts the control
-  plane knows; `history` is filled by the engine). A request for another run, lease or fencing token is refused
+  "data_classes": [...], "context": {"time", ...}, "budget": {"remaining_usd"}?, "confinement": {"workspace_root",
+  "outputs_root"}?}` (the K6 input parts the control plane knows; `history` is filled by the engine). `confinement`
+  is NOT part of the K6 input: it is the run's trusted write roots (from its sandbox plan, as the runtime sees the
+  paths), handed to the deny floor beside the input and recorded in the decision log. Without it every write is
+  DENY write_outside_workspace; a `workspace_root` in the tool params is DENY untrusted_workspace_root. A request for another run, lease or fencing token is refused
   before anything is decided.
 * ASK: exactly as the PEP handles it. A GRANTED approval for this (tool.call, tool, params digest) under the current
   bundle answers ALLOW (reason `ask_approval_granted`); otherwise an ASK approval is requested once per scope and the
@@ -27,6 +30,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.policy.floor import Confinement
 from asmh.policy.pep import DEFAULT_REJECTION_LIMIT, ApprovalRequired, PolicyEnforcementPoint
 
 ACTION_TYPE = "tool.call"
@@ -63,8 +67,10 @@ class RunPermissionDecider:
         self.pep = PolicyEnforcementPoint(engine, approvals=approvals, rejection_limit=rejection_limit)
 
     def decide(self, run: Any, request: Mapping[str, Any]) -> dict[str, Any]:
-        inp = permission_input(run, request, self.context_of(run))
-        d = dict(self.engine.decide(inp))               # logged (policy.decided) before anything is answered
+        ctx = self.context_of(run)
+        inp = permission_input(run, request, ctx)
+        conf = Confinement.from_mapping(thaw(ctx).get("confinement"))
+        d = dict(self.engine.decide(inp, confinement=conf))               # logged (policy.decided) before anything is answered
         if d["decision"] == "DENY":
             if self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
                 return {**d, "reasons": list(d["reasons"]) + ["rejection_limit_reached"]}
