@@ -134,7 +134,10 @@ def test_missing_inputs_leave_the_request_waiting_with_nothing_recorded(b):
     def waiting(**over):
         (act,) = b.vc.work(b.p.prj, build_job=b.jobs(**over))
         assert act["action"] == "WAITING" and b.p.proj("task", b.task).data.get("obligation_set") is None
-    waiting()                                                                      # no K5 design compilation yet
+    bad = compilation(b.p.prj, b.rid, [("TO-ADD", 2, [b.crit])])
+    del bad["artifact_type"]                                                       # the current design record is not K5
+    IF.manual_design(b.p, bad, review=False)
+    waiting()                                                                      # -> no compilation: nothing to verify
     b.design()
     waiting(run_result_of=lambda view, d, run_id: None)                            # no run result
     waiting(run_result_of=lambda view, d, run_id: {"claims": []})                  # a result without a commit
