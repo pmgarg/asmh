@@ -99,3 +99,18 @@ refused that principal as approver, which deadlocked single-owner projects and t
 `spec_submitted_by` and Q01 payload `submitted_by`. operator_allowed unchanged. Test
 `test_whoever_submits_the_spec_can_still_grant_it` (owner submits and the same owner grants -> APPROVED; the operator
 submits on an evaluation project and the owner grants -> APPROVED); it fails with the old actor.
+
+## cp14c: ScriptedAgent for PiTrial; the builder workspace is a clone of the project repository
+
+* `asmh.adapters.api.ScriptedAgent(sock_path, plan)` (asmh/adapters/scripted_agent.py): a model-free agent on the
+  run's model socket (the provider behind B's routed gateway). Only the model is scripted; the Pi runtime, sandbox,
+  probes, B2 endpoints, C's three run guards and the pipeline are real. `plan(task_kind, task_id)` -> actions:
+  ("write", path, content), ("shell", cmd) -> {{shell}}, ("commit", message) -> {{commit}}, (kind, target, body)
+  -> `propose` with {{...}} expanded, ("text", final). Turn n = number of assistant messages, so runs are
+  independent. The Pi prompt now names the task id: "for one <KIND> task (<task id>)".
+* `PiTrial.bind(..., repo_of=pid -> repo)`: the project workspace is a clone of that repository.
+  `PiTrial.workspace_path(pid)`: the sandbox never pushes (no network, no repository mount); the integration side
+  fetches the candidate commit from that path.
+* Test tests/dev/test_scripted_agent.py: a builder run on the real path writes a file, commits it, proposes
+  merge.request naming {{commit}}; the run reaches COMPLETED and the task VERIFYING with no stand-in among C's guards;
+  run_result_of gives the same commit; the bare repository fetches it.

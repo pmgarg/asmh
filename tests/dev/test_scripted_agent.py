@@ -1,0 +1,147 @@
+"""ScriptedAgent (asmh.adapters.api) on PiTrial: a scripted model behind the real Pi runtime, so a trial composes the
+whole run path with no stand-in among C's guards (runtime_negotiable, run_result_valid, proposals_settled). A builder
+run writes a file, commits it with the shell tool, proposes merge.request naming {{commit}}, and the K1 result the
+runtime submits names the same commit (read back with run_result_of)."""
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from asmh.adapters.api import PiTrial, ScriptedAgent, run_result_of
+from asmh.adapters.scripted_agent import turn_events
+from asmh.adapters.pi.model_channel import unix_transport
+from asmh.core.api import InMemoryStateStore, ReadView, thaw
+from asmh.req.api import proposal_committers
+from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
+from asmh.security.api import RunRequirements
+from tests.dev.greenfield import AllowStandIn
+from tests.dev.k1_support import POLICY_BUNDLE
+from tests.dev.test_integration_flow import (DIRECTORY, RUN_KEYS, UNOWNED_EFFECTS, UNOWNED_GUARDS,
+                                             CheckpointControlPlane, Clock, Jobs, Platform, standin, standin_effect,
+                                             to_implementation)
+from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
+from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
+from tests.dev.test_runflow import MINE, MODEL, AllowAll
+
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+APP = "def approve(expense):\n    expense['status'] = 'APPROVED'\n    return expense\n"
+
+
+class TrialPlatform(Platform):
+    """The integration Platform with the trial's runtime guards (C's, real) instead of their stand-ins."""
+
+    def __init__(self, store, clock, **cp_kw):
+        self.store, self.clock, self.jobs, self.evidence = store, clock, Jobs(), None
+        self.cp = CheckpointControlPlane(store, DIRECTORY, clock, review_jobs=self.jobs,
+                                         standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
+                                         standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS}, **cp_kw)
+        self.eng, self.leases, self.approvals, self.req = (self.cp.engine, self.cp.leases, self.cp.approvals,
+                                                           self.cp.requirements)
+        self.owners, self.standins = self.cp.owners, self.cp.standins
+        self.prj = None
+
+
+def _debug(p, agent, run, impl):
+    from asmh.adapters.scripted_agent import _system
+    with p.store.read() as u:
+        rec = u.projections.get("record:run_result", run)
+        errs = [(i.effect, i.last_error) for i in u.outbox.items() if i.last_error]
+    return (p.state("execution_run", run), len(agent.requests),
+            rec and {k: v for k, v in thaw(rec.data).items() if k != "result"}, rec and thaw(rec.data)["result"].get("failure"), rec and thaw(rec.data)["result"].get("final_message"), errs)
+
+
+def plan(kind, task_id):
+    if kind != "IMPLEMENTATION":
+        return [("text", "nothing to do")]
+    return [("write", "app/approve.py", APP),
+            ("commit", "approve expenses"),
+            ("merge.request", None, {"source_branch": f"task/{task_id}", "target_branch": "main",
+                                     "commit": "{{commit}}"}),
+            ("text", "Implemented approve; merge requested for {{commit}}.")]
+
+
+@pytest.fixture
+def trial(tmp_path, pi_image):  # noqa: F811
+    clock = Clock()
+    store = InMemoryStateStore(clock=clock.dt)
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model").chmod(0o777)
+    agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)
+    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at)
+    p = TrialPlatform(store, clock, workspace_of=lambda run: None, **t.control_plane_kwargs())
+    merges = []
+    bare, seed = tmp_path / "product.git", tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    subprocess.run(["git", "clone", "-q", str(bare), str(seed)], check=True, capture_output=True)
+    (seed / "README.md").write_text("expense approval\n")
+    g = ["git", "-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@x.invalid"]
+    subprocess.run(g + ["add", "-A"], check=True)
+    subprocess.run(g + ["commit", "-qm", "seed"], check=True)
+    subprocess.run(g + ["push", "-q", "origin", "HEAD:main"], check=True, capture_output=True)
+
+    def merge_request(ctx):                      # A/D compose the real merge-request committer; this one records
+        merges.append(thaw(ctx.body))
+        return Committed("record:merge_request", f"mr-{ctx.run.run_id}", 1)
+    cs = planner_committers(p.eng, p.leases)
+    cs.update(proposal_committers(p.req))
+    cs["merge.request"] = merge_request
+    t.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
+               ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+               transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
+               requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
+           run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE,
+           model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
+           state_dirs=(str(tmp_path / "state"),),
+           pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
+           repo_of=lambda pid: bare)
+    t.bare = bare
+    yield t, p, agent, merges
+    t.close()
+    agent.close()
+    store.close()
+
+
+def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit(trial):
+    t, p, agent, merges = trial
+    assert not set(MINE) & set(p.standins)                     # C's three run guards are real here
+    _rid, impl = to_implementation(p, budget=BUDGET)
+    p.tick()
+    task = p.proj("task", impl)
+    assert task.state == "LEASED"
+    run = task.data["current_run_id"]
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
+        _debug(p, agent, run, impl)
+    assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
+    assert p.state("task", impl) == "VERIFYING"                # T06: proposals settled, real guards
+    with p.store.read() as u:
+        result = run_result_of(ReadView(u), thaw(u.projections.get("task", impl).data), run)
+    assert result is not None and len(merges) == 1, (len(agent.requests), list(agent.runs), result["final_message"][:1500])
+    assert merges[0]["commit"] == result["commit"] and "app/approve.py" in result["changed_files"]
+    ws = t.workspace_path(p.prj)                               # a clone of the project repository
+    shown = subprocess.run(["git", "-C", str(ws), "show", f"{result['commit']}:app/approve.py"],
+                           capture_output=True, text=True)
+    assert shown.stdout == APP, shown.stderr
+    assert subprocess.run(["git", "-C", str(ws), "show", f"{result['commit']}:README.md"], capture_output=True,
+                          text=True).stdout == "expense approval\n"
+    # no push from the sandbox (no network, no repository mount): the integration side fetches the candidate
+    subprocess.run(["git", "-C", str(t.bare), "fetch", "-q", str(ws), f"{result['commit']}:refs/heads/task/{impl}"],
+                   check=True)
+    assert [m.get("text") or m["tools"][0]["name"] for m in agent.runs[impl]][:3] == ["write", "shell", "propose"]
+
+
+def test_the_plan_is_per_task_and_expands_tool_outputs():
+    """Model-free unit: turn n of a run is chosen by the number of assistant messages; {{commit}} comes from the
+    commit action's tool result of THIS run."""
+    a = ScriptedAgent.__new__(ScriptedAgent)
+    sha = "a" * 40
+    acts = [("commit", "m"), ("merge.request", None, {"commit": "{{commit}}"})]
+    first = a._turn(acts, 0, {})
+    assert first["tools"][0]["name"] == "shell" and "rev-parse HEAD" in first["tools"][0]["input"]["command"]
+    second = a._turn(acts, 1, {"toolu_s0": f"{sha}\n[exit code: 0]"})
+    assert second["tools"][0]["input"] == {"kind": "merge.request", "body": {"commit": sha}}
+    assert a._turn(acts, 2, {}) == {"text": "done"}
+    ev = turn_events(second, 1)
+    assert ev[1]["content_block"]["id"] == "toolu_s1"

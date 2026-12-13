@@ -1,0 +1,215 @@
+"""A scripted, model-free agent for trials on the real runtime (PiTrial): it speaks the Anthropic Messages streaming
+protocol on the run's model socket (as the provider behind B's routed gateway) and answers each run from a plan.
+
+Only the MODEL is replaced. The Pi runtime, the ASMH extension and tools, the shim, the container sandbox and its
+probes, the B2 endpoints, the run guards, the proposal pipeline and the gateway's budget reservation all run for real.
+A scripted run is never evidence about model behaviour (SI-01; real-model runs go through the KVM runner).
+
+The plan is `plan(task_kind, task_id) -> list of actions`, asked once per run on its first model call (the task is
+named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action is one model turn:
+
+    ("write", path, content)          the `write` tool
+    ("shell", command)                the `shell` tool; its output (exit line removed) becomes {{shell}}
+    ("commit", message)               `git add -A`, commit and `git rev-parse HEAD` via `shell`; HEAD becomes {{commit}}
+    (kind, target, body)              `propose` (target may be None); every string in body/target is expanded:
+                                      {{shell}} and {{commit}} are taken from the earlier tool results of THIS run
+    ("text", final)                   the final answer (ends the run; one is added when the plan has none)
+
+The runtime itself commits the workspace and submits the K1 result, so result fields come from the run.
+Turn n of a run is the number of assistant messages already in the request, so concurrent runs are independent and
+a repeated request gets the same answer."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socketserver
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+Action = Sequence[Any]
+Plan = Callable[[str, str], Sequence[Action]]
+TASK_RE = re.compile(r"for one ([A-Z_]+) task \(([a-z]+_[0-9A-Za-z]+)\)")
+SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
+EXIT_RE = re.compile(r"\n?\[exit code: [^\]]*\]\s*$")
+COMMIT_CMD = ("git add -A -- . ':(exclude).asmh' && git -c user.name=asmh-run -c user.email=run@asmh.invalid commit -q --no-verify -m {msg} "
+              "; git rev-parse HEAD")
+
+
+def _sse(events: list[dict[str, Any]]) -> bytes:
+    return b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events)
+
+
+def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
+    """One assistant message as Anthropic Messages stream events: tool_use blocks, then an optional text block."""
+    ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
+                                                "model": "scripted", "content": [], "stop_reason": None,
+                                                "stop_sequence": None,
+                                                "usage": {"input_tokens": 10, "output_tokens": 1}}}]
+    i = 0
+    for k, call in enumerate(turn.get("tools", [])):
+        tid = call.get("id") or f"toolu_{n}_{k}"
+        ev += [{"type": "content_block_start", "index": i,
+                "content_block": {"type": "tool_use", "id": tid, "name": call["name"], "input": {}}},
+               {"type": "content_block_delta", "index": i,
+                "delta": {"type": "input_json_delta", "partial_json": json.dumps(call["input"])}},
+               {"type": "content_block_stop", "index": i}]
+        i += 1
+    if turn.get("text"):
+        ev += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
+               {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": turn["text"]}},
+               {"type": "content_block_stop", "index": i}]
+    stop = "tool_use" if turn.get("tools") else "end_turn"
+    ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+            "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
+    return ev
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
+    return ""
+
+
+def _system(req: dict[str, Any]) -> str:
+    s = _text(req.get("system"))
+    first = next((m for m in req.get("messages", []) if m.get("role") == "user"), None)
+    return s + "\n" + (_text(first.get("content")) if first else "")
+
+
+def _tool_results(req: dict[str, Any]) -> dict[str, str]:
+    out = {}
+    for m in req.get("messages", []):
+        if m.get("role") == "user" and isinstance(m.get("content"), list):
+            for c in m["content"]:
+                if isinstance(c, dict) and c.get("type") == "tool_result":
+                    out[c.get("tool_use_id")] = _text(c.get("content"))
+    return out
+
+
+def _expand(value: Any, env: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        for k, v in env.items():
+            value = value.replace("{{" + k + "}}", v)
+        return value
+    if isinstance(value, dict):
+        return {k: _expand(v, env) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand(v, env) for v in value]
+    return value
+
+
+def _quote(s: str) -> str:
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+class ScriptedAgent:
+    """`ScriptedAgent(sock_path, plan)`; `requests` keeps every model request (the runtime's prompt and bundle), and
+    `runs[task_id]` the turns answered per task. `close()` stops the socket server."""
+
+    def __init__(self, sock_path: str | os.PathLike, plan: Plan):
+        self.path, self.plan = Path(sock_path), plan
+        self.requests: list[dict[str, Any]] = []
+        self.runs: dict[str, list[dict[str, Any]]] = {}
+        self._plans: dict[tuple[str, str], list[Action]] = {}
+        self._lock = threading.Lock()
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):                      # noqa: N802
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                data = _sse(outer.answer(body))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+
+        if self.path.exists():
+            self.path.unlink()
+        self.srv = _Srv(str(self.path), H)
+        os.chmod(self.path, 0o666)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    # ------------------------------------------------------------------------------------------- one answer
+    def answer(self, req: dict[str, Any]) -> list[dict[str, Any]]:
+        with self._lock:
+            self.requests.append(req)
+        m = TASK_RE.search(_system(req))
+        n = sum(1 for x in req.get("messages", []) if x.get("role") == "assistant")
+        if m is None:
+            turn = {"text": "No task named in the prompt: nothing to do."}
+            return turn_events(turn, n)
+        kind, task_id = m.group(1), m.group(2)
+        with self._lock:
+            if (kind, task_id) not in self._plans:
+                self._plans[(kind, task_id)] = [tuple(a) for a in (self.plan(kind, task_id) or ())]
+            actions = self._plans[(kind, task_id)]
+        turn = self._turn(actions, n, _tool_results(req))
+        with self._lock:
+            self.runs.setdefault(task_id, []).append(turn)
+        return turn_events(turn, n)
+
+    @staticmethod
+    def _turn(actions: list[Action], n: int, results: dict[str, str]) -> dict[str, Any]:
+        env: dict[str, str] = {}
+        for i in range(min(n, len(actions))):
+            out = results.get(f"toolu_s{i}")
+            if out is None:
+                continue
+            if actions[i][0] == "shell":
+                env["shell"] = EXIT_RE.sub("", out).strip()
+            elif actions[i][0] == "commit":
+                shas = SHA_RE.findall(out)
+                if shas:
+                    env["commit"] = shas[-1]
+        if n >= len(actions):
+            return {"text": "done"}
+        a = actions[n]
+        tid = f"toolu_s{n}"
+        if a[0] == "text":
+            return {"text": str(a[1])}
+        if a[0] == "write":
+            return {"tools": [{"id": tid, "name": "write", "input": {"path": a[1], "content": _expand(a[2], env)}}]}
+        if a[0] == "shell":
+            return {"tools": [{"id": tid, "name": "shell", "input": {"command": _expand(a[1], env)}}]}
+        if a[0] == "commit":
+            return {"tools": [{"id": tid, "name": "shell",
+                               "input": {"command": COMMIT_CMD.format(msg=_quote(str(a[1])))}}]}
+        kind, target, body = a[0], (a[1] if len(a) > 1 else None), (a[2] if len(a) > 2 else {})
+        args: dict[str, Any] = {"kind": kind, "body": _expand(body, env)}
+        if target is not None:
+            args["target"] = _expand(target, env)
+        return {"tools": [{"id": tid, "name": "propose", "input": args}]}
+
+    def tool_results(self, task_id: str | None = None) -> list[str]:
+        """Text of the tool results the runtime sent back (for one task when named), in order."""
+        out: list[str] = []
+        for req in self.requests:
+            m = TASK_RE.search(_system(req))
+            if task_id is not None and (m is None or m.group(2) != task_id):
+                continue
+            res = _tool_results(req)
+            out = [v for _, v in sorted(res.items(), key=lambda kv: (len(kv[0] or ""), kv[0] or ""))] if task_id is not None else out + list(res.values())
+        return out
+
+    def close(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class _Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+__all__ = ["ScriptedAgent", "turn_events", "Plan", "Action"]
