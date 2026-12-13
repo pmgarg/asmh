@@ -3065,7 +3065,7 @@ def test_operator_report_counts_every_outcome_and_audits_every_act():
         audit_sample(log, batch_id="")
     rep = operator_report(log, audit=b, clearance=audit_clearance(b, [], {}, trust()), audit_minutes=24,
                           human_review_rate=75)
-    assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0}
+    assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0, "PENDING": 0}
     assert rep["decisions"]["SPEC_SUBMIT"]["SUBMIT"] == 6 and rep["decisions"]["REGISTER_MANIFEST"]["REGISTER"] == 4
     assert rep["decisions"]["ESCALATION"]["LEFT_OPEN"] == 1 and rep["audit_cost_usd"] == 30.0
     assert rep["audit"]["population_digest"] == b.population_digest and rep["qualification_blocked_for"] == []
@@ -3220,3 +3220,89 @@ def test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_hum
 def test_operator_never_registers_on_a_production_project(store):
     p, op, pv, _ = _manifest_world(store, evaluation=False)
     assert op.register_manifests(p.prj, pv) == [] and op.log == [] and pv.manifest_ready(p.prj)[0] is False
+
+
+# ------------------------------------------------------------------ checkpoint 13 re-review N06: crash-safe operator acts
+class _Crash(BaseException):
+    """A process death between two steps (not an AsmhError: nothing may catch and record it)."""
+
+
+class _CrashingPort:
+    """Wraps an owner's port; `method` dies before or after the real call."""
+    def __init__(self, real, method, when):
+        self._real, self._method, self._when = real, method, when
+
+    def __getattr__(self, name):
+        attr = getattr(self._real, name)
+        if name != self._method:
+            return attr
+
+        def call(*a, **kw):
+            if self._when == "before":
+                raise _Crash()
+            out = attr(*a, **kw)
+            raise _Crash()
+        return call
+
+
+def _fresh_operator(op):
+    from asmh.evals.operator import EvaluationOperator
+    return EvaluationOperator(op.store, op.rule_check, qa_manifests=op.qa_manifests,
+                              operator_allowed=op.operator_allowed, record=op.record)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_crash_around_the_manifest_registration_never_drops_the_act_from_the_audit(store, when):
+    """N06: the REGISTER_MANIFEST act is durable (PENDING, intended REGISTER) before D registers anything. A death
+    before or after the registration leaves it in the population; the batch cannot be sampled while it is PENDING;
+    after a restart the act is finalised from committed state (after) or performed and finalised (before)."""
+    from asmh.evals.operator import DECISION_RECORD, audit_sample, decision_population
+    p, op, pv, _ = _manifest_world(store)
+    with pytest.raises(_Crash):
+        op.register_manifests(p.prj, _CrashingPort(pv, "register_preattested", when))
+    rec = p.proj(f"record:{DECISION_RECORD}", p.prj)
+    assert (rec.data["kind"], rec.data["outcome"], rec.data["intended"]) == ("REGISTER_MANIFEST", "PENDING", "REGISTER")
+    assert pv.manifest_ready(p.prj)[0] is (when == "after")
+    pop = decision_population(store, [p.prj])
+    assert [e["outcome"] for e in pop] == ["PENDING"]                        # the act is in the population
+    with pytest.raises(ValueError, match="PENDING"):
+        audit_sample(pop, batch_id="batch-1")                                 # and blocks the sample until reconciled
+    op2 = _fresh_operator(op)                                                 # the restarted process
+    out = op2.register_manifests(p.prj, pv)
+    rec = p.proj(f"record:{DECISION_RECORD}", p.prj)
+    assert rec.data["outcome"] == "REGISTER" and "intended" not in rec.data and pv.manifest_ready(p.prj)[0]
+    assert len(p.listing("record:runtime_manifest")) == 1                    # registered exactly once
+    assert (out == []) is (when == "after") and bool(rec.data.get("reconciled")) is (when == "after")
+    b = audit_sample(decision_population(store, [p.prj]), batch_id="batch-1")
+    assert b.population == 1 and b.sample[0]["outcome"] == "REGISTER"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store, when):
+    """N06 for the other act with an external effect (SPEC_SUBMIT, amendment 1): PENDING before Q01, finalised from
+    the requirement's committed state after a restart, or submitted then finalised; never lost, never doubled."""
+    from asmh.evals.operator import DECISION_RECORD, EvaluationOperator, RuleCheck, audit_sample, decision_population
+    from asmh.evals.api import protocol_digest
+    proto, review = _eval_protocol(None)
+    rc = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    elic = to_requirements(p, evaluation={"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"})
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+    with pytest.raises(_Crash):
+        op.submit_specs(p.prj, _CrashingPort(p.cp.requirements, "submit_attached_spec", when))
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    assert (rec.data["outcome"], rec.data["intended"]) == ("PENDING", "SUBMIT")
+    assert (p.state("requirement", rid) == "DRAFT") is (when == "before")
+    with pytest.raises(ValueError, match="PENDING"):
+        audit_sample(decision_population(store, [p.prj]), batch_id="batch-1")
+    out = _fresh_operator(op).submit_specs(p.prj, p.cp.requirements)
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    assert rec.data["outcome"] == "SUBMIT" and p.state("requirement", rid) == "PROPOSED"
+    assert out == ([] if when == "after" else [f"submitted SPEC of {rid}"])
+    assert [e["outcome"] for e in decision_population(store, [p.prj])] == ["SUBMIT"]

@@ -37,8 +37,12 @@ from asmh.sched.api import RESEARCH_PLAN, approved_criteria, compilation_of, cur
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 DESIGN_RECORD = "design_compilation"
 DECISION_RECORD = "operator_decision"        # record:operator_decision, one per approval id or act subject
-OUTCOMES = ("GRANT", "DENY", "LEFT_OPEN", "SUBMIT", "REGISTER")
-AUDITED_OUTCOMES = ("GRANT", "DENY", "SUBMIT", "REGISTER")      # E03: every act the operator took, approvals or not
+OUTCOMES = ("GRANT", "DENY", "LEFT_OPEN", "SUBMIT", "REGISTER", "PENDING")
+AUDITED_OUTCOMES = ("GRANT", "DENY", "SUBMIT", "REGISTER", "PENDING")   # E03: every act the operator took
+# N06: an act with an external effect (SPEC_SUBMIT, REGISTER_MANIFEST) is recorded PENDING (with its intended outcome)
+# before the effect and finalised after it, or by reconciliation against committed state after a crash. A PENDING act
+# is in the audit population; a batch with an unreconciled PENDING act cannot be sampled (fail closed).
+PENDING = "PENDING"
 
 
 def load_rule() -> dict:
@@ -101,10 +105,19 @@ class OperatorDecision:
     checks: dict[str, str]       # check -> "" (passed) or the reason it failed
     rule_digest: str
     reason: str = ""
+    intended: str | None = None  # N06: the outcome a PENDING act is about to take effect as
 
     def as_dict(self) -> dict:
-        return {"approval_id": self.approval_id, "kind": self.kind, "outcome": self.outcome,
-                "checks": dict(self.checks), "rule_digest": self.rule_digest, "reason": self.reason}
+        out = {"approval_id": self.approval_id, "kind": self.kind, "outcome": self.outcome,
+               "checks": dict(self.checks), "rule_digest": self.rule_digest, "reason": self.reason}
+        if self.intended is not None:
+            out["intended"] = self.intended
+        return out
+
+    def pending(self) -> "OperatorDecision":
+        """N06: the durable intent recorded before an act's external effect."""
+        return OperatorDecision(self.approval_id, self.kind, PENDING, dict(self.checks), self.rule_digest,
+                                "recorded before the effect", intended=self.outcome)
 
 
 class EvaluationOperator:
@@ -176,6 +189,7 @@ class EvaluationOperator:
         `requirements.submit_attached_spec` (which accepts a service actor only where the composition's
         operator_allowed port says so). A requirement whose checks fail is left for a human; each (requirement,
         reviewed version) is decided and logged once."""
+        self.reconcile(project_id, requirements=requirements)
         with self.store.read() as u:
             project = u.projections.get("project", project_id)
             ok, _ = self.rule_check(None if project is None else project.data)
@@ -203,14 +217,17 @@ class EvaluationOperator:
             if self.record is None:
                 out.append(f"left {p.entity_id} for a human: no durable decision record composed (fail closed)")
                 continue
-            self._write_act(p.entity_id, project_id, d, {"requirement_version": d_version(p),
-                                                         "review_binding_digest": key[1]}, key=f"{key[0]}:{key[1]}")
-            self.log.append(d)
+            extra = {"requirement_version": d_version(p), "review_binding_digest": key[1]}
             if failed:
+                self._write_act(p.entity_id, project_id, d, extra, key=f"{key[0]}:{key[1]}")
+                self.log.append(d)
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
+            self._write_act(p.entity_id, project_id, d.pending(), extra, key=f"{key[0]}:{key[1]}")      # N06
             requirements.submit_attached_spec(p.entity_id, actor=dict(OPERATOR),
                                               idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
+            self._write_act(p.entity_id, project_id, d, extra, key=f"{key[0]}:{key[1]}")
+            self.log.append(d)
             out.append(f"submitted SPEC of {p.entity_id}")
         return out
 
@@ -228,6 +245,7 @@ class EvaluationOperator:
             project = u.projections.get("project", project_id)
             ok, why = self.rule_check(None if project is None else project.data)
             ev = evaluation_of(None if project is None else project.data) or {}
+        self.reconcile(project_id, product_validation=product_validation)
         req = product_validation.requirements(project_id)
         if not ok or not req.mandatory_criteria or product_validation.manifest_ready(project_id)[0]:
             return []                    # not the operator's project, nothing approved yet, or already registered
@@ -250,8 +268,12 @@ class EvaluationOperator:
             else "the requirements changed since this project's manifest was registered: a fresh human QA review",
             "registered_by_d": "",
             "decision_recorded": "" if self.record is not None else "no durable decision record composed (fail closed)"}
+        extra = {"requirements_digest": req.digest, "slice": slice_id, "protocol_digest": ev.get("protocol_digest")}
         if not any(checks.values()):
             template, pre = given
+            self._write_act(project_id, project_id, OperatorDecision(project_id, "REGISTER_MANIFEST", "REGISTER",
+                                                                     checks, self.digest).pending(),
+                            extra, key=f"register:{req.digest}")                                       # N06
             try:
                 product_validation.register_preattested(
                     project_id, template, pre, registrar=dict(OPERATOR), approved_digests=approved,
@@ -263,13 +285,48 @@ class EvaluationOperator:
         d = OperatorDecision(project_id, "REGISTER_MANIFEST", "LEFT_OPEN" if failed else "REGISTER",
                              checks, self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items()))
         if self.record is not None:
-            self._write_act(project_id, project_id, d, {"requirements_digest": req.digest, "slice": slice_id,
-                                                         "protocol_digest": ev.get("protocol_digest")},
-                            key=f"register:{req.digest}")
+            self._write_act(project_id, project_id, d, extra, key=f"register:{req.digest}")
         self.log.append(d)
         if failed:
             return [f"left the runtime manifest of {project_id} for a human QA: {sorted(failed)}"]
         return [f"registered the QA pre-attested {slice_id} manifest"]
+
+    def reconcile(self, project_id: str, *, requirements: Any = None, product_validation: Any = None) -> list[str]:
+        """N06: finalise this project's PENDING acts from committed state after a crash between the PENDING record and
+        the final one. SPEC_SUBMIT: the requirement left DRAFT with the operator as `spec_submitted_by` -> SUBMIT.
+        REGISTER_MANIFEST: an ACTIVE manifest registered by the operator under the recorded requirements digest ->
+        REGISTER. An act whose effect is not observed stays PENDING: the act runs again (idempotent on the owner's
+        side) and then finalises it, and until then it blocks the batch's audit sample."""
+        if self.record is None:
+            return []
+        with self.store.read() as u:
+            pend = [r for r in u.projections.list(f"record:{DECISION_RECORD}")
+                    if r.data.get("project_id") == project_id and r.data.get("outcome") == PENDING]
+            subj = {r.entity_id: u.projections.get("requirement", r.entity_id) for r in pend
+                    if r.data.get("kind") == "SPEC_SUBMIT"}
+            registered = {m.data.get("project_id") for m in u.projections.list("record:runtime_manifest")
+                          if dict(m.data.get("registrar") or {}) == OPERATOR}
+        done = []
+        for r in pend:
+            data = thaw(r.data)
+            if data["kind"] == "SPEC_SUBMIT" and requirements is not None:
+                q = subj.get(r.entity_id)
+                by = (q.data.get("spec_submitted_by") or {}) if q is not None else {}
+                seen = q is not None and q.state != "DRAFT" and dict(by) == OPERATOR
+            elif data["kind"] == "REGISTER_MANIFEST" and product_validation is not None:
+                seen = product_validation.manifest_ready(project_id)[0] and r.entity_id in registered
+            else:
+                continue
+            if not seen:
+                continue
+            final = {**data, "outcome": data["intended"], "reconciled": True}
+            final.pop("intended", None)
+            self.record(DECISION_RECORD, r.entity_id, final, project_id=project_id, actor=dict(OPERATOR),
+                        idempotency_key=f"operator-reconcile:{r.entity_id}:{r.version}", expected_version=r.version)
+            self.log.append(OperatorDecision(r.entity_id, data["kind"], data["intended"], dict(data.get("checks") or {}),
+                                             data.get("rule_digest", self.digest), "reconciled after a restart"))
+            done.append(f"reconciled {data['kind']} of {r.entity_id}: {data['intended']}")
+        return done
 
     def _write_act(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *,
                    key: str) -> None:
@@ -409,6 +466,10 @@ def audit_sample(population: Any, *, batch_id: str, fraction: float | None = Non
     audit = load_rule()["audit"]
     fraction = audit["sample_fraction"] if fraction is None else fraction
     minimum = audit["sample_minimum"] if minimum is None else minimum
+    open_acts = sorted(str(_as_entry(d).get("record_id") or _as_entry(d).get("approval_id")) for d in population
+                       if _as_entry(d).get("outcome") == PENDING)
+    if open_acts:
+        raise ValueError(f"audit_sample: unreconciled PENDING operator acts {open_acts}: reconcile the batch first (N06)")
     decided = sorted((_as_entry(d) for d in population if _as_entry(d).get("outcome") in AUDITED_OUTCOMES),
                      key=lambda x: (str(x.get("record_id") or x.get("approval_id")), x.get("kind"),
                                     str(x.get("record_version") or "")))
