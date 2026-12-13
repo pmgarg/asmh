@@ -219,7 +219,7 @@ class SignerEntry:
 @dataclass(frozen=True)
 class PolicyTrust:
     """Keys allowed to author or review policy bundles. The register file is owner-provisioned
-    (governance/policies/policy-signers.json); it is empty until the owner adds keys."""
+    (governance/policies/policy-signers.json); only the owner adds keys, by a reviewed governance change."""
     entries: Mapping[str, SignerEntry] = field(default_factory=dict)
 
     @classmethod
