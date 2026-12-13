@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, thaw
+from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched import design_stage as DS
 from asmh.sched.proposals import (Committed, ProposalPipeline, agent_of, design_committers, planner_committers)
@@ -117,6 +117,7 @@ def test_an_accepted_task_graph_commits_through_the_planner_admission_and_names_
     assert len(new) == 2 and ack["committed"]["entity"] == "task" and ack["committed"]["id"] in new
     (inp,) = d.inputs                                            # one K6 proposal.commit decision, valid input
     assert inp["action"]["type"] == "proposal.commit" and inp["action"]["params"] == {"kind": "task_graph.update"}
+    assert inp["action"]["params_digest"] == record_digest(inp["action"]["params"])     # B's engine re-checks it
     assert inp["subject"] == {"kind": "agent_role", "principal": f"planner:{run.run_id}", "role": "planner",
                               "run_id": run.run_id, "task_id": run.task_id, "task_kind": "PLANNING",
                               "fencing_token": run.fencing_token}
