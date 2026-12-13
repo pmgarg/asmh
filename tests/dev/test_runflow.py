@@ -214,20 +214,34 @@ def test_run_result_valid_reads_the_current_lease_not_the_reported_one(plat):
 
 def test_failed_result_goes_through_r13_with_the_reported_failure_class(plat):
     """A FAILED run result carries a K5 recovery class (LLD C03.5). The sink passes it to R13 as the trigger's
-    failure_class; the coupled task transition (T09 / T10) is A's routing on that class. Whatever it decides, the
-    result is never silently accepted: either the run is FAILED and the task left RUNNING, or the ack is REJECTED
-    with the guard reasons and nothing moved."""
+    failure_class and A's routing couples the task: INFRASTRUCTURE is retryable (T09)."""
     impl, run, tok = started(plat)
     body = result(impl, status="FAILED", failure={"class": "INFRASTRUCTURE", "detail": "sandbox host lost"})
     del body["commit"]                                                         # a failed run has no commit
     rep = post(plat, run, "result", body)
-    assert rep.status == 202, rep.body                                         # K5-valid: reached R13
-    if rep.body["status"] == "ACCEPTED":
-        assert plat.state("execution_run", run) == "FAILED"
-        assert plat.state("task", impl) in ("FAILED_RETRYABLE", "FAILED_TERMINAL")
-    else:
-        assert rep.body["status"] == "REJECTED" and rep.body["errors"]
-        assert plat.state("execution_run", run) == "RUNNING" and plat.state("task", impl) == "RUNNING"
+    assert rep.status == 202 and rep.body["status"] == "ACCEPTED", rep.body
+    assert plat.state("execution_run", run) == "FAILED" and plat.state("task", impl) == "FAILED_RETRYABLE"
+
+
+@pytest.mark.parametrize("cls,task_state", [("POLICY", "FAILED_TERMINAL"), ("LOCAL_DEFECT", "FAILED_RETRYABLE"),
+                                            ("UNKNOWN", "FAILED_RETRYABLE")])
+def test_reported_recovery_class_routes_the_task(plat, cls, task_state):
+    impl, run, tok = started(plat)
+    body = result(impl, status="FAILED", failure={"class": cls, "detail": "x"})
+    del body["commit"]
+    assert post(plat, run, "result", body).body["status"] == "ACCEPTED"
+    assert plat.state("task", impl) == task_state
+
+
+def test_budget_exhausted_result_is_not_routed_on_r13(plat):
+    """C03.5 suspends BUDGET_EXHAUSTED; K2 R13 couples no suspension, so the result is refused with the guard reasons
+    and nothing moves (the task is suspended by BudgetControl's T07 at the refused reservation, or reclaimed at
+    lease expiry). R13 + T07 is A's CR candidate."""
+    impl, run, tok = started(plat)
+    body = result(impl, status="FAILED", failure={"class": "BUDGET_EXHAUSTED", "detail": "429"})
+    del body["commit"]
+    rep = post(plat, run, "result", body)
+    assert rep.body["status"] == "REJECTED" and plat.state("task", impl) == "RUNNING"
 
 
 def test_no_runtime_covering_the_required_policies_blocks_the_lease(tmp_path):

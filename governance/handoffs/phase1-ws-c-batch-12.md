@@ -67,3 +67,15 @@ S1.7.3 is now INTEGRATED.
 * Found, workstream A's to fix (reported): A's T09/T10 failure-class guards use verification class names, not the
   K5 recovery classes. Every K5-valid FAILED result is therefore refused at R13, and the task waits for lease
   expiry. Until A fixes this, the test accepts either outcome; it becomes strict after A's fix.
+
+## Addendum 2: strict failure routing and a type-checked fencing token (S1.6.1)
+
+* A's routing fix (ws-a-core 956df11, merged here) maps K5 recovery classes on R13. The failed-result test is now
+  strict: INFRASTRUCTURE gives FAILED_RETRYABLE, POLICY gives FAILED_TERMINAL, LOCAL_DEFECT and UNKNOWN give
+  FAILED_RETRYABLE. BUDGET_EXHAUSTED is refused on R13 (C03.5 suspends it; R13 + T07 is A's CR candidate).
+* STR-03 finding from A's conformance suite: a float fencing token (1.0) passed the B2 gate, because JSON Schema
+  2020-12 counts 1.0 as an integer and 1.0 == 1 is true in Python. `asmh.adapters.sdk.same_token` now requires
+  real ints. It is used at the B2 gate (`_header_current`), in run_result_valid, in the adapter manager (effect
+  token, start/resume request and start-ack tokens) and in the run-wiring race check. A token of 1.0 or True is
+  STALE_FENCING_TOKEN (409) or a schema refusal (400) on all five endpoints, with no effect
+  (tests/dev/test_runflow.py::test_a_non_integer_fencing_token_is_stale_on_every_run_endpoint, 20 cases).
