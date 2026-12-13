@@ -5835,6 +5835,7 @@
    "acceptance_tests": [
     "tests/dev/test_control_predicates.py::test_owner_action_needs_an_authenticated_human_holding_owner",
     "tests/dev/test_control_predicates.py::test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again",
+    "tests/dev/test_control_predicates.py::test_a_resumed_run_keeps_its_spend_so_only_a_raised_task_budget_resolves_it",
     "tests/dev/test_control_predicates.py::test_consultation_suspension_needs_a_current_ask_approval",
     "tests/dev/test_control_predicates.py::test_other_suspensions_are_resolved_by_a_human_resume_with_owner_or_operator",
     "tests/dev/test_control_predicates.py::test_new_version_approved_needs_an_approved_successor",
@@ -5846,7 +5847,8 @@
     "asmh/sched/predicates.py",
     "asmh/sched/convergence.py",
     "asmh/core/transitions.py",
-    "tests/dev/test_control_predicates.py"
+    "tests/dev/test_control_predicates.py",
+    "asmh/core/budget.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
