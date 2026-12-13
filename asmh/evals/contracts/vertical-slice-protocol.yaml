@@ -5,7 +5,8 @@
 # (SliceQualification). Any edit changes the digest and voids the approval. Nothing here has run; every result
 # label starts at PLANNED and no slice is runtime-qualified.
 # Version 3 = version 2 (owner-approved digest sha256:2a6325fa..., 2026-12-12 15:53 UTC) + human_steps (CR-0012, the
-# evaluation operator) and decision OI-5. Version 3 needs its own owner digest approval before any trial (CR-0012 C2).
+# evaluation operator, amendments 1-3) and decisions OI-5 and OI-6 (per-slice QA pre-attested runtime manifests).
+# Version 3 needs its own owner digest approval before any trial (CR-0012 C2).
 id: ASMH-VS-PROTOCOL
 version: 3
 baseline: 1.0.0-draft.6
@@ -30,15 +31,39 @@ arms:
   - {id: F, name: full ASMH, kind: ASMH}
   # the seventh arm is F-minus: one registered ablation per slice (slices[].ablations), compared against F
 
-human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C6 10:22 UTC; amendments 1-2 10:52/10:53 UTC)
+human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C6 10:22 UTC; amendments 1-2 10:52/10:53 UTC;
+                 # amendment 3 11:56/12:00 UTC)
   arms: [F, F-minus]                 # the arms whose loop has human steps; no other arm has any
   operator: {id: asmh-eval-operator, kind: service}   # never a human principal
   operator_rule: asmh/evals/contracts/eval-operator-rule.yaml
-  operator_rule_digest: sha256:cda514d650c91fef97f5ec820678268ad7221ce90ccf49d8b1182471a9e78461
+  operator_rule_digest: sha256:bfe41c0cc6589e24a4f3dfe102c75a3342b0ae7008eb79bea1effdebbdc8fef0
   decides: [DISCOVERY/owner, SPEC/owner, REVIEW/reviewer of research plans and design records,
     TEST_REVIEW/reviewer of protected tests of critical requirements]
   acts: [REQUEST_ACCEPT by asmh-trial-runner at project creation, SPEC_SUBMIT by the operator once the automated
-    requirement review is attached and every SPEC check passes]
+    requirement review is attached and every SPEC check passes, REGISTER_MANIFEST by the operator of the slice's QA
+    pre-attested runtime manifest (registrar only, never an attester)]
+  qa_manifest:     # CR-0012 amendment 3 (owner decisions 2026-12-13 11:56-12:00 UTC); slices[].qa_manifest binds the digests
+    attestation: a human with the qa role pre-attests each slice's runtime manifest template and its obligations before
+      any trial (K07 human QA authority); the operator registers that template per trial project and never creates or
+      impersonates a QA attestation
+    binding: the template digest and every obligation digest the operator registers are exactly the ones this protocol
+      lists for the slice; each trial manifest is bound to its own project_id and current requirements digest; a
+      changed requirement or attested obligation needs a fresh human QA review
+    matching: exact and bidirectional; every mandatory trial criterion equals one attested reference criterion and
+      every attested reference criterion is matched, after Unicode NFC, whitespace collapse and trim only (no case
+      folding, no other rewriting, so constraints, thresholds, units and negations are preserved); otherwise a human QA
+      maps or writes the manifest
+    mapping_binds: [trial requirement id and version, trial criterion id, reference criterion id, attested obligation
+      digests, this protocol digest]
+    protected_content: reference criteria and obligations are protected inputs held by the evaluator; only their
+      digests are public and nothing of them reaches any arm's agents
+    product_verification: each trial still runs the real product validation against its own exact merge tree
+    cost: every human QA minute (pre-attestation and fallback) is charged to arm F as human_review_minutes at
+      budget.human_review_rate; a slice's pre-attestation minutes are amortised evenly over that slice's arm F and
+      F-minus trials of the run batch, and the method and total are disclosed in every report
+    unmatched_trials: never discarded; a trial whose manifest needs a human QA stays in the statistics with that human
+      time, or as a failed trial when no human QA acts before its budget ends
+    r3: R3 keeps genuine human QA (no operator)
   other_approvals: left open, expire (expiry counts as deny), recorded as needs-human in the trial record
   projects: evaluation projects only (created by asmh-trial-runner with evaluation data naming this protocol digest)
   audit: owner audits a random sample of operator decisions after each run batch (10 percent, at least 3); audit
@@ -112,6 +137,7 @@ slices:
     hidden_from_arms: true
     exit_evidence: [event log, artifacts and evidence store of one complete arm F run, per-arm endpoint table,
                     validation-pipeline detection and false-alarm rates]
+    qa_manifest: {status: AWAITING_QA_ATTESTATION, template_digest: null, obligation_digests: []}
     qualification_required:   # runtime evidence that must pass before any arm runs on this slice
       - benchmark-environment: S0.3.7 environment digest recorded for every arm
       - hidden-variants-frozen: seeded-defect and false-alarm variants frozen and evaluator-controlled
@@ -144,6 +170,7 @@ slices:
     hidden_from_arms: true
     exit_evidence: [analyzer qualification report, compatibility records bound to both contract digests,
                     per-arm endpoint table, analyzer and validation-pipeline detection and false-alarm rates]
+    qa_manifest: {status: AWAITING_QA_ATTESTATION, template_digest: null, obligation_digests: []}
     qualification_required:
       - benchmark-environment: S0.3.7 environment digest recorded for every arm
       - pinned-offline-build: the pinned commit builds offline in the eval runner image from a verified source tree
@@ -179,6 +206,7 @@ slices:
     hidden_from_arms: true
     exit_evidence: [paper contract, replay record, claim ledger, expert review, per-arm endpoint table,
                     detection and false-alarm rates]
+    qa_manifest: {status: AWAITING_QA_ATTESTATION, template_digest: null, obligation_digests: []}
     qualification_required:   # frozen before execution
       - benchmark-environment: S0.3.7 environment digest recorded for every arm
       - paper-contract: scientific paper contract frozen and digest-bound
@@ -207,5 +235,10 @@ decisions:    # owner decisions (OI-1, OI-2 on 2026-12-11 13:51 UTC, review 03; 
   - id: OI-5
     decision: arm F's phase 1 human steps in benchmark trials are made by the CR-0012 evaluation operator under the
       frozen rule (human_steps); R3 stays human; owner sample audit; version 3 digest needs owner approval
+  - id: OI-6
+    decision: CR-0012 amendment 3; a human QA pre-attests each slice's runtime manifest template (slices[].qa_manifest
+      binds its digests, human_steps.qa_manifest the rules); exact bidirectional criterion match, else human QA; no
+      slice runs while its qa_manifest is AWAITING_QA_ATTESTATION (binding the digests is a protocol revision with its
+      own owner digest approval)
 
 open_items: []   # none; the owner still approves the exact digest of this version before any run

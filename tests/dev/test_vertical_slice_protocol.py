@@ -11,8 +11,16 @@ from asmh.evals.api import (ArmRecord, ProtocolReview, SliceQualification, analy
 from asmh.evals.protocol import qualification_items
 
 
+def attested(p: dict) -> dict:
+    """The protocol as it is once every slice's QA pre-attested manifest is bound (synthetic digests)."""
+    for n, s in enumerate(p["slices"], 1):
+        s["qa_manifest"] = {"status": "QA_ATTESTED", "template_digest": "sha256:" + f"{n}" * 64,
+                            "obligation_digests": ["sha256:" + f"{n}a" * 32, "sha256:" + f"{n}b" * 32]}
+    return p
+
+
 def proto() -> dict:
-    return copy.deepcopy(thaw(load_protocol()))
+    return attested(copy.deepcopy(thaw(load_protocol())))
 
 
 def approved(p: dict, reviewer: str = "Prateek") -> ProtocolReview:
@@ -340,7 +348,7 @@ def test_owner_rate_decision_recorded_and_sensitivity_reported():
     p = load_protocol()
     b = p["budget"]
     assert b["human_review_rate"] == 75 and b["currency"] == "USD" and list(b["sensitivity_rates"]) == [50, 100]
-    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4", "OI-5"}   # OI-5: CR-0012
+    assert {d["id"] for d in p["decisions"]} == {"OI-1", "OI-2", "OI-3", "OI-4", "OI-5", "OI-6"}  # OI-5/6: CR-0012
     assert list(p["open_items"]) == []
     q = proto()
     out = analyse(q, _scores(q), _records(q))
@@ -384,3 +392,39 @@ def test_version_3_binds_the_current_operator_rule_digest():
     p = proto()
     assert p["human_steps"]["operator_rule_digest"] == rule_digest()     # any rule edit changes the protocol digest
     assert p["human_steps"]["excluded_runs"] == ["R3"] and p["human_steps"]["arms"] == ["F", "F-minus"]
+
+
+def test_no_slice_runs_until_its_qa_preattested_manifest_is_bound_by_a_protocol_revision():
+    """CR-0012 amendment 3 (OI-6): the packaged version 3 binds the rules, and every slice's qa_manifest is still
+    AWAITING_QA_ATTESTATION, so no slice runs under it, whatever else is approved and qualified; binding the digests
+    changes the protocol digest, so the owner approves that revision before any trial."""
+    p = copy.deepcopy(thaw(load_protocol()))
+    assert check_protocol(p) == []
+    assert all(s["qa_manifest"] == {"status": "AWAITING_QA_ATTESTATION", "template_digest": None,
+                                    "obligation_digests": []} for s in p["slices"])
+    hs = p["human_steps"]["qa_manifest"]
+    assert "no case folding" in hs["matching"] and "never discarded" in hs["unmatched_trials"]
+    assert "amortised evenly" in hs["cost"] and hs["r3"].startswith("R3 keeps genuine human QA")
+    for sid in ("SLICE-1", "SLICE-2", "SLICE-3"):
+        with pytest.raises(PolicyDenied, match="QA pre-attested"):
+            run_authorised(p, approved(p), sid, qualified(p, sid))
+    q = attested(copy.deepcopy(p))
+    assert protocol_digest(q) != protocol_digest(p)                    # binding is a revision: a new owner approval
+    run_authorised(q, approved(q), "SLICE-1", qualified(q, "SLICE-1"))
+    with pytest.raises(PolicyDenied, match="different protocol digest"):
+        run_authorised(q, approved(p), "SLICE-1", qualified(q, "SLICE-1"))
+
+
+@pytest.mark.parametrize("bad", [None, {"status": "DONE"}, {"status": "AWAITING_QA_ATTESTATION",
+                                 "template_digest": "sha256:" + "1" * 64, "obligation_digests": []},
+                                 {"status": "QA_ATTESTED", "template_digest": None, "obligation_digests": []},
+                                 {"status": "QA_ATTESTED", "template_digest": "sha256:" + "1" * 64,
+                                  "obligation_digests": []},
+                                 {"status": "QA_ATTESTED", "template_digest": "sha256:" + "1" * 64,
+                                  "obligation_digests": ["sha256:x"]},
+                                 {"status": "QA_ATTESTED", "template_digest": "sha256:" + "1" * 64,
+                                  "obligation_digests": ["sha256:" + "2" * 64] * 2}])
+def test_a_slice_qa_manifest_binding_has_a_fixed_shape(bad):
+    p = proto()
+    p["slices"][0]["qa_manifest"] = bad
+    assert any("qa_manifest" in x for x in check_protocol(p))

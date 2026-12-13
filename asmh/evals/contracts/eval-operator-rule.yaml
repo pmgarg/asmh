@@ -3,8 +3,10 @@
 # vertical-slice protocol (human_steps.operator_rule_digest), so any change here changes the protocol digest and
 # needs the owner's approval of the new digest before any trial (C2). Version 2: amendments 1 and 2 (owner cards
 # 2026-12-13 10:52 and 10:53 UTC): spec submission, request acceptance by the trial runner, TEST_REVIEW.
+# Version 3: amendment 3 (owner cards 2026-12-13 11:56 and 12:00 UTC): the operator registers the runtime manifest a
+# human QA pre-attested for the slice (never attests); exact bidirectional criterion match, else human QA.
 id: ASMH-EVAL-OPERATOR-RULE
-version: 2
+version: 3
 cr: CR-0012
 principal: {id: asmh-eval-operator, kind: service}
 scope: evaluation projects only (project data `evaluation` set by asmh-trial-runner at creation, owner-approved protocol digest carrying this rule's digest)
@@ -32,6 +34,13 @@ acts:                      # non-approval human acts (amendment 1)
     by: asmh-eval-operator
     when: [automated_review_attached_to_current_version, requirement_review_all_pass, no_quality_defects,
            every_criterion_given_when_then, operator_not_author]
+  - act: REGISTER_MANIFEST       # amendment 3; registrar only, the human QA stays the attester (K07)
+    by: asmh-eval-operator
+    when: [trial_names_a_protocol_slice, slice_qa_manifest_bound_in_protocol, preattested_template_available,
+           first_registration_for_this_project, registered_by_d]      # D refuses unless template and obligation digests are the protocol's, the attester
+                                 # is a human with the qa role, coverage is exact both ways (NFC, whitespace collapse,
+                                 # trim; no case folding), requirements current, project = this trial
+    otherwise: leave_for_human_qa   # the human QA's minutes are charged to arm F (protocol human_steps.qa_manifest)
 always: [operator_not_requester_or_author]
 otherwise: leave_open      # any other kind or role: the approval stays REQUESTED and expires (expiry counts as deny)
 deny_when_a_check_fails: true

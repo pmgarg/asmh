@@ -10,7 +10,8 @@ What it is and is not:
   also the port B's approval guards call before accepting the operator);
 * it decides only DISCOVERY (owner), SPEC (owner), REVIEW (reviewer) of a research plan or design record and
   TEST_REVIEW (reviewer) of an admitted protected test (amendment 2), and does one non-approval act, SPEC_SUBMIT
-  (amendment 1: `submit_specs`); every other approval is left open, so it expires (expiry counts as deny) and the trial records that a human was needed;
+  (amendment 1: `submit_specs`) and REGISTER_MANIFEST (amendment 3: `register_manifests`, it registers the runtime
+  manifest a human QA pre-attested for the trial's slice; it never attests); every other approval is left open, so it expires (expiry counts as deny) and the trial records that a human was needed;
 * it grants only when every check of its kind passes and denies otherwise, giving the failed checks; it never
   decides as requester or author (B's separation_of_duties re-checks this in the committing transaction, and B's
   binds_digest_current refuses a grant on content that changed since it was read);
@@ -27,7 +28,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import TRIAL_RUNNER, evaluation_of, record_digest, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, evaluation_of, record_digest, thaw
 from asmh.evals.conductor import HumanDecision
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
@@ -100,9 +101,14 @@ class EvaluationOperator:
     `rule_check`: the RuleCheck of the trial's approved protocol."""
 
     def __init__(self, store: Any, rule_check: RuleCheck,
-                 test_facts: Callable[[str, str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
+                 test_facts: Callable[[str, str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 qa_manifests: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]] | None = None,
+                 operator_allowed: Callable[[str], bool] | None = None):
         self.store, self.rule_check = store, rule_check
         self.test_facts = test_facts     # (project, test handle, approval) -> D's read-only facts of the admitted test
+        # amendment 3: slice id -> (manifest template, the human QA's pre-attestation), read from the protected inputs
+        # by the trial runner (the protocol carries only their digests); operator_allowed: the composition's port
+        self.qa_manifests, self.operator_allowed = dict(qa_manifests or {}), operator_allowed
         self.rule = rule_check.rule
         self.digest = rule_digest(self.rule)
         self.pairs = allowed_pairs(self.rule)
@@ -165,6 +171,57 @@ class EvaluationOperator:
                                               idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
             out.append(f"submitted SPEC of {p.entity_id}")
         return out
+
+    def register_manifests(self, project_id: str, product_validation: Any) -> list[str]:
+        """CR-0012 amendment 3, act REGISTER_MANIFEST: on an evaluation project under the rule whose evaluation data
+        names a protocol slice, once the project's mandatory criteria are APPROVED and no ACTIVE runtime manifest is
+        bound to them, register the slice's manifest template that a human QA pre-attested (D's
+        ProductValidation.register_preattested: the operator is the registrar, the human QA stays the attester; the
+        template and every obligation digest must be the ones the owner-approved protocol lists for the slice;
+        criterion coverage must match exactly in both directions). Anything that does not hold is left for a human QA
+        and logged with the reason, once per (project, requirements digest); nothing is registered on a partial or
+        inexact match, and nothing is ever attested here. The operator registers once per project: after a change of
+        the requirements (the registered manifest is then STALE) a human QA reviews afresh (amendment 3 item 4)."""
+        with self.store.read() as u:
+            project = u.projections.get("project", project_id)
+            ok, why = self.rule_check(None if project is None else project.data)
+            ev = evaluation_of(None if project is None else project.data) or {}
+        req = product_validation.requirements(project_id)
+        if not ok or not req.mandatory_criteria or product_validation.manifest_ready(project_id)[0]:
+            return []                    # not the operator's project, nothing approved yet, or already registered
+        key = ("REGISTER_MANIFEST", f"{project_id}:{req.digest}")
+        if key in self._acted:
+            return []
+        self._acted.add(key)
+        slice_id = ev.get("slice")
+        sl = next((x for x in self.rule_check.protocol.get("slices") or () if x.get("id") == slice_id), None)
+        qa = dict((sl or {}).get("qa_manifest") or {})
+        approved = {qa.get("template_digest"), *(qa.get("obligation_digests") or ())} - {None}
+        given = self.qa_manifests.get(slice_id) if isinstance(slice_id, str) else None
+        checks = {
+            "trial_names_a_protocol_slice": "" if sl is not None else f"the trial names no protocol slice ({slice_id})",
+            "slice_qa_manifest_bound_in_protocol": "" if qa.get("template_digest") and qa.get("obligation_digests")
+            else f"the approved protocol binds no QA pre-attested manifest for {slice_id}",
+            "preattested_template_available": "" if given is not None
+            else f"no QA pre-attested template of {slice_id} among the protected inputs",
+            "first_registration_for_this_project": "" if not product_validation.registry(project_id).versions()
+            else "the requirements changed since this project's manifest was registered: a fresh human QA review",
+            "registered_by_d": ""}
+        if not any(checks.values()):
+            template, pre = given
+            try:
+                product_validation.register_preattested(
+                    project_id, template, pre, registrar=dict(OPERATOR), approved_digests=approved,
+                    protocol_digest=protocol_digest(self.rule_check.protocol),
+                    operator_allowed=self.operator_allowed or (lambda pid: False), requirements_digest=req.digest)
+            except AsmhError as exc:     # D refused: forged/modified attestation, inexact coverage, stale, other project
+                checks["registered_by_d"] = str(exc)
+        failed = {k: v for k, v in checks.items() if v}
+        self.log.append(OperatorDecision(project_id, "REGISTER_MANIFEST", "LEFT_OPEN" if failed else "REGISTER",
+                                         checks, self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items())))
+        if failed:
+            return [f"left the runtime manifest of {project_id} for a human QA: {sorted(failed)}"]
+        return [f"registered the QA pre-attested {slice_id} manifest"]
 
     def _leave(self, a: Mapping[str, Any], why: str) -> None:
         self.log.append(OperatorDecision(a.get("id", ""), str(a.get("kind")), "LEFT_OPEN", {}, self.digest, why))

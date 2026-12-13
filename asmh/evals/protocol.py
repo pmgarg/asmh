@@ -15,6 +15,7 @@ and false-alarm variants. This module
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
@@ -161,6 +162,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         for q in REQUIRED_QUALIFICATION_ITEMS:
             if items and q not in items:
                 out.append(f"{sid}: qualification_required lacks {q}")
+        out += qa_manifest_problems(sid, s.get("qa_manifest"))
         if not s.get("ablations"):
             out.append(f"{sid}: no F- ablation")
         for ab in s.get("ablations") or []:
@@ -179,6 +181,27 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     if len(all_tasks) != len(set(all_tasks)):
         out.append("task ids must be unique across slices")
     return out
+
+
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+QA_MANIFEST_STATES = ("AWAITING_QA_ATTESTATION", "QA_ATTESTED")
+
+
+def qa_manifest_problems(sid: str, qa: Any) -> list[str]:
+    """CR-0012 amendment 3: a slice's QA pre-attested runtime manifest binding. AWAITING_QA_ATTESTATION binds nothing
+    (no digests); QA_ATTESTED binds the template digest and at least one obligation digest, all sha256."""
+    if not isinstance(qa, Mapping) or qa.get("status") not in QA_MANIFEST_STATES:
+        return [f"{sid}: qa_manifest needs status in {QA_MANIFEST_STATES} (CR-0012 amendment 3)"]
+    t, obs = qa.get("template_digest"), qa.get("obligation_digests")
+    if not isinstance(obs, (list, tuple)):
+        return [f"{sid}: qa_manifest.obligation_digests must be a list"]
+    if qa["status"] == "AWAITING_QA_ATTESTATION":
+        return [] if t is None and not obs else [f"{sid}: an AWAITING qa_manifest binds no digests"]
+    if not isinstance(t, str) or not _SHA.match(t) or not obs or not all(isinstance(o, str) and _SHA.match(o)
+                                                                       for o in obs) or len(set(obs)) != len(obs):
+        return [f"{sid}: a QA_ATTESTED qa_manifest binds a sha256 template digest and distinct sha256 obligation "
+                f"digests"]
+    return []
 
 
 def qualification_items(s: Mapping[str, Any]) -> list[str]:
@@ -252,6 +275,9 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise ValidationError(f"unknown slice {slice_id}")
     if (s.get("selection") or {}).get("status") == "OPEN":
         raise PolicyDenied(f"{slice_id}: subject not selected yet")
+    if (s.get("qa_manifest") or {}).get("status") != "QA_ATTESTED":
+        raise PolicyDenied(f"{slice_id}: no QA pre-attested runtime manifest bound in this protocol (CR-0012 "
+                           f"amendment 3: a protocol revision binds its digests, with its own owner approval)")
     problems = qualification_problems(p, slice_id, qualification)
     if problems:
         raise PolicyDenied(f"{slice_id}: runtime qualification incomplete", issues=problems)
