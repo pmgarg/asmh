@@ -53,6 +53,16 @@ PARTNER_FIELDS = {("task", "execution_run"): "current_run_id", ("execution_run",
                   ("release", "project"): "project_id"}
 
 
+def promoting_release(view: "ReadView", project: Projection) -> str | None:
+    """Partner of a project transition coupled with the release machine (P13 <-> L14): the project's release in
+    PROMOTING, as the reference kernel resolves it. Two promoting releases cannot both be the partner (fail closed)."""
+    ids = sorted(r.entity_id for r in view.projections("release")
+                 if r.state == "PROMOTING" and r.data.get("project_id") == project.entity_id)
+    if len(ids) > 1:
+        raise Conflict(f"project {project.entity_id} has {len(ids)} releases in PROMOTING: no single coupled partner")
+    return ids[0] if ids else None
+
+
 @dataclass(frozen=True)
 class Command:
     machine: str
@@ -214,7 +224,7 @@ class TransitionEngine:
         self.enabled_phase = enabled_phase          # later phases only in contract tests (asmh.core.enablement)
         self.guards, self.effects = dict(guards), dict(effects)
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
-        self.partner_resolvers = dict(partner_resolvers or {})
+        self.partner_resolvers = {("project", "release"): promoting_release, **dict(partner_resolvers or {})}
         self._nesting = 0
         unknown = set(self.effects) - set(self.k2.effect_registry)
         if unknown:
