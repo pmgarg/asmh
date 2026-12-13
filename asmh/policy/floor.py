@@ -161,6 +161,63 @@ def _pipe_to_shell(command: str) -> bool:
     return bool(re.search(r"\b(iex|invoke-expression)\b.*\b(iwr|invoke-webrequest|downloadstring)\b", low))
 
 
+_PIP_VALUE_OPTS = frozenset({"-r", "--requirement", "-c", "--constraint", "-t", "--target", "-i", "--index-url",
+                             "--extra-index-url", "-f", "--find-links", "--prefix", "--root", "-e", "--editable",
+                             "--python", "-p", "--src", "--upgrade-strategy", "--platform", "--python-version"})
+
+
+def _local_spec(a: str) -> bool:
+    if "://" in a or a.startswith(("git+", "hg+", "svn+", "bzr+")) or "@" in a:
+        return False                                             # URLs and direct references fetch remotely
+    return a.startswith((".", "/", "~")) or "/" in a or a.endswith((".whl", ".tar.gz", ".zip"))
+
+
+def _install_reason(name: str, args: list[str]) -> str | None:
+    """Review 13 P07: an agent installs packages only by recorded hash. A pip/uv install of anything but local paths
+    needs `--require-hashes`; requirement files, other indexes and `uv add` (which resolves) need it too; npm, yarn
+    and pnpm install only from their lockfile (`npm ci`, `--frozen-lockfile`)."""
+    if re.fullmatch(r"python[0-9.]*", name) and args[:2] in (["-m", "pip"], ["-m", "pip3"]):
+        name, args = "pip", args[2:]
+    if name == "uv" and args[:1] == ["pip"]:
+        name, args = "pip", args[1:]
+    if name == "uv" and args[:1] == ["add"]:
+        return "unhashed_package_install:uv_add"
+    if re.fullmatch(r"pip[0-9.]*", name) and args[:1] == ["install"]:
+        rest = args[1:]
+        if "--require-hashes" in rest:
+            return None
+        specs, i = [], 0
+        while i < len(rest):
+            a = rest[i]
+            opt = a.split("=", 1)[0]
+            if opt in ("-r", "--requirement", "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-c",
+                       "--constraint") or a.startswith(("-r", "-i", "-f", "-c")) and len(a) > 2 and a[1] != "-":
+                return "unhashed_package_install:pip"
+            if opt in ("-e", "--editable"):
+                val = a.split("=", 1)[1] if "=" in a else (rest[i + 1] if i + 1 < len(rest) else "")
+                if not _local_spec(val):
+                    return "unhashed_package_install:pip"
+                i += 1 if "=" in a else 2
+                continue
+            if opt in _PIP_VALUE_OPTS and "=" not in a:
+                i += 2
+                continue
+            if not a.startswith("-"):
+                specs.append(a)
+            i += 1
+        if any(not _local_spec(x) for x in specs):
+            return "unhashed_package_install:pip"
+        return None
+    if name in ("npm", "pnpm", "yarn"):
+        sub = next((a for a in args if not a.startswith("-")), "install" if name == "yarn" else "")
+        if name == "npm" and sub in ("install", "i", "add", "isntall", "in", "ins", "inst", "insta", "instal"):
+            return "unhashed_package_install:npm"
+        if name in ("pnpm", "yarn") and sub in ("add", "install", "i") and not (
+                sub != "add" and "--frozen-lockfile" in args or "--immutable" in args):
+            return f"unhashed_package_install:{name}"
+    return None
+
+
 def _command_reason(command: str, depth: int = 0) -> str | None:
     """Reason to deny a shell command: a compound command is allowed only if every simple command in it is, every
     command / process substitution body is checked as a command, and `sh -c PAYLOAD` checks PAYLOAD."""
@@ -208,6 +265,9 @@ def _command_reason(command: str, depth: int = 0) -> str | None:
         if name in ("git",) and len(args) >= 2 and args[0] == "push" and any(a in ("--force", "-f", "--mirror")
                                                                              or a.startswith("+") for a in args[1:]):
             return "destructive_command:git_force_push"
+        r = _install_reason(name, args)
+        if r:
+            return r
         if name in FETCHERS or name in SHELLS or name in ("ssh", "scp", "telnet"):
             for a in args:
                 h = _host_in(a)

@@ -63,7 +63,7 @@ def test_registered_tool_is_allowed_and_logged_before_the_answer(world):
 def test_unregistered_tool_is_denied_and_shell_networking_is_constrained(world):
     _s, _e, dec = world
     assert valid(dec.decide(run_view(), request("launch_rocket", {})))["decision"] == "DENY"
-    m = valid(dec.decide(run_view(), request("shell", {"command": "pip install x", "network": "host"})))
+    m = valid(dec.decide(run_view(), request("shell", {"command": "python -m pytest -q", "network": "host"})))
     assert m["decision"] == "MODIFY" and m["modified_action"]["params"]["network"] == "none"
 
 
