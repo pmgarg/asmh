@@ -2336,7 +2336,7 @@ class PiRuntime:
                             ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
                             transports={ROUTE.name: unix_transport(self.sock)},
                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
-                        run_identity=ids, policy=p.cp.run_permissions(), policy_bundle=lambda r: POLICY_BUNDLE,
+                        run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
                         model=lambda task: (MODEL, PROFILE),
                         profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},

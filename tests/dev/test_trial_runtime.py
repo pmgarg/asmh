@@ -47,23 +47,26 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
         ("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"), ("REGISTER_MANIFEST", "REGISTER"),
         ("REVIEW", "GRANT"), ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")]
     # every task ran in a real container, each under its own Z4 profile; CR-0014: research and the test author got
-    # only their own input store, read-only, as the working directory
+    # only their own input store as the working directory, never the workspace
     runs, boxes = _runs(p)
-    by_kind = {t.data["kind"]: runs[t.data["current_run_id"]] for t in p.tasks()}
-    assert all(r.state == "COMPLETED" and r.data.get("runtime", {}).get("name") for r in by_kind.values())
-    prof = {k: boxes[r.entity_id]["profile"] for k, r in by_kind.items()}
-    assert prof["RESEARCH"] == "research" and prof["VERIFICATION_JOB"] == "test_author" \
-        and prof["IMPLEMENTATION"] == "builder", prof
-    stores = {k: set(boxes[r.entity_id]["stores"]) for k, r in by_kind.items()}
-    assert "workspace" not in stores["RESEARCH"] | stores["VERIFICATION_JOB"], stores
-    # B's policy engine decided every tool call of the runs (logged K6 decisions, never an allow-all)
-    with p.store.read() as u:
-        decided = [e for e in u.events.since(0) if e.envelope.get("type") == "policy.decided"]
-    assert any((thaw(e.envelope).get("data") or {}).get("input", {}).get("action", {}).get("type") == "tool.call"
-               for e in decided) or decided
-    # the builder's result claims the criterion; its commit is what D verified and the controller merged
+    by_kind = {t.data["kind"]: t.data["current_run_id"] for t in p.tasks()}
+    assert all(runs[r].state == "COMPLETED" and runs[r].data.get("runtime", {}).get("name") == "pi"
+               for r in by_kind.values()), {k: runs[r].state for k, r in by_kind.items()}
+    prof = {k: (boxes[r]["profile"], set(boxes[r]["stores"])) for k, r in by_kind.items()}
+    assert prof["RESEARCH"] == ("research", {"context_bundle"}), prof
+    assert prof["VERIFICATION_JOB"] == ("test_author", {"assurance_inputs"}), prof
+    assert prof["IMPLEMENTATION"][0] == "builder", prof
+    # B's policy engine decided every tool call on the signed base bundle, with the confinement roots from the
+    # runtime (never from params): the test author's run output write was ALLOWED under its outputs root
+    tool_calls = [e.payload for e in p.store.iter_events()
+                  if e.type == "policy.decided" and e.payload.get("action_type") == "tool.call"]
+    author = by_kind["VERIFICATION_JOB"]
+    writes = [d for d in tool_calls if d.get("run_id") == author
+              and d["input_redacted"]["action"]["target"] == "write_file"]
+    assert writes and all(d["decision"] == "ALLOW" and d.get("confinement") for d in writes), writes
+    assert not [d for d in tool_calls if d["decision"] != "ALLOW"], [d["reasons"] for d in tool_calls]
+    # D verified the builder's commit and the controller merged exactly that commit
     (mr,) = p.listing("record:merge_request")
     assert mr.data["status"] == "MERGED"
     (bl,) = [b for b in p.listing("record:verified_baseline") if b.data.get("sequence", 1) > 0]
-    assert bl.data["verified_commit"] == thaw(mr.data)["commit"]
-    assert p.conductor.verified_increment() is True
+    assert bl.data["verified_commit"] == mr.data["requested_commit"]

@@ -153,7 +153,12 @@ class Conductor:
             self._turn(rec, "jobs", lambda: [f"{k} {v}" for k, v in (self.jobs.run_due() or {}).items()
                                             if v not in ("not_due", "NOT_DUE")])
         moved = self._seq() - seq0
-        return moved + sum(1 for a in rec.actions[n0:] if a["actor"] in ("dispatcher", "launcher", "human"))
+        now = rec.actions[n0:]
+        # a worker's report that differs from its report of the previous round is progress too: an owner's store
+        # outside the event log (D's protected test store binding a review) changed, so the guards may now pass
+        before = {(a["actor"], a["action"]) for a in rec.actions if a["round"] == rec.rounds - 1}
+        fresh = sum(1 for a in now if a["actor"] in self.workers and (a["actor"], a["action"]) not in before)
+        return moved + fresh + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher", "human"))
 
     def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
         try:
