@@ -18,6 +18,10 @@ are recorded as cancel requests right after (the scheduler cancels them with T18
    (dangling refused); removed tasks must be unstarted tasks of this project that nothing kept depends on; the
    combined graph is acyclic (Kahn's algorithm).
 
+7. risk (S1.17.11 STR-07): a task's risk_class is never below its project's owner-assessed risk class. The planner
+   may raise it, never lower it: the stored class is max(declared, project), because verification depth (D's
+   select_levels), gate applicability and model routes read it. A project without a known risk class admits nothing.
+
 Not here: SR-24 (objectives of build work must be the planning cycle's derived priorities) belongs to the capability
 register and planning cycle (C03.6, S1.6.x/S1.2.x), and K10 incident repairs to phase 6 (R31).
 """
@@ -34,6 +38,15 @@ from asmh.core.api import (Conflict, PolicyDenied, ReadView, TransitionEngine, V
                            thaw)
 from asmh.schemas import k5
 from asmh.sched.leases import LeaseManager
+
+RISK_ORDER = ("LOW", "MEDIUM", "HIGH", "CRITICAL")      # K5 common riskClass, ascending (pinned by a test)
+
+
+def effective_risk(declared: str, project_risk: str | None) -> str:
+    """max(declared, project): the planner restricts only (raises), never relaxes below the owner's assessment."""
+    if project_risk not in RISK_ORDER:
+        raise ValidationError(f"project risk class {project_risk!r} is unknown: no task can be admitted")
+    return max(declared, project_risk, key=RISK_ORDER.index)
 from asmh.sched.project import approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
 
@@ -127,6 +140,9 @@ class PlannerAdmission:
         approved = {r["id"]: r["version"] for r in approved_requirement_refs(view, pid)}
         project = view.projection("project", pid)
         request_ok = project is not None and project.data.get("request_accepted") is True
+        project_risk = None if project is None else project.data.get("risk_class")
+        if project_risk not in RISK_ORDER:
+            errs.append(f"risk: project risk class {project_risk!r} is not a known class (fail closed)")
         refs = [a["client_ref"] for a in body["add_tasks"]]
         if len(set(refs)) != len(refs):
             errs.append("FR-TG-01: duplicate client_ref")
@@ -174,7 +190,7 @@ class PlannerAdmission:
                 "acceptance_criteria_refs": a.get("acceptance_criteria_refs", []),
                 "depends_on": [ids.get(x, x) for x in a["depends_on"]],
                 "interface_refs": a.get("interface_refs", []), "required_policies": a["required_policies"],
-                "risk_class": a["risk_class"], "budget": a["budget"], "workspace": WORKSPACE[a["role"]],
+                "risk_class": effective_risk(a["risk_class"], project_risk), "budget": a["budget"], "workspace": WORKSPACE[a["role"]],
                 "created_by": planner.entity_id, "attempt": 0})))
         return [ids[r] for r in refs], items
 
