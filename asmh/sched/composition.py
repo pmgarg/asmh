@@ -145,6 +145,16 @@ class ApprovalsPort:
                                     required_acknowledgements=list(must_acknowledge))
 
 
+def _mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: str | None) -> None:
+    """D's FR-VR-22 mount-plan check (asmh.verify.api.check_mount_plan: Mount records in, problems returned) in the
+    shape B's plan_vm calls ((store, mode) pairs; a problem raises). Fail closed."""
+    from asmh.verify.api import Mount, check_mount_plan
+    ms = [m if isinstance(m, Mount) else Mount(store=m[0], mode=m[1]) for m in mounts]
+    problems = check_mount_plan(assurance_type, ms, network, identity)
+    if problems:
+        raise PolicyDenied(f"{assurance_type} sandbox plan refused (FR-VR-22)", issues=list(problems))
+
+
 def _run_profile(task_data: Mapping[str, Any]) -> str | None:
     """CR-0014: a VERIFICATION_JOB run's Z4 execution profile from D's C13.14 assurance table (TEST_AUTHORING ->
     test_author, ...), recorded on the run for B's sandbox manager; an unknown assurance type has none ("": the lease
@@ -492,12 +502,18 @@ class ControlPlane:
         """K2 sandbox.create / sandbox.destroy (owner C19.sandbox_manager = B): B's SandboxManager over a runtime's
         backend (C's ContainerSandboxBackend, Firecracker on the KVM runner), registered on the dispatcher. The
         control plane's own state directories are passed so no sandbox plan can mount them (S1.1.4). CR-0014: the
-        runtime's `workspace_of(run_id)` (the {ref, mode} its K1 start request names) and the host roots holding
-        candidate code (`candidate_roots`) are passed through, so B's manager checks the profile's store reference
+        runtime's `workspace_of(run_id)` (the {ref, mode} its K1 start request names; default C's k1_workspace_of over
+        this store) and the host roots holding candidate code (`candidate_roots`) are passed through, with D's mount-
+        plan check for the verification profiles (default), so B's manager checks the profile's store reference
         and read-only mode independently of the runtime adapter. The same
         manager is the SandboxPort for C's AdapterManager (runtime_path(sandbox=...)). Composed once per plane."""
         if not state_dirs:
             raise ValidationError("sandboxes: the control plane's state directories are required (S1.1.4)")
+        if workspace_of is None:          # C's K1 workspace rule, the same answer RequestBuilder puts in the start
+            from asmh.adapters.api import k1_workspace_of
+            workspace_of = k1_workspace_of(self.store)
+        if mount_plan_check is None:      # D's FR-VR-22 check for the verification profiles
+            mount_plan_check = _mount_plan_check
         manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
                                  workspace_of=workspace_of, candidate_roots=tuple(candidate_roots))
         for effect, (owner, handler) in sandbox_effects(manager).items():
