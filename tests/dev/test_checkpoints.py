@@ -33,9 +33,26 @@ def repo(tmp_path):
     return r
 
 
-def world(store, repo):
+NOW = 1000.0                           # World's lease clock
+
+
+def world(store, repo, clock=lambda: NOW):
+    """World whose leased tasks carry a real lease (id, expiry NOW + 300, token copied to the run as its fencing
+    token): a run checkpoint is a worker action under that lease (FR-CP-15)."""
     w = World(store)
-    cps = Checkpoints(w.eng, workspace_of=lambda run: repo)
+    plain = w.task
+
+    def task(state="PENDING", run_state=None, project=None, **data):
+        if "lease_token" in data:
+            data.setdefault("lease_id", "lse_" + "1" * 26)
+            data.setdefault("lease_expires", NOW + 300)
+        t = plain(state, run_state, **({"project": project} if project else {}), **data)
+        if run_state is not None and "lease_token" in data:
+            w.put("execution_run", w.get("task", t).data["current_run_id"], run_state,
+                  {"fencing_token": data["lease_token"]})
+        return t
+    w.task = task
+    cps = Checkpoints(w.eng, workspace_of=lambda run: repo, clock=clock)
     w.eng.guards.update(cps.guards())
     return w, cps
 
@@ -116,7 +133,7 @@ def test_only_the_current_live_run_is_checkpointed_and_a_workspace_is_required(s
     with pytest.raises(Conflict):
         cps.write(run_id=w.get("task", t).data["current_run_id"], context_bundle_digest=CTX)   # finished run
     t2 = w.task("RUNNING", "RUNNING", lease_token=1)
-    nows = Checkpoints(w.eng)
+    nows = Checkpoints(w.eng, clock=lambda: NOW)
     with pytest.raises(Conflict, match="no workspace"):
         nows.write(run_id=w.get("task", t2).data["current_run_id"], context_bundle_digest=CTX)
     with pytest.raises(ValidationError):
@@ -168,3 +185,57 @@ def test_symlinks_and_executables_are_part_of_the_digest(store, repo, tmp_path):
     out = tmp_path / "x"
     assert cps.restore(cp, out) == cp["workspace_snapshot_digest"]
     assert (out / "link").is_symlink() and Path(out / "run.sh").stat().st_mode & 0o111
+
+
+# ------------------------------------------------------------------------- FR-CP-15: lease expiry (AU7-H09n3)
+
+@pytest.mark.parametrize("at, ok", [(NOW + 299, True), (NOW + 300, False), (NOW + 301, False)])
+def test_a_run_checkpoint_is_refused_at_and_after_lease_expiry(store, repo, at, ok):
+    """AU7-H09n3: the check is on the committed expiry itself, whether or not the reaper has run (no revocation yet)."""
+    now = [NOW]
+    w, cps = world(store, repo, clock=lambda: now[0])
+    t = w.task("RUNNING", "RUNNING", lease_token=1)
+    r = w.get("task", t).data["current_run_id"]
+    now[0] = at
+    if ok:
+        assert cps.write(run_id=r, context_bundle_digest=CTX)["seq"] == 1
+    else:
+        with pytest.raises(Conflict, match="LEASE_EXPIRED"):
+            cps.write(run_id=r, context_bundle_digest=CTX)
+        with store.read() as u:
+            assert not list(u.projections.list("record:checkpoint"))
+
+
+@pytest.mark.parametrize("patch, reason", [({"lease_id": None, "lease_expires": None}, "LEASE_REVOKED"),
+                                           ({"lease_token": 2}, "STALE_FENCING_TOKEN")])
+def test_a_run_checkpoint_needs_the_current_lease_and_token(store, repo, patch, reason):
+    w, cps = world(store, repo)
+    t = w.task("RUNNING", "RUNNING", lease_token=1)
+    r = w.get("task", t).data["current_run_id"]
+    w.put("task", t, "RUNNING", patch)
+    with pytest.raises(Conflict, match=reason):
+        cps.write(run_id=r, context_bundle_digest=CTX)
+    with store.read() as u:
+        assert not list(u.projections.list("record:checkpoint"))
+
+
+def test_the_lease_is_rechecked_in_the_writing_transaction(store, repo):
+    """Expiry between the read check and the write: the in-transaction re-check refuses (same step, FR-CP-15)."""
+    now = [NOW]
+    w, cps = world(store, repo, clock=lambda: now[0])
+    t = w.task("RUNNING", "RUNNING", lease_token=1)
+    r = w.get("task", t).data["current_run_id"]
+    calls = []
+    plain = cps._lease_problem
+
+    def late(task, run):
+        calls.append(1)
+        if len(calls) == 2:
+            now[0] = NOW + 300                      # the lease expires after the first check
+        return plain(task, run)
+    cps._lease_problem = late
+    with pytest.raises(Conflict, match="LEASE_EXPIRED"):
+        cps.write(run_id=r, context_bundle_digest=CTX)
+    assert len(calls) == 2
+    with store.read() as u:
+        assert not list(u.projections.list("record:checkpoint"))

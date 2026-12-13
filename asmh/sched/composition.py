@@ -156,7 +156,7 @@ class ControlPlane:
             if clash:
                 raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
             scoped[n].update(ps)
-        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of)
+        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of, clock=self.clock.ts)
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),

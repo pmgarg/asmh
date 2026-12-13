@@ -5896,9 +5896,33 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.17.2": {
-   "status": "NOT_STARTED",
-   "evidence": [],
-   "independent_review": null
+   "status": "IMPLEMENTED",
+   "evidence": [
+    "tests/dev/test_checkpoints.py",
+    "governance/handoffs/phase1-ws-a-batch-20.md"
+   ],
+   "independent_review": null,
+   "requirements": [
+    "FR-CP-15"
+   ],
+   "acceptance_tests": [
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
+    "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token",
+    "tests/dev/test_checkpoints.py::test_the_lease_is_rechecked_in_the_writing_transaction"
+   ],
+   "code_refs": [
+    "asmh/core/checkpoints.py",
+    "asmh/sched/leases.py",
+    "tests/dev/test_checkpoints.py"
+   ],
+   "candidate": {
+    "branch": "phase1/ws-a-core",
+    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md"
+   },
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "A: compose C's EngineRunSink(renew=cp.leases.renew) and B's run identity into ControlPlane.run_endpoints and run AU7-H09p/n/n2/n3/n4/p2 against the composed run API"
+   ]
   },
   "S1.17.3": {
    "status": "CANDIDATE_READY",

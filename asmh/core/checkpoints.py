@@ -25,6 +25,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -105,8 +106,24 @@ class Checkpoints:
     manager's mount on the control-plane side); `budget_of(view, run_id)` gives the budget snapshot."""
 
     def __init__(self, engine: Any, *, workspace_of: Callable[[Mapping], Path] | None = None,
-                 budget_of: Callable[[Any, str], Any] | None = None, actor: Mapping[str, str] = CONTROLLER):
+                 budget_of: Callable[[Any, str], Any] | None = None, actor: Mapping[str, str] = CONTROLLER,
+                 clock: Callable[[], float] | None = None):
         self.engine, self.workspace_of, self.budget_of, self.actor = engine, workspace_of, budget_of, dict(actor)
+        self._clock = clock or time.time
+
+    def _lease_problem(self, task: Any, run: Any) -> str | None:
+        """FR-CP-15 (AU7-H09n3): a run checkpoint is a worker action under the task's lease. It is refused when the
+        lease is gone (revoked), at or after its expiry (whether or not the reaper has run), or when the run's
+        fencing token is not the lease's current token."""
+        d = task.data
+        if d.get("lease_id") is None:
+            return "LEASE_REVOKED"
+        exp = d.get("lease_expires")
+        if not isinstance(exp, (int, float)) or exp <= self._clock():
+            return "LEASE_EXPIRED"
+        if run.data.get("fencing_token") != d.get("lease_token"):
+            return "STALE_FENCING_TOKEN"
+        return None
 
     # ------------------------------------------------------------------------------------------- write
     def _latest(self, view, key: str) -> dict | None:
@@ -137,6 +154,9 @@ class Checkpoints:
                     raise Conflict(f"run {run_id} is not its task's current run: no checkpoint")
                 if run.state not in ("RUNNING", "RESUMING", "STARTING"):
                     raise Conflict(f"run {run_id} is {run.state}: nothing to checkpoint")
+                problem = self._lease_problem(task, run)
+                if problem is not None:
+                    raise Conflict(f"run {run_id}: {problem}: no checkpoint", reason=problem)
                 scope, key = "RUN", run_id
             else:
                 task = view.projection("task", task_id)
@@ -173,6 +193,9 @@ class Checkpoints:
             t = ctx.view.projection("task", rec["task_id"])
             if run_id is not None:
                 r = ctx.view.projection("execution_run", run_id)
+                problem = self._lease_problem(t, r)          # same step as the write: no window after the check
+                if problem is not None:
+                    raise Conflict(f"run {run_id}: {problem}: no checkpoint", reason=problem)
                 patch = {"checkpoint_seq": seq}
                 if adapter_resume_token:
                     patch["adapter_resume_token"] = adapter_resume_token
