@@ -51,7 +51,7 @@ class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
-                 context=None, telemetry=None):
+                 context=None, telemetry=None, sandbox=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.clock_dt = lambda: self.clock.at
         self.adapter = adapter or ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
@@ -69,7 +69,7 @@ class RunPlatform(Platform):
                                                            self.cp.requirements)
         self.owners, self.standins = self.cp.owners, self.cp.standins
         self.prj = None
-        self.sandbox = Sandbox(self.adapter)
+        self.sandbox = sandbox(self) if sandbox is not None else Sandbox(self.adapter)
         builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,

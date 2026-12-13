@@ -3924,31 +3924,35 @@
    ]
   },
   "S1.6.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-conformance",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-02.md",
-    "commit": "dde46be15d27636cd5144253afa80d022819fa88",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955986101"
+    "branch": "phase1/ws-c-flow",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-13.md"
    },
    "requirements": [
     "NFR-PT-01"
    ],
    "code_refs": [
     "asmh/adapters/container/adapter.py",
-    "asmh/adapters/container/compat.py"
+    "asmh/adapters/container/compat.py",
+    "asmh/adapters/container/sandbox.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
     "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
-    "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes"
+    "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes",
+    "tests/dev/test_container_sandbox.py::test_builder_plan_matches_the_container_mounts",
+    "tests/dev/test_container_sandbox.py::test_start_before_the_plan_is_retried_not_refused",
+    "tests/dev/test_container_sandbox.py::test_any_difference_from_the_plan_refuses_the_start",
+    "tests/dev/test_container_sandbox.py::test_a_planner_plan_mounts_the_workspace_read_only",
+    "tests/dev/test_container_sandbox.py::test_profiles_the_container_cannot_mount_or_enforce_are_refused"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "evidence_levels": {
     "levels": {
      "engine": [
@@ -3957,10 +3961,23 @@
      "runtime": [
       "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
       "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes"
+     ],
+     "component": [
+      "tests/dev/test_container_sandbox.py::test_builder_plan_matches_the_container_mounts",
+      "tests/dev/test_container_sandbox.py::test_start_before_the_plan_is_retried_not_refused",
+      "tests/dev/test_container_sandbox.py::test_any_difference_from_the_plan_refuses_the_start",
+      "tests/dev/test_container_sandbox.py::test_a_planner_plan_mounts_the_workspace_read_only",
+      "tests/dev/test_container_sandbox.py::test_profiles_the_container_cannot_mount_or_enforce_are_refused"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
+   ]
   },
   "S1.6.5": {
    "status": "CANDIDATE_READY",
