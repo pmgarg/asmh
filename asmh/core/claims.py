@@ -160,6 +160,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "discovery report digest, binds_digest == digest(binds), and approval_problems (A/B currency) empty"),
     "asmh/gates/approvals.py::approval_current": (
         "AUTHORITY", "D's release-gate readiness: GRANTED, kind, target release, binding_problems(record, current)"),
+    "asmh/sched/design_stage.py::granted_on": (
+        "AUTHORITY", "A's design-stage predicates (P05/P07, ADR acceptance): GRANTED, unexpired, kind, subject = the "
+        "artifact, binds artifact_digests hold its CURRENT content digest and binds_digest == digest(binds)"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),
