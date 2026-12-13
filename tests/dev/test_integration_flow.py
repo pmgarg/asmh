@@ -933,3 +933,110 @@ def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(st
     assert p.state("task", impl) == "SUSPENDED" and p.state("execution_run", run) == "SUSPENDED"
     with pytest.raises(ValidationError, match="run id"):
         gateway_for({"run_id": "not-a-run"})                                   # a budget needs the run it reserves for
+
+
+# ------------------------------------------------------------------------------------------------ checkpoint 7 wiring
+
+RUN_KEYS = {"k1": b"k" * 32}
+
+
+class Sandboxes:                       # C's SandboxPort shape (destroy(run_id, *, reason)); records what was destroyed
+    def __init__(self, fail=False):
+        self.destroyed, self.fail = [], fail
+
+    def destroy(self, run_id, *, reason):
+        if self.fail:
+            raise RuntimeError("sandbox manager unreachable")
+        self.destroyed.append((run_id, reason))
+
+
+def _request_cancel(p, tid):
+    t = p.proj("task", tid)
+    p.eng.record_data("task", tid, {"cancel_requested": True, "cancel_reason": "owner request"},
+                      expected_version=t.version, project_id=p.prj, actor=SVC, note="owner cancel request")
+
+
+def test_cancel_of_a_silent_run_revokes_authority_at_the_timeout_then_cancels(store):
+    """S1.2.6 on the composed plane: R09 sends runtime.cancel; the adapter never answers; at the K1 deadline plus
+    grace the controller revokes the lease (B's run tokens over EngineRunLeases stop verifying), destroys the
+    sandbox through C's port, then R11 cancel.timeout couples T19."""
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    from asmh.core.api import PolicyDenied
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    assert ids.verify(bearer).run_id == run
+    sandboxes = Sandboxes()
+    cc = p.cp.cancellation(p.prj, sandbox=sandboxes)
+    _request_cancel(p, impl)
+    assert cc.tick()["R09"] == [impl] and p.state("execution_run", run) == "CANCELLING"
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S - 1)
+    assert cc.tick()["waiting"] == [impl] and ids.verify(bearer).run_id == run   # authority kept until the deadline
+    p.clock.advance(seconds=2)
+    assert cc.tick()["forced"] == [impl]
+    assert p.state("execution_run", run) == "CANCELLED" and p.state("task", impl) == "CANCELLED"
+    assert sandboxes.destroyed == [(run, "cancel.timeout")]
+    with pytest.raises(Conflict):
+        ids.verify(bearer)                                                      # the lease is gone: token dead
+    with pytest.raises(PolicyDenied):
+        ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok, audience="control_plane_run_api")
+
+
+def test_cancel_with_an_unreachable_sandbox_manager_keeps_the_run_cancelling(store):
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    bad = Sandboxes(fail=True)
+    cc = p.cp.cancellation(p.prj, sandbox=bad)
+    _request_cancel(p, impl)
+    cc.tick()
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S + 1)
+    assert cc.tick()["blocked"] == [impl]                                       # retried on the next tick
+    assert p.state("execution_run", run) == "CANCELLING" and p.state("task", impl) == "RUNNING"
+    assert p.proj("task", impl).data["lease_id"] is None                        # revoked first, kept revoked
+    bad.fail = False
+    assert cc.tick()["forced"] == [impl] and p.state("task", impl) == "CANCELLED"
+
+
+def test_cancel_of_a_verifying_task_stops_d_verification_first(store, evidence):
+    """D's VerificationController.stop records verification_stop for the current run before T19 (review A02)."""
+    p = Platform(store, evidence=evidence)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    p.fire("task", impl, "T06", RUNTIME, token=tok)
+    run = p.proj("task", impl).data["current_run_id"]
+    cc = p.cp.cancellation(p.prj, sandbox=Sandboxes(), verification=p.cp.verification(None, None))
+    _request_cancel(p, impl)
+    assert cc.tick()["T19"] == [impl]
+    t = p.proj("task", impl)
+    assert t.state == "CANCELLED" and p.state("execution_run", run) == "COMPLETED"
+    assert t.data["verification_stop"]["run_id"] == run and t.data["verification_stop"]["by"] == VERIFIER["id"]
+    no_stop = p.cp.cancellation(p.prj, sandbox=Sandboxes())                    # no stop port: T19 stays refused
+    assert no_stop.tick()["T19"] == []
+
+
+def test_api_bearer_is_a_run_token_or_a_human_token(store):
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    humans = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
+    app = p.cp.api(run_identity=ids, human_tokens=humans.get)
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"}).status == 200
+    bearer = ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": f"Bearer {bearer}"}).status in (403, 404)
+    assert app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer nope"}).status == 401
+    with pytest.raises(ValidationError):
+        p.cp.api()                                                              # no verifier: fail closed
