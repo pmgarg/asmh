@@ -1161,6 +1161,50 @@ def _proposal(task_id):
             "target": {"entity": "task_graph"}, "body": {"add_tasks": [], "objectives": [], "remove_task_ids": []}}
 
 
+def test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api(store):
+    """S1.14.2 on the composed plane: C's Collector is the run endpoints' telemetry sink (ControlPlane.run_endpoints
+    (telemetry=)). A K1 events batch posted with the run's token lands in the task's trace under the run span, with
+    model cost from the profile pricing. A span naming another task, a stale fencing token or a forged bearer adds
+    nothing to the trace."""
+    from asmh.api.telemetry import Collector
+    from tests.dev.k1_support import POLICY_BUNDLE
+    p = Platform(store)
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=impl, project_id=p.prj, fencing_token=tok,
+                       audience="control_plane_run_api").token
+    col = Collector(pricing=lambda model: (3.0, 15.0, 0.3, 3.75) if model == "m-1" else None, clock=p.clock.ts)
+    b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            telemetry=col)
+    at = "2026-12-12T09:00:01.000Z"
+    me = {"asmh.project_id": p.prj, "asmh.task_id": impl, "asmh.run_id": run}
+
+    def spans(**ident):
+        return [{"name": "asmh.run", "span_id": "r1", "start": at, "end": at,
+                 "attributes": {**me, **ident, "asmh.runtime": "pi", "asmh.status": "RUNNING"}},
+                {"name": "gen_ai.client", "span_id": "g1", "parent_id": "r1", "start": at, "end": at,
+                 "attributes": {**me, **ident, "gen_ai.request.model": "m-1", "gen_ai.usage.input_tokens": 1000,
+                                "gen_ai.usage.output_tokens": 100, "asmh.usage.cache_read_tokens": 0,
+                                "asmh.usage.cache_write_tokens": 0, "asmh.usage.reasoning_tokens": 0}}]
+    r = _b2_call(p, b2, "events", run, bearer, {"spans": spans()})
+    assert r.status == 204, r.body
+    tree = {s.name: s for s in col.trace(impl)}
+    assert {"asmh.run", "gen_ai.client"} <= set(tree)
+    assert tree["asmh.run"].attributes["asmh.run_id"] == run and "asmh.identity_overridden" not in tree["asmh.run"].attributes
+    assert tree["gen_ai.client"].parent_id == tree["asmh.run"].span_id
+    assert tree["gen_ai.client"].attributes["asmh.cost_usd"] == round((1000 * 3.0 + 100 * 15.0) / 1e6, 8)
+    n = len(col.spans)
+    r = _b2_call(p, b2, "events", run, bearer, {"spans": spans(**{"asmh.task_id": "tsk_01J00000000000000000000009"})})
+    assert r.status == 400 and len(col.spans) == n                               # identity of another task
+    r = _b2_call(p, b2, "events", run, bearer, {"spans": spans()}, token=tok + 1)
+    assert r.status == 409 and len(col.spans) == n                               # not the current fencing token
+    r = _b2_call(p, b2, "events", run, bearer[:-4] + "AAAA", {"spans": spans()})
+    assert r.status == 401 and len(col.spans) == n                               # forged bearer
+
+
 def _au7_h09_run(store):
     p = Platform(store)
     _, impl = to_implementation(p)
