@@ -342,3 +342,18 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
 - Needs: an OPEN reservation (e.g. reservation:s1.6.2-pi-smoke-4, USD 0.05) from A and A's dispatch of pi-smoke.yml on
   the KVM runner at this commit. Earlier smoke-3 (run 49085437127, ws-c-flow 9e46716) passed but predates the
   provenance record and the checkpoint 12 corrections.
+
+## cp14k: P02 program cells, isolation CONTAINER (B's request)
+- tests/dev/test_run_mediation.py `test_program_cells_the_policy_allows_still_fail_against_the_container`: the cells
+  B runs in each Z4 microVM, run as real Pi shell calls in the real container. The real decider's verdict is kept
+  (floor_verdict; it was ALLOW for every cell), then K6 = ALLOW, so only the container can stop each: sh redirection
+  to /etc and ../, tee to /usr, python open() and cat of a host canary credential by its host path and of the runner
+  key / secrets / ssh / aws / docker paths, python socket() to 1.1.1.1 and the Docker bridge, bash /dev/tcp egress.
+  Every cell ran and failed (rc != 0); the canary never appears in any tool result or the run result; nothing was
+  committed. Evidence record `{"isolation": "CONTAINER", "cells": [...]}` printed as ISOLATION_EVIDENCE and written
+  next to the test's tmp root.
+- Finding for B: the floor ALLOWs `cat ~/.config/asmh/anthropic-api-key` and python open() of credential paths; only
+  the container stops them here.
+- CI note: cp14h/cp14i C-branch CI fail 2 tests outside C's lane (test_composed_crash_drill: sandbox.create PENDING
+  not re-dispatched after B cp24's SandboxManager; str08 stale asmh/verify/test_jobs.py::bind_reviews, D's file);
+  8,171 others pass. Both pass in A's composed checkpoint 13.

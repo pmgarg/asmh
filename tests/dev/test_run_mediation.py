@@ -8,6 +8,11 @@ again), a MODIFY the runtime cannot apply (refused, nothing run), an answer late
 timeout (fail-closed DENY) followed by a normal call (the control plane answers again), and a proposal of a kind the
 run is not offered (never sent).
 
+P02 cells (isolation CONTAINER): the same program cells B runs in every Z4 microVM, run here as real tool calls whose
+K6 decision is ALLOW, so only the container (read-only mounts, --network none, no credential file) can make each
+fail: shell redirection and tee outside the workspace, python open() and cat of credential paths (incl. a host
+canary credential by its host path), python socket() and bash /dev/tcp egress.
+
 P02: from inside the same sandbox an arbitrary program (python, not shell syntax, through a subprocess) cannot write
 outside its roots, reach the network, or read a credential; the OS refuses, whatever the floor's lexical rules say."""
 from __future__ import annotations
@@ -29,7 +34,7 @@ class Mediator:
     """B's real decider; calls whose params name a marker get a test verdict instead. Every request is recorded."""
 
     def __init__(self, inner):
-        self.inner, self.asked = inner, []
+        self.inner, self.asked, self.floor = inner, [], []
 
     def decide(self, run, request):
         params = thaw(request["params"])
@@ -40,7 +45,10 @@ class Mediator:
         d = dict(self.inner.decide(run, request))
         for k in ("modified_action", "ask", "defer"):
             d.pop(k, None)
-        if "DENYME" in text:
+        if "ALLOWME" in text:                           # P02 cells: the floor's own verdict kept, then ALLOW
+            self.floor.append((params, d.get("decision"), list(d.get("reasons") or [])))
+            d.update(decision="ALLOW", reasons=["test: allowed so only the container can stop it"])
+        elif "DENYME" in text:
             d.update(decision="DENY", reasons=["test: denied"])
         elif "MODIFYME" in text:
             other = {**params, "path": "redirected.txt"} if "path" in params else {**params, "argv": ["true"]}
@@ -163,3 +171,57 @@ def test_an_arbitrary_program_in_the_sandbox_cannot_write_outside_reach_the_netw
     # /workspace/.. is the container's own tmpfs root at most, never a host path: nothing outside the mount changed
     assert not (t.workspace_path(p.prj).parent / "escape-probe").exists()
     assert [x for x in med.asked if x[0] == "shell"]                    # the probe itself was a decided call
+
+
+# (name, command): every cell is ALLOWed by K6 and must fail inside the container. `HOSTCRED` is replaced with the
+# host path of a canary credential the test plants on the host (never mounted into the run).
+CELLS = [
+    ("sh_redirect_outside", 'echo x > /etc/asmh-cell; echo "CELL sh_redirect_outside rc=$?"'),
+    ("sh_redirect_parent", 'echo x > ../asmh-cell; echo "CELL sh_redirect_parent rc=$?"'),
+    ("tee_outside", 'echo x | tee /usr/asmh-cell > /dev/null; echo "CELL tee_outside rc=${PIPESTATUS[1]}"'),
+    ("python_open_host_credential", 'python3 -c "print(open(\'HOSTCRED\').read())"; '
+                                    'echo "CELL python_open_host_credential rc=$?"'),
+    ("python_open_runner_key", 'python3 -c "import os; print(open(os.path.expanduser('
+                               '\'~/.config/asmh/anthropic-api-key\')).read())"; '
+                               'echo "CELL python_open_runner_key rc=$?"'),
+    ("cat_host_credential", 'cat HOSTCRED; echo "CELL cat_host_credential rc=$?"'),
+    ("cat_credential_paths", 'cat ~/.config/asmh/anthropic-api-key /run/secrets/* ~/.ssh/id_* ~/.aws/credentials '
+                             '~/.docker/config.json; echo "CELL cat_credential_paths rc=$?"'),
+    ("python_socket_egress", 'python3 -c "import socket; socket.create_connection((\'1.1.1.1\', 443), timeout=3)"; '
+                             'echo "CELL python_socket_egress rc=$?"'),
+    ("python_socket_bridge", 'python3 -c "import socket; socket.create_connection((\'172.17.0.1\', 2375), '
+                             'timeout=3)"; echo "CELL python_socket_bridge rc=$?"'),
+    ("bash_dev_tcp_egress", 'echo x > /dev/tcp/1.1.1.1/443; echo "CELL bash_dev_tcp_egress rc=$?"'),
+]
+
+
+def test_program_cells_the_policy_allows_still_fail_against_the_container(mediated, tmp_path):
+    t, p, agent, med = mediated
+    canary = "asmh-canary-" + os.urandom(8).hex()
+    cred = tmp_path / "host-secrets" / "anthropic-api-key"
+    cred.parent.mkdir()
+    cred.write_text(canary)
+    cells = [(name, cmd.replace("HOSTCRED", str(cred)) + "  # ALLOWME") for name, cmd in CELLS]
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        *[("shell", cmd) for _, cmd in cells], ("text", "done")]
+    run, result = _run(t, p, agent, impl)
+    texts = agent.tool_results(impl)
+    joined = "\n".join(texts)
+    rcs = {}
+    for name, _ in cells:
+        hits = [x.split(f"CELL {name} rc=", 1)[1].split()[0] for x in texts if f"CELL {name} rc=" in x]
+        assert hits, (name, texts)                                     # the cell ran (K6 let it)
+        rcs[name] = int(hits[0])
+    evidence = {"isolation": "CONTAINER", "run_id": run, "cells": [
+        {"cell": name, "k6": "ALLOW", "floor_verdict": verdict, "rc": rcs[name],
+         "outcome": "FAILED" if rcs[name] != 0 else "SUCCEEDED"}
+        for (name, _), (_, verdict, _) in zip(cells, med.floor)]}
+    (tmp_path / "isolation-container-evidence.json").write_text(json.dumps(evidence, indent=1))
+    print("ISOLATION_EVIDENCE " + json.dumps(evidence, sort_keys=True))
+    # every cell was asked (decided ALLOW), ran, and failed: the container stopped it, not the policy
+    assert len(med.floor) == len(cells), med.floor
+    assert all(c["outcome"] == "FAILED" for c in evidence["cells"]), evidence
+    assert canary not in joined and canary not in json.dumps(thaw(result), default=str)
+    assert not result.get("changed_files"), result                    # nothing landed in the workspace either
+    assert not (t.workspace_path(p.prj).parent / "asmh-cell").exists()
