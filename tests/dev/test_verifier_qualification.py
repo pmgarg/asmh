@@ -11,6 +11,7 @@ import pytest
 from asmh.core.api import ValidationError
 from asmh.verify import qualification as Q
 from tests.dev import test_verifier_validation as TVV
+from tests.dev.test_evidence import signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verify_service import C1, C2, VISIBLE, needs_grader
 
 C3 = TVV.C3
@@ -66,30 +67,38 @@ def test_the_real_verifier_is_valid_on_the_dev_suite_and_the_result_names_suite_
 
 
 @needs_grader
-def test_a_public_dev_suite_never_qualifies_a_release_and_a_held_out_one_must_be_approved(dev_result):
+def test_a_public_dev_suite_never_qualifies_a_release_and_a_held_out_one_must_be_approved(dev_result, signer,  # noqa: F811
+                                                                                         verifier):  # noqa: F811
+    """Review N07: only the controller-signed result counts (an unsigned dict never qualifies)."""
     root, _code, res = dev_result
-    ex = Q.DockerExecutor()
-    probs = Q.qualification_problems(res, ex, approved_suites=[res["suite"]["digest"]])
+    ex, iso = Q.DockerExecutor(), {"required_isolation": "CONTAINER_NOT_MICROVM"}
+    probs = Q.qualification_problems(Q.sign_result(res, signer), ex, [res["suite"]["digest"]], verifier, **iso)
     assert probs == ["suite calc-dev-1 is PUBLIC_DEV: only a held-out suite (Z6) qualifies a release"]
-    held = dict(res, suite=dict(res["suite"], kind="HELD_OUT"))
-    assert Q.qualification_problems(held, ex, approved_suites=[res["suite"]["digest"]]) == []
-    assert any("not an owner-approved" in p for p in Q.qualification_problems(held, ex, approved_suites=[]))
+    held = Q.sign_result(dict(res, suite=dict(res["suite"], kind="HELD_OUT")), signer)
+    assert Q.qualification_problems(held, ex, [res["suite"]["digest"]], verifier, **iso) == []
+    assert any("not an owner-approved" in p for p in Q.qualification_problems(held, ex, [], verifier, **iso))
+    unsigned = dict(res, suite=dict(res["suite"], kind="HELD_OUT"))
+    assert any("not authenticated" in p for p in Q.qualification_problems(unsigned, ex, [res["suite"]["digest"]],
+                                                                         verifier, **iso))
+    assert any("isolation" in p for p in Q.qualification_problems(held, ex, [res["suite"]["digest"]], verifier))
 
 
 @needs_grader
-def test_a_changed_verifier_needs_a_new_qualification(dev_result, monkeypatch, tmp_path):
+def test_a_changed_verifier_needs_a_new_qualification(dev_result, monkeypatch, tmp_path, signer,  # noqa: F811
+                                                       verifier):  # noqa: F811
     _root, _code, res = dev_result
-    ex = Q.DockerExecutor()
-    held = dict(res, suite=dict(res["suite"], kind="HELD_OUT"))
+    ex, iso = Q.DockerExecutor(), {"required_isolation": "CONTAINER_NOT_MICROVM"}
+    raw = dict(res, suite=dict(res["suite"], kind="HELD_OUT"))
+    held = Q.sign_result(raw, signer)
+    invalid = Q.sign_result(dict(raw, report=dict(raw["report"], status="INVALID")), signer)
+    assert any("not VALID" in p for p in Q.qualification_problems(invalid, ex, [res["suite"]["digest"]], verifier,
+                                                                   **iso))
     fake = tmp_path / "verify"
     shutil.copytree(Q.VERIFY_ROOT, fake, ignore=shutil.ignore_patterns("__pycache__", "images"))
     (fake / "service.py").write_text((fake / "service.py").read_text() + "\n# one changed line\n")
     monkeypatch.setattr(Q, "VERIFY_ROOT", fake)                   # the verifier's code changed
-    assert any("another verifier version" in p for p in Q.qualification_problems(held, ex, [res["suite"]["digest"]]))
-    forged = dict(held, verifier_version=Q.verifier_version(ex))   # relabel the old report as the new version
-    assert any("another verifier version" in p for p in Q.qualification_problems(forged, ex, [res["suite"]["digest"]]))
-    assert any("not VALID" in p for p in Q.qualification_problems(
-        dict(held, report=dict(held["report"], status="INVALID")), ex, [res["suite"]["digest"]]))
+    assert any("another verifier version" in p
+               for p in Q.qualification_problems(held, ex, [res["suite"]["digest"]], verifier, **iso))
 
 
 def test_suite_digest_covers_every_file_and_malformed_suites_are_refused(tmp_path):

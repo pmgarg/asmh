@@ -140,3 +140,10 @@ __all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
 from asmh.verify.qualification import qualification_problems, run_suite, suite_digest, verifier_version  # noqa: E402
 
 __all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_version"]
+# signed typed records, signed qualification, execution environments (review N07, N03/N04; batch 35)
+from asmh.verify.environments import environment_of, isolation_of, record_environment  # noqa: E402
+from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
+from asmh.verify.typed_records import sign_typed_record, verify_typed_record  # noqa: E402
+
+__all__ += ["environment_of", "isolation_of", "record_environment", "sign_qualification", "sign_typed_record",
+            "verify_typed_record"]

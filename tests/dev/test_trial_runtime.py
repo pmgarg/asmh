@@ -70,3 +70,15 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     assert mr.data["status"] == "MERGED"
     (bl,) = [b for b in p.listing("record:verified_baseline") if b.data.get("sequence", 1) > 0]
     assert bl.data["verified_commit"] == mr.data["requested_commit"]
+    # re-review N03/N04: the resolver's cross-check reads this project's committed state. Every completion fact holds;
+    # every run's recorded model provenance is the scripted double (so an execution record claiming PROVIDER would be
+    # refused); the verification ran under CONTAINER_NOT_MICROVM (D7 open, so MICROVM is never claimed); the model
+    # spend is the budget ledger's figure.
+    from asmh.evals.api import trial_state
+    st = trial_state(p.cp, p.prj)
+    assert st["facts"] and not any(st["facts"].values()), st["facts"]
+    assert st["evaluation"]["arm"] == "F" and st["evaluation"]["trial_id"]
+    assert set(st["model_provenance"]) == {r for r in runs if runs[r].data.get("project_id") == p.prj}
+    assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
+    assert st["isolation"] == ["CONTAINER_NOT_MICROVM"], st["isolation"]
+    assert isinstance(st["model_usd"], float) and st["model_usd"] >= 0

@@ -2451,7 +2451,8 @@ def _replace_value(v, old, new):
 
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
-          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False):
+          merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
+          host_factory=None, world=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2463,7 +2464,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `resume` (A4 restart drill): {"project": id, "clock": the world's clock, "agents": the model double's state}:
     compose a FRESH plane on the same store files and work directory and drive the existing project on from committed
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
-    The C02.7 recovery runs before the conductor's first round."""
+    The C02.7 recovery runs before the conductor's first round.
+    `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
+    (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
     template, digests = slice_preattestation()
@@ -2503,6 +2506,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     agents: list = []
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
     p.product_repo = (work / "product.git") if resume else _product_repo(p.work)
+    p.host_factory, p.world = host_factory, world
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume)
 
@@ -2579,7 +2583,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             from asmh.sched.integration.worker import IntegrationWorker, merge_checks
             from asmh.thread.api import evidence_status
             from asmh.verify.api import ProductValidation
-            host = GitHost(p.product_repo)
+            host = (p.host_factory or GitHost)(p.product_repo)
             (p.work / "product").mkdir(parents=True, exist_ok=True)
             pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
                                    human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
@@ -2608,6 +2612,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
                             max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
                                                   else {"wait": lambda s: None}))
+    if p.world is not None:
+        p.world.append((p, agents[0]))
     try:
         if resume:                                         # C02.7 on start of the new process
             p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
@@ -2884,6 +2890,191 @@ def test_the_composed_trial_survives_a_restart_and_resumes_to_done(evidence, bas
         s2.close()
 
 
+# ------------------------------------------------------------------ checkpoint 13 re-review A4/E09: composed recovery
+class _Died(BaseException):
+    """The control-plane process dies here (nothing in the plane may catch it)."""
+
+
+def _resume(db, evidence, producer, verifier, base_registry, work, carry, **kw):
+    """Compose a FRESH plane on the same files and drive the same project on (C02.7 recovery first)."""
+    from asmh.core.api import SqliteStateStore
+    s2 = SqliteStateStore(db)
+    ev2 = Evidence(producer, verifier, evidence.root)
+    out = trial(s2, evidence=ev2, work=work, merges=True, policy_registry=base_registry, resume=carry,
+                persistent=True, **{"rounds": 60, **kw})
+    return (*out, s2, ev2)
+
+
+def _crashed(db, evidence, base_registry, work, **kw):
+    """Run the trial on a SQLite store until the process dies (`_Died`); return the platform and the model double
+    as they were at that moment, with the store and evidence store closed."""
+    from asmh.core.api import SqliteStateStore
+    s1, world = SqliteStateStore(db), []
+    with pytest.raises(_Died):
+        trial(s1, evidence=evidence, work=work, merges=True, policy_registry=base_registry, persistent=True,
+              world=world, **{"rounds": 60, **kw})
+    p, agents = world[0]
+    return p, agents, s1
+
+
+def _intents(store):
+    with store.read() as u:
+        return [(i.entity_id, i.state) for i in u.projections.list("side_effect_intent")]
+
+
+@needs_grader
+def test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge(
+        evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
+    """A4/E09 external effects: the process dies after Git moved the protected branch and before the executor
+    recorded the outcome (the intent stays EXECUTING). The restarted plane moves it to UNKNOWN, the reconciler finds
+    the merge commit carrying the intent's trailer (PRESENT), and the loop ends DONE with exactly one merge commit
+    on the branch and one intent."""
+    from asmh.sched.integration.githost import GitHost
+    died = []
+
+    class DiesAfterTheMerge(GitHost):
+        def update_branch(self, branch, new, expected_old):
+            super().update_branch(branch, new, expected_old)
+            if not died:
+                died.append(new)
+                raise _Died("process died after the merge reached the host")
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    p, agents, s1 = _crashed(db, evidence, base_registry, work, host_factory=DiesAfterTheMerge)
+    merged = died[0]
+    assert GitHost(p.product_repo).head("main") == merged
+    assert [st for _, st in _intents(s1)] == ["EXECUTING"]
+    carry = carried(p, agents)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert p.recovery.intents_unknown and not rec.errors, (p.recovery, rec.errors)
+        assert rec.outcome == "DONE" and not any(rec.completion.values()), (rec.outcome, rec.completion, rec.blockers)
+        (iid, st), = _intents(s2)
+        assert st == "CONFIRMED", st
+        host = GitHost(p.product_repo)
+        assert host.head("main") == merged and host.merge_commit_for("main", iid) == merged   # merged exactly once
+        (mr,) = p.listing("record:merge_request")
+        assert mr.data["status"] == "MERGED" and s2.verify_chain().ok
+    finally:
+        ev2.close()
+        s2.close()
+
+
+@needs_grader
+def test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart(
+        evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
+    """A4/E09 budgets: the discovery run reserved a model call through the plane's BudgetControl (the gateway's port)
+    and the process died before the call settled. Recovery books that reservation at its maximum on the run and
+    project accounts (spend after the restart is never less than before), frees it, and the task's expired lease is
+    reaped so a new run finishes the trial: DONE with no reservation left open."""
+    from asmh.core.api import ReadView, budget_account
+    CALL = {"tokens": 100, "cost_usd": 0.05, "wall_seconds": 1}
+    held = []
+
+    def discovery(p, t):
+        run = t.data.get("current_run_id") or p.proj("task", t.entity_id).data["current_run_id"]
+        if not held:
+            held.append(p.cp.budget.reserve_or_suspend(run, CALL, purpose="model", idempotency_key="call-1"))
+            raise _Died("process died during the model call")
+        return TRIAL_SCRIPT["DISCOVERY"](p, t)
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    p, agents, s1 = _crashed(db, evidence, base_registry, work, script={**TRIAL_SCRIPT, "DISCOVERY": discovery})
+    (task,) = [t for t in p.tasks() if t.data.get("kind") == "DISCOVERY"]
+    agents.done.discard(task.entity_id)                      # the model double's call never finished either
+    with s1.read() as u:
+        spent0 = budget_account(ReadView(u), "project", p.prj)["spent"]["cost_usd"]
+    carry = carried(p, agents)
+    carry["clock"].advance(hours=2)                          # the dead process's lease runs out
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert p.recovery.budget_settled == (held[0],), p.recovery
+        with s2.read() as u:
+            v = ReadView(u)
+            r = u.projections.get("record:budget_reservation", held[0]).data
+            acc = budget_account(v, "project", p.prj)
+            open_ = [x.entity_id for x in u.projections.list("record:budget_reservation")
+                     if x.data.get("state") == "RESERVED"]
+        assert r["state"] == "SETTLED" and r["actual"]["cost_usd"] == 0.05 and r["recovered"]
+        assert acc["spent"]["cost_usd"] >= spent0 + 0.05 and acc["reserved"]["cost_usd"] == 0 and not open_
+        assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
+    finally:
+        ev2.close()
+        s2.close()
+
+
+class _Absent:
+    """A person who has not answered approvals of `kinds` yet; the operator decides the rest."""
+
+    def __init__(self, op, kinds):
+        self.op, self.kinds, self.seen = op, set(kinds), []
+
+    def decide(self, a):
+        if a.get("kind") in self.kinds:
+            self.seen.append(a["id"])
+            return None
+        return self.op.decide(a)
+
+
+@needs_grader
+def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(evidence, base_registry, tmp_path,
+                                                                          producer, verifier):  # noqa: F811
+    """A4/E09 human waiting: the trial waits on an open SPEC approval nobody has answered; the process stops there
+    (pending items reported). A fresh plane finds the same open approval from committed state, nothing re-requests
+    it, the person answers it after the restart and the trial ends DONE with exactly one SPEC approval."""
+    from asmh.core.api import SqliteStateStore
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    s1, absent = SqliteStateStore(db), []
+    p, rec, op, agents = trial(s1, evidence=evidence, rounds=30, work=work, merges=True,
+                               policy_registry=base_registry, persistent=True,
+                               human=lambda op: absent.append(_Absent(op, {"SPEC"})) or absent[-1])
+    pending = [x["approval"] for x in rec.pending_human if "approval" in x]
+    assert rec.outcome == "ROUND_LIMIT" and len(pending) == 1 and absent[0].seen, (rec.outcome, rec.pending_human)
+    assert p.conductor.no_progress_reason(rec) == "AWAITING_HUMAN"
+    carry = carried(p, agents)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
+        specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
+        assert [a.entity_id for a in specs] == pending and specs[0].state == "GRANTED", specs
+        assert ("SPEC", "GRANT") in [(d.kind, d.outcome) for d in op.log]
+    finally:
+        ev2.close()
+        s2.close()
+
+
+@needs_grader
+def test_a_restart_never_extends_the_trial_deadline(evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
+    """A4/E09 deadlines: the trial's wall limit is anchored on the project's first committed event. After a restart
+    past that deadline the new conductor ends the trial at WALL_LIMIT before its first round, however long the new
+    process has run; before the deadline it carries on."""
+    from asmh.core.api import SqliteStateStore
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    s1 = SqliteStateStore(db)
+    p, rec, op, agents = trial(s1, evidence=evidence, rounds=5, work=work, merges=True,
+                               policy_registry=base_registry, persistent=True)
+    assert rec.outcome == "ROUND_LIMIT" and not p.conductor.past_deadline()
+    started = p.conductor.trial_started_at()
+    carry = carried(p, agents)
+    carry["clock"].advance(seconds=p.conductor.wall_limit_s + 1)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry)
+    try:
+        assert p.conductor.trial_started_at() == started
+        assert rec.outcome == "WALL_LIMIT" and rec.rounds == 0, (rec.outcome, rec.rounds)
+    finally:
+        ev2.close()
+        s2.close()
+
 def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
@@ -3063,27 +3254,38 @@ def test_operator_report_counts_every_outcome_and_audits_every_act():
     assert {"SPEC_SUBMIT", "REGISTER_MANIFEST"} <= kinds                       # non-approval acts are sampled too
     with pytest.raises(ValueError):
         audit_sample(log, batch_id="")
-    rep = operator_report(log, audit=b, clearance=audit_clearance(b, [], {}, trust()), audit_minutes=24,
-                          human_review_rate=75)
-    assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0}
+    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, signed_completion
+    from asmh.evals.api import load_protocol, protocol_digest
+    clear = audit_clearance(b, signed_completion(b, minutes=24), {}, trust(), protocol_digest=protocol_digest(
+        load_protocol()), register_digest=REGISTER_DIGEST)
+    rep = operator_report(log, audit=b, clearance=clear, human_review_rate=75)
+    assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0, "PENDING": 0}
     assert rep["decisions"]["SPEC_SUBMIT"]["SUBMIT"] == 6 and rep["decisions"]["REGISTER_MANIFEST"]["REGISTER"] == 4
     assert rep["decisions"]["ESCALATION"]["LEFT_OPEN"] == 1 and rep["audit_cost_usd"] == 30.0
     assert rep["audit"]["population_digest"] == b.population_digest and rep["qualification_blocked_for"] == []
     with pytest.raises(ValueError):
-        operator_report([*log, OperatorDecision("x", "SPEC", "MAYBE", {}, "s")], audit=b,
-                        clearance=audit_clearance(b, [], {}, trust()), audit_minutes=0, human_review_rate=75)
+        operator_report([*log, OperatorDecision("x", "SPEC", "MAYBE", {}, "s")], audit=b, clearance=clear,
+                        human_review_rate=75)
 
 
 def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
-    """C3 / E04: a material disagreement blocks its trials; a `resolved_by` label, an unsigned, altered, mismatched
-    or wrongly signed resolution keeps the block; an owner-signed OPERATOR_UPHELD clears it; OPERATOR_OVERRULED
-    clears only the trials it names as re-validated. The block reaches the result boundary (analyse)."""
+    """C3 / E04 / N01: the disagreements come from the owner's signed audit completion. A material one blocks its
+    trials; a `resolved_by` label, an unsigned, altered, mismatched or wrongly signed resolution keeps the block; an
+    owner-signed OPERATOR_UPHELD clears it; OPERATOR_OVERRULED clears only the trials it names as re-validated."""
     from asmh.evals import reviewers as R
+    from asmh.evals.api import load_protocol, protocol_digest
     from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample, resolution_body
-    from tests.dev.test_vertical_slice_protocol import _cred, trust
-    b = audit_sample([], batch_id="batch-1")
-    d1 = AuditDisagreement("batch-1", "apr_3", ("t1", "t2"), True)
-    d2 = AuditDisagreement("batch-1", "apr_5", ("t3",), False)               # not material: never blocks
+    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, _cred, audit_log, signed_completion, trust
+    b = audit_sample(audit_log(), batch_id="batch-1")
+    x, y = (e["approval_id"] for e in b.sample[:2])
+    verdicts = {x: {"verdict": "DISAGREE", "material": True, "trials": ["t1", "t2"]},
+                y: {"verdict": "DISAGREE", "material": False, "trials": ["t3"]}}        # not material: never blocks
+    pd = protocol_digest(load_protocol())
+    comp = signed_completion(b, verdicts)
+    d1 = AuditDisagreement("batch-1", x, ("t1", "t2"), True)
+
+    def clear(res, t):
+        return audit_clearance(b, comp, res, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
 
     def resolution(dis, outcome="OPERATOR_UPHELD", revalidated=(), resolver="Prateek", signer=None, edit=None):
         body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=resolver,
@@ -3095,20 +3297,54 @@ def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
                 "signer": {"identity": signer or resolver, "key_id": entry["key_id"]}}
 
     t = trust(("mallory", R.OWNER_APPROVER))
-    assert audit_clearance(b, [d1, d2], {}, t).blocked_trials == {"t1", "t2"}
-    assert audit_clearance(b, [d1], {d1.digest: {"resolved_by": "someone"}}, t).blocked_trials == {"t1", "t2"}
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1)}, t).blocked_trials == frozenset()
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, edit={"outcome": "OPERATOR_UPHELD",
-                                                                     "decision": "apr_9"})}, t).blocked_trials
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, signer="mallory")}, t).blocked_trials   # not resolver
-    other = AuditDisagreement("batch-1", "apr_3", ("t1",), True)
-    assert audit_clearance(b, [d1], {d1.digest: resolution(other)}, t).blocked_trials == {"t1", "t2"}
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, "OPERATOR_OVERRULED", ["t1"])},
-                           t).blocked_trials == {"t2"}
+    assert clear({}, t).blocked_trials == {"t1", "t2"}
+    assert clear({d1.digest: {"resolved_by": "someone"}}, t).blocked_trials == {"t1", "t2"}
+    assert clear({d1.digest: resolution(d1)}, t).blocked_trials == frozenset()
+    assert clear({d1.digest: resolution(d1, edit={"outcome": "OPERATOR_UPHELD", "decision": "apr_99"})}, t).blocked_trials
+    assert clear({d1.digest: resolution(d1, signer="mallory")}, t).blocked_trials          # signer is not the resolver
+    other = AuditDisagreement("batch-1", x, ("t1",), True)
+    assert clear({d1.digest: resolution(other)}, t).blocked_trials == {"t1", "t2"}
+    assert clear({d1.digest: resolution(d1, "OPERATOR_OVERRULED", ["t1"])}, t).blocked_trials == {"t2"}
     unreg = trust()                                                          # resolver key not in the register
-    assert audit_clearance(b, [d1], {d1.digest: resolution(d1, resolver="mallory")}, unreg).blocked_trials
-    with pytest.raises(ValueError):
-        audit_clearance(b, [AuditDisagreement("batch-9", "apr_1", ("t9",), True)], {}, t)
+    assert clear({d1.digest: resolution(d1, resolver="mallory")}, unreg).blocked_trials
+
+
+def test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_batch():
+    """Re-review N01/N02: a clearance needs the owner's signed audit completion covering exactly this batch: batch
+    id, protocol digest, final register digest, population digest, seed, every sampled decision with a verdict, time
+    and minutes. No record, another batch, register, protocol or population, a missing verdict, a decision added or
+    dropped, an altered body, another signer or a non-owner key: refused."""
+    from asmh.core.api import PolicyDenied
+    from asmh.evals import reviewers as R
+    from asmh.evals.api import load_protocol, protocol_digest
+    from asmh.evals.operator import audit_clearance, audit_sample
+    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, audit_log, signed_completion, trust
+    pd = protocol_digest(load_protocol())
+    b = audit_sample(audit_log(), batch_id="batch-1")
+    t = trust(("mallory", R.OWNER_APPROVER), ("asmh-svc", R.EVALUATION_SERVICE))
+    ok = audit_clearance(b, signed_completion(b, minutes=18), {}, t, protocol_digest=pd,
+                         register_digest=REGISTER_DIGEST)
+    assert ok.verified and ok.blocked_trials == frozenset() and ok.audit_minutes == 18
+    assert (ok.protocol_digest, ok.register_digest, ok.population_digest) == (pd, REGISTER_DIGEST, b.population_digest)
+    other_batch = audit_sample(audit_log(), batch_id="batch-2")
+    grown = audit_sample(audit_log(13), batch_id="batch-1")                  # the population changed since the audit
+    bad = [None, {"resolved_by": "owner"},
+           signed_completion(other_batch),
+           signed_completion(b, register="sha256:" + "1" * 64),
+           signed_completion(b, protocol_digest_="sha256:" + "2" * 64),
+           signed_completion(b, sampled_edit=lambda xs: xs[0].update(verdict=None)),
+           signed_completion(b, sampled_edit=lambda xs: xs.pop()),
+           signed_completion(b, sampled_edit=lambda xs: xs.append({**xs[0], "decision": "apr_99"})),
+           signed_completion(b, sampled_edit=lambda xs: xs[0].update(verdict="AGREE", material=True)),
+           signed_completion(b, edit={"audit_minutes": 1}),                  # altered after signing
+           signed_completion(b, signer="mallory"),                           # not the auditor it names
+           signed_completion(b, auditor="asmh-svc"),                         # an evaluation-service key
+           signed_completion(b, minutes=-1)]
+    for rec in bad:
+        with pytest.raises((PolicyDenied, ValueError)):
+            audit_clearance(b, rec, {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
+    with pytest.raises(PolicyDenied):
+        audit_clearance(grown, signed_completion(b), {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
 
 
 # ------------------------------------------------------------------ CR-0012 amendment 3: REGISTER_MANIFEST by the operator
@@ -3220,3 +3456,89 @@ def test_a_modified_template_or_forged_attestation_is_refused_and_left_for_a_hum
 def test_operator_never_registers_on_a_production_project(store):
     p, op, pv, _ = _manifest_world(store, evaluation=False)
     assert op.register_manifests(p.prj, pv) == [] and op.log == [] and pv.manifest_ready(p.prj)[0] is False
+
+
+# ------------------------------------------------------------------ checkpoint 13 re-review N06: crash-safe operator acts
+class _Crash(BaseException):
+    """A process death between two steps (not an AsmhError: nothing may catch and record it)."""
+
+
+class _CrashingPort:
+    """Wraps an owner's port; `method` dies before or after the real call."""
+    def __init__(self, real, method, when):
+        self._real, self._method, self._when = real, method, when
+
+    def __getattr__(self, name):
+        attr = getattr(self._real, name)
+        if name != self._method:
+            return attr
+
+        def call(*a, **kw):
+            if self._when == "before":
+                raise _Crash()
+            out = attr(*a, **kw)
+            raise _Crash()
+        return call
+
+
+def _fresh_operator(op):
+    from asmh.evals.operator import EvaluationOperator
+    return EvaluationOperator(op.store, op.rule_check, qa_manifests=op.qa_manifests,
+                              operator_allowed=op.operator_allowed, record=op.record)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_crash_around_the_manifest_registration_never_drops_the_act_from_the_audit(store, when):
+    """N06: the REGISTER_MANIFEST act is durable (PENDING, intended REGISTER) before D registers anything. A death
+    before or after the registration leaves it in the population; the batch cannot be sampled while it is PENDING;
+    after a restart the act is finalised from committed state (after) or performed and finalised (before)."""
+    from asmh.evals.operator import DECISION_RECORD, audit_sample, decision_population
+    p, op, pv, _ = _manifest_world(store)
+    with pytest.raises(_Crash):
+        op.register_manifests(p.prj, _CrashingPort(pv, "register_preattested", when))
+    rec = p.proj(f"record:{DECISION_RECORD}", p.prj)
+    assert (rec.data["kind"], rec.data["outcome"], rec.data["intended"]) == ("REGISTER_MANIFEST", "PENDING", "REGISTER")
+    assert pv.manifest_ready(p.prj)[0] is (when == "after")
+    pop = decision_population(store, [p.prj])
+    assert [e["outcome"] for e in pop] == ["PENDING"]                        # the act is in the population
+    with pytest.raises(ValueError, match="PENDING"):
+        audit_sample(pop, batch_id="batch-1")                                 # and blocks the sample until reconciled
+    op2 = _fresh_operator(op)                                                 # the restarted process
+    out = op2.register_manifests(p.prj, pv)
+    rec = p.proj(f"record:{DECISION_RECORD}", p.prj)
+    assert rec.data["outcome"] == "REGISTER" and "intended" not in rec.data and pv.manifest_ready(p.prj)[0]
+    assert len(p.listing("record:runtime_manifest")) == 1                    # registered exactly once
+    assert (out == []) is (when == "after") and bool(rec.data.get("reconciled")) is (when == "after")
+    b = audit_sample(decision_population(store, [p.prj]), batch_id="batch-1")
+    assert b.population == 1 and b.sample[0]["outcome"] == "REGISTER"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store, when):
+    """N06 for the other act with an external effect (SPEC_SUBMIT, amendment 1): PENDING before Q01, finalised from
+    the requirement's committed state after a restart, or submitted then finalised; never lost, never doubled."""
+    from asmh.evals.operator import DECISION_RECORD, EvaluationOperator, RuleCheck, audit_sample, decision_population
+    from asmh.evals.api import protocol_digest
+    proto, review = _eval_protocol(None)
+    rc = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    elic = to_requirements(p, evaluation={"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"})
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+    with pytest.raises(_Crash):
+        op.submit_specs(p.prj, _CrashingPort(p.cp.requirements, "submit_attached_spec", when))
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    assert (rec.data["outcome"], rec.data["intended"]) == ("PENDING", "SUBMIT")
+    assert (p.state("requirement", rid) == "DRAFT") is (when == "before")
+    with pytest.raises(ValueError, match="PENDING"):
+        audit_sample(decision_population(store, [p.prj]), batch_id="batch-1")
+    out = _fresh_operator(op).submit_specs(p.prj, p.cp.requirements)
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    assert rec.data["outcome"] == "SUBMIT" and p.state("requirement", rid) == "PROPOSED"
+    assert out == ([] if when == "after" else [f"submitted SPEC of {rid}"])
+    assert [e["outcome"] for e in decision_population(store, [p.prj])] == ["SUBMIT"]

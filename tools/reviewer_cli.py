@@ -25,6 +25,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py audit-resolution --credential-file PATH --batch ID --decision ID --trials T1,T2 --outcome
         OPERATOR_UPHELD|OPERATOR_OVERRULED [--revalidated T1,..] [--note TEXT] --out FILE
         OWNER_APPROVER only (CR-0012 C3, review E04): sign the resolution of one material audit disagreement
+  reviewer_cli.py audit-completion --credential-file PATH --sheet SHEET.json --out FILE
+        OWNER_APPROVER only (re-review N01): the evaluation service's audit sheet for one batch, with the owner's
+        verdict (AGREE or DISAGREE, material, affected trials, note) on every sampled decision and the owner's own
+        audit minutes filled in; show the batch, its digests and the verdict counts, ask for the confirmation phrase
+        and write the signed asmh-audit-completion/1 record (no audit is never signed as a clean audit)
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -103,6 +108,29 @@ def audit_resolution(cred, *, batch: str, decision: str, trials: list[str], outc
     return _owner_sign(cred, RESOLUTION_FORMAT, body, summary, f"resolve {dis.digest[7:19]}", confirm)
 
 
+def audit_completion(cred, *, sheet: dict, confirm) -> dict:
+    from asmh.evals.operator import AUDIT_VERDICTS, COMPLETION_FORMAT
+    body = dict(sheet)
+    body.update(auditor=cred.identity, audited_at=_now())
+    if body.get("format_body") != COMPLETION_FORMAT or not isinstance(body.get("sampled"), list):
+        raise ValidationError("not an audit sheet (asmh-audit-completion/1)")
+    missing = [e.get("decision") for e in body["sampled"] if e.get("verdict") not in AUDIT_VERDICTS]
+    if missing:
+        raise ValidationError(f"no verdict for sampled decisions {missing}: audit every one before signing")
+    m = body.get("audit_minutes")
+    if isinstance(m, bool) or not isinstance(m, (int, float)) or m < 0:
+        raise ValidationError("fill in audit_minutes (your own measured audit time)")
+    dis = [e for e in body["sampled"] if e["verdict"] == "DISAGREE"]
+    summary = "\n".join([
+        f"Audit batch {body.get('batch_id')}: {len(body['sampled'])} sampled of {body.get('population')} operator acts",
+        f"protocol {body.get('protocol_digest')}", f"register {body.get('register_digest')}",
+        f"population {body.get('population_digest')}",
+        f"AGREE {len(body['sampled']) - len(dis)}, DISAGREE {len(dis)} "
+        f"({sum(1 for e in dis if e.get('material'))} material); {m} minutes"])
+    return _owner_sign(cred, COMPLETION_FORMAT, body, summary, f"audited {str(body.get('population_digest'))[7:19]}",
+                       confirm)
+
+
 def main(argv=None, confirm=_tty_confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -142,6 +170,10 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--outcome", required=True, choices=("OPERATOR_UPHELD", "OPERATOR_OVERRULED"))
     p.add_argument("--revalidated", default="")
     p.add_argument("--note", default="")
+    p = sub.add_parser("audit-completion")
+    p.add_argument("--credential-file")
+    p.add_argument("--sheet", required=True)
+    p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "provision":
@@ -179,6 +211,11 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                    revalidated=split(args.revalidated), note=args.note, confirm=confirm)
             _write_new(args.out, rec)
             print(f"signed audit resolution written to {args.out}")
+        elif args.cmd == "audit-completion":
+            rec = audit_completion(load_credential(_cred_path(args)),
+                                   sheet=json.loads(Path(args.sheet).read_text(encoding="utf-8")), confirm=confirm)
+            _write_new(args.out, rec)
+            print(f"signed audit completion written to {args.out}")
         elif args.cmd == "revoke":
             path = Path(args.register)
             new = ReviewerRegister.load(path).revoke(args.key_id, args.reason)

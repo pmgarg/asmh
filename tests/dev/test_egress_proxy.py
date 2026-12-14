@@ -331,3 +331,18 @@ def test_p09_sni_parser_refuses_malformed_and_ech():
         _client_hello_sni(b"\x16\x03\x01\x00\x05\x02\x00\x00\x01\x00")              # not a ClientHello
     with pytest.raises(ValueError):
         _client_hello_sni(b"\x16\x03\x01\x00\x04\x01\x00\x00\x50")                  # truncated
+
+
+def test_p09_guest_tunnel_cells_score_the_real_proxy(env):
+    """The KVM probe's tunnel cells (review 13 P09), run here against the real proxy and a local TLS upstream: the
+    checked name completes a handshake; another name, a fronted name and plain text are closed and logged DENY."""
+    from asmh.security.probes.role_probe import tunnel_cell
+    addr, hdr = f"127.0.0.1:{env['port']}", [f"Proxy-Authorization: Bearer {token(env, 'builder')}"]
+    t = "api.example.com:443"
+    assert tunnel_cell(addr, hdr, {"target": t, "sni": "api.example.com", "expect": "handshake"})[0]
+    for sni in ("files.example.com", "example.org", None):
+        ok, seen = tunnel_cell(addr, hdr, {"target": t, "sni": sni, "expect": "closed"})
+        assert ok and seen.startswith("closed"), (sni, seen)
+        assert env["log"][-1]["decision"] == "DENY"
+    ok, seen = tunnel_cell(addr, hdr, {"target": t, "sni": "files.example.com", "expect": "handshake"})
+    assert not ok                                             # a cell expecting a handshake fails when closed

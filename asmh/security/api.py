@@ -67,3 +67,4 @@ from asmh.security.roles import (CANDIDATE_ISOLATED, PRIMARY_INPUT, host_path_pr
                                  workspace_problems)
 
 __all__ += ["CANDIDATE_ISOLATED", "PRIMARY_INPUT", "host_path_problems", "workspace_problems"]
+from asmh.security.dep_install import InstallRefused, InstallReport, install_admitted  # noqa: F401,E402

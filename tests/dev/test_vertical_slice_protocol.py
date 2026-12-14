@@ -76,12 +76,45 @@ def qualified(p: dict, sid: str, **over) -> SliceQualification:
     return verify_slice_qualification(rec, trust())
 
 
-def cleared(blocking: bool = False):
-    """The owner audit clearance of a batch (CR-0012 C3): none blocked, or one unresolved material disagreement."""
-    from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample
-    batch = audit_sample([], batch_id="batch-1")
-    dis = [AuditDisagreement("batch-1", "apr_1", ("trial-1",), True)] if blocking else []
-    return audit_clearance(batch, dis, {}, trust())
+REGISTER_DIGEST = "sha256:" + "e" * 64
+
+
+def audit_log(n: int = 12) -> list:
+    """An operator decision population of `n` approvals (ids apr_0 .. apr_<n-1>)."""
+    from asmh.evals.operator import OperatorDecision
+    return [OperatorDecision(f"apr_{i}", "SPEC", "GRANT", {}, "sha256:x") for i in range(n)]
+
+
+def signed_completion(batch, verdicts=None, *, protocol_digest_=None, register=REGISTER_DIGEST, auditor="Prateek",
+                      signer=None, minutes=12, edit=None, sampled_edit=None) -> dict:
+    """The owner's signed audit completion (re-review N01) of `batch`: AGREE on every sampled decision unless
+    `verdicts` says otherwise ({decision: {verdict, material, trials, note}})."""
+    from asmh.evals.operator import COMPLETION_FORMAT, audit_sheet
+    body = audit_sheet(batch, protocol_digest=protocol_digest_ or protocol_digest(load_protocol()),
+                       register_digest=register)
+    for e in body["sampled"]:
+        e.update({"verdict": "AGREE", "material": False, "trials": [], "note": ""})
+        e.update((verdicts or {}).get(e["decision"], {}))
+    if sampled_edit:
+        sampled_edit(body["sampled"])
+    body.update(auditor=auditor, audited_at="2026-12-14T09:00:00Z", audit_minutes=minutes)
+    entry, cred = _cred(signer or auditor, R.OWNER_APPROVER)
+    sig = cred.sign(body)
+    body.update(edit or {})
+    return {"format": COMPLETION_FORMAT, "body": body, "signer": {"identity": signer or auditor,
+                                                                   "key_id": entry["key_id"]}, "signature": sig}
+
+
+def cleared(blocking: bool = False, p=None, register=REGISTER_DIGEST):
+    """The owner audit clearance of a batch (CR-0012 C3, N01): the owner audited the sample and agreed, or
+    disagreed materially with one decision and nothing resolved it."""
+    from asmh.evals.operator import audit_clearance, audit_sample
+    batch = audit_sample(audit_log(), batch_id="batch-1")
+    first = batch.sample[0]["approval_id"]
+    v = {first: {"verdict": "DISAGREE", "material": True, "trials": ["trial-1"]}} if blocking else {}
+    pd = protocol_digest(p or load_protocol())
+    return audit_clearance(batch, signed_completion(batch, v, protocol_digest_=pd, register=register), {}, trust(),
+                           protocol_digest=pd, register_digest=register)
 
 
 def all_qualified(p: dict) -> dict:
@@ -341,27 +374,32 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     p_for_select = dict(p)
     p_for_select["slices"] = [s for s in p["slices"] if s["id"] == "SLICE-1"]
     # no slice is runtime-qualified, so an approved review still cannot authorise them
-    r = analyse(p, sc, _records(p), review=approved(p), clearance=cleared())
+    r = analyse(p, sc, _records(p), review=approved(p), clearance=cleared(p=p))
     assert r["qualification"] == "DESCRIPTIVE" and "runtime qualification" in r["qualification_reason"]
     good = approved(p)
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p))
     assert r["qualification"] == "DESCRIPTIVE" and "audit clearance" in r["qualification_reason"]     # C3/E04
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared())
-    assert r["qualification"] == "DESCRIPTIVE" and "trial register" in r["qualification_reason"]       # EXIT 9
-    r = analyse(p, None, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared(),
+    assert r["qualification"] == "DESCRIPTIVE" and "another protocol digest" in r["qualification_reason"]  # N02
+    r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared(p=p))
+    assert r["qualification"] == "DESCRIPTIVE" and "N03" in r["qualification_reason"]
+    # re-review N03: a caller's register, however complete, is never the qualified result (resolver only:
+    # tests/dev/test_trial_results.py holds the ACCEPTANCE path)
+    r = analyse(p, None, _records(p), review=good, qualifications=all_qualified(p), clearance=cleared(p=p),
                 register=_register(sc))
-    assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
+    assert r["qualification"] == "DESCRIPTIVE" and "N03" in r["qualification_reason"]
     assert r["trials"]["count"] == sum(len(v) for ts in sc.values() for v in ts.values())
-    blocked = cleared(blocking=True)
+    blocked = cleared(blocking=True, p=p)
     r = analyse(p, sc, _records(p), review=good, qualifications=all_qualified(p), clearance=blocked)
     assert r["qualification"] == "DESCRIPTIVE" and "blocks trials" in r["qualification_reason"]
     assert analyse(p, sc, _records(p), review=None, qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
     stale = verify_protocol_review(signed_review(p, body_over={"protocol_digest": "sha256:" + "0" * 64}), trust())
     assert analyse(p, sc, _records(p), review=stale,
                    qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
-    assert all(c.verdict == "NO_DIFFERENCE" for c in analyse(p, None, _records(p), review=good,
-                                                            qualifications=all_qualified(p), clearance=cleared(),
-                                                            register=_register(_scores(p, f_score=0.52)))["comparisons"])
+    from tests.dev.test_trial_results import World
+    close = World(p, score=lambda e: 0.52 if e["arm"] == "F" else 0.5).seal().resolve()
+    r = analyse(p, None, None, resolved=close, review=good, qualifications=all_qualified(p))
+    assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "NO_DIFFERENCE" for c in r["comparisons"])
 
 
 def test_infrastructure_failures_count_as_zero():
@@ -556,7 +594,7 @@ def test_every_started_trial_stays_in_the_statistics(tmp_path):
     sc["F"]["S1-T1"] = [0.0, None, 1.0, 1.0, 1.0]          # a failed and an infrastructure-failed F trial
     path = tmp_path / "batch.jsonl"
     reg = _register(sc, path=path)
-    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared())
+    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared(p=p))
     r = analyse(p, None, _records(p), register=reg, **kw)
     assert r["trials"]["by_outcome"]["F"] == {"DONE": 48, "STALLED": 1, "INFRASTRUCTURE_FAILURE": 1}
     assert r["trials"]["register_digest"] == TrialRegister.load("batch-1", path).digest
@@ -615,9 +653,11 @@ def test_human_cost_is_accounted_by_kind_and_qa_preparation_amortised():
                                          ({}, "UNDECLARED")])
 def test_container_or_test_double_runs_are_never_the_qualified_configuration(labels, why):
     """E11 / C6: arm F trials that ran in a container (not the microVM the trust zone requires), with a test-double
-    model, or with no declared label are reported as such and keep the result DESCRIPTIVE."""
+    model, or with no declared label are reported as such and keep the result DESCRIPTIVE. (For a resolved batch the
+    labels come from the signed execution records of every arm: tests/dev/test_trial_results.py, re-review N04.)"""
     p = _ten(_ready(proto()))
-    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared())
+    kw = dict(review=approved(p), qualifications=all_qualified(p), clearance=cleared(p=p))
     r = analyse(p, None, _records(p), register=_register(_scores(p), labels=labels), **kw)
-    assert r["qualification"] == "DESCRIPTIVE" and "E11/C6" in r["qualification_reason"] and why in r["qualification_reason"]
-    assert r["trials"]["label_problems"] and all(a.qualification == "DESCRIPTIVE" for a in r["ablations"])
+    assert r["qualification"] == "DESCRIPTIVE"
+    assert r["trials"]["label_problems"] and any(why in x for x in r["trials"]["label_problems"])
+    assert all(a.qualification == "DESCRIPTIVE" for a in r["ablations"])

@@ -14,6 +14,11 @@ so a crash never leaves an account and its reservations out of step and `rebuild
 Amounts are non-negative numbers; a limit that is missing on either account refuses every reservation (fail closed:
 no budget, no spend). Settling more than was reserved is recorded as spent (the provider-reported actual wins) and
 makes the next reservation fail if a limit is passed. No gate, approval or evidence is ever touched here (FR-CP-08).
+
+Recovery (checkpoint 13 re-review A4/E09): a reservation still RESERVED when the control plane restarts belongs to a
+call whose gateway died with the old process, so whether the provider billed it is unknown. `settle_orphans` books
+each one at its reserved MAXIMUM (never under-counted; the record says `recovered`), so the accounts after a restart
+never show less spend than before it and the reserved headroom is not lost forever.
 """
 from __future__ import annotations
 
@@ -194,7 +199,8 @@ class BudgetLedger:
                                project_id=pid, actor=actor, idempotency_key=f"reserve:{idempotency_key}", then=apply)
         return rid
 
-    def _close(self, rid: str, state: str, actual: Mapping[str, float] | None, actor) -> None:
+    def _close(self, rid: str, state: str, actual: Mapping[str, float] | None, actor,
+               note: str | None = None) -> None:
         with self.engine.store.read() as u:
             cur = u.projections.get(f"record:{RESERVATION}", rid)
         if cur is None:
@@ -211,7 +217,8 @@ class BudgetLedger:
                 acc["spent"] = {k: acc["spent"][k] + spent[k] for k in DIMENSIONS}
                 _put(ctx, kind, owner, acc)
 
-        self.engine.put_record(RESERVATION, rid, {**d, "state": state, "actual": spent}, project_id=d["project_id"],
+        self.engine.put_record(RESERVATION, rid, {**d, "state": state, "actual": spent,
+                                                  **({"recovered": note} if note else {})}, project_id=d["project_id"],
                                actor=actor, idempotency_key=f"{state.lower()}:{rid}", expected_version=cur.version,
                                then=apply)
 
@@ -222,6 +229,23 @@ class BudgetLedger:
     def release(self, reservation_id: str, *, actor: Mapping[str, str] = LEDGER) -> None:
         """The call was not made: free the reservation, spend nothing."""
         self._close(reservation_id, "RELEASED", None, actor)
+
+    def settle_orphans(self, *, actor: Mapping[str, str] = LEDGER) -> list[str]:
+        """On a control-plane restart (C02.7): settle every still-RESERVED reservation at its maximum (module
+        docstring). Returns the reservation ids settled. Idempotent: a second call finds none."""
+        with self.engine.store.read() as u:
+            open_ = sorted(r.entity_id for r in u.projections.list(f"record:{RESERVATION}")
+                           if r.data.get("state") == "RESERVED")
+        done = []
+        for rid in open_:
+            with self.engine.store.read() as u:
+                cur = u.projections.get(f"record:{RESERVATION}", rid)
+            if cur is None or cur.data.get("state") != "RESERVED":
+                continue
+            self._close(rid, "SETTLED", thaw(cur.data)["maximum"], actor,
+                        note="unsettled when the control plane restarted: charged at the reserved maximum")
+            done.append(rid)
+        return done
 
 
 __all__ = ["DIMENSIONS", "BudgetExhausted", "BudgetLedger", "account", "amounts", "headroom", "over",

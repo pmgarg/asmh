@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import AsmhError, Command, thaw
@@ -123,7 +124,8 @@ class Conductor:
                  progress_sources: Mapping[str, Callable[[str], Any]] | None = None,
                  human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
                  human_wait_s: float | None = None,
-                 provenance: Callable[[str], Mapping[str, str]] | None = None):
+                 provenance: Callable[[str], Mapping[str, str]] | None = None,
+                 clock: Callable[[], datetime] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -135,6 +137,9 @@ class Conductor:
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
+        # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
+        # plane's clock, so a crash and restart never extends a trial's deadline
+        self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
         self._tokens: dict[str, Any] = {}
 
@@ -156,7 +161,7 @@ class Conductor:
             if rec.rounds >= self.max_rounds:
                 rec.outcome = "ROUND_LIMIT"
                 return self._end(rec)
-            if self.monotonic() - started > self.wall_limit_s:
+            if self.monotonic() - started > self.wall_limit_s or self.past_deadline():
                 rec.outcome = "WALL_LIMIT"
                 return self._end(rec)
             rec.rounds += 1
@@ -181,6 +186,22 @@ class Conductor:
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
             return self._end(rec)
+
+    def trial_started_at(self) -> datetime | None:
+        """When the trial began, from committed state: the time of the project's first event."""
+        with self.cp.store.read() as u:
+            first = u.events.since(0, project_id=self.project_id, limit=1)
+        if not first:
+            return None
+        return datetime.fromisoformat(str(first[0].envelope["ts"]).replace("Z", "+00:00"))
+
+    def past_deadline(self) -> bool:
+        """A4/E09: the committed deadline (first event + wall limit) has passed on the plane's clock. It holds for any
+        conductor on the project, before or after a restart."""
+        if self.clock is None:
+            return False
+        t0 = self.trial_started_at()
+        return t0 is not None and (self.clock() - t0).total_seconds() > self.wall_limit_s
 
     def _end(self, rec: TrialRecord) -> TrialRecord:
         rec.completion = self.completion()
@@ -304,70 +325,8 @@ class Conductor:
         return not any(self.completion().values())
 
     def completion(self) -> dict[str, str]:
-        """The phase 1 completion facts, each read from committed state: fact -> problem ("" = holds).
-
-        * project_in_verification: the project is in VERIFICATION (P10 fired: the increment's tasks succeeded, the
-          capability register is verified and the trace report is complete);
-        * p12_guards_pass: an engine dry run of P12 (nothing written) fails on no guard (system_evidence_current,
-          runtime_manifest_current and the rest); only the phase-enablement refusal of the release is allowed;
-        * verified_baseline: a verified baseline of sequence >= 1 whose merge request is MERGED and reconciled (MATCH);
-        * system_verification_of_baseline: the latest system verification PASSED on exactly that baseline's commit,
-          with no gaps and no criterion without evidence;
-        * no_open_mandatory_defects: no OPEN mandatory defect ticket;
-        * all_tasks_done: every task SUCCEEDED (or CANCELLED/INVALIDATED), at least one IMPLEMENTATION SUCCEEDED;
-        * no_live_runs; no_open_approvals."""
-        pid = self.project_id
-        with self.cp.store.read() as u:
-            p = u.projections.get("project", pid)
-            mine = lambda t: [x for x in u.projections.list(t) if x.data.get("project_id") == pid]  # noqa: E731
-            tasks, runs, approvals = mine("task"), mine("execution_run"), mine("approval")
-            baselines = [thaw(x.data) for x in mine("record:verified_baseline")]
-            mrs = {x.entity_id: thaw(x.data) for x in mine("record:merge_request")}
-            systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
-                             key=lambda d: str(d.get("verified_at")))
-            tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
-        out = dict.fromkeys(COMPLETION_FACTS, "")
-        if p is None:
-            return {k: "no such project" for k in COMPLETION_FACTS}
-        if p.state != "VERIFICATION":
-            out["project_in_verification"] = f"project is {p.state}"
-        cmd = Command("project", pid, "P12", p.version, CONDUCTOR, f"probe:P12:{p.version}", pid)
-        failed = [str(f) for f in (self.cp.engine.check(cmd) or [])]
-        bad = [f for f in failed if PHASE_REFUSAL not in f]
-        if p.state == "VERIFICATION" and bad:
-            out["p12_guards_pass"] = "; ".join(bad)
-        elif p.state != "VERIFICATION":
-            out["p12_guards_pass"] = "P12 is not reachable from " + str(p.state)
-        base = max(baselines, key=lambda d: d.get("sequence", -1), default=None)
-        mr = None if base is None else mrs.get(base.get("merge_request"))
-        if base is None or int(base.get("sequence") or 0) < 1:
-            out["verified_baseline"] = "no verified baseline of an increment (sequence >= 1)"
-        elif mr is None or mr.get("status") != "MERGED" or (mr.get("reconciliation") or {}).get("status") != "MATCH":
-            out["verified_baseline"] = f"baseline {base.get('sequence')} is not a MERGED, reconciled merge request"
-        sv = systems[-1] if systems else None
-        if sv is None:
-            out["system_verification_of_baseline"] = "no system verification"
-        elif sv.get("outcome") != "PASS" or sv.get("gaps") or sv.get("criteria_without_evidence"):
-            out["system_verification_of_baseline"] = f"latest system verification is {sv.get('outcome')} " \
-                                                     f"(gaps {sv.get('gaps')}, without evidence {sv.get('criteria_without_evidence')})"
-        elif base is None or sv.get("candidate") != base.get("commit"):
-            out["system_verification_of_baseline"] = "the system verification is not of the verified baseline commit"
-        open_defects = [t.get("ticket_id") for t in tickets if t.get("status") == "OPEN"
-                        and (t.get("record") or {}).get("mandatory", True)]
-        if open_defects:
-            out["no_open_mandatory_defects"] = f"OPEN mandatory defects {sorted(open_defects)}"
-        not_done = sorted(f"{t.data.get('kind')}:{t.state}" for t in tasks if t.state not in TASK_DONE)
-        if not_done:
-            out["all_tasks_done"] = f"tasks not done {not_done}"
-        elif not any(t.data.get("kind") == "IMPLEMENTATION" and t.state == "SUCCEEDED" for t in tasks):
-            out["all_tasks_done"] = "no IMPLEMENTATION task SUCCEEDED"
-        live = sorted(r.entity_id for r in runs if r.state in LIVE_RUN_STATES)
-        if live:
-            out["no_live_runs"] = f"live runs {live}"
-        waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED")
-        if waiting:
-            out["no_open_approvals"] = f"open approvals {waiting}"
-        return out
+        """The phase 1 completion facts of this project (completion_facts)."""
+        return completion_facts(self.cp, self.project_id)
 
     def blockers(self) -> list[dict]:
         """Why the project does not move: the failed guards of each condition transition from its current state
@@ -396,6 +355,73 @@ class Conductor:
         return out
 
 
+def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
+    """The phase 1 completion facts, each read from committed state: fact -> problem ("" = holds).
+
+    * project_in_verification: the project is in VERIFICATION (P10 fired: the increment's tasks succeeded, the
+      capability register is verified and the trace report is complete);
+    * p12_guards_pass: an engine dry run of P12 (nothing written) fails on no guard (system_evidence_current,
+      runtime_manifest_current and the rest); only the phase-enablement refusal of the release is allowed;
+    * verified_baseline: a verified baseline of sequence >= 1 whose merge request is MERGED and reconciled (MATCH);
+    * system_verification_of_baseline: the latest system verification PASSED on exactly that baseline's commit,
+      with no gaps and no criterion without evidence;
+    * no_open_mandatory_defects: no OPEN mandatory defect ticket;
+    * all_tasks_done: every task SUCCEEDED (or CANCELLED/INVALIDATED), at least one IMPLEMENTATION SUCCEEDED;
+    * no_live_runs; no_open_approvals."""
+    pid = project_id
+    with cp.store.read() as u:
+        p = u.projections.get("project", pid)
+        mine = lambda t: [x for x in u.projections.list(t) if x.data.get("project_id") == pid]  # noqa: E731
+        tasks, runs, approvals = mine("task"), mine("execution_run"), mine("approval")
+        baselines = [thaw(x.data) for x in mine("record:verified_baseline")]
+        mrs = {x.entity_id: thaw(x.data) for x in mine("record:merge_request")}
+        systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
+                         key=lambda d: str(d.get("verified_at")))
+        tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
+    out = dict.fromkeys(COMPLETION_FACTS, "")
+    if p is None:
+        return {k: "no such project" for k in COMPLETION_FACTS}
+    if p.state != "VERIFICATION":
+        out["project_in_verification"] = f"project is {p.state}"
+    cmd = Command("project", pid, "P12", p.version, CONDUCTOR, f"probe:P12:{p.version}", pid)
+    failed = [str(f) for f in (cp.engine.check(cmd) or [])]
+    bad = [f for f in failed if PHASE_REFUSAL not in f]
+    if p.state == "VERIFICATION" and bad:
+        out["p12_guards_pass"] = "; ".join(bad)
+    elif p.state != "VERIFICATION":
+        out["p12_guards_pass"] = "P12 is not reachable from " + str(p.state)
+    base = max(baselines, key=lambda d: d.get("sequence", -1), default=None)
+    mr = None if base is None else mrs.get(base.get("merge_request"))
+    if base is None or int(base.get("sequence") or 0) < 1:
+        out["verified_baseline"] = "no verified baseline of an increment (sequence >= 1)"
+    elif mr is None or mr.get("status") != "MERGED" or (mr.get("reconciliation") or {}).get("status") != "MATCH":
+        out["verified_baseline"] = f"baseline {base.get('sequence')} is not a MERGED, reconciled merge request"
+    sv = systems[-1] if systems else None
+    if sv is None:
+        out["system_verification_of_baseline"] = "no system verification"
+    elif sv.get("outcome") != "PASS" or sv.get("gaps") or sv.get("criteria_without_evidence"):
+        out["system_verification_of_baseline"] = f"latest system verification is {sv.get('outcome')} " \
+                                                 f"(gaps {sv.get('gaps')}, without evidence {sv.get('criteria_without_evidence')})"
+    elif base is None or sv.get("candidate") != base.get("commit"):
+        out["system_verification_of_baseline"] = "the system verification is not of the verified baseline commit"
+    open_defects = [t.get("ticket_id") for t in tickets if t.get("status") == "OPEN"
+                    and (t.get("record") or {}).get("mandatory", True)]
+    if open_defects:
+        out["no_open_mandatory_defects"] = f"OPEN mandatory defects {sorted(open_defects)}"
+    not_done = sorted(f"{t.data.get('kind')}:{t.state}" for t in tasks if t.state not in TASK_DONE)
+    if not_done:
+        out["all_tasks_done"] = f"tasks not done {not_done}"
+    elif not any(t.data.get("kind") == "IMPLEMENTATION" and t.state == "SUCCEEDED" for t in tasks):
+        out["all_tasks_done"] = "no IMPLEMENTATION task SUCCEEDED"
+    live = sorted(r.entity_id for r in runs if r.state in LIVE_RUN_STATES)
+    if live:
+        out["no_live_runs"] = f"live runs {live}"
+    waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED")
+    if waiting:
+        out["no_open_approvals"] = f"open approvals {waiting}"
+    return out
+
+
 TASK_ENDED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
 
 
@@ -404,4 +430,4 @@ def _dispatched(n: Any) -> list[str]:
     return [f"outbox items handled {n}"] if n else []
 
 
-__all__ = ["COMPLETION_FACTS", "CONDUCTOR", "Conductor", "HumanDecision", "HumanPort", "TrialRecord"]
+__all__ = ["COMPLETION_FACTS", "CONDUCTOR", "Conductor", "completion_facts", "HumanDecision", "HumanPort", "TrialRecord"]

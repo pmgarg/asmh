@@ -22,7 +22,8 @@ from tests.dev.test_evidence import TRUST  # noqa: E402
 
 CTRL = "asmh-verification-controller"
 STATEMENT = json.dumps({"_type": "https://in-toto.io/Statement/v1", "subject": [],
-                        "predicateType": "urn:asmh:predicate:verification-evidence:v1", "predicate": {}}).encode()
+                        "predicateType": "urn:asmh:predicate:verification-evidence:v1",
+                        "predicate": {"environment_digest": "sha256:" + "e" * 64}}).encode()
 
 
 @pytest.fixture(scope="module")
@@ -126,3 +127,37 @@ def test_every_sandbox_role_has_signer_and_kms_blocked():
     z4 = [r for r in m.values() if r["zone"] == "Z4"]
     assert len(z4) == 10 and all(r["services"]["signer"] == "blocked" and r["services"]["kms"] == "blocked"
                                  for r in z4)
+
+
+def _st(ptype, predicate):
+    return json.dumps({"_type": "https://in-toto.io/Statement/v1", "subject": [], "predicateType": ptype,
+                       "predicate": predicate}).encode()
+
+
+def test_d7_verification_results_are_signed_only_with_their_execution_claims(server):
+    """Review 13 D7/N07: the controller-side signer refuses verification evidence without a sha256
+    environment_digest (the executor identity D records) and a verifier-validation report whose bindings do not name
+    the executor's isolation class. The guest never reaches the signer (KVM service cells); the claims come from the
+    controller's launch plan."""
+    srv, _ = server
+    ev = "urn:asmh:predicate:verification-evidence:v1"
+    tr = "urn:asmh:predicate:typed-record:v1"
+    report = "artifacts/verifier-validation-report.schema.json"
+    for bad in ({}, {"environment_digest": None}, {"environment_digest": "sha256:xyz"}, {"environment_digest": "e" * 64}):
+        with pytest.raises(PolicyDenied, match="environment_digest"):
+            sign_via_socket(srv.path, _st(ev, bad), IN_TOTO_PAYLOAD_TYPE)
+    for bindings in ({}, {"executor": None}, {"executor": {"image": "x"}}, {"executor": {"isolation": "PROCESS"}},
+                     {"executor": {"isolation": "microvm"}}):
+        with pytest.raises(PolicyDenied, match="isolation"):
+            sign_via_socket(srv.path, _st(tr, {"artifact_schema": report, "record": {}, "bindings": bindings}),
+                            IN_TOTO_PAYLOAD_TYPE)
+    refused = [e for e in srv.service.log if e.result == "REFUSED"]
+    assert len(refused) == 9 and {e.reason for e in refused} == {"verification_claim_missing"}
+    for iso in ("MICROVM", "CONTAINER_NOT_MICROVM"):
+        sign_via_socket(srv.path, _st(tr, {"artifact_schema": report, "record": {},
+                                           "bindings": {"executor": {"executor": "fc", "isolation": iso}}}),
+                        IN_TOTO_PAYLOAD_TYPE)
+    sign_via_socket(srv.path, _st(tr, {"artifact_schema": "artifacts/other.schema.json", "record": {}, "bindings": {}}),
+                    IN_TOTO_PAYLOAD_TYPE)                     # other typed records are not verification results
+    sign_via_socket(srv.path, STATEMENT, IN_TOTO_PAYLOAD_TYPE)
+    assert [e.result for e in srv.service.log].count("SIGNED") == 4

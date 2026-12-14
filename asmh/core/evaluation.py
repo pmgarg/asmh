@@ -22,7 +22,8 @@ from typing import Any, Mapping
 
 TRIAL_RUNNER = {"id": "asmh-trial-runner", "kind": "service"}
 EVALUATION_KEYS = frozenset({"protocol_digest", "trial_id", "arm"})
-OPTIONAL_EVALUATION_KEYS = frozenset({"slice"})    # CR-0012 amendment 3: the protocol slice of the trial
+OPTIONAL_EVALUATION_KEYS = frozenset({"slice",         # CR-0012 amendment 3: the protocol slice of the trial
+                                      "registration"})  # re-review N03: digest of the trial's register start line
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _MISSING = object()
 
@@ -39,6 +40,10 @@ def evaluation_shape_problems(value: Any) -> list[str]:
     for k in ("trial_id", "arm") + (("slice",) if "slice" in value else ()):
         if not isinstance(value.get(k), str) or not value.get(k, "").strip():
             out.append(f"evaluation.{k} is a non-empty string")
+    if "registration" in value and (not isinstance(value["registration"], str)
+                                    or not _DIGEST.match(value["registration"])):
+        out.append("evaluation.registration is sha256:<64 hex> (the trial register's start line, written before "
+                   "the project exists)")
     return out
 
 

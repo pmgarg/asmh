@@ -455,6 +455,8 @@ def _qualification(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
     # asmh.evals.operator.audit_clearance from signed resolutions), or any trial it still blocks: not qualified.
     if clearance is None or not getattr(clearance, "verified", False):
         return "DESCRIPTIVE", "no owner audit clearance for this batch (CR-0012 C3)"
+    if getattr(clearance, "protocol_digest", None) != protocol_digest(p):
+        return "DESCRIPTIVE", "the owner audit clearance is for another protocol digest (re-review N02)"
     if clearance.blocked_trials:
         return "DESCRIPTIVE", (f"owner audit disagreement blocks trials {sorted(clearance.blocked_trials)} until "
                                f"independently resolved (CR-0012 C3)")
@@ -470,14 +472,33 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
             records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
             review: ProtocolReview | None = None,
             qualifications: Mapping[str, SliceQualification] | None = None, clearance: Any = None,
-            register: Any = None) -> dict:
+            register: Any = None, resolved: Any = None) -> dict:
     """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
     (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
     authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
     flag). Every arm's budget, actual spend and environment are checked first; any problem refuses the analysis.
 
     `register` (asmh.evals.trials.TrialRegister of the batch): the scores are derived from it, so no started trial
-    can be left out or rerun (EXIT 9); given scores must equal it. Without a register the result is DESCRIPTIVE."""
+    can be left out or rerun (EXIT 9); given scores must equal it. Without a register the result is DESCRIPTIVE.
+
+    `resolved` (asmh.evals.results.resolve_batch, re-review N02-N05): the only way to ACCEPTANCE. Scores, arm
+    records, the trial register and the audit clearance all come from it; any given value must equal it. Its
+    provenance problems and a clearance not bound to its batch keep the result DESCRIPTIVE."""
+    from asmh.evals.results import check_records_match, resolved_problems
+    res_problems: list[str] = []
+    if resolved is not None:
+        if not getattr(resolved, "verified", False):
+            raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch")
+        if scores is not None and thaw(scores) != thaw(resolved.scores):
+            raise PolicyDenied("analysis refused: the scores differ from the resolved trial executions (N03)")
+        check_records_match(resolved, records)
+        if register is not None and register.digest != resolved.register_digest:
+            raise PolicyDenied("analysis refused: the register is not the one the batch was resolved from")
+        if clearance is not None and clearance is not resolved.clearance:
+            raise PolicyDenied("analysis refused: the clearance is not the resolved batch's own (N02)")
+        scores, records, clearance = thaw(resolved.scores), dict(resolved.records), resolved.clearance
+        register = None
+        res_problems = resolved_problems(p, resolved, list(slice_ids or REQUIRED_SLICES))
     if register is not None:
         derived = register.scores()
         if scores is not None and thaw(scores) != derived:
@@ -501,12 +522,13 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         raise PolicyDenied("analysis refused: arms not comparable", issues=problems)
     quals = qualifications or {}
     qual, why = _qualification(p, review, ids, len(tasks), quals, clearance)
-    if register is None and qual == "ACCEPTANCE":
-        qual, why = "DESCRIPTIVE", "scores are not derived from the batch's trial register (no silent discards, EXIT 9)"
-    labels = [] if register is None else register.label_problems(a["candidate"], RUN_LABELS)
+    if resolved is None and qual == "ACCEPTANCE":
+        qual, why = "DESCRIPTIVE", ("results are not resolved from authenticated trial evidence (re-review N03: "
+                                    "asmh.evals.results.resolve_batch)")
+    labels = res_problems if resolved is not None else \
+        ([] if register is None else register.label_problems(a["candidate"], RUN_LABELS))
     if labels and qual == "ACCEPTANCE":
-        qual, why = "DESCRIPTIVE", (f"{len(labels)} {a['candidate']} trials did not run under {RUN_LABELS} "
-                                    f"(E11/C6), e.g. {labels[0]}")
+        qual, why = "DESCRIPTIVE", (f"{len(labels)} provenance problems (E11/C6, N02, N04), e.g. {labels[0]}")
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
     main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
                           mmi=a["mmi"], qualification=qual)
@@ -514,17 +536,21 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     for ab_id, s in abl.items():
         st = list(s["tasks"])
         q, _ = _qualification(p, review, [s["id"]], len(st), quals, clearance)
-        q = "DESCRIPTIVE" if register is None or labels else q
+        q = "DESCRIPTIVE" if resolved is None or labels else q
         cand = {t: means[a["candidate"]][t] for t in st}
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
             "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl]),
-            "trials": None if register is None else {"register_digest": register.digest,
+            "trials": ({"register_digest": resolved.register_digest, "batch_id": resolved.batch_id,
+                        "count": resolved.count, "by_outcome": thaw(resolved.outcomes), "label_problems": labels,
+                        "preregistration_digest": resolved.preregistration_digest,
+                        "population_digest": resolved.population_digest} if resolved is not None else
+                       None if register is None else {"register_digest": register.digest,
                                                      "batch_id": register.batch_id, "count": len(register),
                                                      "by_outcome": register.outcomes(),
-                                                     "label_problems": labels},
+                                                     "label_problems": labels}),
             "human_cost": {"minutes_by_kind": {x: dict(records[x].human_minutes_by) for x in [*arms, *abl]},
                            "rate_per_hour": p["budget"]["human_review_rate"],
                            "usd_by_kind": {x: {k: float(records[x].human_minutes_by[k]) / 60.0
