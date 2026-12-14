@@ -75,6 +75,13 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "VERIFICATION_JOB": ("assurance_inputs",),
 }
 DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_decision")
+# CR-0016 (PROPOSED; A's design-stage controller): after a DENIED REVIEW of a research plan or design record, the
+# controller opens one rework task of the stage kind whose `reason` carries {type REVIEW_DENIED, id (approval), record,
+# digest, findings}. Its context states the denial and points at the denied record's content, so the model revises it.
+REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type, item ref prefix, proposal kind)
+    "DESIGN": ("design_compilation", "design_compilation/{id}@{version}", "design_compilation.submit"),
+    "RESEARCH": ("research_plan", "research-plan/{id}", "research_plan.update"),
+}
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
@@ -327,6 +334,7 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
+            items += self._rework(u, pid, kind, task)
         if kind != "VERIFICATION_JOB":     # C4: a worker other than the assurance job never sees protected material
             self._refuse_leaks(pid, items)
             if self.scan_evidence is not None:
@@ -482,6 +490,42 @@ class TaskContext:
         return out
 
 
+    def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016: the denial a rework task answers, verified against committed state (the DENIED REVIEW approval of
+        exactly that digest of a record of this project), with the coverage findings and the ref of the item that
+        holds the denied record's content (CONSUMES already carries it once). A reason that does not verify is not
+        shown: a worker never revises against a denial that is not on record."""
+        from asmh.core.interfaces import record_digest
+        if kind not in REWORK_RECORDS:
+            return []
+        rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
+                continue
+            apr = u.projections.get("approval", str(r.get("id")))
+            rec = u.projections.get(f"record:{rtype}", str(r.get("record")))
+            if apr is None or rec is None or apr.state != "DENIED" or rec.data.get("project_id") != pid:
+                continue
+            ad = thaw(apr.data)
+            if (ad.get("kind") != "REVIEW" or ad.get("project_id") != pid
+                    or (ad.get("subject") or {}).get("id") != rec.entity_id
+                    or r.get("digest") not in ((ad.get("binds") or {}).get("artifact_digests") or ())):
+                continue
+            current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
+            ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
+            text = "\n".join([
+                f"Rework after a DENIED review (CR-0016). The independent review {apr.entity_id} DENIED {rtype} "
+                f"{rec.entity_id} at digest {r.get('digest')}.",
+                (f"Its content is the context item {ref}; it is still the denied version." if current == r.get("digest")
+                 else f"Its current content (item {ref}) has changed since the denial (now {current})."),
+                "Findings of the independent check (each must be resolved):", _json(r.get("findings") or {}),
+                f"Revise that {rtype.replace('_', ' ')} to resolve every finding and resubmit it with `{proposal}`. "
+                "Do not start over, and do not resubmit the denied content unchanged: a denial of a digest stands."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap(text, self.max_chars), "SPEC",
+                                     pinned=True))
+        return out
+
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
         """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
@@ -503,4 +547,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]

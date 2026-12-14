@@ -483,3 +483,60 @@ def test_the_discovery_context_states_the_project_kind_as_the_discovery_check_ju
         if data.get("repository"):
             assert data["repository"] in text
     assert "project" in CONSUMES["DISCOVERY"] and "project" not in CONSUMES["IMPLEMENTATION"]
+
+
+def _denied_design(p):
+    """A DESIGN task, its design record and a reviewer's DENIED REVIEW of exactly that digest (CR-0016)."""
+    from asmh.arch.api import design_record_digest
+    from tests.dev.test_integration_flow import REVIEWER
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    p.tick()
+    design = p.task_of("DESIGN")
+    did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]}, review=False)
+    dig = design_record_digest(p.proj("record:design_compilation", did).data)
+    review = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                                 "target": f"artifact/{did}"}, binds={"artifact_digests": [dig]},
+                                 subject=("artifact", did), requested_by=SVC, required_role="reviewer")
+    p.approvals.deny(review, REVIEWER)
+    return design, did, dig, review
+
+
+def test_a_rework_design_context_states_the_verified_denial_its_findings_and_where_the_denied_design_is(p):
+    design, did, dig, review = _denied_design(p)
+    findings = {"criteria_without_test_obligation": ["req_01ARZ3NDEKTSV4RRFFQ69G5FAV.AC1"]}
+    reason = [{"type": "REVIEW_DENIED", "id": review, "record": did, "digest": dig, "findings": findings}]
+    c = contents(p, design)
+    assert not [k for k in c["contents"] if k.startswith("rework/")]           # no reason: no rework item
+    t = {**thaw(design.data), "id": design.entity_id, "reason": reason}
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = blob["contents"][f"rework/{review}"]
+    ref = f"design_compilation/{did}@1"
+    assert ref in blob["contents"] and ref in text and "still the denied version" in text
+    assert "criteria_without_test_obligation" in text and dig in text and "`design_compilation.submit`" in text
+    entry = next(e for e in blob["manifest"]["items"] if e["ref"] == f"rework/{review}")
+    assert entry["pinned"] and entry["kind"] == "DEFECT_REPORT"
+    # a reason that does not match the committed denial is never shown
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"id": new_id("apr")}, {"record": new_id("art")},
+                {"type": "SOMETHING_ELSE"}):
+        t2 = {**t, "reason": [{**reason[0], **bad}]}
+        blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t2)["ref"]))
+        assert not [k for k in blob["contents"] if k.startswith("rework/")], bad
+    # the record changed after the denial: the item says so and points at the current version
+    rec = p.proj("record:design_compilation", did)
+    p.eng.put_record("design_compilation", did, {**thaw(rec.data), "note": "revised"}, project_id=p.prj, actor=SVC,
+                     idempotency_key=new_id("evt"), expected_version=rec.version)
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = blob["contents"][f"rework/{review}"]
+    assert "has changed since the denial" in text and f"design_compilation/{did}@2" in text
+
+
+def test_a_rework_context_is_only_for_the_stage_kinds_that_are_reviewed():
+    from asmh.context.api import REWORK_RECORDS
+    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH"}
+    assert all(REWORK_RECORDS[k][2] in proposal_kinds_for("research" if k == "RESEARCH" else "planner", k)
+               for k in REWORK_RECORDS)
