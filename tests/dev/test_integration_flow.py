@@ -1574,6 +1574,34 @@ def test_agent_design_records_reach_implementation_only_through_an_independent_r
     assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
 
 
+def test_a_denied_design_review_is_not_requested_again_for_the_same_digest(store):
+    """Real-model run 4 (Haiku, 49375561250): the evaluation operator DENIED the review of an incomplete design
+    (coverage INCOMPLETE) and the design-stage controller requested a new REVIEW of the SAME digest on every step, 31
+    times until the round limit. A DENIED review of a digest stands: no new request until a new version exists (which
+    gets its own review), so the stall is visible instead of a request loop."""
+    p = Platform(store)
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    elic = to_requirements(p)
+    rid, spec = approved_requirement(p, elic)
+    p.grant(spec, OWNER)
+    adv()
+    planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+    did = new_id("art")
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": compilation(p),
+                                                 "submitted_by": planner},
+                     project_id=p.prj, actor=planner, idempotency_key="dc-1")
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
+    (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
+    p.approvals.deny(dr.entity_id, REVIEWER)
+    assert p.cp.design_stage.step(p.prj) == [] and p.cp.design_stage.step(p.prj) == []
+    assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]) == 1
+    content = dict(compilation(p), notes="revised after the denied review")
+    cur = p.proj("record:design_compilation", did)
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": content, "submitted_by": planner},
+                     project_id=p.prj, actor=planner, idempotency_key="dc-2", expected_version=cur.version)
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]      # a new version: a new review
+
+
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
     p = Platform(store)
     with pytest.raises(ValidationError, match="offered twice"):
