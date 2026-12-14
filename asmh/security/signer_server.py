@@ -126,10 +126,16 @@ class SignerServer:
 
     def _handle(self, conn: socket.socket) -> dict[str, Any]:
         uid = _peer_uid(conn)
-        payload, payload_type = _read_request(conn)
-        requester = self.peers.get(uid, f"uid:{uid}")
+        scoped = _project_scoped(self.service)
+        payload, payload_type, project = _read_request(conn, project=scoped)
+        who = self.peers.get(uid)
+        requester = getattr(who, "identity", who) or f"uid:{uid}"
         if self._on_request is not None:
             self._on_request(uid, requester)
+        if scoped:                 # re-review CP16-05: the uid maps to a principal (identity + authorised projects)
+            if who is None or not hasattr(who, "projects"):
+                raise PolicyDenied(f"uid {uid} is not a signing principal")
+            return {"envelope": self.service.sign_for(who, payload, payload_type, project)}
         return {"envelope": self.service.sign(requester, payload, payload_type)}
 
     def close(self) -> None:
@@ -146,7 +152,11 @@ class SignerServer:
             pass
 
 
-def _read_request(conn: Any) -> tuple[bytes, str]:
+def _project_scoped(service: Any) -> bool:
+    return callable(getattr(service, "sign_for", None))
+
+
+def _read_request(conn: Any, *, project: bool = False) -> tuple[bytes, str, str | None]:
     buf = b""
     while not buf.endswith(b"\n"):
         chunk = conn.recv(65536)
@@ -159,14 +169,15 @@ def _read_request(conn: Any) -> tuple[bytes, str]:
         req = json.loads(buf)
     except ValueError as e:
         raise ValidationError("request is not JSON") from e
-    if not isinstance(req, dict) or set(req) != {"payload_type", "payload_b64"}:
-        raise ValidationError("a signing request carries exactly payload_type and payload_b64; the caller's "
-                              "identity comes from the connection, never from the request")
+    want = {"payload_type", "payload_b64"} | ({"project_id"} if project else set())
+    if not isinstance(req, dict) or set(req) != want:
+        raise ValidationError(f"a signing request carries exactly {sorted(want)}; the caller's identity comes "
+                              "from the connection, and so do its authorised projects, never from the request")
     try:
         payload = base64.b64decode(req["payload_b64"], validate=True)
     except (ValueError, TypeError) as e:
         raise ValidationError("payload_b64 is not base64") from e
-    return payload, str(req["payload_type"])
+    return payload, str(req["payload_type"]), (str(req["project_id"]) if project else None)
 
 
 def sign_via_socket(socket_path: str | os.PathLike, payload: bytes, payload_type: str, *,
@@ -195,6 +206,7 @@ def sign_via_socket(socket_path: str | os.PathLike, payload: bytes, payload_type
 
 # ------------------------------------------------------------------------------------------ mTLS endpoint (review 14)
 SPIFFE_PREFIX = "spiffe://asmh/"
+PROJECT_SAN_PREFIX = "urn:asmh:project:"
 
 
 class SignerCa:
@@ -223,10 +235,14 @@ class SignerCa:
         self.ca_pem = self.dir / "ca.pem"
         self.ca_pem.write_bytes(self._cert.public_bytes(serialization.Encoding.PEM))
 
-    def issue(self, name: str, *, server_host: str | None = None, identity: str | None = None) -> tuple[Path, Path]:
+    def issue(self, name: str, *, server_host: str | None = None, identity: str | None = None,
+              projects: Iterable[str] = ()) -> tuple[Path, Path]:
         x509, ser, dt = self._x509, self._ser, self._dt
         if identity is not None and identity not in accepted_identities():
             raise PolicyDenied(f"the signer CA issues client certificates only to signing identities, not {identity!r}")
+        projects = sorted(set(projects))
+        if projects and identity is None:
+            raise ValidationError("project scopes are issued only with a signing identity")
         key = self._ec.generate_private_key(self._ec.SECP256R1())
         now = dt.datetime.now(dt.timezone.utc)
         sans: list[Any] = []
@@ -240,6 +256,7 @@ class SignerCa:
             usage.append(x509.oid.ExtendedKeyUsageOID.SERVER_AUTH)
         if identity:
             sans.append(x509.UniformResourceIdentifier(SPIFFE_PREFIX + identity))
+            sans += [x509.UniformResourceIdentifier(PROJECT_SAN_PREFIX + p) for p in projects]
             usage.append(x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH)
         cert = (x509.CertificateBuilder()
                 .subject_name(x509.Name([x509.NameAttribute(self._oid.COMMON_NAME, name)]))
@@ -257,20 +274,28 @@ class SignerCa:
         return cp, kp
 
 
-def _peer_identity(tls_sock: Any) -> str | None:
-    """The one accepted identity named by the verified client certificate's SAN URI, or None."""
+def _peer_uris(tls_sock: Any) -> list[str]:
     from cryptography import x509
     der = tls_sock.getpeercert(binary_form=True)
     if not der:
-        return None
+        return []
     cert = x509.load_der_x509_certificate(der)
     try:
-        uris = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value \
+        return cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value \
             .get_values_for_type(x509.UniformResourceIdentifier)
     except x509.ExtensionNotFound:
-        return None
-    ids = [u[len(SPIFFE_PREFIX):] for u in uris if u.startswith(SPIFFE_PREFIX)]
+        return []
+
+
+def _peer_identity(tls_sock: Any) -> str | None:
+    """The one accepted identity named by the verified client certificate's SAN URI, or None."""
+    ids = [u[len(SPIFFE_PREFIX):] for u in _peer_uris(tls_sock) if u.startswith(SPIFFE_PREFIX)]
     return ids[0] if len(ids) == 1 else None
+
+
+def _peer_projects(tls_sock: Any) -> frozenset[str]:
+    """Re-review CP16-05: the projects the signer CA authorised this certificate for (SAN URIs)."""
+    return frozenset(u[len(PROJECT_SAN_PREFIX):] for u in _peer_uris(tls_sock) if u.startswith(PROJECT_SAN_PREFIX))
 
 
 class SignerTlsServer:
@@ -312,13 +337,19 @@ class SignerTlsServer:
                 continue
             with conn:
                 try:
-                    payload, ptype = _read_request(conn)
+                    scoped = _project_scoped(self.service)
+                    payload, ptype, project = _read_request(conn, project=scoped)
                     who = _peer_identity(conn)
                     if self._on_request is not None:
                         self._on_request(who)
                     if who is None:
                         raise PolicyDenied("client certificate names no single signing identity")
-                    reply = {"envelope": self.service.sign(who, payload, ptype)}
+                    if scoped:
+                        from asmh.security.project_signer import Principal
+                        principal = Principal(who, _peer_projects(conn))
+                        reply = {"envelope": self.service.sign_for(principal, payload, ptype, project)}
+                    else:
+                        reply = {"envelope": self.service.sign(who, payload, ptype)}
                 except (ValidationError, PolicyDenied, Unavailable) as e:
                     reply = {"error": type(e).__name__, "detail": str(e)}
                 try:

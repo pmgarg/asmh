@@ -3887,7 +3887,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.6": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_signer_endpoint.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
@@ -3898,13 +3898,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
-    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
-     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "FR-RL-05"
@@ -3919,7 +3913,12 @@
     "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked",
     "tests/dev/test_signer_endpoint.py::test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only",
     "tests/dev/test_signer_deploy.py::test_signer_zone_deployment_and_authenticated_signing",
-    "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities"
+    "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities",
+    "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities_with_projects",
+    "tests/dev/test_signer_deploy.py::test_one_key_per_project_and_identity_with_project_kek",
+    "tests/dev/test_signer_deploy.py::test_service_refuses_cross_project_and_unscoped_signing",
+    "tests/dev/test_signer_deploy.py::test_rotation_revocation_retirement_with_history",
+    "tests/dev/test_signer_deploy.py::test_rotation_crash_before_destroy_never_leaves_an_active_entry_without_its_key"
    ],
    "code_refs": [
     "asmh/security/signer_server.py",
@@ -3927,7 +3926,8 @@
     "asmh/security/privacy.py",
     "tools/role_sandbox.py",
     "asmh/security/signer_deploy.py",
-    "tools/signer_exercise.py"
+    "tools/signer_exercise.py",
+    "asmh/security/project_signer.py"
    ],
    "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
    "evidence_scope": "COMPONENT"
@@ -5467,7 +5467,7 @@
    "evidence_scope": "INTEGRATED"
   },
   "S1.10.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
@@ -5477,12 +5477,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-13.md",
-    "commit": "80696fc9788541481a8687a178f93e66505a02aa",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "FR-VR-10",
@@ -5499,11 +5494,14 @@
     "tests/dev/test_evidence.py::test_cross_implementation_canonicalisation",
     "tests/dev/test_evidence.py::test_evidence_payload_is_canonical_and_round_trips",
     "tests/dev/test_evidence.py::test_revocation_signers",
-    "tests/dev/test_signer_endpoint.py::test_d7_verification_results_are_signed_only_with_their_execution_claims"
+    "tests/dev/test_signer_endpoint.py::test_d7_verification_results_are_signed_only_with_their_execution_claims",
+    "tests/dev/test_signer_deploy.py::test_verifier_binds_key_to_its_project",
+    "tests/dev/test_signer_deploy.py::test_production_composition_refuses_unscoped_keys"
    ],
    "code_refs": [
     "asmh/thread/evidence.py",
-    "asmh/security/signer.py"
+    "asmh/security/signer.py",
+    "asmh/thread/signed_path.py"
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [
@@ -5511,7 +5509,7 @@
    ]
   },
   "S1.10.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
@@ -5521,9 +5519,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "4f7a3e2bec96eef35347daa813a523bb5489c7c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49070003225"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "FR-VR-11"
@@ -5533,7 +5529,8 @@
     "tests/dev/test_evidence.py::test_revocation_signers",
     "tests/dev/test_evidence.py::test_gate_use_needs_this_project_and_every_required_artifact",
     "tests/dev/test_evidence.py::test_evidence_store_is_project_scoped_and_announces_revocations",
-    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use"
+    "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use",
+    "tests/dev/test_signer_deploy.py::test_register_refuses_unknown_status_and_skips_revoked"
    ],
    "code_refs": [
     "asmh/thread/evidence.py",
@@ -5800,7 +5797,7 @@
    ]
   },
   "S1.12.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
@@ -5813,9 +5810,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-    "commit": "4f7a3e2bec96eef35347daa813a523bb5489c7c1",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49070003225"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "FR-DT-03"
@@ -5833,12 +5828,14 @@
     "tests/dev/test_evidence_guard.py::test_producer_is_only_the_controller",
     "tests/dev/test_thread_invalidation.py::test_mark_stale_makes_the_old_evidence_unusable_for_t12",
     "tests/dev/test_thread_invalidation.py::test_mark_stale_on_a_task_without_obligations_only_notes_it",
-    "tests/dev/test_evidence.py::test_evidence_store_is_project_scoped_and_announces_revocations"
+    "tests/dev/test_evidence.py::test_evidence_store_is_project_scoped_and_announces_revocations",
+    "tests/dev/test_signer_deploy.py::test_service_refuses_cross_project_and_unscoped_signing"
    ],
    "code_refs": [
     "asmh/thread/stores.py",
     "asmh/thread/guards.py",
-    "asmh/thread/invalidation.py"
+    "asmh/thread/invalidation.py",
+    "asmh/thread/signed_path.py"
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [
@@ -5994,7 +5991,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -6005,13 +6002,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
-    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
-     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "FR-RL-01"
@@ -6044,14 +6035,29 @@
     "tests/dev/test_dep_controller.py::test_the_controller_refuses_an_unapproved_registry",
     "tests/dev/test_dep_controller.py::test_specifiers",
     "tests/dev/test_dep_controller.py::test_markers_and_requirements",
-    "tests/dev/test_dep_controller.py::test_withdrawn_advisories_do_not_count_and_unknown_severity_asks"
+    "tests/dev/test_dep_controller.py::test_withdrawn_advisories_do_not_count_and_unknown_severity_asks",
+    "tests/dev/test_dep_sources.py::test_an_approved_registry_name_at_another_endpoint_is_refused",
+    "tests/dev/test_dep_sources.py::test_an_artefact_url_outside_the_approved_destinations_is_never_connected",
+    "tests/dev/test_dep_sources.py::test_a_redirect_outside_the_approved_destinations_is_refused_before_connecting",
+    "tests/dev/test_dep_sources.py::test_an_approved_name_resolving_to_a_refused_address_is_never_connected",
+    "tests/dev/test_dep_sources.py::test_the_api_is_reached_only_at_the_approved_base_path",
+    "tests/dev/test_dep_sources.py::test_pep740_provenance_of_a_real_pypi_file_verifies_and_tampering_fails",
+    "tests/dev/test_dep_sources.py::test_publisher_provenance_is_a_verified_fact_of_admission",
+    "tests/dev/test_dep_sources.py::test_a_registry_without_provenance_support_stays_not_applicable",
+    "tests/dev/test_dep_sources.py::test_a_scratch_admission_never_installs_into_or_merges_with_a_product",
+    "tests/dev/test_dep_sources.py::test_a_revoked_admission_never_installs_or_merges_again",
+    "tests/dev/test_dep_sources.py::test_proposal_admission_install_build_merge_path",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies"
    ],
    "code_refs": [
     "asmh/security/admission.py",
     "asmh/security/dep_install.py",
     "asmh/security/dep_controller.py",
     "asmh/security/pep508.py",
-    "tools/dep_registry_probe.py"
+    "tools/dep_registry_probe.py",
+    "asmh/security/dep_sources.py",
+    "asmh/security/pep740.py",
+    "tools/agent_vm_exercise.py"
    ],
    "evidence_scope": "COMPONENT"
   },
