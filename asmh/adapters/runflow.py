@@ -37,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import Command, Conflict, NotFound, PreconditionFailed, ReadView, StateStore, TransitionEngine, thaw
-from asmh.core.interfaces import ValidationError, new_id
+from asmh.core.interfaces import PolicyDenied, ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities
 from asmh.adapters.endpoints import RunView
 from asmh.adapters.middleware import sr22_problems
@@ -263,7 +263,7 @@ class RunLauncher:
             try:
                 self.launch(rid)
                 done.append(rid)
-            except (PreconditionFailed, Conflict):
+            except (PreconditionFailed, Conflict, PolicyDenied):     # e.g. an unqualified runtime (C1): left REQUESTED
                 continue
         return done
 

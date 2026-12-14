@@ -111,29 +111,78 @@ def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], 
     return out
 
 
-def plane_protected_of(store: Any, protected_store_of: Callable[[str], Any] | None, principal: Mapping[str, str], *,
-                       extra_of: Callable[[str], Sequence[str | bytes]] | None = None
-                       ) -> Callable[[str], list[str | bytes]]:
-    """C4 (checkpoint 13): the protected material the plane holds for a project, for TaskContext(protected_of=):
-    every protected test body of every criterion of the project's requirements, in-process and black-box (D's
-    tier-2 store, read as the verification controller `principal` with purpose CONTEXT_LEAK_SCAN, so each read is in
-    the store's access log), plus `extra_of(project)` (QA reference criteria and hidden grader material the
-    composition holds). The bodies are compared with the candidate context in the control plane and never leave
-    it. A project with no protected store yet has no protected tests: nothing to scan."""
-    def of(pid: str) -> list[str | bytes]:
-        with store.read() as u:
+# C4 (checkpoint 14): the protected-input inventory every worker context is checked against. Each source must be
+# composed (a source with nothing in it is composed as returning nothing); a missing one fails closed.
+PROTECTED_INPUTS = ("protected_tests", "qa_reference_criteria", "grader_material")
+
+
+class ProtectedSources:
+    """The plane's protected material for a project, for TaskContext(protected_of=), as an inventory:
+    * protected_tests: every protected test body of every criterion of the project's requirements, in-process and
+      black-box (D's tier-2 store, read as the verification controller `principal` with purpose CONTEXT_LEAK_SCAN,
+      each read in the store's access log);
+    * qa_reference_criteria: `qa_reference_of(project)`, the QA reference criteria the composition holds;
+    * grader_material: `grader_material_of(project)`, hidden grader tests and data the composition holds.
+    Every source is required. No protected store composed, no store for the project, or a source that is None or
+    fails makes the scan refuse (fail closed): an incomplete source composition never reads as "nothing protected".
+    `inventory(project)` says what was checked (per source: count and digest), for the run's evidence."""
+
+    def __init__(self, store: Any, protected_store_of: Callable[[str], Any] | None, principal: Mapping[str, str], *,
+                 qa_reference_of: Callable[[str], Sequence[str | bytes]] | None,
+                 grader_material_of: Callable[[str], Sequence[str | bytes]] | None):
+        self.store, self.store_of, self.principal = store, protected_store_of, dict(principal)
+        self.qa_reference_of, self.grader_material_of = qa_reference_of, grader_material_of
+
+    def missing(self) -> list[str]:
+        """Inventory sources the composition did not supply."""
+        return [n for n, v in (("protected_tests", self.store_of), ("qa_reference_criteria", self.qa_reference_of),
+                               ("grader_material", self.grader_material_of)) if v is None]
+
+    def sources(self, pid: str) -> dict[str, list[str | bytes]]:
+        gaps = self.missing()
+        if gaps:
+            raise PolicyDenied(f"protected-input inventory incomplete for project {pid}: {gaps} not composed (C4)")
+        ps = self.store_of(pid)
+        if ps is None:
+            raise PolicyDenied(f"no protected test store for project {pid}: the protected-input inventory is "
+                               "incomplete (C4)")
+        with self.store.read() as u:
             crits = sorted({c if isinstance(c, str) else c.get("id") for p in u.projections.list("requirement")
                             if p.data.get("project_id") == pid for c in thaw(p.data).get("criteria") or ()} - {None})
-        out: list[str | bytes] = []
-        ps = protected_store_of(pid) if protected_store_of is not None else None
-        if ps is not None:
-            for c in crits:
-                out += list(ps.criterion_subset(principal, c, purpose="CONTEXT_LEAK_SCAN").values())
-                out += list(ps.blackbox_subset(principal, c, purpose="CONTEXT_LEAK_SCAN").values())
-        if extra_of is not None:
-            out += list(extra_of(pid) or ())
+        tests: list[str | bytes] = []
+        for c in crits:
+            tests += list(ps.criterion_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN").values())
+            tests += list(ps.blackbox_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN").values())
+        out = {"protected_tests": tests}
+        for name, fn in (("qa_reference_criteria", self.qa_reference_of), ("grader_material", self.grader_material_of)):
+            got = fn(pid)
+            if got is None:
+                raise PolicyDenied(f"protected-input source {name} answered nothing for project {pid} (C4): a "
+                                   "source holding no material answers an empty list")
+            out[name] = list(got)
         return out
-    return of
+
+    def inventory(self, pid: str) -> dict[str, dict[str, Any]]:
+        return {k: {"count": len(v), "digest": _digest(v)} for k, v in self.sources(pid).items()}
+
+    def __call__(self, pid: str) -> list[str | bytes]:
+        return [x for v in self.sources(pid).values() for x in v]
+
+
+def _digest(items: Sequence[str | bytes]) -> str:
+    h = hashlib.sha256()
+    for x in items:
+        b = x if isinstance(x, (bytes, bytearray)) else str(x).encode()
+        h.update(hashlib.sha256(b).digest())
+    return "sha256:" + h.hexdigest()
+
+
+def plane_protected_of(store: Any, protected_store_of: Callable[[str], Any] | None, principal: Mapping[str, str], *,
+                       qa_reference_of: Callable[[str], Sequence[str | bytes]] | None,
+                       grader_material_of: Callable[[str], Sequence[str | bytes]] | None) -> ProtectedSources:
+    """The plane's protected-input inventory (ProtectedSources); every source is a required argument."""
+    return ProtectedSources(store, protected_store_of, principal, qa_reference_of=qa_reference_of,
+                            grader_material_of=grader_material_of)
 
 
 def _cap(text: str, limit: int) -> str:
@@ -168,6 +217,7 @@ class TaskContext:
                  protected_of: Callable[[str], Sequence[str | bytes]] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         self.protected_of = protected_of
+        self.last_scan: dict[str, Any] | None = None
         self.gateway_allows, self.kinds_of = gateway_allows, proposal_kinds_of
         self.canaries, self.max_chars = list(canaries), int(max_item_chars)
 
@@ -207,7 +257,15 @@ class TaskContext:
             raise PolicyDenied(f"no protected-source port composed for project {pid}: a worker context is built only "
                                "after it is checked for protected test, reference-criterion and grader material "
                                "(C4, SR-15)")
-        protected = list(self.protected_of(pid) or ())
+        srcs = getattr(self.protected_of, "sources", None)
+        if srcs is not None:                     # the plane's inventory: one read, and a record of what was checked
+            got = srcs(pid)
+            self.last_scan = {"project_id": pid, "inventory": {k: {"count": len(v), "digest": _digest(v)}
+                                                               for k, v in got.items()}}
+            protected = [x for v in got.values() for x in v]
+        else:
+            self.last_scan = {"project_id": pid, "inventory": None}
+            protected = list(self.protected_of(pid) or ())
         if not protected:
             return
         # public = what an APPROVED requirement itself says (a test shares its criterion's words); never the request

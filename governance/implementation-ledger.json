@@ -4133,7 +4133,7 @@
    ]
   },
   "S1.6.3": {
-   "status": "IN_PROGRESS",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md",
@@ -4145,7 +4145,7 @@
     "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
     "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
-    "note": "IN_PROGRESS (checkpoint 13 re-review keeps C1 open): the FR-RT-13 subagent inheritance probe is unimplemented because no runtime offers subagents; composed qualification of the other declared capabilities is in tests/dev/test_pi_composed_qualification.py (handoff phase1-ws-c-batch-20.md cp14o)"
+    "note": "IMPLEMENTED (checkpoint 14 C1): composed qualification covers every declared capability, tool behaviour and the FR-RT-13 no-subagent check, and gates every run (PiTrial.require_qualification). The subagent inheritance probe applies only to a runtime that declares subagents (none does). CANDIDATE_READY after commit + CI."
    },
    "requirements": [
     "FR-RT-02",
@@ -4162,7 +4162,8 @@
     "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed",
     "tests/dev/test_pi_qualification.py::test_every_declared_capability_of_the_real_pi_image_passes_its_probe",
     "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent",
-    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+    "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {

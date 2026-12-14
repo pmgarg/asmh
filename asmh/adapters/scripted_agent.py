@@ -20,6 +20,7 @@ named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action i
                                       by the uploaded output's digest
     ("claim", criterion_id, statement) adds `CLAIM <criterion id>: <statement>` to the final answer (the runtime
                                       turns it into a K1 result claim if the task names that criterion)
+    ("tool", name, input)             a raw tool call of any name (e.g. a tool the run was NOT offered: P08 tests)
     ("text", final)                   the final answer (ends the run; one is added when the plan has none)
 
 The runtime itself commits the workspace and submits the K1 result, so result fields come from the run.
@@ -188,6 +189,8 @@ class ScriptedAgent:
         tid = f"toolu_s{n}"
         if a[0] == "text":
             return {"text": _expand(str(a[1]), env) + claims}
+        if a[0] == "tool":
+            return {"tools": [{"id": tid, "name": str(a[1]), "input": dict(a[2])}]}
         if a[0] == "output":
             return {"tools": [{"id": tid, "name": "write", "input": {"path": f"outputs/{a[1]}", "content": a[2]}}]}
         if a[0] == "write":
