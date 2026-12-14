@@ -115,6 +115,11 @@ def authorization_state(a, registration: str) -> dict:
                      "protected_inputs": None}, "by_writer": True}
 
 
+def history_digest(pid: str) -> str:
+    """The synthetic project's verification attempt history digest (CP16-01: the signed execution binds it)."""
+    return record_digest({"project_id": pid, "attempts": "synthetic"})
+
+
 DONE_EVENT = {"seq": 41, "id": "evt_done", "ts": "2026-12-14T09:00:00+00:00"}   # the committed completion event
 SCALING = ("C", "D")         # the compute-scaling arms (BEST_OF_N, REFINEMENT): their spend matches F's budget (CP15-04)
 
@@ -177,7 +182,7 @@ class World:
                                          else 0.5, "recovered_usd": 0.0, "infra_usd": 0.25, "optimisation_usd": 0.0},
                                   human_minutes={"approval_review": 1.0 if human else 2.0, "fallback_qa": 0.0},
                                   project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z",
-                                  harness_candidate=HARNESS)
+                                  harness_candidate=HARNESS, verification_history=history_digest(pid) if pid else None)
             if body_edit:
                 body_edit(body)
             rec = _sign(SERVICE, R.EVALUATION_SERVICE, EXECUTION_FORMAT, body)
@@ -202,7 +207,8 @@ class World:
                                                   "facts_digest": record_digest(dict.fromkeys(COMPLETION_FACTS, ""))}
                                               if done else None},
                                    "completion_event": dict(DONE_EVENT) if done else None,
-                                   "authorization": authorization_state(auth, registration)}
+                                   "authorization": authorization_state(auth, registration),
+                                   "verification_history": {"digest": history_digest(pid), "attempts": []}}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
                     d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
@@ -1051,3 +1057,18 @@ def test_the_resolver_requires_the_authorization_each_trial_started_under(p):
     w3.state[pid]["authorization"] = w3.state[other]["authorization"]
     assert any("record:trial_authorization" in x for x in w3.resolve().problems)
     assert analyse(p, None, None, resolved=w3.resolve(), **_kw(p))["qualification"] == "DESCRIPTIVE"
+
+
+def test_the_signed_execution_binds_the_complete_verification_history(p):
+    """CP16-01: an F trial's signed execution names the digest of its project's complete verification attempt
+    history; a history that changed after signing (an attempt added, removed or reclassified) or an execution that
+    names none keeps the batch DESCRIPTIVE."""
+    w = World(p).seal()
+    pid = sorted(w.state)[0]
+    w.state[pid]["verification_history"] = {"digest": record_digest({"project_id": pid, "attempts": "another"}),
+                                            "attempts": []}
+    res = w.resolve()
+    assert any("verification attempt history" in x for x in res.problems)
+    assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
+    w2 = World(p, body_edit=lambda b: b.update(verification_history=None)).seal()
+    assert any("verification attempt history" in x for x in w2.resolve().problems)

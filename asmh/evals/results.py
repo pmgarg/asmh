@@ -403,7 +403,7 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
                    grading: Mapping[str, Any] | None, isolation: str, model: str, model_id: str,
                    controls: Sequence[str], usage: Mapping[str, float], human_minutes: Mapping[str, float],
                    project_id: str | None, service: str, completed_at: str,
-                   harness_candidate: Mapping[str, str]) -> dict:
+                   harness_candidate: Mapping[str, str], verification_history: str | None = None) -> dict:
     """What the evaluation service that ran and graded one trial signs. `grading` is the criterion-level result of
     the frozen grader: {grader, suite_digest, task, candidate (the exact product commit graded), criteria: {id: PASS |
     FAIL}}. No score is signed: the binary primary endpoint and the descriptive coverage are derived from the criteria
@@ -418,7 +418,10 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
             "usage": {k: float(usage.get(k, 0.0)) for k in USAGE_KEYS},
             "human_minutes": {k: float(human_minutes.get(k, 0.0)) for k in PER_TRIAL_PARTS},
             "project_id": project_id, "service": service, "completed_at": completed_at,
-            "harness_candidate": thaw(harness_candidate)}
+            "harness_candidate": thaw(harness_candidate),
+            # CP16-01: the digest of the project's complete verification attempt history (verification_history), so
+            # the signed result names exactly the executions it was produced from (None for arms without a project)
+            "verification_history": verification_history}
 
 
 def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
@@ -738,6 +741,10 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
     elif body["outcome"] == OUTCOMES_DONE and not _snapshot_consistent(lim):
         out.append(f"trial {trial_id}: DONE without the one completion snapshot it was validated on (its event, all "
                    f"completion facts holding, their digest) for project {pid} (CP15-05)")
+    vh = st.get("verification_history") or {}
+    if not vh.get("digest") or body.get("verification_history") != vh.get("digest"):
+        out.append(f"trial {trial_id}: the signed execution does not bind project {pid}'s complete verification "
+                   f"attempt history {vh.get('digest')} (CP16-01)")
     if lim and (lim.get("round_open") or lim.get("wait_open_at")):
         out.append(f"trial {trial_id}: interrupted work of project {pid} was never reconciled (CP15-05)")
     for k in ("provider_usd", "recovered_usd"):
@@ -844,6 +851,95 @@ def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[s
     return isolation_of(cp.engine, project_id, env)
 
 
+def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any], isolation_of: Any) -> str | None:
+    """The isolation class of one immutable verification attempt (D's record:verification_attempt), from
+    authenticated data only. None for an attempt that never executed (NOT_EXECUTED: it failed before the verifier was
+    called, so it names no executor and no evidence)."""
+    d, st = a["data"], a["status"]
+    if a["problems"]:
+        return f"UNAUTHENTICATED:attempt record: {a['problems'][0]}"
+    if st == "NOT_EXECUTED":
+        if d.get("executor") is not None or d.get("evidence_ids"):
+            return "UNAUTHENTICATED:an attempt recorded as never executed names an executor or evidence"
+        return None
+    if st == "STARTED":
+        return "UNAUTHENTICATED:attempt never finished (an execution cannot be ruled out)"
+    ex, env = d.get("executor"), d.get("environment_digest")
+    if not isinstance(ex, Mapping) or not env:
+        return f"UNAUTHENTICATED:{st} attempt names no executor identity (it may have run in unknown isolation)"
+    ids = list((d.get("evidence_ids") or {}).values())
+    if st == "EXECUTED" and not ids:
+        return "UNAUTHENTICATED:executed attempt without signed evidence"
+    try:
+        if ids and (store is None or any((store.get(e) or {}).get("environment_digest") != env for e in ids)):
+            return "UNAUTHENTICATED:signed evidence of the attempt missing or binding another environment"
+    except Exception:                          # NotFound, rejected signature, revoked ...: fail closed
+        return "UNAUTHENTICATED:signed evidence of the attempt unreadable"
+    registered = isolation_of(cp.engine, project_id, env)
+    if st == "EXECUTED" and registered != d.get("isolation"):
+        return (f"UNAUTHENTICATED:attempt records isolation {d.get('isolation')} but the executor identity "
+                f"registered for its environment says {registered}")
+    if st == "ABORTED" and registered != "UNDECLARED" and registered != d.get("isolation"):
+        return f"UNAUTHENTICATED:aborted attempt's isolation {d.get('isolation')} differs from its registered executor"
+    return str(d.get("isolation") or "UNDECLARED")
+
+
+def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[str, Any]:
+    """Checkpoint 16 review CP16-01: the project's COMPLETE verification execution history, from immutable committed
+    records, never from current projections alone. Every attempt (D's record:verification_attempt, read from the
+    event log with every version and writer) is classified: NOT_EXECUTED is listed but carries no execution; STARTED,
+    an executed or aborted attempt without an executor identity, missing or foreign evidence, a recorded isolation the
+    registered executor identity contradicts, or a record not written as STARTED-then-one-terminal-state by the
+    controller is UNAUTHENTICATED. Every signed verification evidence in the project's evidence store must belong to
+    exactly one recorded attempt, and every current verification job and observation set must name its own task's
+    recorded attempt (a replaced or stale observation is refused). Returns {detail: {key: class}, attempts: [...],
+    digest}; the digest is what the signed execution record binds (`execution_body(verification_history=)`)."""
+    from asmh.verify.api import attempts_of, isolation_of, job_attempt_problems
+    attempts = attempts_of(cp.engine, project_id)
+    detail: dict[str, str] = {}
+    hist: list[dict] = []
+    claimed: dict[str, list[str]] = {}
+    for a in attempts:
+        d = a["data"]
+        for e in (d.get("evidence_ids") or {}).values():
+            claimed.setdefault(str(e), []).append(a["id"])
+        cls = _attempt_isolation(cp, project_id, store, a, isolation_of)
+        hist.append({"id": a["id"], "status": a["status"], "subject": d.get("subject"), "run_id": d.get("run_id"),
+                     "candidate": d.get("candidate"), "environment_digest": d.get("environment_digest"),
+                     "evidence_ids": d.get("evidence_ids"), "events": [v["event_id"] for v in a["versions"]],
+                     "isolation": cls})
+        if cls is not None:
+            detail[f"attempt:{a['id']}"] = cls
+    for e, aids in claimed.items():
+        if len(aids) > 1:
+            detail[f"evidence:{e}"] = f"UNAUTHENTICATED:evidence claimed by attempts {sorted(aids)}"
+    if store is not None:
+        try:
+            recs = [r for r in store.all_evidence() if "environment_digest" in r]
+        except Exception:
+            recs = None
+            detail["evidence_store"] = "UNAUTHENTICATED:the project's evidence store is unreadable"
+        for r in recs or ():
+            if str(r.get("id")) not in claimed:
+                detail[f"evidence:{r.get('id')}"] = ("UNAUTHENTICATED:verification evidence of no recorded attempt "
+                                                     f"(environment {r.get('environment_digest')})")
+    with cp.store.read() as u:
+        jobs = [(t.entity_id, thaw(t.data.get("verification_job")) or {}, thaw(t.data.get("obligation_set")) or {})
+                for t in u.projections.list("task") if t.data.get("project_id") == project_id
+                and t.data.get("verification_job")]
+    for tid, job, obs in jobs:
+        probs = job_attempt_problems(cp.engine, project_id, tid)
+        if obs and obs.get("attempt_id") != job.get("attempt_id"):
+            probs.append("the observation set is not from the job's attempt (replaced or stale)")
+        if probs:
+            detail[f"verification:{tid}"] = f"UNAUTHENTICATED:{probs[0]}"
+        else:
+            detail[f"verification:{tid}"] = _verification_isolation(cp, project_id, store, job, obs, isolation_of)
+    executed = any(h["isolation"] is not None for h in hist)
+    return {"detail": detail, "attempts": hist, "jobs": len(jobs), "executed": executed,
+            "digest": record_digest({"project_id": project_id, "attempts": hist})}
+
+
 def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     """The control plane's committed state of one F or F-minus trial project, for the cross-check of its signed
     execution record: its fixed evaluation data, the complete completion facts (conductor), the recorded model
@@ -853,7 +949,6 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
     from asmh.adapters.api import model_provenance_of
     from asmh.evals.conductor import LIMITS_RECORD, completion_facts, event_of
-    from asmh.verify.api import isolation_of
     with cp.store.read() as u:
         view = ReadView(u)
         p = u.projections.get("project", project_id)
@@ -861,9 +956,6 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             return {}
         runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
         provs = {r: thaw(model_provenance_of(view, r)) for r in sorted(runs)}
-        jobs = [(t.entity_id, thaw(t.data.get("verification_job")) or {}, thaw(t.data.get("obligation_set")) or {})
-                for t in u.projections.list("task") if t.data.get("project_id") == project_id
-                and t.data.get("verification_job")]
         run_iso = _run_isolation_records(u, project_id)
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
@@ -881,12 +973,13 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     # CP15-01: the isolation of EVERY execution of the project, each from authenticated evidence: every agent run from
     # B's sandbox manager record of what it booted, every verification job from its signed evidence and D's executor
     # identity for the environment digest that evidence binds. Anything unauthenticated is named as such.
+    # CP16-01: verification isolation from the complete attempt history, not only the current jobs
     detail = {f"run:{r}": _agent_run_isolation(run_iso.get(r)) for r in sorted(runs)}
     store = cp.evidence_store_of(project_id) if getattr(cp, "evidence_store_of", None) else None
-    for tid, job, obs in jobs:
-        detail[f"verification:{tid}"] = _verification_isolation(cp, project_id, store, job, obs, isolation_of)
+    history = verification_history(cp, project_id, store)
+    detail.update(history["detail"])
     iso = sorted(set(detail.values()) | ({"NO_AGENT_RUN"} if not runs else set())
-                 | ({"NO_VERIFICATION_JOB"} if not jobs else set()))
+                 | ({"NO_VERIFICATION_JOB"} if not history["jobs"] or not history["executed"] else set()))
     spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
     base = max(bases, key=lambda b: b.get("sequence", -1), default=None)
     return {"evaluation": evaluation, "facts": completion_facts(cp, project_id),
@@ -896,6 +989,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
             "completion_event": completion,
             "authorization": auth,
+            "verification_history": {"digest": history["digest"], "attempts": history["attempts"]},
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
 
 
@@ -932,7 +1026,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["verification_history", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",

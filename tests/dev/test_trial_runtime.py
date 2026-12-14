@@ -85,6 +85,9 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     det = st["isolation_detail"]
     assert {k for k in det if k.startswith("run:")} == {f"run:{r}" for r in runs if runs[r].data.get("project_id") == p.prj}
     assert {v for k, v in det.items() if k.startswith("verification:")} == {"CONTAINER_NOT_MICROVM"}, det
+    # CP16-01: every executed verification attempt of the project is in the history, each resolved on its own
+    assert {v for k, v in det.items() if k.startswith("attempt:")} == {"CONTAINER_NOT_MICROVM"}, det
+    assert st["verification_history"]["digest"] and st["verification_history"]["attempts"]
     assert {v for k, v in det.items() if k.startswith("run:")} <= {"CONTAINER_NOT_MICROVM",
                                                                   "UNAUTHENTICATED:no isolation record"}, det
     assert "MICROVM" not in st["isolation"], st["isolation"]
