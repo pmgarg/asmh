@@ -875,21 +875,48 @@ def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any
     ex, env = d.get("executor"), d.get("environment_digest")
     if not isinstance(ex, Mapping) or not env:
         return f"UNAUTHENTICATED:{st} attempt names no executor identity (it may have run in unknown isolation)"
-    ids = list((d.get("evidence_ids") or {}).values())
-    if st == "EXECUTED" and not ids:
+    ev = dict(d.get("evidence_ids") or {})
+    if st == "EXECUTED" and not ev:
         return "UNAUTHENTICATED:executed attempt without signed evidence"
+    # checkpoint 17 review CP17-02: every evidence the attempt names is signed evidence of THIS attempt's project,
+    # obligation, candidate and environment (a foreign, substituted or re-labelled record is refused)
     try:
-        if ids and (store is None or any((store.get(e) or {}).get("environment_digest") != env for e in ids)):
-            return "UNAUTHENTICATED:signed evidence of the attempt missing or binding another environment"
+        if ev and store is None:
+            return "UNAUTHENTICATED:signed evidence of the attempt missing (no evidence store)"
+        for ob, eid in ev.items():
+            rec = store.get(eid) or {}
+            why = _evidence_binding_problem(rec, project_id=project_id, obligation_id=ob, env=env,
+                                            candidate=d.get("candidate"))
+            if why:
+                return f"UNAUTHENTICATED:attempt evidence {eid}: {why}"
     except Exception:                          # NotFound, rejected signature, revoked ...: fail closed
         return "UNAUTHENTICATED:signed evidence of the attempt unreadable"
+    # CP17-02: the isolation class is the REGISTERED executor identity's, never the attempt's own declaration. An
+    # executed or possibly executed (ABORTED) attempt whose executor has no registered identity is unauthenticated,
+    # whatever it declares; only a proven NOT_EXECUTED attempt (above) carries no isolation.
     registered = isolation_of(cp.engine, project_id, env)
-    if st == "EXECUTED" and registered != d.get("isolation"):
-        return (f"UNAUTHENTICATED:attempt records isolation {d.get('isolation')} but the executor identity "
+    if not registered or registered == "UNDECLARED":
+        return (f"UNAUTHENTICATED:{st} attempt's executor has no registered identity for environment {env} "
+                f"(declared {d.get('isolation')}): it may have run in unknown isolation")
+    if registered != d.get("isolation"):
+        return (f"UNAUTHENTICATED:{st} attempt records isolation {d.get('isolation')} but the executor identity "
                 f"registered for its environment says {registered}")
-    if st == "ABORTED" and registered != "UNDECLARED" and registered != d.get("isolation"):
-        return f"UNAUTHENTICATED:aborted attempt's isolation {d.get('isolation')} differs from its registered executor"
-    return str(d.get("isolation") or "UNDECLARED")
+    return str(registered)
+
+
+def _evidence_binding_problem(rec: Mapping[str, Any], *, project_id: str, obligation_id: str, env: Any,
+                              candidate: Any) -> str | None:
+    """Why a signed verification evidence record is not evidence of this attempt (None when it is)."""
+    if rec.get("project_id") != project_id:
+        return f"belongs to project {rec.get('project_id')}"
+    if rec.get("environment_digest") != env:
+        return "binds another environment"
+    if rec.get("obligation_id") is not None and str(rec.get("obligation_id")) != str(obligation_id):
+        return f"is evidence of obligation {rec.get('obligation_id')}, not {obligation_id}"
+    commit = (rec.get("subject") or {}).get("source_commit")
+    if candidate and commit and commit != candidate:
+        return f"binds candidate {commit}, not the attempt's {candidate}"
+    return None
 
 
 def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[str, Any]:
