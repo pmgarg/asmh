@@ -175,16 +175,54 @@ def test_container_sandboxes_are_recorded_as_not_microvm():
     assert isolation_problems(data)
 
 
+class FakeAdapter:
+    """Workstream C's adapter surface the backend uses (paths, network, declare, destroy); C's composed test uses the
+    real PiAdapter."""
+    isolation, network = "microvm", "none"
+
+    def __init__(self, root, runtime):
+        self.root, self.runtime, self.destroyed = root, runtime, []
+
+    def workspace(self, ref):
+        return self.root / "ws" / ref
+
+    def bundle_path(self, run_id):
+        return self.root / "bundles" / run_id
+
+    def store_dir(self, store, run_id):
+        return self.root / store / run_id
+
+    def declare(self):
+        return {"adapter": {"digest": "sha256:" + "e" * 64}}
+
+    def destroy(self, run_id, *, reason):
+        self.destroyed.append((run_id, reason))
+
+
 def test_microvm_backend_description_and_host_paths(tmp_path):
     eng, rid = world()
-    be = MicrovmSandboxBackend(MicrovmRuntime(tmp_path / "art", tmp_path / "runs"),
-                               lambda r, store: str(tmp_path / r / store))
-    assert set(be.host_paths(rid, "builder")) == {"workspace", "context_bundle"}
+    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", tmp_path / "runs"))
+    be = MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
+    assert be.host_paths(rid, "builder") == {"workspace": str(tmp_path / "ws" / "main"),
+                                             "context_bundle": str(tmp_path / "bundles" / rid)}
     SandboxManager(eng, be).create(rid)
     from asmh.security.api import sandbox_plan
-    assert sandbox_plan(eng, rid)["backend"] == {"kind": "microvm", "isolation_class": "MICROVM",
-                                                 "executor": "firecracker"}
+    backend = sandbox_plan(eng, rid)["backend"]
+    assert backend["kind"] == "microvm" and backend["isolation_class"] == "MICROVM"
+    assert backend["network_enforced"] == "none" and set(backend["paths"]) == {"workspace", "context_bundle"}
     assert IsolationRecorder(eng).current(rid) == (None, 0)        # the runtime writes it at boot, not the plan
+    be.destroy(rid, reason="R12")
+    assert ad.destroyed == [(rid, "R12")]
+
+
+def test_microvm_backend_refuses_container_adapters(tmp_path):
+    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", tmp_path / "runs"))
+    ad.isolation = "container"
+    with pytest.raises(PolicyDenied):
+        MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
+    ad.isolation, ad.runtime = "microvm", object()                   # claims microVM, runs on something else
+    with pytest.raises(PolicyDenied):
+        MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
 
 
 # ------------------------------------------------------------------------------------------------ fail closed

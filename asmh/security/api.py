@@ -75,3 +75,6 @@ from asmh.security.agent_vm import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA25
 
 __all__ += ["CONTAINER_ISOLATION_CLASS", "FIRECRACKER_SHA256", "ISOLATION_CLASS", "KERNEL_SHA256",
             "IsolationRecorder", "MicrovmRuntime", "MicrovmSandboxBackend", "isolation_problems"]
+from asmh.security.dep_controller import DependencyController, DependencyOutcome, PypiRegistry  # noqa: F401,E402
+
+__all__ += ["DependencyController", "DependencyOutcome", "PypiRegistry"]

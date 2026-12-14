@@ -669,27 +669,46 @@ def agent_vm_config_problems(cfg: Mapping[str, Any], ports: Sequence[int]) -> li
 
 
 class MicrovmSandboxBackend:
-    """C19 SandboxManager backend for runs on MicrovmRuntime. `store_dir_of(run_id, store)` is the adapter's host
-    directory per store (workstream C)."""
+    """C19 SandboxManager backend for an adapter whose runtime is MicrovmRuntime (workstream C's seam:
+    `PiTrial(runtime=MicrovmRuntime(...), sandbox_backend=MicrovmSandboxBackend, evaluation=True)`; called as
+    `MicrovmSandboxBackend(adapter, workspace_ref_of=fn)`). The stores the adapter can mount are the same as for its
+    container runtime; the description says kind "microvm" so the adapter starts only on a microVM plan, and the
+    isolation record itself is written by the runtime at boot (what actually booted), not here."""
 
     KIND = KIND
+    MOUNTABLE = ("workspace", "context_bundle", "assurance_inputs")
 
-    def __init__(self, runtime: MicrovmRuntime, store_dir_of: Callable[[str, str], str], *,
-                 destroy_run: Callable[[str], None] | None = None):
-        self.runtime, self.store_dir_of, self.destroy_run = runtime, store_dir_of, destroy_run
+    def __init__(self, adapter: Any, *, workspace_ref_of: Callable[[str], str]):
+        if getattr(adapter, "isolation", None) != KIND or getattr(getattr(adapter, "runtime", None), "KIND",
+                                                                    None) != KIND:
+            raise PolicyDenied("MicrovmSandboxBackend backs only an adapter running on MicrovmRuntime")
+        self.adapter, self.workspace_ref_of = adapter, workspace_ref_of
 
     def host_paths(self, run_id: str, profile: str) -> Mapping[str, str]:
         from asmh.security.roles import role_matrix
-        row = role_matrix().get(profile) or {}
-        return {store: str(self.store_dir_of(run_id, store)) for store, mode in (row.get("stores") or {}).items()
-                if mode != "none"}
+        row = role_matrix().get(profile)
+        if row is None:
+            raise PolicyDenied(f"unknown execution profile {profile!r}")
+        stores = sorted(st for st, mode in row["stores"].items() if mode != "none")
+        other = sorted(set(stores) - set(self.MOUNTABLE))
+        if other:
+            raise PolicyDenied(f"profile {profile}: the microVM adapter cannot mount {other} (fail closed)")
+        if "workspace" in stores:
+            paths = {"workspace": str(self.adapter.workspace(self.workspace_ref_of(run_id))),
+                     "context_bundle": str(self.adapter.bundle_path(run_id))}
+        else:
+            paths = {st: str(self.adapter.store_dir(st, run_id)) for st in stores}
+        return {st: paths[st] for st in stores}
 
     def create(self, run_id: str, plan: Any) -> Mapping[str, Any]:
-        return {"kind": KIND, "isolation_class": ISOLATION_CLASS, "executor": EXECUTOR}
+        if self.adapter.network != "none":
+            raise PolicyDenied("agent microVMs have no network device: the adapter must use network none")
+        paths = {d["drive_id"]: d["path_on_host"] for d in plan.drives}
+        if paths != dict(self.host_paths(run_id, plan.role)):
+            raise PolicyDenied("the plan's drives are not the paths this adapter mounts for the run")
+        return {"kind": KIND, "isolation_class": ISOLATION_CLASS, "executor": EXECUTOR,
+                "adapter_digest": self.adapter.declare()["adapter"]["digest"], "paths": paths,
+                "network_enforced": "none"}
 
     def destroy(self, run_id: str, *, reason: str) -> None:
-        name = name_for(run_id)
-        self.runtime.stop(name, 0)
-        self.runtime.remove(name)
-        if self.destroy_run is not None:
-            self.destroy_run(run_id)
+        self.adapter.destroy(run_id, reason=reason)
