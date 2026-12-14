@@ -1,0 +1,328 @@
+"""ADR rule compilation into executable checks and the ARCHITECTURE gate items (S2.2.2; FR-AC-01, FR-AC-02; LLD C10.8;
+gates.yaml ARC-1, ARC-3; SR-04).
+
+An accepted ADR (K5 `architecture-decision`) lists `checks[] {kind, ref}`; `ref` names a rule spec in the product's
+architecture package. `compile_checks` turns each into a `Check` registered with the verifier, linked to its ADR
+(id, version) and carrying a level (1 static, 2 executed), the spec and its digest. Kinds:
+
+* LAYERING (level 1, executed here, deterministically): spec `{root?, layers: [{name, modules: [prefix]}],
+  forbidden?: [{from, to}], independent?: [[prefix, ...]]}`. Layers are ordered top to bottom: a module may import
+  only its own layer or a layer below it; `forbidden` pairs never import each other in the stated direction;
+  `independent` groups never import one another. The import graph comes from the Python AST of the repository
+  files (static and literal dynamic imports, relative imports resolved). An unparsable file is UNKNOWN for the
+  whole check (it might hide an import), never PASS.
+* CONTRACT_TEST (level 1 + level 2): level 1 compares the repository's OpenAPI operations with the compilation's
+  API_OPERATION interfaces (every compiled method/path present); level 2 runs the spec's command (for example
+  Schemathesis against the running product) through the verifier's sandbox runner port.
+* MIGRATION_TEST (level 2): the spec's command through the runner port (apply, roll back, re-apply).
+* FITNESS_FUNCTION (level 2): a measurement (from the runner port, or the controller's metrics) compared with the
+  spec's bound `{metric, max?|min?}`.
+
+Results feed ARC-1 (mandatory: every LAYERING / CONTRACT_TEST / MIGRATION_TEST check of an accepted ADR PASS;
+UNVERIFIABLE counts as FAIL) and ARC-3 (non-mandatory score: fitness functions within target). `suite_problems`
+is the AT-FR-AC-01 inspection: every accepted ADR with a checkable rule has an executable check in the suite.
+`adr_problems` is SR-04 (two or more options, choice among them, ACCEPTED cites evidence and supported claims).
+"""
+from __future__ import annotations
+
+import ast
+import json
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from asmh.core.api import record_digest, thaw
+
+KINDS = ("LAYERING", "CONTRACT_TEST", "MIGRATION_TEST", "FITNESS_FUNCTION")
+LEVEL = {"LAYERING": 1, "CONTRACT_TEST": 2, "MIGRATION_TEST": 2, "FITNESS_FUNCTION": 2}
+ARC1_KINDS = ("LAYERING", "CONTRACT_TEST", "MIGRATION_TEST")
+
+Runner = Callable[[Sequence[str], Mapping[str, Any]], Mapping[str, Any]]   # argv, spec -> {exit_code, output, metrics}
+
+
+@dataclass(frozen=True)
+class Check:
+    check_id: str
+    adr: Mapping[str, Any]                 # {id, version}
+    kind: str
+    level: int
+    spec: Mapping[str, Any]
+    spec_digest: str
+
+
+def adr_problems(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None) -> list[str]:
+    """SR-04 over an ADR record."""
+    E = []
+    names = [o.get("name") for o in adr.get("options") or []]
+    if len(names) < 2:
+        E.append("SR-04: fewer than two options")
+    if len(set(names)) != len(names):
+        E.append("SR-04: duplicate option names")
+    if adr.get("choice") not in names:
+        E.append(f"SR-04: choice {adr.get('choice')!r} is not one of the options")
+    if adr.get("status") == "ACCEPTED":
+        if not adr.get("evidence_refs"):
+            E.append("SR-04: ACCEPTED without evidence_refs")
+        cited = [c for o in adr.get("options") or [] for c in o.get("evidence_claims") or []]
+        if not cited:
+            E.append("SR-04: ACCEPTED but no option cites a claim")
+        if claims is not None:
+            bad = [c for c in cited if claims.get(c) not in ("SUPPORTED", "CONTESTED")]
+            if bad:
+                E.append(f"SR-04: cited claims not SUPPORTED: {bad}")
+    for c in adr.get("checks") or []:
+        if c.get("kind") not in KINDS:
+            E.append(f"unknown check kind {c.get('kind')!r}")
+    return E
+
+
+def spec_problems(kind: str, spec: Mapping[str, Any]) -> list[str]:
+    E = []
+    if kind == "LAYERING":
+        layers = spec.get("layers")
+        if not isinstance(layers, list) or not layers or not all(
+                isinstance(x, Mapping) and x.get("name") and isinstance(x.get("modules"), list) and x["modules"] for x in layers):
+            E.append("LAYERING needs layers [{name, modules: [prefix, ...]}]")
+        for f in spec.get("forbidden") or []:
+            if not (isinstance(f, Mapping) and f.get("from") and f.get("to")):
+                E.append("forbidden entries are {from, to}")
+        for g in spec.get("independent") or []:
+            if not isinstance(g, list) or len(g) < 2:
+                E.append("independent groups list at least two prefixes")
+    elif kind in ("CONTRACT_TEST", "MIGRATION_TEST"):
+        argv = spec.get("command")
+        if kind == "MIGRATION_TEST" or argv is not None:
+            if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+                E.append(f"{kind} needs command: [argv, ...]")
+        if kind == "CONTRACT_TEST" and not spec.get("openapi") and argv is None:
+            E.append("CONTRACT_TEST needs an openapi path, a command, or both")
+    elif kind == "FITNESS_FUNCTION":
+        if not spec.get("metric") or (spec.get("max") is None and spec.get("min") is None):
+            E.append("FITNESS_FUNCTION needs metric and max or min")
+        for k in ("max", "min"):
+            if spec.get(k) is not None and (not isinstance(spec[k], (int, float)) or isinstance(spec[k], bool)):
+                E.append(f"{k} must be a number")
+    else:
+        E.append(f"unknown check kind {kind!r}")
+    return E
+
+
+def compile_checks(adrs: Iterable[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]]) -> tuple[list[Check], list[str]]:
+    """Checks of every ACCEPTED ADR. Returns (checks, problems); a check whose spec is missing or malformed is a
+    problem (the suite is incomplete), never silently dropped."""
+    out, problems = [], []
+    for a in adrs:
+        a = thaw(a)
+        if a.get("status") != "ACCEPTED":
+            continue
+        for i, c in enumerate(a.get("checks") or []):
+            kind, ref = c.get("kind"), c.get("ref")
+            spec = specs.get(ref)
+            if spec is None:
+                problems.append(f"{a['id']}: check {ref!r} has no rule spec")
+                continue
+            if (p := spec_problems(kind, spec)):
+                problems += [f"{a['id']} {ref}: {x}" for x in p]
+                continue
+            out.append(Check(check_id=f"{a['id']}@{a['version']}#{i}:{kind}", adr={"id": a["id"], "version": a["version"]},
+                             kind=kind, level=LEVEL[kind], spec=thaw(spec), spec_digest=record_digest(thaw(spec))))
+    return out, problems
+
+
+def suite_problems(adrs: Iterable[Mapping[str, Any]], suite: Iterable[Check]) -> list[str]:
+    """AT-FR-AC-01: every accepted ADR with a checkable rule has an executable check in the verifier's suite."""
+    have = {(c.adr["id"], c.adr["version"], c.kind) for c in suite}
+    out = []
+    for a in adrs:
+        if a.get("status") != "ACCEPTED":
+            continue
+        for c in a.get("checks") or []:
+            if (a["id"], a["version"], c.get("kind")) not in have:
+                out.append(f"{a['id']} v{a['version']}: {c.get('kind')} {c.get('ref')} is not in the verifier suite")
+    return out
+
+
+# --------------------------------------------------------------------------------------------- layering
+def _module_of(path: str, root: str) -> str | None:
+    if not path.endswith(".py"):
+        return None
+    p = path[len(root):] if root and path.startswith(root) else path
+    parts = p[:-3].strip("/").split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts) if parts else None
+
+
+def import_graph(files: Mapping[str, str], root: str = "") -> tuple[dict[str, set[str]], list[str]]:
+    """{module: imported modules} and the unparsable files. Relative imports are resolved against the package."""
+    g: dict[str, set[str]] = {}
+    bad = []
+    for path in sorted(files):
+        mod = _module_of(path, root)
+        if mod is None:
+            continue
+        try:
+            tree = ast.parse(files[path])
+        except SyntaxError:
+            bad.append(path)
+            continue
+        pkg = mod if path.endswith("__init__.py") else mod.rpartition(".")[0]
+        deps: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                deps.update(a.name for a in n.names)
+            elif isinstance(n, ast.ImportFrom):
+                if n.level:
+                    base = pkg.split(".") if pkg else []
+                    base = base[:len(base) - (n.level - 1)] if n.level > 1 else base
+                    m = ".".join(base + ([n.module] if n.module else []))
+                    deps.add(m)
+                    deps.update(f"{m}.{a.name}" for a in n.names)
+                elif n.module:
+                    deps.add(n.module)
+                    deps.update(f"{n.module}.{a.name}" for a in n.names)
+            elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("import_module", "__import__") \
+                    and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
+                deps.add(n.args[0].value)
+        g[mod] = deps
+    return g, bad
+
+
+def _under(m: str, prefix: str) -> bool:
+    return m == prefix or m.startswith(prefix + ".")
+
+
+def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[str, Any]:
+    g, bad = import_graph(files, spec.get("root", ""))
+    layers = spec["layers"]
+
+    def layer(m: str) -> int | None:
+        for i, L in enumerate(layers):
+            if any(_under(m, p) for p in L["modules"]):
+                return i
+        return None
+    viol = []
+    known = set(g)
+    for m, deps in sorted(g.items()):
+        lm = layer(m)
+        for d in sorted(deps):
+            target = d if d in known else next((k for k in sorted(known, key=len, reverse=True) if _under(d, k)), d)
+            ld = layer(target)
+            if lm is not None and ld is not None and ld < lm:
+                viol.append(f"{m} ({layers[lm]['name']}) imports {target} ({layers[ld]['name']}): upward dependency")
+            for f in spec.get("forbidden") or []:
+                if _under(m, f["from"]) and _under(target, f["to"]):
+                    viol.append(f"{m} imports {target}: forbidden {f['from']} -> {f['to']}")
+            for grp in spec.get("independent") or []:
+                a = next((p for p in grp if _under(m, p)), None)
+                b = next((p for p in grp if _under(target, p)), None)
+                if a and b and a != b:
+                    viol.append(f"{m} imports {target}: {a} and {b} must be independent")
+    viol = sorted(set(viol))
+    if viol:
+        return {"verdict": "FAIL", "evidence": viol}
+    if bad:
+        return {"verdict": "UNVERIFIABLE", "evidence": [f"unparsable: {b}" for b in bad]}
+    return {"verdict": "PASS", "evidence": [f"{len(g)} modules, no layering violation"]}
+
+
+# --------------------------------------------------------------------------------------------- contracts
+_METHODS = ("get", "put", "post", "delete", "patch", "head", "options", "trace")
+
+
+def openapi_operations(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
+    return {(m.upper(), p) for p, ops in (doc.get("paths") or {}).items() if isinstance(ops, Mapping)
+            for m in ops if m.lower() in _METHODS}
+
+
+def check_contract_static(openapi: Mapping[str, Any], compilation: Mapping[str, Any]) -> dict[str, Any]:
+    """Every compiled API_OPERATION (signature {method, path}) is an operation of the repository's OpenAPI."""
+    ops = openapi_operations(openapi)
+    want = []
+    for i in compilation.get("interfaces") or []:
+        if i.get("kind") == "API_OPERATION":
+            s = i.get("signature") or {}
+            if not s.get("method") or not s.get("path"):
+                return {"verdict": "UNVERIFIABLE", "evidence": [f"{i['id']}: signature has no method/path"]}
+            want.append((i["id"], str(s["method"]).upper(), s["path"]))
+    missing = [f"{iid}: {m} {p} not in the OpenAPI document" for iid, m, p in want if (m, p) not in ops]
+    if missing:
+        return {"verdict": "FAIL", "evidence": missing}
+    return {"verdict": "PASS", "evidence": [f"{len(want)} compiled operations present"]}
+
+
+# --------------------------------------------------------------------------------------------- execution
+def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: Mapping[str, Any] | None = None,
+              runner: Runner | None = None, metrics: Mapping[str, float] | None = None) -> dict[str, Any]:
+    """Execute one compiled check. Missing inputs or no runner give UNVERIFIABLE (never PASS)."""
+    s = c.spec
+    out: dict[str, Any]
+    if c.kind == "LAYERING":
+        out = check_layering(s, files) if files is not None else {"verdict": "UNVERIFIABLE", "evidence": ["no repository files"]}
+    elif c.kind == "CONTRACT_TEST":
+        parts = []
+        if s.get("openapi"):
+            text = (files or {}).get(s["openapi"])
+            if text is None or compilation is None:
+                parts.append({"verdict": "UNVERIFIABLE", "evidence": [f"no {s['openapi']} or no compilation"]})
+            else:
+                try:
+                    doc = json.loads(text)
+                except json.JSONDecodeError:
+                    import yaml
+                    doc = yaml.safe_load(text)
+                parts.append(check_contract_static(doc or {}, compilation))
+        if s.get("command"):
+            parts.append(_run_command(s["command"], s, runner))
+        out = _combine(parts)
+    elif c.kind == "MIGRATION_TEST":
+        out = _run_command(s["command"], s, runner)
+    else:
+        val = (metrics or {}).get(s["metric"])
+        if val is None and s.get("command"):
+            r = _run_command(s["command"], s, runner)
+            val = (r.get("metrics") or {}).get(s["metric"])
+        if not isinstance(val, (int, float)) or isinstance(val, bool):
+            out = {"verdict": "UNVERIFIABLE", "evidence": [f"no measurement of {s['metric']}"]}
+        else:
+            ok = (s.get("max") is None or val <= s["max"]) and (s.get("min") is None or val >= s["min"])
+            out = {"verdict": "PASS" if ok else "FAIL",
+                   "evidence": [f"{s['metric']} = {val} (min {s.get('min')}, max {s.get('max')})"], "value": val}
+    return {"check_id": c.check_id, "adr": dict(c.adr), "kind": c.kind, "level": c.level, "spec_digest": c.spec_digest} | out
+
+
+def _run_command(argv: Sequence[str], spec: Mapping[str, Any], runner: Runner | None) -> dict[str, Any]:
+    if runner is None:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["no verifier sandbox runner composed"]}
+    r = runner(list(argv), spec)
+    code = r.get("exit_code")
+    if not isinstance(code, int):
+        return {"verdict": "UNVERIFIABLE", "evidence": ["runner returned no exit code"]}
+    return {"verdict": "PASS" if code == 0 else "FAIL", "evidence": [f"{' '.join(argv)} -> exit {code}"],
+            "metrics": r.get("metrics") or {}}
+
+
+def _combine(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    if not parts:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["nothing to check"]}
+    ev = [e for p in parts for e in p["evidence"]]
+    vs = [p["verdict"] for p in parts]
+    v = "FAIL" if "FAIL" in vs else "UNVERIFIABLE" if "UNVERIFIABLE" in vs else "PASS"
+    return {"verdict": v, "evidence": ev}
+
+
+def architecture_items(results: Iterable[Mapping[str, Any]], suite_gaps: Sequence[str] = ()) -> dict[str, dict[str, Any]]:
+    """Gate item results for the ARCHITECTURE gate: ARC-1 (mandatory) and ARC-3 (score). UNVERIFIABLE is FAIL for a
+    mandatory item (gates.yaml pass rule); a suite gap (an accepted ADR rule without a check) fails ARC-1."""
+    rs = list(results)
+    arc1 = [r for r in rs if r["kind"] in ARC1_KINDS]
+    bad = [f"{r['check_id']}: {r['verdict']}" for r in arc1 if r["verdict"] != "PASS"] + list(suite_gaps)
+    ff = [r for r in rs if r["kind"] == "FITNESS_FUNCTION"]
+    score = round(sum(r["verdict"] == "PASS" for r in ff) / len(ff), 4) if ff else None
+    return {"ARC-1": {"verdict": "FAIL" if bad else "PASS", "evidence": bad or
+                      [f"{len(arc1)} compiled ADR checks PASS"]},
+            "ARC-3": {"verdict": "PASS" if score in (None, 1.0) else "FAIL", "score": score,
+                      "evidence": [f"{r['check_id']}: {r['verdict']}" for r in ff]}}
+
+
+__all__ = ["KINDS", "Check", "adr_problems", "architecture_items", "check_contract_static", "check_layering",
+           "compile_checks", "import_graph", "openapi_operations", "run_check", "spec_problems", "suite_problems"]
