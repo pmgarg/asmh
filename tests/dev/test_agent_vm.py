@@ -367,6 +367,8 @@ status = [d["path_on_host"] for d in cfg["drives"] if d["drive_id"] == "status"]
 print("fake vmm booted", flush=True)
 if {mode!r} == "hang":
     time.sleep(600)
+if {mode!r} == "slow_exit":     # the guest has delivered its result and is still writing /exit_code, then powers off
+    time.sleep(2)
 open("exit_code", "w").write("0")
 subprocess.run([{shutil.which("debugfs")!r}, "-w", "-R", "write exit_code exit_code", status], check=True,
                capture_output=True)
@@ -375,10 +377,11 @@ subprocess.run([{shutil.which("debugfs")!r}, "-w", "-R", "write exit_code exit_c
     return script
 
 
-def lifecycle_runtime(tmp_path, monkeypatch, mode):
+def lifecycle_runtime(tmp_path, monkeypatch, mode, grace=1.0):
     eng, rid = world()
     root = short_root()
-    rt = MicrovmRuntime(tmp_path / "art", root, recorder=IsolationRecorder(eng), docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(tmp_path / "art", root, recorder=IsolationRecorder(eng), docker=[str(fake_docker(tmp_path))],
+                        remove_grace_s=grace)
     kernel = tmp_path / "vmlinux"
     kernel.write_bytes(b"k")
     monkeypatch.setattr(rt, "_pinned", lambda: (fake_firecracker(tmp_path, mode), kernel))
@@ -439,6 +442,25 @@ def test_a_vm_removed_while_it_runs_never_stays_booting(tmp_path, monkeypatch):
         time.sleep(0.1)
     assert not [p for p in root.iterdir() if p.is_dir() and p.name.startswith(name)]   # deleted after the harvest
     assert "fake vmm booted" in (root / f"{name}.console.log").read_text()
+
+
+def test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit(tmp_path, monkeypatch):
+    """A's checkpoint 17 trial 49341128544: the run delivered its result and the sandbox was destroyed before the
+    guest wrote /exit_code and powered off; remove() killed it at once and two completed runs were recorded FAILED.
+    remove() now waits a bounded grace for the guest's own exit. The window is deterministic here: the scripted VMM
+    writes its exit code 2 s after booting and remove() comes as soon as it has booted. On 265f818 this records
+    FAILED (killed at once)."""
+    eng, rid, rt, root, flags = lifecycle_runtime(tmp_path, monkeypatch, "slow_exit", grace=20.0)
+    name = av.name_for(rid)
+    ok, err = rt.start_detached(name, "img", ["true"], flags)
+    assert ok, err
+    import time
+    t0 = time.monotonic()
+    while not any("booted" in c.read_text() for c in root.glob(f"{name}-*/console.log")) and time.monotonic() - t0 < 30:
+        time.sleep(0.05)
+    rt.remove(name)                                                            # destroy right after the result
+    data, ver = wait_record(IsolationRecorder(eng), rid, "EXITED")
+    assert data["status"] == "EXITED" and data["exit_code"] == 0 and not isolation_problems(data)
 
 
 def test_a_failing_harvest_still_ends_the_record_failed(tmp_path, monkeypatch):

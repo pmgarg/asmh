@@ -3643,7 +3643,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3657,13 +3657,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
-    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
-     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "NFR-SE-01",
@@ -3715,7 +3709,8 @@
     "tests/dev/test_agent_vm.py::test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity",
     "tests/dev/test_agent_vm.py::test_an_altered_cached_rootfs_is_rebuilt_never_booted",
     "tests/dev/test_agent_vm.py::test_rw_drive_is_copied_back_and_replaces_the_host_tree",
-    "tests/dev/test_agent_vm.py::test_image_symlinks_are_never_followed_on_the_host"
+    "tests/dev/test_agent_vm.py::test_image_symlinks_are_never_followed_on_the_host",
+    "tests/dev/test_agent_vm.py::test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit"
    ],
    "code_refs": [
     "asmh/security/roles.py",
