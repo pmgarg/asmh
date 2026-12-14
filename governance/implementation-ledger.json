@@ -5257,13 +5257,18 @@
     "tests/dev/test_microvm_executor.py",
     "https://github.com/pmgarg/asmh/actions/runs/49205593910",
     "https://github.com/pmgarg/asmh/actions/runs/49205594014",
-    "governance/handoffs/phase1-ws-d-batch-40.md"
+    "governance/handoffs/phase1-ws-d-batch-40.md",
+    "governance/handoffs/phase1-ws-d-batch-42.md",
+    "https://github.com/pmgarg/asmh/actions/runs/49213937830",
+    "https://github.com/pmgarg/asmh/actions/runs/49221149155"
    ],
    "independent_review": null,
    "requirements": [
     "FR-VR-16"
    ],
    "code_refs": [
+    "asmh/verify/attempts.py",
+    "asmh/verify/flow.py",
     "asmh/verify/guest/verify_agent.py",
     "asmh/verify/guest/verify_init.sh",
     "asmh/verify/inproc_runner.py",
@@ -5271,7 +5276,8 @@
     "asmh/verify/microvm.py",
     "asmh/verify/microvm_selftest.py",
     "asmh/verify/protected_store.py",
-    "asmh/verify/service.py"
+    "asmh/verify/service.py",
+    "asmh/verify/system.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_isolation.py::test_chk12_contract_check_passes",
@@ -5294,11 +5300,15 @@
     "tests/dev/test_microvm_executor.py::test_a_step_killed_by_its_timeout_is_reported_as_timed_out",
     "tests/dev/test_microvm_identity.py::test_the_identity_names_the_digest_of_the_rootfs_actually_booted_and_it_is_reproducible",
     "tests/dev/test_microvm_identity.py::test_a_rootfs_found_by_name_is_never_reused",
-    "tests/dev/test_microvm_identity.py::test_an_altered_artefact_refuses_the_next_boot_and_discards_a_finished_one"
+    "tests/dev/test_microvm_identity.py::test_an_altered_artefact_refuses_the_next_boot_and_discards_a_finished_one",
+    "tests/dev/test_verification_attempts.py::test_a_container_attempt_stays_in_the_history_after_a_later_microvm_labelled_attempt",
+    "tests/dev/test_verification_attempts.py::test_an_attempt_that_ran_without_a_result_is_aborted_not_missing",
+    "tests/dev/test_verification_attempts.py::test_a_crash_between_start_and_result_is_aborted_on_recovery_and_retries_are_new_attempts",
+    "tests/dev/test_verification_attempts.py::test_attempts_are_immutable_and_duplicate_or_forged_entries_are_flagged"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-40",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-40.md"
+    "branch": "phase1/ws-d-batch-42",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-42.md"
    },
    "integration_pending": [
     {
@@ -5308,7 +5318,7 @@
      "exercised": "kvm-verify-executor runs 49205593910 and 49205594014 on a7c2d94 (python -m asmh.verify.microvm_selftest verdict MICROVM_VERIFICATION_EXECUTOR_OK; qualification of the public dev suite under MICROVM); ControlPlane.verification_executor composed (tests/dev/test_integration_flow.py::test_the_plane_composes_the_verification_executor_and_never_downgrades_a_microvm)"
     }
    ],
-   "note": "batch 40 (review CP15-08): identity binds the booted rootfs/kernel/firecracker, re-checked before every boot and after every exit; back to IMPLEMENTED until KVM run + exact-commit CI of this code are recorded (batches 36-38 evidence: KVM 49205593910 on a7c2d94)",
+   "note": "batch 42 (review CP16-01): every verification execution is an immutable record:verification_attempt (STARTED -> EXECUTED/ABORTED/NOT_EXECUTED) read from the event log by attempts_of; IMPLEMENTED until exact-commit CI",
    "evidence_scope": "COMPONENT"
   },
   "S1.9.8": {
