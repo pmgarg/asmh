@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from asmh.core.api import ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.req.records import check_proposer
 from asmh.schemas import k5
 
@@ -85,9 +85,38 @@ def discovery_problems(report: Mapping[str, Any], *, brownfield: bool) -> list[s
     return errs
 
 
+def request_ref_for(record_id: str, data: Mapping[str, Any]) -> dict[str, str]:
+    """The K5 artifactRef {artifact_id, digest} of a record:project_request with this id and committed data (the
+    data as stored, with its project_id): digest = record_digest(data)."""
+    return {"artifact_id": record_id, "digest": record_digest(thaw(data))}
+
+
+def request_ref_of(record: Any) -> dict[str, str]:
+    """The K5 artifactRef of an accepted record:project_request projection: {artifact_id, digest}; the digest is
+    the record digest of the record's committed data (what the project's `request_ref` and every citation bind)."""
+    return request_ref_for(record.entity_id, record.data)
+
+
+def accepted_request_problem(project_id: str, project_data: Mapping[str, Any], record: Any) -> str | None:
+    """Why the project's request_ref does not name its current ACCEPTED request, or None. `record` is the
+    record:project_request projection the ref names (None when it does not exist)."""
+    ref = dict(project_data.get("request_ref") or {})
+    if set(ref) != {"artifact_id", "digest"}:
+        return "the project has no accepted request reference {artifact_id, digest}"
+    if record is None or record.entity_id != ref["artifact_id"]:
+        return f"the project's request {ref.get('artifact_id')} does not exist"
+    if record.data.get("project_id") != project_id or record.data.get("status") != "ACCEPTED":
+        return f"request {record.entity_id} is not this project's ACCEPTED request"
+    if request_ref_of(record) != ref:
+        return f"request {record.entity_id} changed after it was accepted (digest mismatch)"
+    return None
+
+
 def discovery_submission(*, task: Mapping[str, Any], body: Mapping[str, Any], project_state: str,
-                         brownfield: bool) -> dict[str, Any]:
-    """Validates a `discovery_report.submit`; returns the report and the DISCOVERY approval request it needs."""
+                         brownfield: bool, accepted_request: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Validates a `discovery_report.submit`; returns the report and the DISCOVERY approval request it needs.
+    `accepted_request` is the project's verified request_ref (accepted_request_problem): the report must cite exactly
+    it; none (no verified accepted request) refuses (fail closed)."""
     check_proposer("discovery_report.submit", task["role"], task["kind"])
     b = thaw(body)
     issues = k5().issues("proposals/discovery-report-submit.schema.json", b)
@@ -98,4 +127,9 @@ def discovery_submission(*, task: Mapping[str, Any], body: Mapping[str, Any], pr
     errs = discovery_problems(b["report"], brownfield=brownfield)
     if errs:
         raise ValidationError("; ".join(errs))
+    if not accepted_request:
+        raise PolicyDenied("the project has no verified accepted request: a discovery report cannot bind one")
+    if dict(b["report"].get("request_ref") or {}) != dict(accepted_request):
+        raise ValidationError(f"the discovery report cites request {b['report'].get('request_ref')}, not the "
+                              f"project's accepted request {dict(accepted_request)}")
     return {"report": b["report"], "binds_digest": record_digest(b["report"])}

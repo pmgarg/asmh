@@ -11,14 +11,14 @@ from asmh.adapters.conformance import (PROBE_MAX_AGE, PROBED_CAPABILITIES, Probe
 from asmh.adapters.proposal_tool import body_schema as proposal_body_schema, kinds_for as proposal_kinds_for
 from asmh.adapters.trial import PiTrial
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_transitions
-from asmh.adapters.runflow import (ACK_RECORD, MODEL_RECORD, RESULT_RECORD, model_provenance_of, record_model_provenance, run_result_of, TRAJECTORY_RECORD, TrajectoryRecorder, trajectory_event,
+from asmh.adapters.runflow import (CONTEXT_RECORD, record_run_context, run_checkpointer, run_context_of, ACK_RECORD, MODEL_RECORD, RESULT_RECORD, model_provenance_of, record_model_provenance, run_result_of, TRAJECTORY_RECORD, TrajectoryRecorder, trajectory_event,
                                    EngineRunDirectory, EngineRunSink, LoopCheckedDecider,
                                    ProposalPipeline, RejectAllProposals, RequestBuilder, RunLauncher,
                                    RuntimeCatalogue, RuntimeGuards, Selection)
 from asmh.adapters.scripted_agent import ScriptedAgent
 from asmh.adapters.workspaces import IncrementWorkspaces, container_confinement_of, k1_workspace_of, run_profile, workspace_mode
 
-__all__ = ["subagent_problems", "MODEL_RECORD", "model_provenance_of", "record_model_provenance", "container_confinement_of", "k1_workspace_of", "run_profile", "ScriptedAgent", "RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
+__all__ = ["CONTEXT_RECORD", "record_run_context", "run_checkpointer", "run_context_of", "subagent_problems", "MODEL_RECORD", "model_provenance_of", "record_model_provenance", "container_confinement_of", "k1_workspace_of", "run_profile", "ScriptedAgent", "RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
            "LaunchRefused", "ResumeImpossible", "message_issues", "resume_idempotency_key", "start_idempotency_key",
            "validate_message", "PermissionDecider", "Reply", "RunDirectory", "RunEndpoints", "RunSink", "RunView",
            "DeliveryFailed", "RunRevoked", "Shim", "ShimConfig", "ToolOutcome", "EFFECTS", "STALE_DROP",

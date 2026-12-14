@@ -29,9 +29,8 @@ def design_body(p):
 def feed(p, kind):
     """What the scripted model answers in each stage (the real model writes these from the task context)."""
     if kind == "DISCOVERY":
-        rid = thaw(p.proj("project", p.prj).data)["request_ref"]["id"]
         r = discovery_report(p.prj)
-        r["report"]["request_ref"] = {"artifact_id": rid, "digest": r["report"]["request_ref"]["digest"]}
+        r["report"]["request_ref"] = thaw(p.proj("project", p.prj).data)["request_ref"]   # the accepted request
         turns = [propose("discovery_report.submit", r)]
     elif kind == "ELICITATION":
         turns = [propose("requirement.draft", draft_body()), propose("elicitation_report.submit",

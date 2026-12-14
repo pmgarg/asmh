@@ -15,7 +15,7 @@ import pytest
 from asmh.adapters.api import proposal_kinds_for, workspace_mode
 from asmh.context.api import BundleStore, TaskContext
 from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, thaw
-from asmh.req.api import proposal_committers
+from asmh.req.api import proposal_committers, request_ref_of
 from asmh.security.api import sandbox_plan
 from asmh.sched.proposals import ProposalPipeline, planner_committers
 from tests.dev.test_integration_flow import SVC, Clock, discovery_report, fire_project
@@ -65,24 +65,24 @@ def to_discovery(p):
     """A project with an accepted request in DISCOVERY; its DISCOVERY task leased with a run requested."""
     p.prj = new_id("prj")
     rid = new_id("art")
-    p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                              "status": "ACCEPTED", "title": "Expense approval", "text": REQUEST},
-                     project_id=p.prj, actor=SVC, idempotency_key="req")
+    ref = request_ref_of(p.eng.put_record("project_request", rid, {
+        "artifact_type": "PROJECT_REQUEST", "project_id": p.prj, "status": "ACCEPTED", "title": "Expense approval",
+        "text": REQUEST}, project_id=p.prj, actor=SVC, idempotency_key="req"))
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": BUDGET, "kind": "GREENFIELD", "request_ref": {"id": rid, "version": 1}})
+                       "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     t = p.task_of("DISCOVERY")
     assert t.state == "LEASED"
-    return t.entity_id, t.data["current_run_id"], rid
+    return t.entity_id, t.data["current_run_id"], ref
 
 
 def test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline(disc):
     p = disc
-    tid, run, rid = to_discovery(p)
+    tid, run, ref = to_discovery(p)
     report = discovery_report(p.prj)
-    report["report"]["request_ref"] = {"artifact_id": rid, "digest": report["report"]["request_ref"]["digest"]}
+    report["report"]["request_ref"] = ref                                        # the accepted request's ref
     p.model.script = [
         {"tools": [{"name": "proposal_schema", "input": {"kind": "discovery_report.submit"}}]},
         {"tools": [{"name": "propose", "input": {"kind": "merge.request", "body": {}}}]},
