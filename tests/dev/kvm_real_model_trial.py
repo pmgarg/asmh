@@ -57,6 +57,51 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
             "model_id": MODEL_ID}
 
 
+def _settle_isolation(p, timeout_s: float = 120.0) -> None:
+    """The microVM harvest writes the final isolation record after the VM exits (B's remove() grants the guest a grace
+    to exit): wait, bounded, until no agent run's record is still BOOTING, so the report reads settled records."""
+    import time
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with p.store.read() as u:
+            booting = [r.entity_id for r in u.projections.list("record:run_isolation")
+                       if (r.data or {}).get("status") == "BOOTING"]
+        if not booting:
+            return
+        time.sleep(2)
+
+
+def _diagnostics(p, op) -> dict:
+    """What a development run needs to explain a stall: the proposals the agents made and what became of them, the
+    approvals and the operator's decisions, and each run's final message (truncated; no model key or prompt)."""
+    out: dict = {"approvals": [], "operator": [], "runs": [], "proposal_acks": []}
+    with p.store.read() as u:
+        out["approvals"] = [{"kind": a.data.get("kind"), "state": a.state} for a in u.projections.list("approval")
+                            if a.data.get("project_id") == p.prj]
+        for r in u.projections.list("record:run_result"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            res = d.get("result") or {}
+            out["runs"].append({"task_kind": next((t.data.get("kind") for t in u.projections.list("task")
+                                                   if t.entity_id == d.get("task_id")), None),
+                                "status": res.get("status"), "outcome": d.get("outcome"),
+                                "proposal_ids": res.get("proposal_ids"), "errors": d.get("errors"),
+                                "final_message": str(res.get("final_message") or "")[:400]})
+        for a in u.projections.list("record:proposal_ack"):
+            d = thaw(a.data)
+            if d.get("project_id") not in (None, p.prj):
+                continue
+            out["proposal_acks"].append({k: (str(v)[:400] if not isinstance(v, (int, float, bool)) else v)
+                                         for k, v in d.items() if k not in ("body",)})
+        out["isolation_records"] = sorted(str((r.data or {}).get("status"))
+                                          for r in u.projections.list("record:run_isolation"))
+    if op is not None:
+        out["operator"] = [{"kind": d.kind, "outcome": d.outcome, "reason": d.reason[:300],
+                            "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
+    return out
+
+
 def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
@@ -69,7 +114,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
                     "evidence_class": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)"}
     gateways: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
-    p = None
+    p = op = None
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w", merges=True,
                                  policy_registry=base_registry, pi=True,
@@ -84,6 +129,8 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
                 tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                          for t in u.projections.list("task") if t.data.get("project_id") == p.prj}
                 runs = [r for r in u.projections.list("execution_run") if r.data.get("project_id") == p.prj]
+            _settle_isolation(p)
+            report["diagnostics"] = _diagnostics(p, op)
             from asmh.evals.api import trial_state
             st = trial_state(p.cp, p.prj)
             report.update(tasks=sorted(tasks.values(), key=lambda t: str(t["kind"])), runs=len(runs),
