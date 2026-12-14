@@ -27,12 +27,13 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
     report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+    world: list = []
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w",
-                                 merges=True, policy_registry=base_registry, pi=True,
+                                 merges=True, policy_registry=base_registry, pi=True, world=world,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs})
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=list(rec.errors),
-                      blockers=list(rec.blockers))
+                      blockers=list(rec.blockers), actions=list(rec.actions)[-40:])
         assert not rec.errors, rec.errors
         assert rec.outcome == "DONE" and rec.final_state == "VERIFICATION", (rec.outcome, rec.final_state, rec.blockers)
         with p.store.read() as u:
@@ -62,5 +63,32 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         assert st["facts"] and not any(st["facts"].values()), st["facts"]
         report["verdict"] = "KVM_EVAL_TRIAL_MICROVM_OK"
     finally:
+        if world and "verdict" not in report:
+            report["diagnostics"] = _diagnostics(world[0][0], tmp_path / "w")
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+
+
+def _diagnostics(p, work: Path) -> dict:
+    """What a failed KVM trial needs for its diagnosis: every run's state and error, the runtime and sandbox events,
+    the isolation records and the tail of every VM console still on disk."""
+    out: dict = {}
+    try:
+        with p.store.read() as u:
+            out["runs"] = {r.entity_id: {"state": r.state, "task": r.data.get("task_id"),
+                                         "error": thaw(r.data.get("error") or r.data.get("failure") or {})}
+                           for r in u.projections.list("execution_run")}
+            out["tasks"] = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state,
+                                          "attempts": t.data.get("attempts")} for t in u.projections.list("task")}
+            out["isolation"] = {r.entity_id: {k: thaw(r.data).get(k) for k in ("status", "error", "exit_code",
+                                                                              "firecracker_exit")}
+                                for r in u.projections.list("record:run_isolation")}
+            out["events"] = [{"type": e.type, "subject": thaw(e.envelope.get("subject")),
+                              "payload": json.dumps(thaw(e.payload), default=str)[:600]}
+                             for e in u.events.since(0) if e.type.startswith(("runtime.", "sandbox.", "outbox."))
+                             or "error" in e.type or "fail" in e.type][-60:]
+    except Exception as e:                       # diagnostics never hide the original failure
+        out["store_error"] = repr(e)
+    out["consoles"] = {str(c.relative_to(work)): c.read_bytes()[-3000:].decode(errors="replace")
+                       for c in sorted(work.rglob("console.log"))[-6:]}
+    return out
