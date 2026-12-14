@@ -3193,7 +3193,7 @@ def test_the_plane_records_what_every_microvm_agent_run_booted_in_its_own_engine
     from asmh.core.api import PolicyDenied
     from asmh.security.api import IsolationRecorder, MicrovmRuntime
     p = Platform(store, Clock())
-    rt = MicrovmRuntime(tmp_path / "artefacts", tmp_path / "vms")
+    rt = MicrovmRuntime(tmp_path / "artefacts", tempfile.mkdtemp(prefix="asmh-vms-"))   # short: AF_UNIX limit
     assert rt.recorder is None
     p.cp.sandboxes(SimpleNamespace(adapter=SimpleNamespace(runtime=rt)), state_dirs=(str(tmp_path / "state"),))
     assert isinstance(rt.recorder, IsolationRecorder) and rt.recorder.engine is p.eng
