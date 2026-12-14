@@ -151,3 +151,7 @@ __all__ += ["environment_of", "isolation_of", "record_environment", "sign_qualif
 from asmh.verify.microvm import FirecrackerExecutor, verification_executor  # noqa: E402
 
 __all__ += ["FirecrackerExecutor", "verification_executor"]
+# verification attempts: complete execution history (review CP16-01; batch 42)
+from asmh.verify.attempts import attempts_of, job_attempt_problems  # noqa: E402
+
+__all__ += ["attempts_of", "job_attempt_problems"]

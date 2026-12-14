@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, new_id,
                            record_digest, thaw)
+from asmh.verify.attempts import executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
@@ -164,6 +165,7 @@ class VerificationController:
     clock: Callable[[], str]
     stop_wait_s: float = 900.0    # how long stop() waits for a running job to end (a step ends at its time limit)
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
+    _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
 
     def _task(self, task_id: str):
@@ -196,18 +198,48 @@ class VerificationController:
         if why:
             raise Conflict(f"verification refused: {why}")
         job = _Job(run_id, threading.Event(), threading.Event())
-        prior = thaw(p.data.get("verification_job"))
-        if not (isinstance(prior, dict) and prior.get("run_id") == run_id and prior.get("candidate") == candidate):
-            # the frozen candidate of this run's verification job (T22 candidate_current reads it after a suspension)
-            self.engine.record_data("task", task_id, {"verification_job": {
-                "by": CONTROLLER["id"], "run_id": run_id, "candidate": candidate, "started_at": self.clock()}},
-                expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
-                note="verification controller: verification job started")
         with self._lock:
             cur = self._jobs.get(task_id)
             if cur is not None and not cur.done.is_set():
                 raise Conflict(f"a verification job of task {task_id} is running")
             self._jobs[task_id] = job
+        pid = p.data["project_id"]
+        try:
+            # review CP16-01: every execution is its own immutable attempt, committed BEFORE the verifier is called
+            aid = start_attempt(self.engine, pid, subject={"kind": "task", "id": task_id}, run_id=run_id,
+                                candidate=candidate, clock=self.clock)
+            with self._lock:
+                self._live.add(aid)
+            try:
+                prior = thaw(p.data.get("verification_job"))
+                if not (isinstance(prior, dict) and prior.get("run_id") == run_id
+                        and prior.get("candidate") == candidate):
+                    # the frozen candidate of this run's verification job (T22 candidate_current reads it)
+                    prior = {"by": CONTROLLER["id"], "run_id": run_id, "candidate": candidate,
+                             "started_at": self.clock()}
+                self.engine.record_data("task", task_id, {"verification_job": dict(prior, attempt_id=aid)},
+                                        expected_version=p.version, project_id=pid, actor=dict(CONTROLLER),
+                                        note="verification controller: verification job started")
+            except BaseException as e:
+                finish_attempt(self.engine, pid, aid, "NOT_EXECUTED", clock=self.clock,
+                               reason=f"before the verifier was called: {type(e).__name__}: {e}")
+                raise
+            return self._execute(task_id, aid, pid, job, run_id, candidate=candidate, repo=repo, plan=plan,
+                                 builder=builder, candidate_run=candidate_run, verifying_run=verifying_run,
+                                 expected=expected, requirement_versions=requirement_versions, suite=suite,
+                                 **verify_kw)
+        finally:
+            job.done.set()
+            with self._lock:
+                self._live.discard(locals().get("aid"))
+
+    def _execute(self, task_id, aid, pid, job, run_id, *, candidate, repo, plan, builder, candidate_run,
+                 verifying_run, expected, requirement_versions, suite, **verify_kw) -> Any:
+        run, ids = None, None
+
+        def abort(reason: str):
+            finish_attempt(self.engine, pid, aid, "ABORTED", clock=self.clock, reason=reason,
+                           executor=executor_of(run), evidence_ids=ids)
         try:
             run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=builder,
                                        candidate_run=candidate_run, verifying_run=verifying_run,
@@ -217,27 +249,35 @@ class VerificationController:
             ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
             obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
                    "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
-                   "verified_at": self.clock(), "run_id": run_id}
+                   "verified_at": self.clock(), "run_id": run_id, "attempt_id": aid}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
                 raise Conflict(f"late verification result refused: {why}")
-            job_rec = dict(thaw(p.data.get("verification_job")) or {})
-            if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
-                # what this run verified against (B's current_versions_of reads it back: verification_versions)
-                job_rec.update(candidate_digest=run.candidate.digest, environment_digest=record_digest(dict(run.executor)),
-                               suite=dict(suite), verified_at=obs["verified_at"],
-                               # checkpoint 12 review D7: the isolation class the evidence was produced under, carried
-                               # into the merge binding and the verified baseline (CONTAINER_NOT_MICROVM until the
-                               # Firecracker executor of S1.9.7 exists; no reader may treat it as NFR-SE-01 met)
-                               isolation=str(dict(run.executor).get("isolation") or "UNDECLARED"))
-            record_environment(self.engine, p.data["project_id"], dict(run.executor))   # N03/N04: resolvable isolation
-            self.engine.record_data("task", task_id, {"obligation_set": obs, "verification_job": job_rec},
-                                    expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
-                                    note="verification controller: obligation set")
-            return run
-        finally:
-            job.done.set()
+        except BaseException as e:
+            abort(f"{type(e).__name__}: {e}")
+            raise
+        record_environment(self.engine, pid, dict(run.executor))     # N03/N04: resolvable isolation
+        finish_attempt(self.engine, pid, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
+                       evidence_ids=ids, outcome=run.outcome)
+        job_rec = dict(thaw(p.data.get("verification_job")) or {})
+        if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
+            # what this run verified against (B's current_versions_of reads it back: verification_versions)
+            job_rec.update(candidate_digest=run.candidate.digest, environment_digest=record_digest(dict(run.executor)),
+                           suite=dict(suite), verified_at=obs["verified_at"], attempt_id=aid,
+                           # checkpoint 12 review D7: the isolation class the evidence was produced under
+                           isolation=str(dict(run.executor).get("isolation") or "UNDECLARED"))
+        self.engine.record_data("task", task_id, {"obligation_set": obs, "verification_job": job_rec},
+                                expected_version=p.version, project_id=pid, actor=dict(CONTROLLER),
+                                note="verification controller: obligation set")
+        return run
+
+    def recover(self, project_id: str) -> list[str]:
+        """Controller start / each work pass: ABORT the project's STARTED attempts that no job of this controller runs
+        (a crash between STARTED and the terminal state). Returns the attempt ids aborted."""
+        with self._lock:
+            live = set(self._live)
+        return recover_attempts(self.engine, project_id, kind="task", live=live, clock=self.clock)
 
     def stop(self, task_id: str, *, wait_s: float | None = None) -> dict:
         """Stop the verification job of the task's current run (review A02, for A's T19 from VERIFYING): signal the
@@ -368,6 +408,7 @@ class VerificationController:
         :meth:`verify_task` (candidate, repo, plan, builder, ...) or None when it cannot serve the request yet; then
         :meth:`complete`. A request it cannot serve stays pending and is reported (action WAITING), never settled."""
         out = []
+        self.recover(project_id)                 # CP16-01: no STARTED attempt outlives a controller crash unrecorded
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
             try:
