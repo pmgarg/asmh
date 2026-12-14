@@ -7451,14 +7451,16 @@
    "note": "batch 27: integration worker sites registered as non-decisions; IMPLEMENTED until CI of the exact commit"
   },
   "S1.18.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-07.md",
     "tests/dev/test_product_runtime.py",
     "governance/handoffs/phase1-ws-d-batch-19.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
     "governance/handoffs/phase1-ws-d-batch-28.md",
-    "governance/handoffs/phase1-ws-d-batch-32.md"
+    "governance/handoffs/phase1-ws-d-batch-32.md",
+    "governance/handoffs/phase1-ws-d-batch-45.md",
+    "tests/dev/test_product_page_full_body.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -7504,16 +7506,15 @@
     "tests/dev/test_qa_preattestation_signed.py::test_wrong_protocol_scope_or_project_is_refused",
     "tests/dev/test_qa_signers.py::test_cli_prepare_sign_verify",
     "tests/dev/test_qa_signers.py::test_register_entries_are_checked",
-    "tests/dev/test_qa_signers.py::test_template_digests_are_what_the_body_names"
+    "tests/dev/test_qa_signers.py::test_template_digests_are_what_the_body_names",
+    "tests/dev/test_product_page_full_body.py::test_a_page_over_4kb_keeps_every_row_and_control"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-32",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-32.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
+    "branch": "phase1/ws-d-batch-45",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 32: review E06 one-to-one coverage + structured (whitespace-meaningful) criteria to human QA; candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
+   "note": "batch 45 (W4-D1 from phase 2 w4): pages parsed whole (was a 4,000-character prefix: rows/controls lost); stored API text is an excerpt + text_chars; IMPLEMENTED until exact-commit CI",
    "integration_pending": [
     {
      "with": "A+EXIT+owner",
@@ -7575,7 +7576,9 @@
     "governance/handoffs/phase1-ws-d-batch-08.md",
     "tests/dev/test_product_validation.py",
     "governance/handoffs/phase1-ws-d-batch-27.md",
-    "tests/dev/test_product_browser.py"
+    "tests/dev/test_product_browser.py",
+    "governance/handoffs/phase1-ws-d-batch-45.md",
+    "tests/dev/test_product_page_full_body.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -7602,13 +7605,14 @@
     "tests/dev/test_product_browser.py::test_without_a_browser_adapter_a_ui_product_session_cannot_pass",
     "tests/dev/test_product_browser.py::test_every_rendered_page_needs_a_screenshot",
     "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",
-    "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass"
+    "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
+    "tests/dev/test_product_page_full_body.py::test_a_page_over_4kb_keeps_every_row_and_control"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-27",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
+    "branch": "phase1/ws-d-batch-45",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
    },
-   "note": "batch 27: BROWSER adapter (asmh/verify/images/browser: Playwright 1.59.0 base pinned by digest, hash-checked driver wheels, built with --network none) loads every observed page in headless Chromium on the session's internal network; full-page PNG screenshots (digest checked), browser requests, console errors and live DOM go into the evidence bundle the session's evidence_digest binds; a UI product session without screenshots cannot PASS. IMPLEMENTED until CI of the exact commit is recorded",
+   "note": "batch 45 (W4-D1 from phase 2 w4): pages parsed whole (was a 4,000-character prefix: rows/controls lost); stored API text is an excerpt + text_chars; IMPLEMENTED until exact-commit CI",
    "integration_pending": [
     {
      "with": "A",
