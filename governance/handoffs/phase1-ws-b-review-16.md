@@ -47,9 +47,9 @@ attack input instead and prints what it did.
 | Recovery tests | test_rotation_crash_before_destroy_never_leaves_an_active_entry_without_its_key (the register is durable before old key material is destroyed; a crash leaves RETIRED + usable ACTIVE; leftovers removed by the next rotation; an unregistered key directory left by a crash is replaced). Exercise: restart_keeps_kms_held_keys, signs_after_restart; rotation while the server runs (the same composed producer signs with the new key; a store composed before the rotation verifies it via the live register). Keyring changes are serialised by flock on the register. |
 | Execution evidence | Local: exercise PASS (20/20 cells); test_signer_deploy 9, test_signer_endpoint, test_evidence, test_signed_evidence (with Docker runner image), test_verify_isolation, test_integration_worker, test_gate_service, test_privacy, test_harness_release pass. CI and KVM: ledger. |
 | Limitations | Phase 1 KMS is the local SQLite KMS (asmh.security.privacy.Kms), not an external KMS/HSM. Key revocation is an operator CLI on the signer host (no K4 API route, no human-approval workflow); its `reason` is free text. The key register is published as a file the verifier reads (copy or read-only mount); its integrity rests on that channel. D's typed-record verification (asmh/verify/typed_records.py) does not yet check the key's project (D's lane; told D). |
-| Builder disposition | Correction submitted. A: compose project_evidence_path; file the CR if the owner wants the reading confirmed. |
+| Builder disposition | Correction submitted. Reading confirmed by the owner as CR-0015 (2026-12-14 16:09 UTC). A composes project_evidence_path at checkpoint 17. |
 
-## CR draft for A to file (protected path governance/change-requests)
+## CR-0015 (APPROVED: owner decision card 2026-12-14 16:09 UTC, "Key per project and identity", option 1; filed by A under governance/change-requests)
 
 Title: LLD C19.3 signing-key granularity: one KMS-held key per (project, signing identity).
 Problem: C19.3 says "KMS-backed key per project"; K3 §12 requires the verifier to know the signing identity of every
@@ -82,7 +82,7 @@ verification path (until A composes project_evidence_path); ProtectedStore, Kms 
 restore_drill is in A's maintenance jobs); SupplierRegister, ModelInventory (S1.17.3/5 governance registers); ProjectMemory;
 EgressProxy and SecretBroker for agent runs (agent VMs have no network; the proxy is exercised by the role probe);
 deploy_harness (release disabled in phase 1 by design). Placeholders: none found (no TODO/stub/NotImplemented in the
-lane). Drift: C19.3 key granularity (CR draft above).
+lane). Drift: C19.3 key granularity, settled by CR-0015.
 
 ## Asks
 
@@ -94,3 +94,16 @@ lane). Drift: C19.3 key granularity (CR draft above).
 - D: call `ControlPlane.dependency_controller(pid).merge_check(tree, subject=...)` in the merge checks; product
   dependencies go in `asmh.deps.json`; build environments use `install(..., purpose="product")`; add the key-project
   check to typed-record verification (`SignerKeyRegister.project(keyid)` vs the record's project).
+
+## Follow-up after cp32 (phase1/ws-b-cp32 = 092244e)
+
+* CI 49330097329 on 092244e: 8,921 passed, 2 failed, both in A's tests/dev/test_dependency_composed.py (old
+  `PypiRegistry(registry=)` call; A fixed it in b470c76 on the integration branch). kvm-role-sandbox 49330097476
+  green (agent-VM deps:* cells and the 20-cell signer exercise).
+* f54504c (found while answering D's composition question): `current`/`install`/`merge_check` re-enforce dep.add
+  for the K6 subject recorded with the admission (`EngineDependencyAdmissions.record(requester=)`), never for the
+  caller (D's verifier and integration controller pass service subjects); an admission without a recorded requester
+  cannot be re-checked. Test: test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester.
+  Section 7 class 1 instance in B's own new code; on 092244e the caller's subject was used (fails closed for
+  service subjects, but it was the wrong principal).
+* ws-b-policy merges checkpoint 17 (ws-exit-integration 55e273f) so the exact-commit CI includes A's fix.

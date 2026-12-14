@@ -6068,7 +6068,8 @@
     "tests/dev/test_dep_sources.py::test_a_scratch_admission_never_installs_into_or_merges_with_a_product",
     "tests/dev/test_dep_sources.py::test_a_revoked_admission_never_installs_or_merges_again",
     "tests/dev/test_dep_sources.py::test_proposal_admission_install_build_merge_path",
-    "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies"
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies",
+    "tests/dev/test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester"
    ],
    "code_refs": [
     "asmh/security/admission.py",
