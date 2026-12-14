@@ -359,7 +359,7 @@ def test_every_arm_and_ablation_ran_its_preregistered_configuration(p, arm, fiel
     (lambda s: s["facts"].update(verified_baseline="no verified baseline"), "completion facts"),
     (lambda s: s["model_provenance"].update(run_x="TEST_DOUBLE"), "recorded model provenance"),
     (lambda s: s.update(model_provenance={}), "recorded model provenance"),
-    (lambda s: s.update(isolation=["CONTAINER_NOT_MICROVM"]), "verification evidence isolation"),
+    (lambda s: s.update(isolation=["CONTAINER_NOT_MICROVM"]), "execution isolation"),
     (lambda s: s.update(provider_usd=3.0), "provider_usd"),
     (lambda s: s.update(recovered_usd=0.4), "recovered_usd"),
     (lambda s: s["model_ids"].update({next(iter(s["model_ids"])): "another-model"}), "recorded model ids"),
@@ -684,3 +684,103 @@ def test_a_rewritten_register_that_breaks_a_write_rule_is_refused_at_load(p, tmp
     path.write_text("\n".join(_rechain(lines)) + "\n")
     with pytest.raises(PolicyDenied, match=why):
         TrialRegister.load(BATCH, path, preregistration=w.pre)
+
+
+# ---------------------------------------------------------------------------------------------- CP15-01 isolation
+FC, KERNEL = "sha256:" + "f1" * 32, "sha256:" + "4e" * 32
+
+
+def _iso_record(run_id: str, pid: str, **over) -> dict:
+    d = {"run_id": run_id, "project_id": pid, "status": "EXITED", "isolation_class": "MICROVM",
+         "executor": "firecracker", "firecracker": {"version": "1.x", "sha256": FC}, "kernel": {"sha256": KERNEL},
+         "rootfs": {"sha256": "sha256:" + "0f" * 32, "source_image": "asmh-pi-runtime:dev"},
+         "guest_files": {"/init": "sha256:" + "1a" * 32},
+         "vm": {"vcpu": 2, "mem_mib": 2048, "network": "none", "boot_args": "ro", "drives": [], "vsock_ports": [1]},
+         "config_digest": "sha256:" + "c0" * 32}
+    d["identity_digest"] = results.record_digest({k: d.get(k) for k in results._ISO_IDENTITY_KEYS})
+    d.update(over)
+    return d
+
+
+def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
+    """Re-review CP15-01: an agent run counts as MICROVM only from B's sandbox-manager record of what it actually
+    booted: written by the manager alone (every version), EXITED, MICROVM on firecracker with the pinned firecracker
+    and kernel digests, identity digest recomputing. A run without a record, a record by anyone else, still BOOTING,
+    a container class, other artifacts or an edited identity is not MICROVM. Verification in a microVM never makes
+    the agent runs so."""
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _pid("iso")
+    mgr = dict(results.SANDBOX_MANAGER)
+    R = {n: _pid(n, "run") for n in ("run_ok", "run_ok2", "run_b", "run_c", "run_k", "run_i", "run_w")}
+    cases = {
+        "ok": (_iso_record(R["run_ok"], pid), mgr, "MICROVM"),
+        "booting": (_iso_record(R["run_b"], pid, status="BOOTING"), mgr, "UNAUTHENTICATED:isolation record status BOOTING"),
+        "container": (_iso_record(R["run_c"], pid, isolation_class="CONTAINER_NOT_MICROVM"), mgr, "CONTAINER_NOT_MICROVM"),
+        "kernel": (_iso_record(R["run_k"], pid, kernel={"sha256": "sha256:" + "00" * 32}), mgr, "UNAUTHENTICATED:booted"),
+        "identity": (_iso_record(R["run_i"], pid, rootfs={"sha256": "sha256:" + "ee" * 32}), mgr,
+                     "UNAUTHENTICATED:identity digest"),
+        "other writer": (_iso_record(R["run_w"], pid), {"id": "builder", "kind": "service"},
+                         "UNAUTHENTICATED:isolation record not written"),
+    }
+    for n, (data, actor, _) in enumerate(cases.values()):
+        eng.put_record(results.RUN_ISOLATION_RECORD, data["run_id"], data, project_id=pid, actor=actor,
+                       idempotency_key=f"iso{n}")
+    # a later version by another actor taints a record the manager wrote first
+    eng.put_record(results.RUN_ISOLATION_RECORD, R["run_ok2"], _iso_record(R["run_ok2"], pid), project_id=pid, actor=mgr,
+                   idempotency_key="iso-a")
+    eng.put_record(results.RUN_ISOLATION_RECORD, R["run_ok2"], _iso_record(R["run_ok2"], pid), project_id=pid,
+                   actor={"id": "mallory", "kind": "service"}, idempotency_key="iso-b", expected_version=1)
+    with eng.store.read() as u:
+        recs = results._run_isolation_records(u, pid)
+    with mock.patch.object(results, "_microvm_pins", lambda: (FC, KERNEL)):
+        for name, (data, _, want) in cases.items():
+            assert results._agent_run_isolation(recs.get(data["run_id"])).startswith(want), name
+        assert results._agent_run_isolation(recs[R["run_ok2"]]).startswith("UNAUTHENTICATED:isolation record not written")
+        assert results._agent_run_isolation(None) == "UNAUTHENTICATED:no isolation record"
+    with mock.patch.object(results, "_microvm_pins", lambda: None):          # no pins composed: fail closed
+        assert results._agent_run_isolation(recs[R["run_ok"]]).startswith("UNAUTHENTICATED:booted")
+
+
+def test_a_verification_job_is_isolated_only_through_its_signed_evidence():
+    """Re-review CP15-01: a verification job's isolation is D's executor identity for the environment digest its
+    SIGNED evidence binds; the job's own isolation string is never evidence. No store, no evidence, evidence of
+    another environment or unreadable evidence: unauthenticated."""
+    env = "sha256:" + "ab" * 32
+    cp = SimpleNamespace(engine=None)
+    iso = lambda engine, pid, d: "MICROVM" if d == env else "UNDECLARED"          # noqa: E731
+
+    class Store:
+        def __init__(self, recs):
+            self.recs = recs
+
+        def get(self, eid):
+            if eid not in self.recs:
+                raise KeyError(eid)
+            return self.recs[eid]
+
+    job = {"environment_digest": env, "isolation": "MICROVM"}
+    obs = {"observed": [{"evidence_id": "ev1"}, {"evidence_id": "ev2"}]}
+    good = Store({"ev1": {"environment_digest": env}, "ev2": {"environment_digest": env}})
+    assert results._verification_isolation(cp, "p", good, job, obs, iso) == "MICROVM"
+    assert results._verification_isolation(cp, "p", None, job, obs, iso).startswith("UNAUTHENTICATED")
+    assert results._verification_isolation(cp, "p", good, job, {"observed": []}, iso).startswith("UNAUTHENTICATED")
+    other = Store({"ev1": {"environment_digest": env}, "ev2": {"environment_digest": "sha256:" + "cd" * 32}})
+    assert "another environment" in results._verification_isolation(cp, "p", other, job, obs, iso)
+    assert "unreadable" in results._verification_isolation(cp, "p", Store({"ev1": {"environment_digest": env}}),
+                                                           job, obs, iso)
+
+
+@pytest.mark.parametrize("detail, why", [
+    ({"run:run_1": "UNAUTHENTICATED:no isolation record", "verification:t1": "MICROVM"}, "UNAUTHENTICATED"),
+    ({"run:run_1": "CONTAINER_NOT_MICROVM", "verification:t1": "MICROVM"}, "CONTAINER_NOT_MICROVM"),
+    ({"run:run_1": "MICROVM", "verification:t1": "UNDECLARED"}, "UNDECLARED"),
+])
+def test_a_microvm_verification_never_qualifies_agent_runs_that_were_not(p, detail, why):
+    """CP15-01 at the resolver: one execution of the project that is not authenticated MICROVM keeps the trial
+    DESCRIPTIVE, whatever the verification ran in."""
+    w = World(p).seal()
+    for st in w.state.values():
+        st["isolation"], st["isolation_detail"] = sorted(set(detail.values())), dict(detail)
+    res = w.resolve()
+    assert any("execution isolation" in x and why in x for x in res.problems), res.problems[:3]
+    assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"

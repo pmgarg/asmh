@@ -560,7 +560,9 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
         out.append(f"trial {trial_id}: recorded model ids of its runs {dict(ids)} are not {body.get('model_id')}")
     iso = set(st.get("isolation") or ())
     if iso != {body["isolation"]}:
-        out.append(f"trial {trial_id}: verification evidence isolation {sorted(iso)} is not {body['isolation']}")
+        bad = {k: v for k, v in (st.get("isolation_detail") or {}).items() if v != body["isolation"]}
+        out.append(f"trial {trial_id}: execution isolation {sorted(iso)} is not {body['isolation']} for every agent "
+                   f"run and verification job (CP15-01){': ' + str(dict(list(bad.items())[:3])) if bad else ''}")
     g = body.get("grading") or {}
     if not body["infrastructure_failure"] and g.get("candidate") != st.get("candidate"):
         out.append(f"trial {trial_id}: graded candidate {g.get('candidate')} is not the project's verified product "
@@ -587,6 +589,76 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
     return out
 
 
+RUN_ISOLATION_RECORD = "run_isolation"          # B's sandbox manager: what each agent run actually booted (CP15-01)
+SANDBOX_MANAGER = {"id": "asmh-sandbox-manager", "kind": "service"}
+_ISO_IDENTITY_KEYS = ("isolation_class", "executor", "firecracker", "kernel", "rootfs", "guest_files", "vm",
+                      "config_digest")
+
+
+def _microvm_pins() -> tuple[str, str] | None:
+    """The pinned Firecracker and guest-kernel digests (B re-exports D's pins from asmh.security.api). None when the
+    composition does not provide them: then no agent run is authenticated as MICROVM (fail closed)."""
+    try:
+        from asmh.security.api import FIRECRACKER_SHA256, KERNEL_SHA256      # type: ignore[attr-defined]
+    except ImportError:
+        return None
+    return FIRECRACKER_SHA256, KERNEL_SHA256
+
+
+def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
+    """Every run's latest record:run_isolation, from the event history: {run id: {data, by_manager}}. `by_manager`
+    is True only when every version of that record was committed by the sandbox manager service."""
+    out: dict[str, dict] = {}
+    for ev in u.events.since(0, project_id=project_id):
+        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        if pr.get("entity_type") != f"record:{RUN_ISOLATION_RECORD}":
+            continue
+        rid = str(pr.get("entity_id"))
+        prev = out.get(rid, {"by_manager": True})
+        actor = thaw(ev.envelope.get("actor")) or {}
+        out[rid] = {"data": thaw(pr.get("data") or {}),
+                    "by_manager": prev["by_manager"] and {k: actor.get(k) for k in ("id", "kind")} == SANDBOX_MANAGER}
+    return out
+
+
+def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
+    """MICROVM only for a run whose isolation record was written by the sandbox manager alone, reached EXITED, names
+    MICROVM on firecracker with the pinned firecracker and kernel digests, and whose identity digest recomputes."""
+    if rec is None:
+        return "UNAUTHENTICATED:no isolation record"
+    d = rec["data"]
+    if not rec["by_manager"]:
+        return "UNAUTHENTICATED:isolation record not written by the sandbox manager"
+    if d.get("status") != "EXITED":
+        return f"UNAUTHENTICATED:isolation record status {d.get('status')}"
+    if d.get("isolation_class") != REQUIRED_ISOLATION:
+        return str(d.get("isolation_class") or "UNDECLARED")
+    pins = _microvm_pins()
+    if pins is None or d.get("executor") != "firecracker" or ((d.get("firecracker") or {}).get("sha256"),
+                                                              (d.get("kernel") or {}).get("sha256")) != pins:
+        return "UNAUTHENTICATED:booted artifacts are not the pinned firecracker and kernel"
+    if d.get("identity_digest") != record_digest({k: d.get(k) for k in _ISO_IDENTITY_KEYS}):
+        return "UNAUTHENTICATED:identity digest does not recompute"
+    return REQUIRED_ISOLATION
+
+
+def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[str, Any], obs: Mapping[str, Any],
+                            isolation_of: Any) -> str:
+    """A verification job's isolation: its every observed evidence id must verify in B's evidence store and bind the
+    job's environment digest; the class is then D's executor identity recorded for that digest. The isolation string
+    in the job alone is never evidence."""
+    env = job.get("environment_digest")
+    ids = [o.get("evidence_id") for o in obs.get("observed") or [] if isinstance(o, Mapping) and o.get("evidence_id")]
+    if store is None or not ids or not env:
+        return "UNAUTHENTICATED:no signed evidence for the verification job"
+    try:
+        if any((store.get(e) or {}).get("environment_digest") != env for e in ids):
+            return "UNAUTHENTICATED:signed evidence binds another environment"
+    except Exception:                          # NotFound, rejected signature, revoked ...: fail closed
+        return "UNAUTHENTICATED:signed evidence unreadable"
+    return isolation_of(cp.engine, project_id, env)
+
+
 def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     """The control plane's committed state of one F or F-minus trial project, for the cross-check of its signed
     execution record: its fixed evaluation data, the complete completion facts (conductor), the recorded model
@@ -604,9 +676,10 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             return {}
         runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
         provs = {r: thaw(model_provenance_of(view, r)) for r in sorted(runs)}
-        envs = sorted({str((thaw(t.data.get("verification_job")) or {}).get("environment_digest") or "")
-                       for t in u.projections.list("task") if t.data.get("project_id") == project_id
-                       and t.data.get("verification_job")})
+        jobs = [(t.entity_id, thaw(t.data.get("verification_job")) or {}, thaw(t.data.get("obligation_set")) or {})
+                for t in u.projections.list("task") if t.data.get("project_id") == project_id
+                and t.data.get("verification_job")]
+        run_iso = _run_isolation_records(u, project_id)
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
         recovered = sum(float(((r.data.get("actual") or {}).get("cost_usd")) or 0.0)
@@ -618,15 +691,22 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
     ce = ((thaw(lim.data) if lim else {}) or {}).get("completion_event") or {}
     completion = event_of(cp.store, project_id, str(ce.get("id"))) if ce.get("id") else None
-    # D's reader: the executor identity recorded for the digest the signed evidence binds; UNDECLARED unless it
-    # hashes to that digest (re-review N04)
-    iso = sorted({isolation_of(cp.engine, project_id, d) if d else "UNDECLARED" for d in envs})
+    # CP15-01: the isolation of EVERY execution of the project, each from authenticated evidence: every agent run from
+    # B's sandbox manager record of what it booted, every verification job from its signed evidence and D's executor
+    # identity for the environment digest that evidence binds. Anything unauthenticated is named as such.
+    detail = {f"run:{r}": _agent_run_isolation(run_iso.get(r)) for r in sorted(runs)}
+    store = cp.evidence_store_of(project_id) if getattr(cp, "evidence_store_of", None) else None
+    for tid, job, obs in jobs:
+        detail[f"verification:{tid}"] = _verification_isolation(cp, project_id, store, job, obs, isolation_of)
+    iso = sorted(set(detail.values()) | ({"NO_AGENT_RUN"} if not runs else set())
+                 | ({"NO_VERIFICATION_JOB"} if not jobs else set()))
     spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
     base = max(bases, key=lambda b: b.get("sequence", -1), default=None)
     return {"evaluation": evaluation, "facts": completion_facts(cp, project_id),
             "model_provenance": {r: str(v.get("model_source") or "UNRECORDED") for r, v in provs.items()},
             "model_ids": {r: str(v["model_id"]) for r, v in provs.items() if v.get("model_id")},
-            "isolation": iso, "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
+            "isolation": iso, "isolation_detail": detail,
+            "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
             "completion_event": completion,
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
 
