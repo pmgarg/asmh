@@ -23,7 +23,7 @@ import shutil
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from asmh.adapters import middleware
 from asmh.adapters.container import compat
@@ -69,11 +69,12 @@ def bundle_at(request: Mapping[str, Any]) -> str:
     return f"{STORE_MOUNT[store]}/{STORE_FILE[store]}" if store else compat.BUNDLE_MOUNT
 
 
-def default_prompt(request: Mapping[str, Any], bundle: bytes) -> str:
+def default_prompt(request: Mapping[str, Any], bundle: bytes, *, kinds: Sequence[str] | None = None) -> str:
     data = json.loads(bundle)
     parts = [f"## {ref}\n{text}" for ref, text in data.get("contents", {}).items()]
     role, kind = request.get("role", "builder"), request.get("task_kind", "IMPLEMENTATION")
-    kinds = proposal_config(role, kind)["proposal_kinds"] if role and kind else []
+    if kinds is None:
+        kinds = proposal_config(role, kind)["proposal_kinds"] if role and kind else []
     ask = ("" if not kinds else
            " You change project state only through proposals: call `proposal_schema` for a kind, then `propose` with a "
            "body valid against it; read the answer, and fix and resend a REJECTED proposal. Proposal kinds offered: "
@@ -107,7 +108,8 @@ class PiAdapter(ContainerAdapter):
                  model_gateway_for: Callable[[Mapping[str, Any]], Any] | None = None, model_id_of: Callable[[Mapping[str, Any]], str] | None = None,
                  prompt_of: Callable[[Mapping[str, Any], bytes], str] = default_prompt,
                  image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800,
-                 criteria_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None, **kw: Any):
+                 criteria_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
+                 composed_kinds: Callable[[], Collection[str]] | None = None, **kw: Any):
         if not callable(model_gateway_for):
             raise ValueError("PiAdapter needs model_gateway_for: the run's model gateway (budget reservation per call, "
                              "FR-CP-07) is the only model path")
@@ -124,6 +126,8 @@ class PiAdapter(ContainerAdapter):
         self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
         self._outputs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-outputs-"))
         self.criteria_of = criteria_of
+        # the kinds the plane's proposal pipeline commits (PiTrial.bind: its committers); None: the contract's kinds
+        self.composed_kinds = composed_kinds
         self.provenance: dict[str, dict[str, Any]] = {}       # run id -> model_provenance (C6)
         self.on_model_provenance: Callable[[str, Mapping[str, Any]], None] | None = None
 
@@ -188,11 +192,13 @@ class PiAdapter(ContainerAdapter):
             raise
         model_sock = "/asmh/sock/model.sock"
         lim = request["limits"]
-        props = proposal_config(request["role"], request["task_kind"])     # A-PRN-1: kinds of (role, task kind)
+        composed = self.composed_kinds() if self.composed_kinds is not None else None
+        props = proposal_config(request["role"], request["task_kind"], composed)   # A-PRN-1, composed kinds only
         cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
                "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
                "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
-               "prompt": self.prompt_of(request, bundle),
+               "prompt": (default_prompt(request, bundle, kinds=props["proposal_kinds"]) if self.prompt_of is default_prompt
+                          else self.prompt_of(request, bundle)),
                "tools": [t for t in TOOLS if t in request["tool_allowlist"]] + (list(PROPOSAL_TOOLS) if props["proposal_kinds"] else []),
                **props, "workspace_mode": request["workspace"].get("mode", "rw"),
                "workspace": workdir_of(request),
