@@ -237,3 +237,26 @@ def test_a_candidate_not_listening_is_not_ready(tmp_path):
         assert relay.wait_candidate(time.monotonic() + 1) is False
     finally:
         relay.close()
+
+
+# ---------------------------------------------------------------- composition helper
+def test_the_composition_helper_never_downgrades_a_configured_microvm(tmp_path, trial_rootfs, monkeypatch):
+    from asmh.verify.api import DockerExecutor, verification_executor
+    assert isinstance(verification_executor(), DockerExecutor)
+    with pytest.raises(ExecutorUnavailable, match="required"):
+        verification_executor(require_microvm=True)
+    with pytest.raises(ExecutorUnavailable, match="together"):
+        verification_executor(artefacts=tmp_path)
+    monkeypatch.setattr(M.os, "access", lambda p, m: False if p == "/dev/kvm" else REAL_ACCESS(p, m))
+    with pytest.raises(ExecutorUnavailable, match="/dev/kvm"):
+        verification_executor(artefacts=tmp_path, rootfs=trial_rootfs)
+    art = tmp_path / "art"
+    art.mkdir()
+    (art / "firecracker").write_bytes(b"fc")
+    (art / "vmlinux").write_bytes(b"k")
+    monkeypatch.setattr(M, "FIRECRACKER_SHA256", M.sha256_file(art / "firecracker"))
+    monkeypatch.setattr(M, "KERNEL_SHA256", M.sha256_file(art / "vmlinux"))
+    monkeypatch.setattr(M.os, "access", lambda p, m: True if p == "/dev/kvm" else REAL_ACCESS(p, m))
+    monkeypatch.setattr(M.tempfile, "gettempdir", lambda: str(tmp_path))
+    ex = verification_executor(artefacts=art, rootfs=trial_rootfs)
+    assert isinstance(ex, M.FirecrackerExecutor) and ex.identity()["isolation"] == "MICROVM"

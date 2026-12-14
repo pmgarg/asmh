@@ -545,6 +545,24 @@ class FirecrackerExecutor:
         return False
 
 
+def verification_executor(*, artefacts: Path | str | None = None, rootfs: Path | str | None = None,
+                          require_microvm: bool = False) -> Any:
+    """The verifier's executor for this host. With ``artefacts`` and ``rootfs`` configured: the microVM executor,
+    checked now (KVM, pinned artefacts, rootfs); if that check fails the configured choice is NOT silently downgraded,
+    ExecutorUnavailable is raised. Without them: the Docker executor, whose identity says CONTAINER_NOT_MICROVM (so
+    every reader, qualification and trial resolver sees the weaker class), unless ``require_microvm`` (then refused)."""
+    if artefacts is None and rootfs is None:
+        if require_microvm:
+            raise ExecutorUnavailable("a microVM executor is required but no Firecracker artefacts/rootfs are configured")
+        from asmh.verify.service import DockerExecutor
+        return DockerExecutor()
+    if artefacts is None or rootfs is None:
+        raise ExecutorUnavailable("microVM executor: artefacts and rootfs must be configured together")
+    ex = FirecrackerExecutor(Path(artefacts), Path(rootfs))
+    ex.identity()                   # fail now, at composition, not inside a verification
+    return ex
+
+
 def trusted_report(job_image: Path) -> str | None:
     """The in-process runner's JUnit report, only if uid 0 wrote it (res/ and junit.xml owned by uid 0, not group/world
     writable, a regular file and a directory, never a symlink), read from the job drive by the host after the VM
@@ -560,4 +578,4 @@ def trusted_report(job_image: Path) -> str | None:
 
 __all__ = ["FIRECRACKER_SHA256", "FirecrackerExecutor", "GUEST_FILES", "ISOLATION_CLASS", "KERNEL_SHA256",
            "TEST_INTERFACE_PORT", "VsockRelay", "debugfs_stat", "make_verify_rootfs", "trusted_report", "vm_config",
-           "vm_config_problems"]
+           "verification_executor", "vm_config_problems"]
