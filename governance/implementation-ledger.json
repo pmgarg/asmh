@@ -6240,7 +6240,7 @@
    ],
    "candidate": {
     "branch": "phase1/ws-exit-integration",
-    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-14.md"
    },
    "limitations": [
     "Trial machinery only: no exit run has happened. Checkpoint 12 and 13 review corrections are in (handoffs phase1-ws-exit-review-12.md, -13.md) but remain open until the independent re-review. A qualified result now needs: an owner-signed trial preregistration, signed per-trial execution records and a signed register head from the evaluation service (separate owner-controlled account), the owner's signed audit completion, the owner-signed protocol v3 review, a QA key and signed slice pre-attestation, the owner-signed base bundle 1.0.0-phase1.3, SLICE-1 assets and the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
