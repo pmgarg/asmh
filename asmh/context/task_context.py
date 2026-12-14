@@ -64,7 +64,7 @@ DELIVERABLES: dict[str, str] = {
 
 # Which prior artifacts each task kind consumes.
 CONSUMES: dict[str, tuple[str, ...]] = {
-    "DISCOVERY": (),
+    "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
     "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
@@ -371,6 +371,25 @@ class TaskContext:
                           f"Accepted project request (cite as request_ref {{\"artifact_id\": \"{cite['artifact_id']}\", "
                           f"\"digest\": \"{cite['digest']}\"}})", str(d.get("status", p.state)), d)
         return [item]
+
+    def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery
+        report. The kind is judged exactly as the discovery check judges it (asmh.req.proposals.is_brownfield), so
+        the agent is never told GREENFIELD for a project the check treats as brownfield."""
+        from asmh.req.api import is_brownfield
+        repo = pdata.get("repository")
+        if not is_brownfield(pdata):
+            text = ("Project kind: GREENFIELD (a new product, no existing repository). Omit `brownfield_baseline` "
+                    "from the discovery report entirely: do not send it, not even as null.")
+            return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
+        where = f"repository {repo}" if repo else "an existing product (no repository recorded on the project)"
+        text = (f"Project kind: BROWNFIELD ({where}; declared kind {pdata.get('kind') or 'none'}). The discovery "
+                "report MUST carry `brownfield_baseline` {\"repo_commit\": <the commit your workspace is on, git "
+                "rev-parse HEAD>, \"index_ref\": <the {artifact_id, digest} of the repository baseline index>, "
+                "\"existing_capabilities\": [...]}. A report without it is refused.")
+        text += (" Phase 1 records no repository baseline index for a project: if your context names none, ask with "
+                 "`consultation.request` (blocking) before you submit; never invent an index_ref.")
+        return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
 
     def _discovery(self, u, pid, pdata, task) -> list[CandidateItem]:
         rep = pdata.get("discovery_report")
