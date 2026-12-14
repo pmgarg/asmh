@@ -6,7 +6,7 @@ tests are synthetic. Phase 1 is not claimed complete.
 
 - Reviewed candidate: main `af97e7a` (checkpoint 16, PR 51). Verdict CHANGES REQUIRED, 8.7/10.
 - Correction candidate: `phase1/ws-exit-integration` at the checkpoint 17 PR head (commit, tree and exact-commit CI and
-  KVM runs are in the checkpoint report `governance/handoffs/checkpoint-2026-12-14-17.md`).
+  KVM runs are in the checkpoint report `candidates/integration/checkpoint-2026-12-14-17.md`).
 - Composed refs (plan rule 7, byte-identical): D `phase1/ws-d-cp24b` cfabbe5 (CP16-01 producer side, CP16-04 merge
   boundary, CP16-05 typed records), C `phase1/ws-c-cp14v` 00763e2 (CP16-06), A core `phase1/ws-a-cp16` 13f0d63,
   governance `governance/phase1-controls` 7719b86 (qualify-slice workflow). B's CP16-04/05 correction (092244e) is
