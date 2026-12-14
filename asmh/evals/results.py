@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime
 from types import MappingProxyType
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -572,6 +573,13 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
                    f"(completion outside the authorised limits is never DONE: M08)")
     elif body["outcome"] == OUTCOMES_DONE and not lim.get("completed_at"):
         out.append(f"trial {trial_id}: no committed completion time within the trial's limits (M08)")
+    elif body["outcome"] == OUTCOMES_DONE and (not lim.get("completion_event")
+                                               or st.get("completion_event") != lim.get("completion_event")
+                                               or _ts(lim["completion_event"].get("ts")) != _ts(lim.get("completed_at"))):
+        out.append(f"trial {trial_id}: the completion time is not the committed completion event of project {pid} "
+                   f"(CP15-05)")
+    if lim and (lim.get("round_open") or lim.get("wait_open_at")):
+        out.append(f"trial {trial_id}: interrupted work of project {pid} was never reconciled (CP15-05)")
     for k in ("provider_usd", "recovered_usd"):
         mine = body["usage"]["model_usd" if k == "provider_usd" else k]
         if not _usd(st.get(k)) or abs(float(st[k]) - mine) > 1e-6:
@@ -587,7 +595,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     record:verified_baseline of the highest sequence) and the project's model spend in the budget ledger, split into
     provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
     from asmh.adapters.api import model_provenance_of
-    from asmh.evals.conductor import LIMITS_RECORD, completion_facts
+    from asmh.evals.conductor import LIMITS_RECORD, completion_facts, event_of
     from asmh.verify.api import isolation_of
     with cp.store.read() as u:
         view = ReadView(u)
@@ -608,6 +616,8 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
                  if b.data.get("project_id") == project_id]
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
+    ce = ((thaw(lim.data) if lim else {}) or {}).get("completion_event") or {}
+    completion = event_of(cp.store, project_id, str(ce.get("id"))) if ce.get("id") else None
     # D's reader: the executor identity recorded for the digest the signed evidence binds; UNDECLARED unless it
     # hashes to that digest (re-review N04)
     iso = sorted({isolation_of(cp.engine, project_id, d) if d else "UNDECLARED" for d in envs})
@@ -617,7 +627,15 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             "model_provenance": {r: str(v.get("model_source") or "UNRECORDED") for r, v in provs.items()},
             "model_ids": {r: str(v["model_id"]) for r, v in provs.items() if v.get("model_id")},
             "isolation": iso, "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
+            "completion_event": completion,
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
+
+
+def _ts(v: Any) -> Any:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def resolved_problems(p: Mapping[str, Any], resolved: Any, slice_ids: Sequence[str]) -> list[str]:

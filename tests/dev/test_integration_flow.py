@@ -2791,6 +2791,63 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
 
 
+def test_round_and_wait_commencement_is_committed_before_the_work(store):
+    """Re-review CP15-05: a registered trial commits a round as used before its work starts, and an open human wait
+    (with its start on the plane's clock) before it waits. A crash in either leaves the commitment behind: the
+    restarted conductor counts the interrupted round, charges the interrupted wait up to the restart, records the
+    interruption and clears it. A DONE trial's completion time is the exact committed event at which the
+    completion facts held, read before and after the facts."""
+    from asmh.evals.conductor import LIMITS_RECORD, Conductor
+    reg = "sha256:" + "cd" * 32
+    p, rec, op, _ = trial(store, registration=reg)
+    lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
+    before = int(lim()["rounds"])
+
+    class Crash(Exception):
+        pass
+
+    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+
+    def crashing_round(r):
+        assert lim()["round_open"] == r.rounds and lim()["rounds"] == r.rounds     # committed before the work
+        raise Crash()
+    c.round = crashing_round
+    with pytest.raises(Crash):
+        c.run()
+    assert lim()["round_open"] == before + 1 and lim()["rounds"] == before + 1
+    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    assert lim()["round_open"] is None and lim()["interrupted"] == 1
+    assert again.rounds >= before + 2                                       # the interrupted round stays used
+    # a crash during a human wait: charged up to the restart on the plane's clock
+    w = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    w.no_progress_reason = lambda r: "AWAITING_HUMAN"
+    w.pending_human = lambda: [{"kind": "ESCALATION"}]
+    w.round = lambda r: False
+
+    def crash_wait(s):
+        assert lim()["wait_open_at"] is not None                            # committed before waiting
+        raise Crash()
+    w.wait = crash_wait
+    with pytest.raises(Crash):
+        w.run()
+    used = float(lim()["human_wait_used_s"])
+    p.clock.advance(minutes=10)
+    r = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    assert lim()["wait_open_at"] is None and lim()["interrupted"] == 2
+    assert float(lim()["human_wait_used_s"]) >= used + 600.0 and r.human_wait_s >= used + 600.0
+    # DONE: the completion time is the committed event the facts were observed on
+    q, _, op2, _ = trial(InMemoryStateStore(), registration=reg)
+    d = Conductor(q.cp, q.prj, human=op2, max_rounds=40, wait=lambda s: None)
+    d.verified_increment = lambda: True
+    head = d.completion_event()
+    out = d.run()
+    got = q.proj(f"record:{LIMITS_RECORD}", q.prj).data
+    assert out.outcome == "DONE" and thaw(got["completion_event"]) == head
+    assert got["completed_at"] == datetime.fromisoformat(head["ts"].replace("Z", "+00:00")).isoformat()
+    from asmh.evals.conductor import event_of
+    assert event_of(q.cp.store, q.prj, head["id"]) == head
+
+
 def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):
     """E09: an open approval only a person can decide (the operator leaves an ESCALATION open) is not a stall: the
     conductor waits for it within `human_wait_s`, reports AWAITING_HUMAN with what is pending and the time spent;

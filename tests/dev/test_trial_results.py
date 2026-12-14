@@ -81,6 +81,7 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     return rec
 
 
+DONE_EVENT = {"seq": 41, "id": "evt_done", "ts": "2026-12-14T09:00:00+00:00"}   # the committed completion event
 SCALING = ("C", "D")         # the compute-scaling arms (BEST_OF_N, REFINEMENT): their spend matches F's budget (CP15-04)
 
 
@@ -157,7 +158,9 @@ class World:
                                    "candidate": CANDIDATE, "model_usd": 0.5, "provider_usd": 0.5,
                                    "recovered_usd": 0.0,
                                    "limits": {"outcome": body["outcome"] if done else None,
-                                              "completed_at": "2026-12-14T09:00:00+00:00" if done else None}}
+                                              "completed_at": "2026-12-14T09:00:00+00:00" if done else None,
+                                              "completion_event": dict(DONE_EVENT) if done else None},
+                                   "completion_event": dict(DONE_EVENT) if done else None}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
                     d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
@@ -364,6 +367,11 @@ def test_every_arm_and_ablation_ran_its_preregistered_configuration(p, arm, fiel
     (lambda s: s.update(limits=None), "no durable trial limits"),
     (lambda s: s.update(limits={"outcome": "WALL_LIMIT", "completed_at": None}), "committed outcome WALL_LIMIT"),
     (lambda s: s["facts"].pop("no_open_approvals"), "complete inventory"),
+    (lambda s: s.update(completion_event={**DONE_EVENT, "id": "evt_other"}), "committed completion event"),
+    (lambda s: s.update(completion_event=None), "committed completion event"),
+    (lambda s: s["limits"].update(completed_at="2026-12-14T08:00:00+00:00"), "committed completion event"),
+    (lambda s: s["limits"].update(round_open=3), "interrupted work"),
+    (lambda s: s["limits"].update(wait_open_at="2026-12-14T08:30:00+00:00"), "interrupted work"),
     (lambda s: s["evaluation"].update(registration="sha256:" + "2" * 64), "registered project"),
     (lambda s: s["evaluation"].update(protocol_digest="sha256:" + "2" * 64), "registered project"),
 ])

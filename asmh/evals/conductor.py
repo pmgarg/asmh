@@ -58,7 +58,27 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 # The phase 1 completion facts (E10), in the order they are reported.
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
-LIMITS_RECORD = "trial_limits"     # re-review M08: a registered trial's limits and cumulative progress, durable
+LIMITS_RECORD = "trial_limits"
+
+
+def _head_event(store: Any, project_id: str) -> dict | None:
+    """The project's latest committed event other than the trial-limit bookkeeping: {seq, id, ts}."""
+    with store.read() as u:
+        evs = [e for e in u.events.since(0, project_id=project_id)
+               if not str((e.envelope.get("subject") or {}).get("type", "")).endswith(LIMITS_RECORD)]
+    if not evs:
+        return None
+    e = evs[-1].envelope
+    return {"seq": int(e["seq"]), "id": str(e["id"]), "ts": str(e["ts"])}
+
+
+def event_of(store: Any, project_id: str, event_id: str) -> dict | None:
+    """One committed event of the project by id: {seq, id, ts} (the resolver's check of a completion event)."""
+    with store.read() as u:
+        for ev in u.events.since(0, project_id=project_id):
+            if ev.envelope.get("id") == event_id:
+                return {"seq": int(ev.envelope["seq"]), "id": str(ev.envelope["id"]), "ts": str(ev.envelope["ts"])}
+    return None     # re-review M08: a registered trial's limits and cumulative progress, durable
 FINAL_OUTCOMES = frozenset({"DONE", "EXIT_STATE", "ROUND_LIMIT", "WALL_LIMIT"})
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
@@ -152,6 +172,12 @@ class Conductor:
         lim = self._durable_limits()
         if lim is not None:                     # M08: a restart continues the trial's counts, never resets them
             rec.rounds, rec.human_wait_s = int(lim["rounds"]), float(lim["human_wait_used_s"])
+            if lim.get("round_open") or lim.get("wait_open_at"):
+                # CP15-05: work interrupted by a crash. The open round already counts as used; an open human wait is
+                # charged up to now on the plane's clock (the whole remaining wait budget when there is no clock).
+                rec.human_wait_s += self._interrupted_wait(lim.get("wait_open_at"), rec.human_wait_s)
+                self._save(rec, round_open=None, wait_open_at=None,
+                           interrupted=int(lim.get("interrupted") or 0) + 1)
             if lim.get("outcome") in FINAL_OUTCOMES:
                 rec.outcome, rec.final_state = lim["outcome"], self._project_state()
                 return self._end(rec)
@@ -174,7 +200,9 @@ class Conductor:
                 rec.outcome = "WALL_LIMIT"
                 return self._end(rec)
             rec.rounds += 1
+            self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
             moved = self.round(rec)
+            self._save(rec, round_open=None)
             if moved:
                 rec.pending_human = []
                 continue
@@ -187,8 +215,12 @@ class Conductor:
                 rec.pending_human = self.pending_human()
                 if rec.human_wait_s < self.human_wait_s:
                     t0 = self.monotonic()
+                    # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
+                    # crash mid-wait is charged up to the restart, never forgotten
+                    self._save(rec, wait_open_at=self._now_iso())
                     self.wait(self.poll_s)
                     rec.human_wait_s += max(self.monotonic() - t0, 0.0)
+                    self._save(rec, wait_open_at=None)
                     continue
             rec.outcome = why
             if why == "STALLED":
@@ -240,7 +272,8 @@ class Conductor:
             self.cp.engine.put_record(LIMITS_RECORD, self.project_id,
                                       {**self._limits_config(), "rounds": 0, "human_wait_used_s": 0.0,
                                        "started_at": t0.isoformat() if t0 else None, "outcome": None,
-                                       "completed_at": None}, project_id=self.project_id, actor=dict(TRIAL_RUNNER),
+                                       "completed_at": None, "completion_event": None, "round_open": None,
+                                       "wait_open_at": None, "interrupted": 0}, project_id=self.project_id, actor=dict(TRIAL_RUNNER),
                                       idempotency_key=f"{LIMITS_RECORD}:{self.project_id}:1")
             cur = self._limits_record()
         d = thaw(cur.data)
@@ -260,12 +293,32 @@ class Conductor:
                                       actor=dict(TRIAL_RUNNER), expected_version=cur.version,
                                       idempotency_key=f"{LIMITS_RECORD}:{self.project_id}:{cur.version + 1}")
 
+    def _now_iso(self) -> str | None:
+        return self.clock().isoformat() if self.clock is not None else None
+
+    def _interrupted_wait(self, opened_at: Any, used: float) -> float:
+        left = max(float(self.human_wait_s) - used, 0.0)
+        if not opened_at:
+            return 0.0
+        if self.clock is None:
+            return left
+        t = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00"))
+        return min(max((self.clock() - t).total_seconds(), 0.0), left) if left else 0.0
+
+    def completion_event(self) -> dict | None:
+        """CP15-05: the exact committed event at which the completion facts were observed to hold: the project's
+        head event (trial-limit bookkeeping excluded), read before and after the facts so that no event was committed
+        in between. None while the facts do not hold."""
+        for _ in range(5):
+            before = _head_event(self.cp.store, self.project_id)
+            ok = self.verified_increment()
+            if before == _head_event(self.cp.store, self.project_id):
+                return before if ok else None
+        return None
+
     def completed_at(self) -> datetime | None:
-        """When the increment was verified, from committed state: the time of the project's latest event."""
-        with self.cp.store.read() as u:
-            evs = [e for e in u.events.since(0, project_id=self.project_id)
-                   if not str((e.envelope.get("subject") or {}).get("type", "")).endswith(LIMITS_RECORD)]
-        return datetime.fromisoformat(str(evs[-1].envelope["ts"]).replace("Z", "+00:00")) if evs else None
+        ev = self.completion_event()
+        return datetime.fromisoformat(str(ev["ts"]).replace("Z", "+00:00")) if ev else None
 
     def completed_within_limits(self, rec: TrialRecord) -> bool:
         """M08: completion counts only inside the authorised limits: rounds within max_rounds and the verified
@@ -276,8 +329,11 @@ class Conductor:
 
     def _end(self, rec: TrialRecord) -> TrialRecord:
         if rec.outcome in FINAL_OUTCOMES:
-            t1 = self.completed_at() if rec.outcome == "DONE" else None
-            self._save(rec, outcome=rec.outcome, completed_at=t1.isoformat() if t1 else None)
+            ev = self.completion_event() if rec.outcome == "DONE" else None
+            if rec.outcome == "DONE" and ev is None:          # the facts stopped holding: never DONE
+                rec.outcome = "STALLED"
+            t1 = datetime.fromisoformat(str(ev["ts"]).replace("Z", "+00:00")) if ev else None
+            self._save(rec, outcome=rec.outcome, completed_at=t1.isoformat() if t1 else None, completion_event=ev)
         else:
             self._save(rec)
         rec.completion = self.completion()
