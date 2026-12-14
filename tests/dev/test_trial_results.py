@@ -109,10 +109,13 @@ def authorization(p, pre, e, tr=None):
     return _AUTHORIZED[k]
 
 
+DECLARATION = "sha256:" + "d3" * 32      # the F projects' protected-input declaration digest (CP16-06)
+
+
 def authorization_state(a, registration: str) -> dict:
     """The trial runner's record:trial_authorization of an F project, as trial_state reads it."""
     return {"data": {"authorization": {"digest": a.digest, "content": a.content()}, "registration": registration,
-                     "protected_inputs": None}, "by_writer": True}
+                     "protected_inputs": DECLARATION}, "by_writer": True}
 
 
 def history_digest(pid: str) -> str:
@@ -208,7 +211,9 @@ class World:
                                               if done else None},
                                    "completion_event": dict(DONE_EVENT) if done else None,
                                    "authorization": authorization_state(auth, registration),
-                                   "verification_history": {"digest": history_digest(pid), "attempts": []}}
+                                   "verification_history": {"digest": history_digest(pid), "attempts": []},
+                                   "protected_inputs": {"declaration": DECLARATION, "format": "asmh-protected-inputs/2",
+                                                        "scan_problems": []}}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
                     d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
@@ -848,34 +853,6 @@ def test_a_microvm_verification_never_qualifies_agent_runs_that_were_not(p, deta
     assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
 
 
-def test_the_conductor_declares_the_held_out_protected_inputs_before_any_work():
-    """Re-review CP15 (C4): the evaluation side declares the slice's QA reference criteria and grader material
-    (counts and digests only) for the project before the trial's first round; a restart with the same material adds
-    no version, other material is a new version that later context scans must match."""
-    from asmh.context.api import PROTECTED_DECLARATION
-    from asmh.evals.conductor import Conductor
-    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
-    pid = _pid("protected-inputs")
-    material = {"qa": ["criterion one", "criterion two"], "grader": [b"hidden test body"]}
-    c = Conductor(SimpleNamespace(engine=eng), pid, human=None,
-                  protected_inputs=lambda p: (material["qa"], material["grader"]))
-
-    def declared():
-        with eng.store.read() as u:
-            return u.projections.get(f"record:{PROTECTED_DECLARATION}", pid)
-
-    c._declare_protected_inputs()
-    first = declared()
-    assert first is not None and first.version == 1
-    assert first.data["qa_reference_criteria"]["count"] == 2 and first.data["grader_material"]["count"] == 1
-    assert "criterion one" not in json.dumps(thaw(first.data))          # digests only, never the material
-    c._declare_protected_inputs()                                       # restart, same material
-    assert declared().version == 1
-    material["grader"] = [b"hidden test body", b"another"]
-    c._declare_protected_inputs()
-    assert declared().version == 2 and declared().data["grader_material"]["count"] == 2
-
-
 # ------------------------------------------------------------------ authority before execution (checkpoint 16 CP16-03)
 def _revoked(identity: str, role: str) -> "R.ReviewerTrust":
     """The trust register after `identity`'s `role` key was revoked (after qualification, before execution)."""
@@ -1072,3 +1049,23 @@ def test_the_signed_execution_binds_the_complete_verification_history(p):
     assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
     w2 = World(p, body_edit=lambda b: b.update(verification_history=None)).seal()
     assert any("verification attempt history" in x for x in w2.resolve().problems)
+
+
+@pytest.mark.parametrize("edit, why", [
+    (lambda st: st.update(protected_inputs={"declaration": None, "format": None, "scan_problems": []}),
+     "no protected-input declaration"),
+    (lambda st: st["protected_inputs"].update(format="asmh-protected-inputs/1"), "no protected-input declaration"),
+    (lambda st: st["protected_inputs"].update(declaration="sha256:" + "0" * 64), "no protected-input declaration"),
+    (lambda st: st["protected_inputs"].update(scan_problems=["run run_x: no context-scan evidence"]),
+     "no context-scan evidence"),
+])
+def test_a_trial_without_its_authenticated_protected_input_declaration_never_qualifies(p, edit, why):
+    """CP16-06 at the resolver: an F project's declaration must be the one resolved from authenticated records
+    (format 2), named by the trial's authorization record, and every worker run's context scan must be bound to it."""
+    from asmh.context import protected_inputs
+    assert results.PROTECTED_INPUTS_FORMAT == protected_inputs.FORMAT
+    w = World(p).seal()
+    edit(w.state[sorted(w.state)[0]])
+    res = w.resolve()
+    assert any(why in x and "CP16-06" in x for x in res.problems), res.problems[:3]
+    assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"

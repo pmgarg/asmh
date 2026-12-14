@@ -42,13 +42,12 @@ are graded only on admitted hidden tests by the trial runner (runner.py) and exi
 evidence (exit_report.py)."""
 from __future__ import annotations
 
-import hashlib
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol
 
-from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs
+from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
 from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, evaluation_of, record_digest, thaw
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
@@ -164,7 +163,7 @@ class Conductor:
                  human_wait_s: float | None = None,
                  provenance: Callable[[str], Mapping[str, str]] | None = None,
                  clock: Callable[[], datetime] | None = None,
-                 protected_inputs: Callable[[str], tuple[Sequence[Any], Sequence[Any]]] | None = None,
+                 protected_sources: Mapping[str, Any] | None = None,
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
@@ -182,11 +181,14 @@ class Conductor:
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
         self._tokens: dict[str, Any] = {}
-        # re-review CP15 (C4): project -> (QA reference criteria, grader material) of the slice's held-out inputs,
-        # read on the evaluation side. Only counts and digests are declared (record:protected_inputs); every context
-        # scan of the project must then read exactly this material, and an evaluation trial refuses a project
-        # without the declaration.
-        self.protected_inputs = protected_inputs
+        # checkpoint 16 review CP16-06: the project's protected-input declaration is resolved from authenticated
+        # records only (C's asmh.context declare_protected_inputs_from_records): `protected_sources` = {protocol,
+        # preregistration (owner-signed), owner_trust, qa_attestation (signed), qa_register, held_out (the evaluator's
+        # Z6 loader), protected_store, controller}. Never a caller-supplied collection of material. The resolved
+        # material (`self.protected`) is what the evaluation runtime binds (PiTrial.bind); the declaration is frozen
+        # once the trial's authorization is committed, and the resolver requires every run's scan to name it.
+        self.protected_sources = dict(protected_sources) if protected_sources is not None else None
+        self.protected: Any = None
         # checkpoint 16 review CP16-03: a registered trial runs only under its verified authorization
         # (asmh.evals.results.authorize_qualified_trial) and `authority`, which re-establishes it against the CURRENT
         # protocol and key register (TrialAuthorization.recheck) and returns why it no longer holds. It is checked
@@ -312,33 +314,18 @@ class Conductor:
         if problems:
             raise PolicyDenied(f"trial {a.trial_id} is no longer authorised: nothing runs (CP16-03)", issues=problems)
         body = {"authorization": {"digest": a.digest, "content": a.content()}, "registration": ev.get("registration"),
-                "protected_inputs": record_digest(thaw(decl.data)) if decl is not None else None}
+                "protected_inputs": thaw(decl.data).get("declaration_digest") if decl is not None else None}
         self.cp.engine.put_record(AUTHORIZATION_RECORD, self.project_id, body, project_id=self.project_id,
                                   actor=dict(TRIAL_RUNNER),
                                   idempotency_key=f"{AUTHORIZATION_RECORD}:{self.project_id}:{a.digest}")
 
     def _declare_protected_inputs(self) -> None:
-        """Declare the project's held-out protected inputs before any work (C4). A restart with the material already
-        declared changes nothing; other material is a new version of the declaration."""
-        if self.protected_inputs is None:
+        """Declare the project's held-out protected inputs from authenticated records before any work (CP16-06). A
+        restart with the same records changes nothing; a different declaration after the trial started is refused."""
+        if self.protected_sources is None:
             return
-        qa, grader = self.protected_inputs(self.project_id)
-        qa, grader = list(qa), list(grader)
-
-        def digest(items: list[Any]) -> dict[str, Any]:       # C's declaration format: count + digest per source
-            h = hashlib.sha256()
-            for x in items:
-                h.update(hashlib.sha256(x if isinstance(x, (bytes, bytearray)) else str(x).encode()).digest())
-            return {"count": len(items), "digest": "sha256:" + h.hexdigest()}
-
-        want = {"qa_reference_criteria": digest(qa), "grader_material": digest(grader)}
-        with self.cp.engine.store.read() as u:
-            cur = u.projections.get(f"record:{PROTECTED_DECLARATION}", self.project_id)
-        if cur is not None and all(thaw(cur.data).get(k) == v for k, v in want.items()):
-            return
-        nxt = 1 if cur is None else cur.version + 1
-        declare_protected_inputs(self.cp.engine, self.project_id, qa_reference=qa, grader_material=grader,
-                                 actor=CONDUCTOR, idempotency_key=f"protected-inputs:{self.project_id}:v{nxt}")
+        self.protected = declare_protected_inputs_from_records(self.cp.engine, self.project_id, actor=CONDUCTOR,
+                                                               **self.protected_sources)
 
     def trial_started_at(self) -> datetime | None:
         """When the trial began, from committed state: the time of the project's first event."""

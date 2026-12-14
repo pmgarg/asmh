@@ -278,6 +278,7 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
 
 # ------------------------------------------------------------------ authority before execution (CP16-03)
 TRIAL_AUTHORIZATION_RECORD = "trial_authorization"
+PROTECTED_INPUTS_FORMAT = "asmh-protected-inputs/2"     # C's declaration resolved from authenticated records (CP16-06)
 
 
 @dataclass(frozen=True)
@@ -741,6 +742,12 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
     elif body["outcome"] == OUTCOMES_DONE and not _snapshot_consistent(lim):
         out.append(f"trial {trial_id}: DONE without the one completion snapshot it was validated on (its event, all "
                    f"completion facts holding, their digest) for project {pid} (CP15-05)")
+    pi = st.get("protected_inputs") or {}
+    declared = (ar.get("data") or {}).get("protected_inputs")
+    if pi.get("format") != PROTECTED_INPUTS_FORMAT or not pi.get("declaration") or declared != pi.get("declaration"):
+        out.append(f"trial {trial_id}: project {pid} has no protected-input declaration resolved from authenticated "
+                   f"records that its trial authorization names (CP16-06)")
+    out += [f"trial {trial_id}: {x} (CP16-06)" for x in (pi.get("scan_problems") or [])[:5]]
     vh = st.get("verification_history") or {}
     if not vh.get("digest") or body.get("verification_history") != vh.get("digest"):
         out.append(f"trial {trial_id}: the signed execution does not bind project {pid}'s complete verification "
@@ -948,6 +955,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     record:verified_baseline of the highest sequence) and the project's model spend in the budget ledger, split into
     provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
     from asmh.adapters.api import model_provenance_of
+    from asmh.context.api import context_scan_problems
     from asmh.evals.conductor import LIMITS_RECORD, completion_facts, event_of
     with cp.store.read() as u:
         view = ReadView(u)
@@ -966,6 +974,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
                  if b.data.get("project_id") == project_id]
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
+        decl = u.projections.get("record:protected_inputs", project_id)
         auth = _records_by(u, project_id, TRIAL_AUTHORIZATION_RECORD,
                            {k: TRIAL_RUNNER[k] for k in ("id", "kind")}).get(project_id)
     ce = ((thaw(lim.data) if lim else {}) or {}).get("completion_event") or {}
@@ -989,6 +998,11 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
             "completion_event": completion,
             "authorization": auth,
+            # CP16-06: the protected-input declaration resolved from authenticated records, and every worker run's
+            # context scan bound to it (C's context_scan_problems)
+            "protected_inputs": {"declaration": thaw(decl.data).get("declaration_digest") if decl is not None else None,
+                                 "format": thaw(decl.data).get("format") if decl is not None else None,
+                                 "scan_problems": context_scan_problems(cp.store, project_id)},
             "verification_history": {"digest": history["digest"], "attempts": history["attempts"]},
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
 
