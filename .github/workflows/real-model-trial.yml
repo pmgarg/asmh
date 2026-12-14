@@ -1,4 +1,4 @@
-# EXIT (checkpoint 16 review, section 5): ONE real-model composed development run on the owner's self-hosted KVM
+# EXIT (checkpoint 16 review, section 5): real-model composed development runs (input `test`, default the composed trial) on the owner's self-hosted KVM
 # runner: the composed phase 1 trial (agent runs in B's microVMs, verification on D's microVM executor) with the
 # provider behind B's budgeted gateway (tests/dev/kvm_real_model_trial.py). Development evidence only, never a qualified
 # result. Manual dispatch ONLY (never push or pull_request, so fork code never reaches the owner's machine). The model
@@ -21,6 +21,10 @@ on:
         default: claude-haiku-5-5
         type: choice
         options: [claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5]
+      test:
+        description: "the development run to execute: a tests/dev/kvm_real_*.py or tests/dev/kvm_rm_*.py file on the dispatched ref"
+        required: true
+        default: tests/dev/kvm_real_model_trial.py
 permissions:
   contents: read
 concurrency:
@@ -57,10 +61,17 @@ jobs:
           ASMH_MODEL_BUDGET_USD: ${{ inputs.budget_usd }}
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_ID: ${{ inputs.model }}
+          RUN_TEST: ${{ inputs.test }}
         run: |
           export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
           export ASMH_KVM_REPORT="$RUNNER_TEMP/real-model-trial.json"
-          uv run --frozen python -m pytest -q -p no:cacheprovider tests/dev/kvm_real_model_trial.py
+          case "$RUN_TEST" in
+            tests/dev/kvm_real_*.py|tests/dev/kvm_rm_*.py) ;;
+            *) echo "refused: $RUN_TEST is not a real-model development run file"; exit 1 ;;
+          esac
+          case "$RUN_TEST" in *..*|*" "*) echo "refused: $RUN_TEST"; exit 1 ;; esac
+          test -f "$RUN_TEST"
+          uv run --frozen python -m pytest -q -p no:cacheprovider "$RUN_TEST"
       - name: Trial report
         if: always()
         run: cat "$RUNNER_TEMP/real-model-trial.json" 2>/dev/null || true
