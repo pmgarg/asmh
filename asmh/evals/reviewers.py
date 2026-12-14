@@ -374,6 +374,12 @@ class ReviewerTrust:
     def active(self, identity: str | None, role: str):
         return self.register.active(identity, role)
 
+    def is_current(self, identity: str, role: str, key_id: str) -> bool:
+        """Whether this key is, now, an ACTIVE register entry for this identity and role (current authority of an
+        already verified record, re-review CP15-03)."""
+        e = self.register.find(identity, role, key_id)
+        return e is not None and e["status"] == "ACTIVE"
+
     def _entry(self, identity: str, role: str, key_id: str) -> Mapping[str, Any]:
         e = self.register.find(identity, role, key_id)
         if e is None:

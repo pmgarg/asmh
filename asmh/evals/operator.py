@@ -595,11 +595,13 @@ class AuditClearance:
     population_digest: str = ""
     audit_minutes: float = 0.0
     completion_digest: str = ""
+    digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
     def verified(self) -> bool:
-        return self._seal is _CLEARED
+        from asmh.evals.protocol import snapshot_intact
+        return snapshot_intact(self, _CLEARED)      # CP15-02: sealed snapshot, re-checked where used
 
 
 def audit_disagreements(completion_body: Mapping[str, Any]) -> list[AuditDisagreement]:
@@ -688,10 +690,12 @@ def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
             if why:
                 reasons.append(f"{dis.decision}: {why}")
         blocked |= set(dis.trials)
-    return AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons), protocol_digest=protocol_digest,
-                          register_digest=register_digest, population_digest=batch.population_digest,
-                          audit_minutes=float(cbody["audit_minutes"]), completion_digest=record_digest(cbody),
-                          _seal=_CLEARED)
+    from asmh.evals.protocol import seal_snapshot
+    return seal_snapshot(AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons),
+                                        protocol_digest=protocol_digest, register_digest=register_digest,
+                                        population_digest=batch.population_digest,
+                                        audit_minutes=float(cbody["audit_minutes"]),
+                                        completion_digest=record_digest(cbody)), _CLEARED)
 
 
 def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClearance,

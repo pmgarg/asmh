@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import lru_cache
 from importlib import resources
 from statistics import fmean
@@ -220,42 +220,117 @@ def total_tasks(p: Mapping[str, Any]) -> int:
 _VERIFIED = object()          # seal: only the verify_* functions below construct records that authorise anything
 
 
+# ------------------------------------------------------------------ sealed authority snapshots (re-review CP15-02)
+def _plain(v: Any) -> Any:
+    if isinstance(v, Mapping):
+        return {str(k): _plain(x) for k, x in v.items()}
+    if isinstance(v, (frozenset, set)):
+        return sorted(_plain(x) for x in v)
+    if isinstance(v, (tuple, list)):
+        return [_plain(x) for x in v]
+    return v
+
+
+def _deep_frozen(v: Any) -> bool:
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return True
+    if isinstance(v, FrozenDict):
+        return all(_deep_frozen(x) for x in v.values())
+    if isinstance(v, (tuple, frozenset)):
+        return all(_deep_frozen(x) for x in v)
+    return False
+
+
+def snapshot_content(obj: Any, attr: str = "digest") -> dict:
+    """The authenticated content of a sealed authority object: every public field except its own snapshot digest."""
+    return {f.name: _plain(getattr(obj, f.name)) for f in fields(obj)
+            if not f.name.startswith("_") and f.name != attr}
+
+
+def seal_snapshot(obj: Any, seal: Any, attr: str = "digest") -> Any:
+    """Seal a verified authority object (the ResolvedBatch mechanism of M05, applied to every authority object):
+    every field must be deep-immutable, and `digest` covers all of them. `snapshot_intact` re-checks both, so a
+    value changed after verification (object.__setattr__, dataclasses.replace, a mutable nested value) is refused."""
+    bad = [f.name for f in fields(obj) if not f.name.startswith("_") and not _deep_frozen(getattr(obj, f.name))]
+    if bad:
+        raise TypeError(f"{type(obj).__name__}: fields {bad} are not deep-immutable")
+    object.__setattr__(obj, attr, record_digest(snapshot_content(obj, attr)))
+    object.__setattr__(obj, "_seal", seal)
+    return obj
+
+
+def snapshot_intact(obj: Any, seal: Any, attr: str = "digest") -> bool:
+    try:
+        return getattr(obj, "_seal", None) is seal and all(
+            _deep_frozen(getattr(obj, f.name)) for f in fields(obj) if not f.name.startswith("_")) \
+            and getattr(obj, attr, None) == record_digest(snapshot_content(obj, attr))
+    except (TypeError, ValueError):
+        return False
+
+
+def _authority_problems(trust: Any, signers: Sequence[Sequence[str]], what: str) -> list[str]:
+    """Current authority (CP15-03): every key that signed the object must still be ACTIVE for its identity and role
+    in the trust register at the time of use, not only when it was verified."""
+    if trust is None:
+        return [f"{what}: signing authority not re-checked (no reviewer register given)"]
+    out = []
+    for identity, role, key_id in signers:
+        if not trust.is_current(identity, role, key_id):
+            out.append(f"{what}: key {key_id} of {identity!r} ({role}) is no longer an ACTIVE register entry")
+    return out
+
+
 @dataclass(frozen=True)
 class ProtocolReview:
     """The owner's decision on one protocol digest. It authorises a run only when it came from
     `verify_protocol_review` (checkpoint 12 E07): a record signed by an ACTIVE OWNER_APPROVER key of the reviewer
     register, whose signer is the named reviewer. A ProtocolReview built any other way is data and authorises
-    nothing (run_authorised refuses it)."""
+    nothing (run_authorised refuses it). Sealed snapshot (CP15-02): changed after verification, it authorises
+    nothing."""
     protocol_digest: str
     reviewer: str
     decision: str            # APPROVED | CHANGES_REQUESTED
     reviewed_at: str
     closed_items: tuple[str, ...] = ()
     signer_key_id: str = ""
+    digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
     def verified(self) -> bool:
-        return self._seal is _VERIFIED
+        return snapshot_intact(self, _VERIFIED)
+
+    def authority_problems(self, trust: Any) -> list[str]:
+        from asmh.evals.reviewers import OWNER_APPROVER
+        return _authority_problems(trust, [(self.reviewer, OWNER_APPROVER, self.signer_key_id)], "protocol review")
 
 
 @dataclass(frozen=True)
 class SliceQualification:
-    """Runtime qualification of one slice under one protocol digest: for every registered item, its result
-    (PASS or FAIL) and a reference to the real evidence (CI run, report digest). It counts only when it came from
-    `verify_slice_qualification` (checkpoint 12 E07): a record signed by the EVALUATION_SERVICE key of the reviewer
-    register that ran the qualification; a slice without one, or with any item missing, failed or without
-    evidence, is not qualified."""
+    """Runtime qualification of one slice under one protocol digest, for one exact harness candidate (commit and
+    tree) in one benchmark environment: for every registered item, its result (PASS or FAIL) and the digest of the
+    signed evidence record that observed it. It counts only when it came from `verify_slice_qualification`
+    (checkpoint 12 E07): a record signed by the EVALUATION_SERVICE key of the reviewer register that ran the
+    qualification, whose every evidence ref resolved to a trusted evidence record for the same candidate and
+    environment (CP15-03). Sealed snapshot (CP15-02): an item result or evidence ref changed after verification
+    makes it unverified. A slice without one, or with any item missing, failed or unresolved, is not qualified."""
     protocol_digest: str
     slice_id: str
     items: Mapping[str, tuple[str, str]]     # item id -> (result, evidence ref)
     signer_key_id: str = ""
     resolved: frozenset[str] = frozenset()   # items whose evidence ref resolved to authoritative evidence
+    candidate: Mapping[str, str] = field(default_factory=FrozenDict)    # {commit, tree} of the harness qualified
+    environment_digest: str = ""
+    signers: tuple[tuple[str, str, str], ...] = ()   # (identity, role, key id) of the record and every evidence
+    digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
     def verified(self) -> bool:
-        return self._seal is _VERIFIED
+        return snapshot_intact(self, _VERIFIED)
+
+    def authority_problems(self, trust: Any) -> list[str]:
+        return _authority_problems(trust, self.signers, f"{self.slice_id} qualification")
 
 
 PROTOCOL_REVIEW_FORMAT = "asmh-protocol-review/2"
@@ -299,69 +374,177 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
     closed = body.get("closed_items") or []
     if not isinstance(closed, list) or not all(isinstance(x, str) for x in closed):
         raise PolicyDenied("protocol review: closed_items is a list of item ids")
-    return ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"], body["reviewed_at"],
-                          tuple(closed), signer_key_id=str(signer.get("key_id")), _seal=_VERIFIED)
+    return seal_snapshot(ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"],
+                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id"))),
+                         _VERIFIED)
+
+
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+KVM_WORKFLOW_PREFIX = ".github/workflows/kvm-"
+QUALIFICATION_REPORT_FORMAT = "asmh-qualification-report/1"
+
+
+def _candidate(c: Any) -> dict:
+    c = thaw(c) if isinstance(c, Mapping) else None
+    if not isinstance(c, dict) or not _COMMIT.match(str(c.get("commit"))) or not _COMMIT.match(str(c.get("tree"))):
+        raise PolicyDenied("a qualification names its exact harness candidate: {commit, tree} (40-hex each)")
+    return {"commit": c["commit"], "tree": c["tree"]}
 
 
 def slice_qualification_body(protocol: Mapping[str, Any], slice_id: str,
-                             items: Mapping[str, tuple[str, str]], *, qualified_at: str) -> dict:
+                             items: Mapping[str, tuple[str, str]], *, qualified_at: str,
+                             candidate: Mapping[str, str], environment_digest: str) -> dict:
+    """What the evaluation service signs for one slice: the protocol digest, the exact harness candidate (commit and
+    tree) and benchmark environment it qualified, and each item's result and evidence ref (CP15-03)."""
     return {"format_body": SLICE_QUALIFICATION_FORMAT, "protocol_digest": protocol_digest(protocol),
-            "slice_id": slice_id, "qualified_at": qualified_at,
+            "slice_id": slice_id, "qualified_at": qualified_at, "candidate": _candidate(candidate),
+            "environment_digest": environment_digest,
             "items": {k: dict(zip(("result", "evidence"), (tuple(v) + (None, None))[:2]))
                       for k, v in sorted(items.items())}}
 
 
 def qualification_evidence_body(protocol: Mapping[str, Any], slice_id: str, item: str, *, result: str,
-                                source: Mapping[str, Any], observed_at: str) -> dict:
-    """What the service that observed one qualification item signs: the item, slice and protocol digest, the result,
-    and where it was observed ({kind: CI_RUN | KVM_RUN | REPORT, ref: run URL or report digest, commit})."""
+                                source: Mapping[str, Any], candidate: Mapping[str, str], environment_digest: str,
+                                observed_at: str) -> dict:
+    """What the evaluation service signs for one observed qualification item. Build it with
+    `qualification_evidence_from_run` or `qualification_evidence_from_report`, which derive the result from the
+    observed source itself (CP15-03); a caller-stated result does not resolve."""
     return {"format_body": QUALIFICATION_EVIDENCE_FORMAT, "protocol_digest": protocol_digest(protocol),
-            "slice_id": slice_id, "item": item, "result": result, "source": dict(source), "observed_at": observed_at}
+            "slice_id": slice_id, "item": item, "result": result, "source": dict(source),
+            "candidate": _candidate(candidate), "environment_digest": environment_digest, "observed_at": observed_at}
+
+
+def qualification_evidence_from_run(protocol: Mapping[str, Any], slice_id: str, item: str, *, run: Mapping[str, Any],
+                                    repository: str, candidate: Mapping[str, str], environment_digest: str,
+                                    observed_at: str) -> dict:
+    """Trusted generation (CP15-03): the evidence body for a CI or KVM workflow run, from the run as the GitHub API
+    reports it (GET repos/{repository}/actions/runs/{id}). The run must be completed, of this repository, on the
+    candidate's exact commit; KVM_RUN is a run of a `.github/workflows/kvm-*` workflow; the result is PASS exactly when
+    the run's conclusion is success."""
+    cand = _candidate(candidate)
+    r = thaw(run) if isinstance(run, Mapping) else {}
+    rid, path = r.get("id"), str(r.get("path") or "")
+    repo = ((r.get("repository") or {}).get("full_name"))
+    if not _REPO.match(str(repository)) or repo != repository:
+        raise PolicyDenied(f"qualification evidence: the run is not a run of {repository}")
+    if not isinstance(rid, int) or rid <= 0 or r.get("html_url") != f"https://github.com/{repository}/actions/runs/{rid}":
+        raise PolicyDenied("qualification evidence: the run has no id and canonical URL")
+    if r.get("status") != "completed" or not r.get("conclusion"):
+        raise PolicyDenied("qualification evidence: the run is not completed")
+    if r.get("head_sha") != cand["commit"]:
+        raise PolicyDenied("qualification evidence: the run is not on the candidate's exact commit")
+    if not _SHA.match(str(environment_digest)):
+        raise PolicyDenied("qualification evidence: the benchmark environment digest is required")
+    source = {"kind": "KVM_RUN" if path.startswith(KVM_WORKFLOW_PREFIX) else "CI_RUN", "repository": repository,
+              "run_id": rid, "ref": r["html_url"], "workflow": path, "head_sha": r["head_sha"],
+              "conclusion": r["conclusion"]}
+    return qualification_evidence_body(protocol, slice_id, item, result="PASS" if r["conclusion"] == "success"
+                                       else "FAIL", source=source, candidate=cand,
+                                       environment_digest=environment_digest, observed_at=observed_at)
+
+
+def qualification_evidence_from_report(protocol: Mapping[str, Any], slice_id: str, item: str, *,
+                                       report: Mapping[str, Any], observed_at: str) -> dict:
+    """Trusted generation (CP15-03) from a qualification report (format asmh-qualification-report/1) produced by the
+    qualification run itself: {item, slice_id, candidate {commit, tree}, environment_digest, verdict PASS | FAIL,
+    ...}. The evidence carries the report's digest; resolution re-reads the report from the evidence store."""
+    rep = thaw(report) if isinstance(report, Mapping) else {}
+    if rep.get("format") != QUALIFICATION_REPORT_FORMAT or rep.get("verdict") not in ("PASS", "FAIL") \
+            or (rep.get("item"), rep.get("slice_id")) != (item, slice_id):
+        raise PolicyDenied(f"qualification evidence: not a {QUALIFICATION_REPORT_FORMAT} report for {slice_id}/{item}")
+    cand = _candidate(rep.get("candidate"))
+    source = {"kind": "REPORT", "report_digest": record_digest(rep), "ref": record_digest(rep),
+              "head_sha": cand["commit"], "verdict": rep["verdict"]}
+    return qualification_evidence_body(protocol, slice_id, item, result=rep["verdict"], source=source, candidate=cand,
+                                       environment_digest=str(rep.get("environment_digest")), observed_at=observed_at)
+
+
+def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any]) -> bool:
+    """The signed source must itself justify the signed result for the signed candidate (CP15-03)."""
+    src, cand, result = body.get("source") or {}, body.get("candidate") or {}, body.get("result")
+    kind = src.get("kind")
+    if src.get("head_sha") != cand.get("commit"):
+        return False
+    if kind in ("CI_RUN", "KVM_RUN"):
+        repo, rid = str(src.get("repository")), src.get("run_id")
+        return (bool(_REPO.match(repo)) and isinstance(rid, int) and rid > 0
+                and src.get("ref") == f"https://github.com/{repo}/actions/runs/{rid}"
+                and (kind == "KVM_RUN") == str(src.get("workflow") or "").startswith(KVM_WORKFLOW_PREFIX)
+                and bool(src.get("conclusion")) and result == ("PASS" if src["conclusion"] == "success" else "FAIL"))
+    if kind == "REPORT":
+        d = src.get("report_digest")
+        try:
+            rep = thaw(evidence_of(d)) if isinstance(d, str) and _SHA.match(d) else None
+        except (AsmhError, KeyError, TypeError, ValueError):
+            rep = None
+        return (isinstance(rep, dict) and record_digest(rep) == d and rep.get("format") == QUALIFICATION_REPORT_FORMAT
+                and rep.get("verdict") == result == src.get("verdict")
+                and (rep.get("item"), rep.get("slice_id")) == (body.get("item"), body.get("slice_id"))
+                and thaw(rep.get("candidate")) == thaw(cand)
+                and rep.get("environment_digest") == body.get("environment_digest"))
+    return False
 
 
 def _resolves(evidence_of: Callable[[str], Any] | None, ref: Any, trust: Any, *, protocol: str, slice_id: str,
-              item: str, result: Any) -> bool:
-    """A slice qualification's evidence ref counts only when it is the digest of an authoritative evidence record
+              item: str, result: Any, candidate: Mapping[str, str], environment: str) -> tuple[str, str] | None:
+    """A slice qualification's evidence ref counts only when it is the digest of a trusted evidence record
     (asmh-qualification-evidence/1 signed by an ACTIVE EVALUATION_SERVICE key) that names this item, slice, protocol
-    digest and result, with a complete source. A non-empty string alone is never evidence (re-review 14)."""
+    digest, result, harness candidate and environment, and whose observed source (a completed workflow run of the
+    candidate's commit, or a stored qualification report) justifies that result (re-review 14, CP15-03). Returns
+    the evidence signer (identity, key id), or None."""
     from asmh.evals.reviewers import EVALUATION_SERVICE
     if evidence_of is None or not isinstance(ref, str) or not _SHA.match(ref):
-        return False
+        return None
     try:
         rec = evidence_of(ref)
         body, signer, sig = _signed_parts(rec, QUALIFICATION_EVIDENCE_FORMAT, "qualification evidence")
         trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig,
                      "qualification evidence")
     except (AsmhError, KeyError, TypeError, ValueError):
-        return False
-    src = body.get("source") or {}
-    return (record_digest(body) == ref and body.get("format_body") == QUALIFICATION_EVIDENCE_FORMAT
-            and (body.get("protocol_digest"), body.get("slice_id"), body.get("item"), body.get("result"))
-            == (protocol, slice_id, item, result) and src.get("kind") in EVIDENCE_SOURCES
-            and bool(str(src.get("ref") or "").strip()) and bool(body.get("observed_at")))
+        return None
+    ok = (record_digest(body) == ref and body.get("format_body") == QUALIFICATION_EVIDENCE_FORMAT
+          and (body.get("protocol_digest"), body.get("slice_id"), body.get("item"), body.get("result"))
+          == (protocol, slice_id, item, result) and thaw(body.get("candidate")) == thaw(candidate)
+          and body.get("environment_digest") == environment and bool(body.get("observed_at"))
+          and _source_consistent(body, evidence_of))
+    return (str(signer.get("identity")), str(signer.get("key_id"))) if ok else None
 
 
 def verify_slice_qualification(record: Mapping[str, Any], trust: Any,
                                evidence_of: Callable[[str], Any] | None = None) -> SliceQualification:
-    """E07: a slice's runtime qualification from a record signed by the EVALUATION_SERVICE key that ran it. Each
-    item's evidence ref is resolved through `evidence_of(ref)` (the evaluation service's evidence store) to a signed
-    evidence record bound to that item (re-review 14: "resolve slice qualification evidence references against
-    authoritative evidence"); an item whose ref does not resolve is not qualified."""
+    """E07: a slice's runtime qualification from a record signed by the EVALUATION_SERVICE key that ran it, for one
+    exact harness candidate and environment. Each item's evidence ref is resolved through `evidence_of(ref)` (the
+    evaluation service's evidence store) to trusted evidence for that item, candidate and environment (CP15-03); an
+    item whose ref does not resolve is not qualified. The result is a sealed snapshot (CP15-02)."""
     from asmh.evals.reviewers import EVALUATION_SERVICE
     body, signer, sig = _signed_parts(record, SLICE_QUALIFICATION_FORMAT, "slice qualification")
     if body.get("format_body") != SLICE_QUALIFICATION_FORMAT or not isinstance(body.get("items"), dict):
         raise PolicyDenied("slice qualification: malformed body")
     trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig, "slice qualification")
+    cand = _candidate(body.get("candidate"))
+    env = str(body.get("environment_digest"))
+    if not _SHA.match(env):
+        raise PolicyDenied("slice qualification: the benchmark environment digest is required")
     items, resolved = {}, set()
+    signers = {(str(signer.get("identity")), EVALUATION_SERVICE, str(signer.get("key_id")))}
     for k, v in body["items"].items():
         if not isinstance(v, dict):
             raise PolicyDenied(f"slice qualification: item {k} is malformed")
+        if not (v.get("result") is None or isinstance(v.get("result"), str)) or \
+                not (v.get("evidence") is None or isinstance(v.get("evidence"), str)):
+            raise PolicyDenied(f"slice qualification: item {k} is malformed")
         items[k] = (v.get("result"), v.get("evidence"))
-        if _resolves(evidence_of, v.get("evidence"), trust, protocol=str(body.get("protocol_digest")),
-                     slice_id=str(body.get("slice_id")), item=k, result=v.get("result")):
+        by = _resolves(evidence_of, v.get("evidence"), trust, protocol=str(body.get("protocol_digest")),
+                       slice_id=str(body.get("slice_id")), item=k, result=v.get("result"), candidate=cand,
+                       environment=env)
+        if by is not None:
             resolved.add(k)
-    return SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), items,
-                              signer_key_id=str(signer.get("key_id")), resolved=frozenset(resolved), _seal=_VERIFIED)
+            signers.add((by[0], EVALUATION_SERVICE, by[1]))
+    q = SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), freeze(items),
+                           signer_key_id=str(signer.get("key_id")), resolved=frozenset(resolved),
+                           candidate=freeze(cand), environment_digest=env, signers=tuple(sorted(signers)))
+    return seal_snapshot(q, _VERIFIED)
 
 
 def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualification | None) -> list[str]:
@@ -382,6 +565,33 @@ def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualific
         elif item not in q.resolved:
             out.append(f"{slice_id}: qualification item {item}: evidence {evidence} does not resolve to an "
                        f"authoritative evidence record for this item, slice and protocol")
+    return out
+
+
+def authority_binding_problems(p: Mapping[str, Any], slice_ids: Sequence[str], review: ProtocolReview | None,
+                               qualifications: Mapping[str, SliceQualification], *, trust: Any,
+                               candidate: Mapping[str, str] | None, environment_digest: str | None) -> list[str]:
+    """CP15-02/03 at the point of use: the review and every slice qualification are still intact sealed snapshots,
+    every key that signed them (and their evidence) is still ACTIVE in the register, and each qualification is for
+    the exact harness candidate and benchmark environment the batch was preregistered on."""
+    out = []
+    if review is not None:
+        if not review.verified:
+            out.append("protocol review changed after verification (CP15-02)")
+        out += review.authority_problems(trust)
+    for sid in slice_ids:
+        q = qualifications.get(sid)
+        if q is None:
+            continue
+        if not q.verified:
+            out.append(f"{sid}: qualification changed after verification (CP15-02)")
+            continue
+        out += q.authority_problems(trust)
+        if candidate is None or thaw(q.candidate) != thaw(candidate):
+            out.append(f"{sid}: qualified harness candidate {thaw(q.candidate)} is not the batch's preregistered "
+                       f"candidate {thaw(candidate) if candidate is not None else None}")
+        if environment_digest is None or q.environment_digest != environment_digest:
+            out.append(f"{sid}: qualified in environment {q.environment_digest}, not the batch's {environment_digest}")
     return out
 
 
@@ -515,7 +725,7 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
             records: Mapping[str, ArmRecord], slice_ids: Sequence[str] | None = None,
             review: ProtocolReview | None = None,
             qualifications: Mapping[str, SliceQualification] | None = None, clearance: Any = None,
-            register: Any = None, resolved: Any = None) -> dict:
+            register: Any = None, resolved: Any = None, trust: Any = None) -> dict:
     """Registered primary analysis. F against each comparison arm, paired over the registered tasks of `slice_ids`
     (default all); F against each F- ablation of a slice over that slice's tasks. ACCEPTANCE only when `review`
     authorises this exact protocol digest for every slice and enough paired tasks exist (IR14: no caller-supplied
@@ -526,7 +736,11 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
 
     `resolved` (asmh.evals.results.resolve_batch, re-review N02-N05): the only way to ACCEPTANCE. Scores, arm
     records, the trial register and the audit clearance all come from it; any given value must equal it. Its
-    provenance problems and a clearance not bound to its batch keep the result DESCRIPTIVE."""
+    provenance problems and a clearance not bound to its batch keep the result DESCRIPTIVE.
+
+    `trust` (the reviewer register at the time of analysis): the protocol review and slice qualifications must still
+    be intact, their signing keys still ACTIVE, and each qualification bound to the resolved batch's harness
+    candidate and environment (CP15-02/03); otherwise the result is DESCRIPTIVE."""
     from asmh.evals.results import check_records_match, resolved_problems
     res_problems: list[str] = []
     if resolved is not None:
@@ -569,6 +783,12 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     if resolved is None and qual == "ACCEPTANCE":
         qual, why = "DESCRIPTIVE", ("results are not resolved from authenticated trial evidence (re-review N03: "
                                     "asmh.evals.results.resolve_batch)")
+    bind = (authority_binding_problems(p, ids, review, quals, trust=trust,
+                                       candidate=getattr(resolved, "harness_candidate", None),
+                                       environment_digest=getattr(resolved, "environment_digest", None))
+            if resolved is not None else [])
+    if bind and qual == "ACCEPTANCE":
+        qual, why = "DESCRIPTIVE", f"authority or qualification binding: {bind[0]}"
     labels = res_problems if resolved is not None else \
         ([] if register is None else register.label_problems(a["candidate"], RUN_LABELS))
     if labels and qual == "ACCEPTANCE":
@@ -580,7 +800,7 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     for ab_id, s in abl.items():
         st = list(s["tasks"])
         q, _ = _qualification(p, review, [s["id"]], len(st), quals, clearance)
-        q = "DESCRIPTIVE" if resolved is None or labels else q
+        q = "DESCRIPTIVE" if resolved is None or labels or bind else q
         cand = {t: means[a["candidate"]][t] for t in st}
         ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
                                     mmi=a["mmi"], qualification=q)

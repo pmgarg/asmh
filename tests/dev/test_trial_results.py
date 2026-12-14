@@ -27,7 +27,7 @@ from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, ar
                                 criteria_digest, execution_body, preregistration_body, register_head_body,
                                 resolve_batch, verify_preregistration)
 from asmh.evals.trials import TrialRegister
-from tests.dev.test_vertical_slice_protocol import _cred, _ready, _ten, all_qualified, approved, proto, trust
+from tests.dev.test_vertical_slice_protocol import HARNESS, _cred, _ready, _ten, all_qualified, approved, proto, trust
 
 BATCH = "batch-7"
 SERVICE = "asmh-evaluation-runner"
@@ -71,7 +71,7 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     body = preregistration_body(p, batch_id=BATCH, slice_ids=list(slices), budgets={a: 1000.0 for a in arms},
                                 arm_configurations=configurations(p, slices),
                                 qa_preparation_minutes={s: 30.0 for s in slices}, environment_digest=ENV,
-                                grading=grading_plan(p, slices), registrar=signer[0],
+                                grading=grading_plan(p, slices), harness_candidate=HARNESS, registrar=signer[0],
                                 registered_at="2026-12-14T08:00:00Z")
     if edit:
         edit(body)
@@ -129,7 +129,8 @@ class World:
                                   usage={"model_usd": 0.5, "recovered_usd": 0.0, "infra_usd": 0.25,
                                          "optimisation_usd": 0.0},
                                   human_minutes={"approval_review": 1.0 if human else 2.0, "fallback_qa": 0.0},
-                                  project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z")
+                                  project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z",
+                                  harness_candidate=HARNESS)
             if body_edit:
                 body_edit(body)
             rec = _sign(SERVICE, R.EVALUATION_SERVICE, EXECUTION_FORMAT, body)
@@ -195,7 +196,7 @@ def good(p):
 
 
 def _kw(p):
-    return dict(review=approved(p), qualifications=all_qualified(p))
+    return dict(review=approved(p), qualifications=all_qualified(p), trust=trust())
 
 
 # ---------------------------------------------------------------------------------------------- acceptance

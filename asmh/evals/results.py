@@ -114,12 +114,14 @@ def expected_inventory(p: Mapping[str, Any], batch_id: str, slice_ids: Sequence[
 def preregistration_body(p: Mapping[str, Any], *, batch_id: str, slice_ids: Sequence[str],
                          budgets: Mapping[str, float], arm_configurations: Mapping[str, Mapping[str, Any]],
                          qa_preparation_minutes: Mapping[str, float], environment_digest: str,
-                         grading: Mapping[str, Any], registrar: str, registered_at: str) -> dict:
+                         grading: Mapping[str, Any], harness_candidate: Mapping[str, str], registrar: str,
+                         registered_at: str) -> dict:
     """What the owner signs before the batch: the exact trial inventory, each arm's budget and configuration (its
     settings and their digest, isolation class, model provenance and model id, mandatory controls), the one
     benchmark environment digest every trial runs in (M02), and the frozen grading of every task: the grader
     identity and, per task, the hidden suite digest and the digest of its criterion ids (M03; the criteria themselves
-    are protected inputs)."""
+    are protected inputs), and the exact harness candidate {commit, tree} every trial runs (CP15-03: the slice
+    qualifications must be for it)."""
     from asmh.evals.protocol import protocol_digest
     return {"format_body": PREREG_FORMAT, "batch_id": batch_id, "protocol_digest": protocol_digest(p),
             "slices": sorted(slice_ids), "inventory": expected_inventory(p, batch_id, sorted(slice_ids)),
@@ -127,7 +129,7 @@ def preregistration_body(p: Mapping[str, Any], *, batch_id: str, slice_ids: Sequ
             "arm_configurations": {k: thaw(v) for k, v in sorted(arm_configurations.items())},
             "qa_preparation_minutes": {k: float(v) for k, v in sorted(qa_preparation_minutes.items())},
             "environment_digest": environment_digest, "grading": thaw(grading),
-            "registrar": registrar, "registered_at": registered_at}
+            "harness_candidate": thaw(harness_candidate), "registrar": registrar, "registered_at": registered_at}
 
 
 def arm_configuration(settings: Mapping[str, Any], *, model_id: str, isolation: str = REQUIRED_ISOLATION,
@@ -154,11 +156,14 @@ class Preregistration:
     digest: str
     environment_digest: str = ""
     grading: Mapping[str, Any] = field(default_factory=FrozenDict)
+    harness_candidate: Mapping[str, str] = field(default_factory=FrozenDict)
+    snapshot_digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
     def verified(self) -> bool:
-        return self._seal is _SEALED
+        from asmh.evals.protocol import snapshot_intact
+        return snapshot_intact(self, _SEALED, "snapshot_digest")
 
     def entry(self, trial_id: str) -> Mapping[str, Any] | None:
         return next((e for e in self.inventory if e["trial_id"] == trial_id), None)
@@ -255,9 +260,12 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
         raise PolicyDenied("trial preregistration: QA preparation minutes are required for exactly its slices")
     if not body.get("registered_at"):
         raise PolicyDenied("trial preregistration: registration time required")
-    return Preregistration(str(body["batch_id"]), body["protocol_digest"], tuple(sorted(slices)),
-                           freeze(body["inventory"]), freeze(budgets), freeze(confs), freeze(qa), record_digest(body),
-                           body["environment_digest"], freeze(g), _seal=_SEALED)
+    from asmh.evals.protocol import _candidate, seal_snapshot
+    cand = _candidate(body.get("harness_candidate"))
+    return seal_snapshot(Preregistration(str(body["batch_id"]), body["protocol_digest"], tuple(sorted(slices)),
+                                         freeze(body["inventory"]), freeze(budgets), freeze(confs), freeze(qa),
+                                         record_digest(body), body["environment_digest"], freeze(g), freeze(cand)),
+                         _SEALED, "snapshot_digest")
 
 
 # ------------------------------------------------------------------ per-trial execution (N03, N04)
@@ -265,7 +273,8 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
                    environment_digest: str, outcome: str, infrastructure_failure: bool,
                    grading: Mapping[str, Any] | None, isolation: str, model: str, model_id: str,
                    controls: Sequence[str], usage: Mapping[str, float], human_minutes: Mapping[str, float],
-                   project_id: str | None, service: str, completed_at: str) -> dict:
+                   project_id: str | None, service: str, completed_at: str,
+                   harness_candidate: Mapping[str, str]) -> dict:
     """What the evaluation service that ran and graded one trial signs. `grading` is the criterion-level result of
     the frozen grader: {grader, suite_digest, task, candidate (the exact product commit graded), criteria: {id: PASS |
     FAIL}}. No score is signed: the binary primary endpoint and the descriptive coverage are derived from the criteria
@@ -279,7 +288,8 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
             "model_id": model_id, "controls": sorted(controls),
             "usage": {k: float(usage.get(k, 0.0)) for k in USAGE_KEYS},
             "human_minutes": {k: float(human_minutes.get(k, 0.0)) for k in PER_TRIAL_PARTS},
-            "project_id": project_id, "service": service, "completed_at": completed_at}
+            "project_id": project_id, "service": service, "completed_at": completed_at,
+            "harness_candidate": thaw(harness_candidate)}
 
 
 def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
@@ -311,6 +321,8 @@ def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
         raise PolicyDenied(f"trial execution: human minutes are exactly {list(PER_TRIAL_PARTS)} >= 0")
     if not _SHA.match(str(body.get("environment_digest"))) or not body.get("outcome"):
         raise PolicyDenied("trial execution: outcome and environment digest required")
+    from asmh.evals.protocol import _candidate
+    _candidate(body.get("harness_candidate"))
     return body
 
 
@@ -352,6 +364,8 @@ class ResolvedBatch:
     clearance: Any
     population_digest: str
     count: int
+    harness_candidate: Mapping[str, str] = field(default_factory=FrozenDict)   # CP15-03: the preregistered harness
+    environment_digest: str = ""                                               # and its one environment (M02)
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -363,7 +377,8 @@ class ResolvedBatch:
                 "outcomes": thaw(self.outcomes), "executions": thaw(self.executions), "problems": list(self.problems),
                 "clearance": getattr(self.clearance, "completion_digest", None),
                 "blocked": sorted(getattr(self.clearance, "blocked_trials", ())),
-                "population_digest": self.population_digest, "count": self.count}
+                "population_digest": self.population_digest, "count": self.count,
+                "harness_candidate": thaw(self.harness_candidate), "environment_digest": self.environment_digest}
 
     @property
     def verified(self) -> bool:
@@ -439,6 +454,9 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
         missing = sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
         if missing:
             problems.append(f"trial {t}: mandatory controls {missing} not in force (M01, N04)")
+        if thaw(body.get("harness_candidate")) != thaw(pre.harness_candidate):
+            problems.append(f"trial {t}: ran harness {body.get('harness_candidate')}, not the batch's preregistered "
+                            f"candidate {thaw(pre.harness_candidate)} (CP15-03)")
         if body["environment_digest"] != pre.environment_digest:
             problems.append(f"trial {t}: ran in environment {body['environment_digest']}, the batch's preregistered "
                             f"environment is {pre.environment_digest} (M02)")
@@ -501,7 +519,8 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
                                  for a, ts in d.items()})
     res = ResolvedBatch(pre.batch_id, pre.protocol_digest, pre.slices, register.digest, pre.digest,
                         by_index(scores), by_index(cover), MappingProxyType(dict(records)), freeze(outcomes), freeze(evidence),
-                        tuple(problems), clearance, batch.population_digest, len(register))
+                        tuple(problems), clearance, batch.population_digest, len(register),
+                        pre.harness_candidate, pre.environment_digest)
     object.__setattr__(res, "digest", record_digest(res.content()))
     object.__setattr__(res, "_seal", _SEALED)
     return res
