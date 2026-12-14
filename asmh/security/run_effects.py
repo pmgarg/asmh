@@ -26,6 +26,8 @@ import time
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import Conflict, NotFound, PolicyDenied, thaw
+from asmh.security.agent_vm import CONTAINER_ISOLATION_CLASS, ISOLATION_CLASS, IsolationRecorder
+from asmh.security.agent_vm import KIND as AGENT_VM_KIND
 from asmh.security.identity import EngineRunLeases
 from asmh.security.roles import (PRIMARY_INPUT, VERIFICATION_PROFILES, VmPlan, host_path_problems, plan_vm, role_matrix,
                                  workspace_problems)
@@ -128,6 +130,15 @@ class SandboxManager:
             "stores": {d["drive_id"]: "ro" if d["is_read_only"] else "rw" for d in plan.drives},
             **({"workspace": dict(thaw(ws))} if ws is not None else {}), "backend": info},
             project_id=run.data.get("project_id"), actor=ACTOR, idempotency_key=f"create:{run_id}")
+        if info.get("isolation_class") == CONTAINER_ISOLATION_CLASS:
+            # CP15-01: a container sandbox is recorded as what it is, so no resolver can mistake it for a microVM.
+            prev, _ver = IsolationRecorder(self.engine).current(run_id)
+            if prev is None:
+                IsolationRecorder(self.engine).write(run_id, {
+                    "status": "CONTAINER", "isolation_class": CONTAINER_ISOLATION_CLASS,
+                    "executor": str(info.get("kind") or "container"), "profile": prof})
+        elif info.get("kind") == AGENT_VM_KIND and info.get("isolation_class") != ISOLATION_CLASS:
+            raise PolicyDenied(f"run {run_id}: microVM backend description without isolation class (fail closed)")
 
     def destroy(self, run_id: str, *, reason: str) -> None:
         run, _task, rec = _run_and_task(self.engine, run_id)

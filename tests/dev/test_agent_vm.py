@@ -1,0 +1,304 @@
+"""Review 15 CP15-01 / CP15-08: agent runs in Firecracker microVMs (asmh/security/agent_vm.py), host-side parts.
+
+The boot itself needs /dev/kvm and runs on the KVM runner (tools/role_sandbox.py `agent` exercise, workflow
+kvm-role-sandbox). Here: the flags the adapters build are translated exactly or refused, the VM config check, the
+isolation record and its resolver, the pins, the rootfs cache identity (an altered cached image is rebuilt, never
+booted), the copy-back of rw drives, and that no host without KVM ever falls back to a container. The image source
+in the rootfs tests is a scripted `docker` (image inspect/create/export of a tiny tree); mkfs.ext4 and debugfs are
+the real tools."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from asmh.adapters.container.compat import sandbox_flags
+from asmh.core.api import InMemoryStateStore, PolicyDenied, TransitionEngine, ValidationError, new_id, thaw
+from asmh.security import agent_vm as av
+from asmh.security.api import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA256, KERNEL_SHA256, IsolationRecorder,
+                               MicrovmRuntime, MicrovmSandboxBackend, SandboxManager, isolation_problems)
+
+PRJ = new_id("prj")
+ACT = {"id": "t", "kind": "service"}
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def world(role="builder"):
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    tid, rid = new_id("tsk"), new_id("run")
+    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"role": role})
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+    return eng, rid
+
+
+# ------------------------------------------------------------------------------------------------ pins and names
+def test_pins_are_the_bench_env_pins():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import bench_env
+    assert FIRECRACKER_SHA256 == "sha256:" + bench_env.FC_BINARY_SHA256
+    assert KERNEL_SHA256 == "sha256:" + bench_env.PINS["vmlinux"][1]
+    assert av.FIRECRACKER_VERSION == bench_env.FC_VERSION
+    from asmh.verify import microvm
+    assert (microvm.FIRECRACKER_SHA256, microvm.KERNEL_SHA256) == (FIRECRACKER_SHA256, KERNEL_SHA256)
+
+
+def test_run_names_round_trip_to_run_ids():
+    rid = new_id("run")
+    assert av.run_id_of(av.name_for(rid)) == rid
+    assert av.run_id_of("asmh-once-abc") is None and av.run_id_of("asmh-run_x") is None
+
+
+# ------------------------------------------------------------------------------------------------ flags
+def test_compat_sandbox_flags_translate_exactly(tmp_path):
+    ws, bundle, sock = tmp_path / "ws", tmp_path / "bundle", tmp_path / "sock"
+    for d in (ws, bundle, sock):
+        d.mkdir()
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(sock / "control.sock"))
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}")
+    flags = sandbox_flags(network="none", workspace=ws, workspace_mode="rw", bundle=bundle)
+    flags += ["-v", f"{sock}:/asmh/sock:rw", "-v", f"{cfg}:/asmh/run/config.json:ro", "-e", "PYTHONPATH=/asmh/src"]
+    spec = av.parse_flags(flags)
+    s.close()
+    assert spec.read_only and spec.network == "none" and spec.workdir == "/workspace"
+    assert (spec.uid, spec.gid) == (os.getuid(), os.getgid()) and spec.mem_mib == 1024
+    assert spec.env == {"HOME": "/tmp", "PYTHONPATH": "/asmh/src"}
+    assert spec.tmpfs == [("/tmp", "rw,size=64m,mode=1777")]
+    kinds = {m["guest"]: (m["kind"], m["mode"]) for m in spec.mounts}
+    assert kinds == {"/workspace": ("dir", "rw"), "/task/context-bundle": ("dir", "ro"),
+                     "/asmh/sock": ("sockets", "rw"), "/asmh/run/config.json": ("file", "ro")}
+
+
+@pytest.mark.parametrize("flags, exc", [
+    (["--network", "bridge"], PolicyDenied),
+    (["--network", "host"], PolicyDenied),
+    (["--privileged", "x"], ValidationError),
+    (["--device", "/dev/kvm"], ValidationError),
+    (["-p", "8080:80"], ValidationError),
+    (["-v", "relative:/x"], ValidationError),
+    (["-v", "/a:/b:z"], ValidationError),
+    (["--network"], ValidationError),
+])
+def test_unsupported_or_network_flags_are_refused(flags, exc):
+    with pytest.raises(exc):
+        av.parse_flags(flags)
+
+
+# ------------------------------------------------------------------------------------------------ VM config
+def good_cfg():
+    return {"boot-source": {"kernel_image_path": "k", "boot_args": av.BOOT_ARGS},
+            "drives": [{"drive_id": "rootfs", "path_on_host": "r", "is_root_device": True, "is_read_only": True},
+                       {"drive_id": "spec", "path_on_host": "s", "is_root_device": False, "is_read_only": True}],
+            "machine-config": {"vcpu_count": 2, "mem_size_mib": 2048},
+            "vsock": {"guest_cid": av.GUEST_CID, "uds_path": "/x/v.sock"}}
+
+
+def test_agent_vm_config_check():
+    assert av.agent_vm_config_problems(good_cfg(), [1024, 1025]) == []
+    bad = []
+    c = good_cfg(); c["network-interfaces"] = [{"iface_id": "eth0", "host_dev_name": "tap0"}]; bad.append(c)
+    c = good_cfg(); c["mmds-config"] = {}; bad.append(c)
+    c = good_cfg(); c["drives"][0]["is_read_only"] = False; bad.append(c)
+    c = good_cfg(); c["drives"] = c["drives"][::-1]; bad.append(c)
+    c = good_cfg(); c["vsock"]["guest_cid"] = 2; bad.append(c)
+    c = good_cfg(); c["boot-source"]["boot_args"] = "console=ttyS0"; bad.append(c)
+    for c in bad:
+        assert av.agent_vm_config_problems(c, [1024]), c
+    assert av.agent_vm_config_problems(good_cfg(), [1024, 2000])
+    assert av.agent_vm_config_problems(good_cfg(), [1024, 1025, 1026, 1027, 1028])
+
+
+# ------------------------------------------------------------------------------------------------ the record
+def exited():
+    r = {"status": "EXITED", "isolation_class": "MICROVM", "executor": "firecracker",
+         "firecracker": {"version": av.FIRECRACKER_VERSION, "sha256": FIRECRACKER_SHA256},
+         "kernel": {"sha256": KERNEL_SHA256}, "rootfs": {"sha256": "sha256:" + "a" * 64, "source_image": "sha256:b"},
+         "guest_files": {av.INIT_PATH: "sha256:" + "c" * 64},
+         "vm": {"vcpu": 2, "mem_mib": 2048, "network": "none", "boot_args": av.BOOT_ARGS, "drives": [],
+                "vsock_ports": [1024, 1025]}, "config_digest": "sha256:" + "d" * 64}
+    r["identity_digest"] = av.identity_digest(r)
+    return r
+
+
+def test_isolation_resolver_accepts_only_an_exited_pinned_microvm():
+    assert isolation_problems(exited()) == []
+    assert isolation_problems(None)
+    for mutate in (lambda r: r.update(status="BOOTING"), lambda r: r.update(status="TAMPERED"),
+                   lambda r: r.update(isolation_class=CONTAINER_ISOLATION_CLASS),
+                   lambda r: r["kernel"].update(sha256="sha256:" + "0" * 64),
+                   lambda r: r["firecracker"].update(sha256="sha256:" + "0" * 64),
+                   lambda r: r["rootfs"].update(sha256="sha256:" + "9" * 64),      # digest no longer recomputes
+                   lambda r: r["vm"].update(network="tap0")):
+        r = json.loads(json.dumps(exited()))
+        mutate(r)
+        assert isolation_problems(r), r
+
+
+def test_recorder_writes_versioned_records_as_the_sandbox_manager():
+    eng, rid = world()
+    rec = IsolationRecorder(eng)
+    rec.write(rid, {**exited(), "status": "BOOTING"})
+    rec.write(rid, exited())
+    data, ver = rec.current(rid)
+    assert ver == 2 and data["status"] == "EXITED" and data["run_id"] == rid and isolation_problems(data) == []
+    with eng.store.read() as u:
+        evs = [e for e in u.events.since(0) if e.envelope["subject"]["id"] == rid
+               and e.envelope["subject"]["type"] == "record:run_isolation"]
+    assert len(evs) == 2 and all(thaw(e.envelope.get("actor")) == av.ACTOR for e in evs)
+    with pytest.raises(PolicyDenied):
+        rec.write(new_id("run"), exited())                         # no run record: no microVM
+
+
+def test_container_sandboxes_are_recorded_as_not_microvm():
+    eng, rid = world()
+
+    class ContainerBackend:
+        def host_paths(self, run_id, profile):
+            return {"workspace": f"/srv/{run_id}/ws", "context_bundle": f"/srv/{run_id}/cb"}
+
+        def create(self, run_id, plan):
+            return {"kind": "container", "isolation_class": CONTAINER_ISOLATION_CLASS}
+
+        def destroy(self, run_id, *, reason):
+            pass
+
+    SandboxManager(eng, ContainerBackend()).create(rid)
+    data, _ = IsolationRecorder(eng).current(rid)
+    assert data["isolation_class"] == CONTAINER_ISOLATION_CLASS and data["status"] == "CONTAINER"
+    assert isolation_problems(data)
+
+
+def test_microvm_backend_description_and_host_paths(tmp_path):
+    eng, rid = world()
+    be = MicrovmSandboxBackend(MicrovmRuntime(tmp_path / "art", tmp_path / "runs"),
+                               lambda r, store: str(tmp_path / r / store))
+    assert set(be.host_paths(rid, "builder")) == {"workspace", "context_bundle"}
+    SandboxManager(eng, be).create(rid)
+    from asmh.security.api import sandbox_plan
+    assert sandbox_plan(eng, rid)["backend"] == {"kind": "microvm", "isolation_class": "MICROVM",
+                                                 "executor": "firecracker"}
+    assert IsolationRecorder(eng).current(rid) == (None, 0)        # the runtime writes it at boot, not the plan
+
+
+# ------------------------------------------------------------------------------------------------ fail closed
+def test_no_kvm_or_unpinned_artefacts_never_fall_back(tmp_path):
+    art = tmp_path / "art"
+    art.mkdir()
+    (art / "firecracker").write_bytes(b"not firecracker")
+    (art / "vmlinux").write_bytes(b"not the kernel")
+    rt = MicrovmRuntime(art, tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    ok, err = rt.start_detached(av.name_for(new_id("run")), "img", ["true"], ["--network", "none", "--read-only"])
+    assert not ok and "pinned" in err
+    assert rt.run_once("img", ["true"], ["--network", "none", "--read-only"], 5)[0] == 125
+
+
+def test_agent_runs_need_the_recorder(tmp_path, monkeypatch):
+    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs")
+    monkeypatch.setattr(rt, "_pinned", lambda: (Path("/fc"), Path("/k")))
+    ok, err = rt.start_detached(av.name_for(new_id("run")), "img", ["true"], ["--network", "none", "--read-only"])
+    assert not ok and "recorder" in err
+
+
+# ------------------------------------------------------------------------------------------------ rootfs identity
+def fake_docker(tmp_path: Path) -> Path:
+    """Scripted image source: one image whose export is a tiny tree with /usr/bin/python3."""
+    src = tmp_path / "image-tree"
+    (src / "usr" / "bin").mkdir(parents=True, exist_ok=True)
+    (src / "usr" / "bin" / "python3").write_text("#!/bin/true\n")
+    (src / "etc").mkdir(exist_ok=True)
+    (src / "etc" / "os-release").write_text("ID=test\n")
+    script = tmp_path / "docker"
+    script.write_text(f"""#!{sys.executable}
+import json, subprocess, sys
+a = sys.argv[1:]
+if a[:2] == ["image", "inspect"]:
+    print("sha256:" + "1" * 64 if a[3] == "{{{{.Id}}}}" else json.dumps({{"Env": ["PATH=/usr/bin"]}}))
+elif a[0] == "create":
+    print("cid")
+elif a[0] == "export":
+    sys.stdout.flush()
+    subprocess.run(["tar", "-c", "-C", {str(src)!r}, "."], stdout=sys.stdout.buffer)
+elif a[0] == "rm":
+    pass
+else:
+    sys.exit(2)
+""")
+    script.chmod(0o755)
+    return script
+
+
+def test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity(tmp_path):
+    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    targets = [("dir", "/workspace"), ("file", "/asmh/run/config.json"), ("dir", "/asmh/sock")]
+    img, sha, image_id = rt.rootfs("img", targets)
+    assert image_id == "sha256:" + "1" * 64 and av.sha256_file(img) == sha
+    init = av._debugfs_cat(img, av.INIT_PATH)
+    assert init.startswith("#!/usr/bin/python3\n") and init.endswith(av.INIT_SRC.read_text())
+    for p in ("/workspace", "/asmh/sock", "/spec", "/status", "/asmh-files/vdd"):
+        st = subprocess.run(["debugfs", "-R", f"stat {p}", str(img)], capture_output=True, text=True)
+        assert "Type: directory" in st.stdout, p
+    assert av._debugfs_cat(img, "/asmh/run/config.json") == ""
+    assert rt.rootfs("img", targets) == (img, sha, image_id)                     # cache hit
+    img2, _sha2, _ = rt.rootfs("img", targets + [("dir", "/other")])
+    assert img2 != img                                                           # mount points are in the key
+
+
+def test_an_altered_cached_rootfs_is_rebuilt_never_booted(tmp_path):
+    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    img, sha, _ = rt.rootfs("img", [("dir", "/workspace")])
+    with open(img, "r+b") as f:
+        f.seek(4096 * 3)
+        f.write(b"tampered")
+    tampered = av.sha256_file(img)
+    assert tampered != sha
+    img2, sha2, _ = rt.rootfs("img", [("dir", "/workspace")])
+    assert sha2 == av.sha256_file(img2) != tampered
+    assert json.loads((img2.parent / "rootfs.json").read_text())["sha256"] == sha2
+
+
+# ------------------------------------------------------------------------------------------------ copy-back
+def test_rw_drive_is_copied_back_and_replaces_the_host_tree(tmp_path):
+    seed = tmp_path / "seed"
+    (seed / "pkg").mkdir(parents=True)
+    (seed / "pkg" / "a.py").write_text("print(1)\n")
+    (seed / "new.txt").write_text("from the guest\n")
+    img = tmp_path / "ws.ext4"
+    av.make_drive(img, seed)
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "stale.txt").write_text("deleted in the guest\n")
+    av._copy_back(img, host, tmp_path / "scratch")
+    assert sorted(p.relative_to(host).as_posix() for p in host.rglob("*")) == ["new.txt", "pkg", "pkg/a.py"]
+    assert (host / "pkg" / "a.py").read_text() == "print(1)\n"
+    assert not stat.S_ISLNK(os.lstat(host / "new.txt").st_mode)
+
+
+def test_image_symlinks_are_never_followed_on_the_host(tmp_path):
+    tree = tmp_path / "tree"
+    (tree / "usr" / "bin").mkdir(parents=True)
+    outside = tmp_path / "host-dir"
+    outside.mkdir()
+    (tree / "workspace").symlink_to(outside)                       # an image symlink to an absolute (host) path
+    (tree / "etc").symlink_to("/etc")
+    with pytest.raises(ValidationError):
+        av.in_tree(tree, "/workspace", make=True)
+    with pytest.raises(ValidationError):
+        av.in_tree(tree, "/etc/passwd")
+    with pytest.raises(ValidationError):
+        av.in_tree(tree, "/usr/../etc")
+    (tree / "file").write_text("x")
+    with pytest.raises(ValidationError):
+        av.in_tree(tree, "/file", make=True)
+    assert av.in_tree(tree, "/a/b", make=True) == tree / "a" / "b" and (tree / "a" / "b").is_dir()
+    assert list(outside.iterdir()) == []
+    (tree / "opt" / "venv").mkdir(parents=True)
+    (tree / "opt" / "venv" / "bin").symlink_to("/usr/bin")
+    (tree / "usr" / "bin" / "python3").symlink_to("python3.12")
+    assert av.MicrovmRuntime._guest_python(tree, {"Env": ["PATH=/opt/venv/bin:/usr/bin"]}) == "/usr/bin/python3"
