@@ -36,8 +36,15 @@ class ContainerAdapter(AdapterBase):
                  capabilities: Sequence[str] | None = None, tools: Sequence[str] = DEFAULT_TOOLS,
                  max_context_tokens: int = 200_000, clock: Callable[[], datetime] = utcnow,
                  sandbox_plan: Callable[[str], Mapping[str, Any] | None] | None = None,
-                 profile_of: Callable[[Mapping[str, Any]], str | None] | None = None):
+                 profile_of: Callable[[Mapping[str, Any]], str | None] | None = None, runtime: Any = None):
         super().__init__(bundle_resolver=bundle_resolver, clock=clock)
+        # CP15-01: what runs the sandbox. Default: the container CLI (compat, KIND "container"); for evaluation runs a
+        # launcher with the same interface that boots a Firecracker microVM (B's asmh.security agent-VM, KIND
+        # "microvm"). The docker-style flags (compat.sandbox_flags) are the same either way.
+        self.rt = runtime if runtime is not None else compat
+        self.isolation = str(getattr(self.rt, "KIND", ""))
+        if self.isolation not in ("container", "microvm"):
+            raise LaunchRefused(f"sandbox runtime of unknown kind {self.isolation!r}")
         self.sandbox_plan = sandbox_plan          # C19 plan reader (B's sandbox_plan); the composition passes it
         self.image, self.argv, self.network = image, list(runtime_argv), network
         self.root = Path(workspace_root).resolve()
@@ -45,8 +52,8 @@ class ContainerAdapter(AdapterBase):
         # Default declaration is honest about what the configuration enforces; tests may declare more on purpose.
         self._caps = list(capabilities) if capabilities is not None else (
             list(SANDBOX_CAPS) + ["cancel"] if network == "none" else ["cancel"])
-        self._version = compat.engine_version()
-        if not compat.version_supported(self._version):
+        self._version = (self.rt.engine_version() if hasattr(self.rt, "engine_version") else compat.engine_version())
+        if hasattr(self.rt, "version_supported") and not self.rt.version_supported(self._version):
             raise LaunchRefused(f"container engine {self._version} outside the supported range")
         self._bundles = Path(tempfile.mkdtemp(prefix="asmh-bundles-"))
         self._stores = Path(tempfile.mkdtemp(prefix="asmh-stores-"))
@@ -55,10 +62,12 @@ class ContainerAdapter(AdapterBase):
         self.profile_of = profile_of
 
     def _declaration(self) -> dict[str, Any]:
-        config = {"image": self.image, "argv": self.argv, "network": self.network, "code": _code_digest()}
-        return {"runtime": {"name": f"docker:{self.image}", "version": self._version},
+        config = {"image": self.image, "argv": self.argv, "network": self.network, "code": _code_digest(),
+                  "isolation": self.isolation}        # a container qualification never qualifies a microVM, nor back
+        return {"runtime": {"name": f"{'docker' if self.isolation == 'container' else 'microvm'}:{self.image}",
+                            "version": self._version},
                 "adapter": {"name": ADAPTER_NAME, "version": ADAPTER_VERSION, "digest": record_digest(config)},
-                "transport": "cli", "capabilities": self._caps, "tools": self._tools, "sandbox_types": ["container"],
+                "transport": "cli", "capabilities": self._caps, "tools": self._tools, "sandbox_types": [self.isolation],
                 "policy_hooks": [], "lifecycle_hooks": [], "middleware_contract_versions": ["1.0"],
                 "resume": "none", "telemetry": "jsonl", "model_profiles": self._profiles,
                 "subagents": {"supported": False, "inherit_policy": True}, "max_context_tokens": self._max_ctx}
@@ -114,7 +123,7 @@ class ContainerAdapter(AdapterBase):
             ws, bf = None, None
             mounts = {store: (str(self.store_dir(store, rid)), "ro")}
         if self.sandbox_plan is not None:           # no container outside the run's recorded C19 plan
-            problems = plan_mount_problems(self.sandbox_plan(rid), mounts, network=self.network)
+            problems = plan_mount_problems(self.sandbox_plan(rid), mounts, network=self.network, kind=self.isolation)
             if problems:
                 raise LaunchRefused("SANDBOX_PLAN_MISMATCH: " + "; ".join(problems[:3]))
         if store is None:
@@ -125,13 +134,13 @@ class ContainerAdapter(AdapterBase):
             d = self._fill_store(store, rid, bundle)
             flags = compat.sandbox_flags(network=self.network, workspace=None, workspace_mode="ro", bundle=None,
                                          store=(d, STORE_MOUNT[store]))
-        name = compat.name_for(rid)
-        if compat.exists(name):                   # a previous delivery already started it: the ack is the same
+        name = self.rt.name_for(rid)
+        if self.rt.exists(name):                   # a previous delivery already started it: the ack is the same
             return
         flags += self._run_flags(request, bundle)
-        ok, err = compat.start_detached(name, self.image, self._run_argv(request), flags)
+        ok, err = self.rt.start_detached(name, self.image, self._run_argv(request), flags)
         if not ok:
-            raise LaunchRefused(f"container start failed: {err}")
+            raise LaunchRefused(f"{self.isolation} start failed: {err}")
 
     def _run_flags(self, request: Mapping[str, Any], bundle: bytes) -> list[str]:
         """Extra container flags for one run (mounts, environment); none for the plain container adapter."""
@@ -144,19 +153,19 @@ class ContainerAdapter(AdapterBase):
         raise ResumeImpossible("NO_SESSION_RESUME")
 
     def _cancel(self, request: Mapping[str, Any], timeout_s: float) -> str | None:
-        name = compat.name_for(request["run_id"])
-        compat.stop(name, int(min(timeout_s, 10)))
-        if compat.running(name):
+        name = self.rt.name_for(request["run_id"])
+        self.rt.stop(name, int(min(timeout_s, 10)))
+        if self.rt.running(name):
             raise CancelDeadlineMissed("container still running after stop")
-        compat.remove(name)
+        self.rt.remove(name)
         return None
 
     # --------------------------------------------------------------------------- sandbox and probe target
     def alive(self, run_id: str) -> bool:
-        return compat.running(compat.name_for(run_id))
+        return self.rt.running(self.rt.name_for(run_id))
 
     def destroy(self, run_id: str, *, reason: str) -> None:
-        compat.remove(compat.name_for(run_id))
+        self.rt.remove(self.rt.name_for(run_id))
         for store in STORE_MOUNT:
             d = self._stores / store / run_id
             if d.is_dir() and not d.is_symlink():
@@ -166,7 +175,7 @@ class ContainerAdapter(AdapterBase):
     def exec(self, argv: list[str], *, workspace: Path, workspace_mode: str, timeout_s: float) -> tuple[int, str]:
         flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode=workspace_mode,
                                      bundle=None)
-        return compat.run_once(self.image, argv, flags, timeout_s)
+        return self.rt.run_once(self.image, argv, flags, timeout_s)
 
     def host_address(self) -> str:
         return compat.bridge_gateway()

@@ -1,0 +1,162 @@
+"""Checkpoint 15 (C): the runtime's qualification and isolation are enforced by the plane's own execution boundary,
+not only by the trial harness.
+
+* C1: RuntimeCatalogue(qualification_of=) never offers an unqualified runtime, so T03 (runtime_negotiable) and R01
+  (RunLauncher, also for a run whose runtime was chosen earlier) refuse it, and the adapter manager's runtime.start
+  refuses it even when R01 was fired by someone else: the adapter is never called.
+* CP15-01: the adapter's sandbox launcher is a seam (container CLI or B's microVM launcher, KIND); a run whose C19
+  plan was made for the other kind of backend never starts; an evaluation PiTrial refuses a container runtime and
+  ContainerSandboxBackend."""
+from __future__ import annotations
+
+import pytest
+
+from asmh.adapters.container import compat
+from asmh.adapters.container.sandbox import ContainerSandboxBackend, plan_mount_problems
+from asmh.core.api import PolicyDenied, PreconditionFailed, thaw
+from tests.dev.test_integration_flow import to_implementation
+from tests.dev.test_runflow import plat  # noqa: F401 (fixture)
+
+
+def _requested(p):
+    _, impl = to_implementation(p)
+    p.tick()
+    t = p.proj("task", impl)
+    return impl, t.data.get("current_run_id"), t
+
+
+def test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task(plat):
+    from tests.dev.test_integration_flow import PROJECT_BUDGET, SVC, fire_project
+    from asmh.core.api import new_id
+    plat.catalogue.qualification_of = lambda decl: "not qualified in this composition"
+    sel = plat.catalogue.select({"required_policies": ["cancel"]})
+    assert sel.runtime is None and "not qualified" in sel.reason
+    plat.prj = new_id("prj")
+    plat.eng.create("project", plat.prj, project_id=plat.prj, actor=SVC, idempotency_key="c",
+                    data={"project_id": plat.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                          "budget": PROJECT_BUDGET})
+    fire_project(plat.eng, plat.prj, "P01", actor=SVC, key="p01")
+    plat.tick()
+    disc = plat.task_of("DISCOVERY")
+    assert disc.state == "READY" and not disc.data.get("current_run_id")    # T03 runtime_negotiable refused it
+    assert plat.adapter.launches == 0
+    plat.catalogue.qualification_of = None                                # qualified: the same tick leases it
+    plat.tick()
+    assert plat.task_of("DISCOVERY").state == "LEASED"
+
+
+def test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified(plat):
+    impl, run, t = _requested(plat)
+    assert plat.state("execution_run", run) == "REQUESTED"
+    chosen = thaw(plat.proj("execution_run", run).data).get("runtime")
+    plat.catalogue.qualification_of = lambda decl: "qualification expired"
+    with pytest.raises((PolicyDenied, PreconditionFailed), match="not qualified|qualification expired"):
+        plat.launcher.launch(run)
+    if chosen:                                         # the run already named its runtime: R01's own re-check
+        with pytest.raises(PolicyDenied, match="qualification expired"):
+            plat.launcher.launch(run)
+    assert plat.launcher.relaunch_requested() == []                     # recovery leaves it REQUESTED
+    plat.cp.dispatcher.drain()
+    assert plat.state("execution_run", run) == "REQUESTED" and plat.adapter.launches == 0
+    plat.catalogue.qualification_of = None                              # qualified again: it starts
+    plat.launcher.launch(run)
+    plat.cp.dispatcher.drain()
+    assert plat.state("execution_run", run) == "RUNNING" and plat.adapter.launches == 1
+
+
+def test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01(plat):
+    impl, run, t = _requested(plat)
+    plat.launcher.launch(run)                                           # R01 committed while still qualified
+    plat.manager.qualification_of = lambda adapter: "probe record revoked"
+    plat.cp.dispatcher.drain()                                          # runtime.start reaches the manager
+    assert plat.adapter.launches == 0                                    # the adapter was never called
+    assert plat.state("execution_run", run) == "FAILED"
+    with plat.store.read() as u:
+        evs = [e for e in u.events.since(0, project_id=plat.prj) if e.subject_id == run]
+    assert "not qualified: probe record revoked" in str([thaw(e.payload) for e in evs])
+
+
+# ------------------------------------------------------------------------------------------------ CP15-01 seam
+class FakeVm:
+    """Only the launcher interface (B's MicrovmRuntime mirrors compat's)."""
+    KIND = "microvm"
+
+    def __init__(self):
+        self.started = []
+
+    def name_for(self, rid):
+        return f"vm-{rid}"
+
+    def exists(self, name):
+        return False
+
+    def start_detached(self, name, image, argv, flags):
+        self.started.append(name)
+        return True, ""
+
+    def running(self, name):
+        return False
+
+    def stop(self, name, t):
+        pass
+
+    def remove(self, name):
+        pass
+
+    def run_once(self, image, argv, flags, timeout_s):
+        return 0, ""
+
+
+class NotIsolated(FakeVm):
+    KIND = "process"
+
+
+def _trial(tmp_path, **kw):
+    from asmh.adapters.api import PiTrial
+    from tests.dev.test_pi_adapter import PROFILE
+    return PiTrial(root=tmp_path / "t", model_profiles=[PROFILE], probe=False, **kw)
+
+
+class VmBackend:
+    def __init__(self, adapter, *, workspace_ref_of):
+        self.adapter = adapter
+
+
+def test_the_compat_launcher_is_a_container_and_a_microvm_launcher_declares_a_microvm(tmp_path):
+    assert compat.KIND == "container"
+    c = _trial(tmp_path / "c", require_qualification=False)
+    v = _trial(tmp_path / "v", runtime=FakeVm(), require_qualification=False)
+    assert c.adapter.isolation == "container" and c.adapter.declare()["sandbox_types"] == ["container"]
+    assert v.adapter.isolation == "microvm" and v.adapter.declare()["sandbox_types"] == ["microvm"]
+    # a container qualification never stands for the microVM adapter (different adapter digest)
+    assert c.adapter.declare()["adapter"]["digest"] != v.adapter.declare()["adapter"]["digest"]
+    with pytest.raises(Exception, match="unknown kind"):
+        _trial(tmp_path / "x", runtime=NotIsolated(), require_qualification=False)
+    with pytest.raises(PolicyDenied, match="cannot back a 'microvm'"):
+        ContainerSandboxBackend(v.adapter, workspace_ref_of=lambda r: "wt/1")
+
+
+def test_a_plan_made_for_the_other_kind_of_backend_never_starts():
+    rec = {"status": "ACTIVE", "backend": {"kind": "container", "network_enforced": "none"}, "stores": {}}
+    assert any("planned for a 'container' backend, not 'microvm'" in x
+               for x in plan_mount_problems(rec, {}, network="none", kind="microvm"))
+    rec["backend"]["kind"] = "microvm"
+    assert any("planned for a 'microvm' backend, not 'container'" in x
+               for x in plan_mount_problems(rec, {}, network="none"))
+
+
+def test_an_evaluation_trial_refuses_container_isolation(tmp_path):
+    with pytest.raises(PolicyDenied, match="microVM runtime"):
+        _trial(tmp_path / "a", evaluation=True)                                  # the container CLI
+    with pytest.raises(PolicyDenied, match="ContainerSandboxBackend"):
+        _trial(tmp_path / "b", evaluation=True, runtime=FakeVm())                # default backend
+    with pytest.raises(PolicyDenied, match="ContainerSandboxBackend"):
+        _trial(tmp_path / "c", evaluation=True, runtime=FakeVm(), sandbox_backend=ContainerSandboxBackend)
+    with pytest.raises(PolicyDenied, match="requires a current runtime qualification"):
+        _trial(tmp_path / "d", evaluation=True, runtime=FakeVm(), sandbox_backend=VmBackend,
+               require_qualification=False)
+    t = _trial(tmp_path / "e", evaluation=True, runtime=FakeVm(), sandbox_backend=VmBackend)
+    assert t.adapter.isolation == "microvm" and t.evaluation
+    decl = t.adapter.declare()
+    assert t.catalogue.select({}).runtime is None                       # not yet qualified: never offered
+    assert "has not been qualified" in t.catalogue.qualification_problem(decl)

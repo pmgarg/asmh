@@ -37,6 +37,8 @@ class SandboxNotReady(Conflict):
 
 class ContainerSandboxBackend:
     def __init__(self, adapter: Any, *, workspace_ref_of: Callable[[str], str]):
+        if getattr(adapter, "isolation", "container") != "container":     # CP15-01: never a microVM adapter's backend
+            raise PolicyDenied(f"ContainerSandboxBackend cannot back a {adapter.isolation!r} runtime")
         self.adapter, self.workspace_ref_of = adapter, workspace_ref_of
 
     def host_paths(self, run_id: str, profile: str) -> Mapping[str, str]:
@@ -64,14 +66,16 @@ class ContainerSandboxBackend:
         if paths != dict(want):
             raise PolicyDenied("the plan's drives are not the paths this adapter mounts for the run")
         return {"kind": CONTAINER_KIND, "adapter_digest": self.adapter.declare()["adapter"]["digest"],
-                "paths": paths, "network_enforced": enforced}
+                "paths": paths, "network_enforced": enforced,
+                # CP15-01: said explicitly, so an evaluation resolver refuses it rather than by absence
+                "isolation_class": "CONTAINER_NOT_MICROVM"}
 
     def destroy(self, run_id: str, *, reason: str) -> None:
         self.adapter.destroy(run_id, reason=reason)
 
 
 def plan_mount_problems(record: Mapping[str, Any] | None, mounts: Mapping[str, tuple[str, str]], *,
-                        network: str) -> list[str]:
+                        network: str, kind: str = CONTAINER_KIND) -> list[str]:
     """Problems between the run's recorded sandbox plan (asmh.security.api sandbox_plan) and the container the adapter
     is about to create: its mounts ({store: (host_path, mode)}) and its container network. Empty means it may
     start. Fail closed both ways: the network the backend enforced must be the adapter's network now, and it must be
@@ -81,8 +85,8 @@ def plan_mount_problems(record: Mapping[str, Any] | None, mounts: Mapping[str, t
     if record.get("status") != "ACTIVE":
         return [f"sandbox is {record.get('status')}: no container may start for this run"]
     backend = record.get("backend") or {}
-    if backend.get("kind") != CONTAINER_KIND:
-        return ["the run's sandbox was not planned for a container backend"]
+    if backend.get("kind") != kind:          # CP15-01: a microVM runtime never starts on a container plan, nor back
+        return [f"the run's sandbox was planned for a {backend.get('kind')!r} backend, not {kind!r}"]
     stores, paths = dict(record.get("stores") or {}), dict(backend.get("paths") or {})
     out = []
     enforced = backend.get("network_enforced")
