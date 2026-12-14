@@ -46,7 +46,7 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
             calls.append(g)
             return g
         return build
-    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap}
+    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget}
 
 
 def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811

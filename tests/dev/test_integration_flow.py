@@ -2349,6 +2349,9 @@ class PiRuntime:
         # reservation}. No ScriptedAgent then: every model call of every agent run goes to the provider through B's
         # budgeted gateway (PinnedHTTPS), and the trial is development evidence, never a qualified result.
         self.real_model = real_model
+        if real_model is not None:     # the project's budget account is the hard cap on the run's total model spend
+            self.PROJECT_BUDGET = {**self.PROJECT_BUDGET, "cost_usd": float(real_model["budget_usd"])}
+            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": min(1.0, float(real_model["budget_usd"]))}
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
