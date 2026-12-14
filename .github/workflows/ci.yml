@@ -5,7 +5,11 @@ name: ci
 on:
   pull_request:
   push:
-    branches: ["**"]           # every branch, so candidate branches get CI before any PR exists
+    # Every branch except main, so candidate branches get CI before any PR exists. Owner 2026-12-14 18:59 UTC (no CI
+    # twice): main is not re-run on merge. Its protection requires the PR head to be up to date with main and every
+    # required check green on the PR run, so the merge commit's tree is exactly the tree that run tested; main still
+    # runs the full set nightly (schedule) and on dispatch.
+    branches: ["**", "!main"]
   schedule:
     - cron: "17 3 * * *"        # nightly full validator (all checks, all negative tests)
   workflow_dispatch:
@@ -19,7 +23,31 @@ concurrency:
 env:
   UV_FROZEN: "1"
 jobs:
+  gate:
+    # Owner 2026-12-14 18:59 UTC (no CI twice): a branch push whose branch has an open PR runs nothing here, because
+    # that PR's run tests the same head commit. Job names carry " [push]" on push runs, so a skipped push job can never
+    # stand in for a required check (the required checks come from the PR run). If the lookup fails, the push runs.
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, pull-requests: read }
+    outputs: { run: "${{ steps.g.outputs.run }}" }
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          run=true
+          if [ "$EVENT" = push ]; then
+            n=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq length) || n=0
+            if [ "${n:-0}" -gt 0 ]; then run=false; echo "open PR for $BRANCH: its PR run covers this commit"; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   baseline-integrity:
+    name: ${{ github.event_name == 'push' && 'baseline-integrity [push]' || 'baseline-integrity' }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -42,6 +70,9 @@ jobs:
           BASE_BRANCH: ${{ github.base_ref }}
         run: python3 -I tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
   python-shard:
+    name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name == 'push' && ' [push]' || '') }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     # The developer and acceptance suite in 4 parallel shards (owner 2026-12-14 18:14 UTC: CI wall time). The shards
     # split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json) and together run every
     # file exactly once; each refuses any skip or xfail. The required check stays `python` (below), green only when
@@ -83,14 +114,18 @@ jobs:
         with: { name: "test-results-${{ matrix.shard }}", path: "test-results-${{ matrix.shard }}.xml" }
   python:
     # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
-    needs: python-shard
-    if: always()
+    name: ${{ github.event_name == 'push' && 'python [push]' || 'python' }}
+    needs: [gate, python-shard]
+    if: always() && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: All test shards passed
         env: { RESULT: "${{ needs.python-shard.result }}" }
         run: test "$RESULT" = success
   eval-corpus:
+    name: ${{ github.event_name == 'push' && 'eval-corpus [push]' || 'eval-corpus' }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
     # Brownfield tasks run third-party code only inside the offline runner image (--network none, no capabilities).
     runs-on: ubuntu-24.04
@@ -110,6 +145,9 @@ jobs:
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
   formal:
+    name: ${{ github.event_name == 'push' && 'formal [push]' || 'formal' }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     # S0.5.3 (FR-VR-30): TLC on the independent TLA+ models (every injected fault found), then each fault replayed
     # against the reference kernel's regression cases.
     runs-on: ubuntu-24.04
@@ -127,6 +165,9 @@ jobs:
         if: always()
         with: { name: formal, path: "formal-*.json" }
   ajv-differential:
+    name: ${{ github.event_name == 'push' && 'ajv-differential [push]' || 'ajv-differential' }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -135,6 +176,9 @@ jobs:
       - run: npm ci --prefix tools/ajv_check
       - run: node tools/ajv_check/check.js .
   contract-validator:
+    name: ${{ github.event_name == 'push' && 'contract-validator [push]' || 'contract-validator' }}
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -152,7 +196,8 @@ jobs:
     # "require branches to be up to date" keeps that merge result current at promotion.
     # Owner 2026-12-14 18:14 UTC (CI wall time): plain branch pushes run the fast validator above; the full validator
     # runs on every PR into main, on main itself, nightly and on manual dispatch.
-    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
