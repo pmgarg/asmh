@@ -4965,7 +4965,7 @@
    ]
   },
   "S1.9.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py",
@@ -4974,7 +4974,8 @@
     "governance/handoffs/phase1-ws-d-batch-26.md",
     "tests/dev/test_verify_test_jobs.py",
     "tests/dev/test_protected_review_operator.py",
-    "governance/handoffs/phase1-ws-d-batch-29.md"
+    "governance/handoffs/phase1-ws-d-batch-29.md",
+    "governance/handoffs/phase1-ws-d-batch-41.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -5018,13 +5019,14 @@
     "tests/dev/test_verify_test_jobs.py::test_a_requirement_change_needs_a_new_review_and_a_denial_is_not_asked_again",
     "tests/dev/test_verify_test_jobs.py::test_a_review_granted_by_a_non_human_is_refused_by_the_store",
     "tests/dev/test_verify_test_jobs.py::test_review_port_requests_a_reviewer_test_review_bound_to_body_and_requirement",
-    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review"
+    "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review",
+    "tests/dev/test_protected_inventory.py::test_the_inventory_lists_stale_tests_too_with_their_body_digests",
+    "tests/dev/test_protected_inventory.py::test_only_the_controller_and_reviewers_read_the_inventory_and_every_read_is_logged",
+    "tests/dev/test_protected_inventory.py::test_the_persistent_store_serves_the_same_inventory_after_reload"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-29",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-29.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
+    "branch": "phase1/ws-d-batch-41",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-41.md"
    },
    "evidence_scope": "COMPONENT",
    "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
