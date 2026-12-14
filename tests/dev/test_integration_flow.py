@@ -3643,6 +3643,64 @@ def test_a_crash_around_the_manifest_registration_never_drops_the_act_from_the_a
     assert b.population == 1 and b.sample[0]["outcome"] == "REGISTER"
 
 
+def _rewrite_pending(p, rid, **change):
+    """Stand in for a PENDING act that intended another effect than the one committed (test only)."""
+    from asmh.evals.operator import DECISION_RECORD, OPERATOR
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    p.eng.put_record(DECISION_RECORD, rid, {**thaw(rec.data), **change}, project_id=rec.data["project_id"],
+                     actor=dict(OPERATOR), idempotency_key=f"test-rewrite:{rid}:{rec.version}",
+                     expected_version=rec.version)
+
+
+@pytest.mark.parametrize("change", [{"requirements_digest": "sha256:" + "1" * 64},
+                                    {"template_digest": "sha256:" + "2" * 64}, {"template_digest": None}])
+def test_a_pending_manifest_act_reconciles_only_against_its_exact_registration(store, change):
+    """Re-review CP15-06: a PENDING REGISTER_MANIFEST act is finalised only by the operator's registration that binds
+    the act's recorded requirements digest and protocol-approved template; any other registration leaves it PENDING
+    (blocking the audit sample). The finalised record names the matched manifest."""
+    from asmh.evals.operator import DECISION_RECORD
+    p, op, pv, _ = _manifest_world(store)
+    with pytest.raises(_Crash):
+        op.register_manifests(p.prj, _CrashingPort(pv, "register_preattested", "after"))
+    _rewrite_pending(p, p.prj, **change)
+    _fresh_operator(op).reconcile(p.prj, product_validation=pv)
+    assert p.proj(f"record:{DECISION_RECORD}", p.prj).data["outcome"] == "PENDING"
+    q, op2, pv2, _ = _manifest_world(InMemoryStateStore())
+    with pytest.raises(_Crash):
+        op2.register_manifests(q.prj, _CrashingPort(pv2, "register_preattested", "after"))
+    _fresh_operator(op2).reconcile(q.prj, product_validation=pv2)
+    done = q.proj(f"record:{DECISION_RECORD}", q.prj).data
+    m = q.listing("record:runtime_manifest")[0]
+    assert done["outcome"] == "REGISTER" and done["reconciled_effect"] == {"manifest_id": m.entity_id,
+                                                                           "manifest_digest": m.data["digest"]}
+
+
+@pytest.mark.parametrize("change", [{"requirement_version": 99}, {"review_binding_digest": "sha256:" + "3" * 64}])
+def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(store, change):
+    """Re-review CP15-06: a PENDING SPEC_SUBMIT is finalised only by the committed DRAFT -> submitted transition of
+    that requirement at the act's recorded version and review binding, by the operator. A submission of another
+    version or review, or by someone else, never finalises it."""
+    from asmh.evals.operator import DECISION_RECORD, EvaluationOperator, RuleCheck
+    from asmh.evals.api import protocol_digest
+    proto, review = _eval_protocol(None)
+    rc = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    elic = to_requirements(p, evaluation={"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"})
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+    with pytest.raises(_Crash):
+        op.submit_specs(p.prj, _CrashingPort(p.cp.requirements, "submit_attached_spec", "after"))
+    _rewrite_pending(p, rid, **change)
+    _fresh_operator(op).reconcile(p.prj, requirements=p.cp.requirements)
+    assert p.proj(f"record:{DECISION_RECORD}", rid).data["outcome"] == "PENDING"
+    assert p.state("requirement", rid) == "PROPOSED"          # the submission happened; it is not this act's effect
+
+
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store, when):
     """N06 for the other act with an external effect (SPEC_SUBMIT, amendment 1): PENDING before Q01, finalised from
@@ -3671,4 +3729,7 @@ def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store
     rec = p.proj(f"record:{DECISION_RECORD}", rid)
     assert rec.data["outcome"] == "SUBMIT" and p.state("requirement", rid) == "PROPOSED"
     assert out == ([] if when == "after" else [f"submitted SPEC of {rid}"])
+    if when == "after":                                       # CP15-06: the final record names the exact transition
+        eff = rec.data["reconciled_effect"]
+        assert eff["requirement"] == rid and eff["version"] == rec.data["requirement_version"]
     assert [e["outcome"] for e in decision_population(store, [p.prj])] == ["SUBMIT"]
