@@ -1,0 +1,390 @@
+"""C08.3 conservative change-impact analysis (FR-RU-02), producing a K5 `impact-analysis-report`.
+
+```
+seeds     = changed files + definitions containing changed lines + keys of changed configuration files
+affected  = reverse closure of seeds over the index edges, to a FIXPOINT (no depth limit)
+uncertain = dynamic sites that may reach affected code, generated code without known inputs, external interfaces,
+            configuration keys with no static reader, unparsed files mentioning affected names, a stale index,
+            missing or stale coverage
+completeness = COMPLETE iff nothing is uncertain and the fixpoint was reached within the cost limit
+scope     = SELECTED if COMPLETE; EXPANDED (all tests of every affected component and of every consumer of an
+            affected external interface) if APPROXIMATE; FULL_SUITE on a stale index, a hit cost limit or a
+            safety-critical component
+```
+
+Precision choices that cannot lose a dependent: a member access depends on every definition of that name; a changed
+line outside any definition makes the whole file a seed (module-level code runs on import), and members are found by
+their callers. One edge kind is not followed upward: `contains`. A file or type is not affected because one of
+its definitions is (the definition's own dependents are followed instead, and member calls resolve by name to every
+definition); a change to module-level or type-level lines seeds the file or type itself.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from asmh.core.api import ValidationError
+from asmh.repo.coverage import CoverageMap, changed_since
+from asmh.repo.index import HUB_PREFIXES, RepoIndex
+
+COST_LIMIT = 200_000            # graph steps (LLD C08.3, TBC)
+SCHEMA = "artifacts/impact-analysis-report.schema.json"
+COMPONENT_ROOTS = ("src", "packages", "apps", "services", "libs", "lib", "cmd", "internal", "modules", "components",
+                   "crates", "pkg")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+@dataclass
+class Change:
+    base_commit: str
+    head_commit: str
+    lines: dict[str, set[int] | None] = field(default_factory=dict)   # path -> changed base lines; None = whole file
+
+    @property
+    def changed_files(self) -> list[str]:
+        return sorted(self.lines)
+
+
+def diff_change(root: str | Path, base: str, head: str) -> Change:
+    """The change between two commits with the changed lines in BASE coordinates (an insertion counts against the
+    lines around it)."""
+    def git(*a: str) -> str:
+        r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise ValidationError(f"git {' '.join(a)}: {r.stderr.strip()[:200]}")
+        return r.stdout
+    b = git("rev-parse", "--verify", f"{base}^{{commit}}").strip()
+    h = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
+    ch = Change(b, h)
+    cur: str | None = None
+    for line in git("diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", b, h).splitlines():
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
+            cur = m.group(1) if m else None
+            if cur is not None:
+                ch.lines.setdefault(cur, set())
+        elif line.startswith("Binary files") and cur is not None:
+            ch.lines[cur] = None
+        elif cur is not None and (m := _HUNK.match(line)):
+            a, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            s = ch.lines[cur]
+            if s is not None:
+                s.update(range(a, a + n) if n else (max(a, 1), a + 1))
+    for p, s in list(ch.lines.items()):
+        if s is not None and not s:
+            ch.lines[p] = None              # mode-only or empty-hunk change: treat the whole file as changed
+    return ch
+
+
+def component_of(path: str, index: RepoIndex | None = None) -> str:
+    parts = path.split("/")
+    if len(parts) == 1:
+        return "."
+    if parts[0] in COMPONENT_ROOTS and len(parts) > 2:
+        return "/".join(parts[:2])
+    if index is not None and f"{parts[0]}/__init__.py" in index.files and len(parts) > 2:
+        return "/".join(parts[:2])
+    return parts[0] if len(parts) == 2 or parts[0] not in COMPONENT_ROOTS else "/".join(parts[:2])
+
+
+def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int = 1,
+            produced_by: Mapping[str, Any], coverage: CoverageMap | None = None,
+            trace: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+            safety_critical: Iterable[str] = (), cost_limit: int = COST_LIMIT,
+            root: str | Path | None = None, now: datetime | None = None) -> dict[str, Any]:
+    """The impact-analysis-report for `change` against `index` (which should be the index of the base commit).
+
+    trace: requirement id -> {"implemented_by": [paths or index nodes], "verified_by": [test ids]} (C18 trace edges).
+    safety_critical: component prefixes the profile marks safety-critical (scope FULL_SUITE when affected).
+    """
+    rootp = Path(root) if root is not None else index.root
+    rev = index.reverse()
+    uncertainty: list[dict[str, str]] = []
+
+    def uncertain(kind: str, location: str, expansion: str) -> None:
+        u = {"kind": kind, "location": location, "expansion": expansion}
+        if u not in uncertainty:
+            uncertainty.append(u)
+
+    # ---------------------------------------------------------------- freshness
+    fresh = index.commit == change.base_commit
+    if not fresh and rootp is not None:
+        moved = changed_since(rootp, index.commit, change.base_commit)
+        fresh = moved is not None and not moved
+    if not fresh:
+        uncertain("STALE_INDEX", f"index {index.commit[:12]} vs base {change.base_commit[:12]}",
+                  "full regression suite")
+
+    # ---------------------------------------------------------------- seeds
+    seeds: set[str] = set()
+    module_level: set[str] = set()
+    for path, lines in change.lines.items():
+        if path not in index.files:
+            continue                    # a new file has no dependents at the base commit
+        syms = index.innermost_symbols(path, lines)
+        seeds.update(syms)
+        defined = [index.symbols[x] for x in index.symbols_at(path, None)]
+        if lines is None or not defined or any(not any(d.start <= ln <= d.end for d in defined) for ln in lines):
+            module_level.add(f"file:{path}")        # module-level code, a non-source file or an unknown extent
+            seeds.add(f"file:{path}")
+        if index.files[path]["role"] == "config":
+            seeds.update(n for n, k in index.config_keys.items() if k["file"] == path)
+
+    # ---------------------------------------------------------------- closure to a fixpoint
+    affected: set[str] = set()
+    depth: dict[str, int] = {}
+    steps = 0
+    cost_hit = False
+    queue: deque[str] = deque()
+
+    def push(node: str, d: int) -> None:
+        if node not in affected:
+            affected.add(node)
+            depth[node] = d
+            queue.append(node)
+
+    for s in sorted(seeds):
+        push(s, 0)
+
+    dyn_by_kind: dict[str, list[dict[str, Any]]] = {}
+    for site in index.dynamic:
+        dyn_by_kind.setdefault(site["kind"], []).append(site)
+    expanded_dynamic: set[str] = set()
+
+    def drain() -> None:
+        nonlocal steps, cost_hit
+        while queue:
+            n = queue.popleft()
+            for src, kind in rev.get(n, ()):
+                steps += 1
+                if steps > cost_limit:
+                    cost_hit = True
+                    queue.clear()
+                    return
+                if kind == "contains":
+                    continue            # a container is not affected by a member's body (see module docstring)
+                push(src, depth[n] + 1)
+
+    drain()
+    # Dynamic sites may call affected definitions without any edge: expand to every such site, then re-close.
+    while not cost_hit:
+        callable_affected = any(a.startswith("sym:") and index.symbols.get(a) is not None
+                                and index.symbols[a].kind in ("FUNCTION", "METHOD", "CLASS", "IMPL") for a in affected)
+        if not callable_affected:
+            break
+        before = len(affected)
+        near = _near_files(index, affected)
+        for kind in ("DYNAMIC_DISPATCH", "FUNCTION_POINTER", "REFLECTION"):
+            for site in dyn_by_kind.get(kind, ()):
+                key = f"{site['file']}:{site['line']}:{kind}"
+                if key in expanded_dynamic:
+                    continue
+                if not _may_reach(site, kind, affected, index, near):
+                    continue
+                expanded_dynamic.add(key)
+                uncertain(kind, f"{site['file']}:{site['line']}",
+                          f"dynamic call site '{site['detail']}' treated as a caller of the affected code")
+                push(site["node"], max(depth.values(), default=0) + 1)
+        drain()
+        if len(affected) == before:
+            break
+    fixpoint = not cost_hit
+
+    # ---------------------------------------------------------------- uncertainty of affected nodes
+    for site in dyn_by_kind.get("MACRO_OR_TEMPLATE", ()):
+        if site["node"] in affected:
+            uncertain("MACRO_OR_TEMPLATE", f"{site['file']}:{site['line']}",
+                      f"every user of {site['detail']} (call edges) and the files including it")
+    for site in dyn_by_kind.get("GENERATED_CODE", ()):
+        if site["node"] in affected or index.file_of(site["node"]) in change.lines:
+            uncertain("GENERATED_CODE", site["file"], "generator unknown: every consumer of the generated file")
+    for n in sorted(affected):
+        f = index.file_of(n)
+        if n.startswith("file:") and f and index.files.get(f, {}).get("generated"):
+            for q in index.files[f].get("generator_inputs", []):
+                push(f"file:{q}", depth[n] + 1)
+        if n in index.interfaces:
+            meta = index.interfaces[n]
+            if meta["kind"] in ("TOPIC", "PROTOCOL_MESSAGE"):
+                uncertain("IPC_OR_PROTOCOL", n[3:], "all known consumers in the index; consumers outside the "
+                                                     "repository are unknown")
+            if meta.get("external"):
+                uncertain("EXTERNAL_INTERFACE", n[3:], "all known consumers in the index and their tests")
+        if n.startswith("cfg:") and not any(not s.startswith(HUB_PREFIXES) or rev.get(s)
+                                            for s, k in rev.get(n, ()) if k in ("reads_config", "resolves")):
+            uncertain("CONFIG_WIRING", n[4:], "no static reader found: tests of the component owning the file")
+        if f and f in index.unparsed and index.files.get(f, {}).get("role") in ("source", "unsupported_source"):
+            uncertain("UNPARSED_FILE", f, "whole file treated as affected; tests of its component")
+    drain()
+    # Unparsed source files may reference affected definitions invisibly: a textual mention adds them.
+    names = {index.symbols[a].name for a in affected if a in index.symbols and len(index.symbols[a].name) >= 3}
+    if names and rootp is not None:
+        pat = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names))) + r")\b")
+        for f in sorted(index.unparsed):
+            if index.files.get(f, {}).get("role") not in ("source", "unsupported_source"):
+                continue
+            try:
+                txt = (Path(rootp) / f).read_text("utf-8", "replace")
+            except OSError:
+                txt = ""
+            if pat.search(txt) or not txt:
+                push(f"file:{f}", 1)
+                uncertain("UNPARSED_FILE", f, "mentions an affected name; treated as a dependent")
+        drain()
+
+    # ---------------------------------------------------------------- tests
+    affected_files = {index.file_of(n) for n in affected} - {None}
+    tests: set[str] = set()
+    for t, node in index.tests.items():
+        tf = index.file_of(node)
+        if node in affected or f"file:{tf}" in affected:
+            tests.add(t)
+    if coverage is not None:
+        moved = changed_since(rootp, coverage.commit, change.base_commit) if rootp is not None else None
+        if not coverage.complete_run:
+            uncertain("MISSING_COVERAGE", f"coverage map {coverage.commit[:12]}", "map is from a partial run")
+        if not coverage.covered_files() & set(index.files):
+            moved = None                # the map names no file of this repository: it is not evidence about it
+        for f in sorted(affected_files):
+            if index.files.get(f, {}).get("role") != "source" or index.files[f].get("test"):
+                continue
+            if moved is None or f in moved:
+                uncertain("MISSING_COVERAGE", f, "coverage map stale for this file: tests of its component")
+                continue
+            lines: set[int] = set()
+            whole = False
+            for n in affected:
+                if n in index.symbols and index.symbols[n].file == f:
+                    lines.update(range(index.symbols[n].start, index.symbols[n].end + 1))
+                elif n == f"file:{f}" and n in module_level:
+                    whole = True
+            if f in change.lines:
+                cl = change.lines[f]
+                whole = whole or cl is None
+                lines.update(cl or ())
+            tests |= coverage.tests_covering(f, None if whole else lines)
+    else:
+        for f in sorted(affected_files):
+            if index.files.get(f, {}).get("role") == "source" and not index.files[f].get("test"):
+                uncertain("MISSING_COVERAGE", f, "no coverage map: tests of its component")
+    requirements: set[str] = set()
+    for req, links in (trace or {}).items():
+        impl = set(links.get("implemented_by", ()))
+        if impl & affected_files or impl & affected or any(i.startswith(tuple(f + "::" for f in affected_files))
+                                                            for i in impl):
+            requirements.add(req)
+            tests.update(links.get("verified_by", ()))
+
+    # ---------------------------------------------------------------- completeness and scope
+    complete = not uncertainty and fixpoint
+    components = sorted({component_of(f, index) for f in affected_files})
+    critical = [c for c in components if any(c == s or c.startswith(s.rstrip("/") + "/") for s in safety_critical)]
+    if any(u["kind"] == "STALE_INDEX" for u in uncertainty) or cost_hit or critical:
+        scope = "FULL_SUITE"
+        tests = set(index.tests)
+    elif complete:
+        scope = "SELECTED"
+    else:
+        scope = "EXPANDED"
+        tests |= _component_tests(index, rev, components, affected)
+    report = {
+        "artifact_type": "ImpactAnalysisReport", "schema_version": "1.0.0-draft.3", "project_id": project_id,
+        "version": version, "created_at": _ts(now), "produced_by": dict(produced_by),
+        "change": {"base_commit": change.base_commit, "head_commit": change.head_commit,
+                   "changed_files": change.changed_files},
+        "index_commit": index.commit, "index_fresh": fresh,
+        "affected": {
+            "files": sorted(affected_files),
+            "symbols": sorted(n[4:] for n in affected if n in index.symbols),
+            "components": components,
+            "tests": sorted(tests),
+            "requirements": sorted(requirements),
+            "config_keys": sorted(n[4:] for n in affected if n.startswith("cfg:")),
+            "interfaces": sorted(n[3:] for n in affected if n in index.interfaces),
+        },
+        "closure": {"depth_reached": max(depth.values(), default=0), "fixpoint": fixpoint, "cost_limit_hit": cost_hit},
+        "uncertainty": uncertainty,
+        "completeness": "COMPLETE" if complete else "APPROXIMATE",
+        "verification_scope": scope,
+    }
+    return report
+
+
+def _near_files(index: RepoIndex, affected: set[str]) -> set[str]:
+    """Files that can hold a reference to an affected definition: files containing one, and files importing those
+    (an object or callable reaches a dynamic site through a module that can name it)."""
+    own = {index.symbols[a].file for a in affected if a in index.symbols}
+    own |= {index.file_of(a) for a in affected if a.startswith("file:")}
+    near = set(own)
+    for src, dst, kind in index.edges:
+        if kind == "imports" and dst[5:] in own:
+            near.add(src[5:])
+    return near
+
+
+def _may_reach(site: Mapping[str, Any], kind: str, affected: set[str], index: RepoIndex, near: set[str]) -> bool:
+    """A dynamic site may call an affected definition when it is in a file that can reference that definition (see
+    `_near_files`) and the definition is reachable dynamically: referenced as a value or by name (function-pointer
+    tables, registries, callbacks), or, for reflection and dispatch through a subscript, any affected method or
+    function of the same language. A site anywhere else is still reported once its file becomes near."""
+    if site["file"] not in near:
+        return False
+    lang = index.files.get(site["file"], {}).get("lang")
+    for a in affected:
+        s = index.symbols.get(a)
+        if s is None or s.lang != lang or s.kind not in ("FUNCTION", "METHOD", "CLASS", "IMPL"):
+            continue
+        if kind == "REFLECTION":
+            return True
+        if any(k in ("references", "resolves") for _, k in _rev_cache(index).get(a, ())):
+            return True
+        if kind == "DYNAMIC_DISPATCH" and s.kind == "METHOD":
+            return True
+    return False
+
+
+_REV: dict[int, dict[str, list[tuple[str, str]]]] = {}
+
+
+def _rev_cache(index: RepoIndex) -> dict[str, list[tuple[str, str]]]:
+    key = id(index)
+    if key not in _REV:
+        _REV.clear()
+        _REV[key] = index.reverse()
+    return _REV[key]
+
+
+def _component_tests(index: RepoIndex, rev: Mapping[str, list[tuple[str, str]]], components: Sequence[str],
+                     affected: set[str]) -> set[str]:
+    """All tests of the affected components: tests inside them and tests that reach any of their nodes (reverse
+    closure from every node of the component, which includes the consumers of its external interfaces)."""
+    comp = set(components)
+    start = [n for n in list(index.symbols) + [f"file:{f}" for f in index.files] + list(index.interfaces)
+             if (index.file_of(n) and component_of(index.file_of(n), index) in comp)]
+    seen = set(start) | affected
+    q = deque(seen)
+    while q:
+        n = q.popleft()
+        for src, _ in rev.get(n, ()):
+            if src not in seen:
+                seen.add(src)
+                q.append(src)
+    out = set()
+    for t, node in index.tests.items():
+        f = index.file_of(node)
+        if node in seen or f"file:{f}" in seen or (f and component_of(f, index) in comp):
+            out.add(t)
+    return out
+
+
+def _ts(now: datetime | None) -> str:
+    n = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return n.strftime("%Y-%m-%dT%H:%M:%S.") + f"{n.microsecond // 1000:03d}Z"
+
+
+__all__ = ["COST_LIMIT", "SCHEMA", "Change", "analyse", "component_of", "diff_change"]

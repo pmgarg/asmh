@@ -1,0 +1,84 @@
+"""C08.2 coverage maps: per-test line and symbol coverage from the last full test run, stored with its commit.
+
+A map is evidence about ONE commit. For a file changed after that commit the map is stale (C08.2), and impact
+analysis reports MISSING_COVERAGE for it instead of trusting old lines.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from asmh.core.api import ValidationError, record_digest
+
+MAP_FORMAT = "asmh-coverage-map/1"
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+@dataclass
+class CoverageMap:
+    commit: str
+    tests: dict[str, dict[str, list[int]]] = field(default_factory=dict)    # test id -> file -> covered lines
+    complete_run: bool = True          # produced by a full test run (C08.2); a partial run is never authoritative
+
+    def __post_init__(self) -> None:
+        if not _COMMIT.match(self.commit):
+            raise ValidationError("a coverage map binds a full 40-hex commit id")
+
+    def to_record(self) -> dict[str, Any]:
+        return {"format": MAP_FORMAT, "commit": self.commit, "complete_run": self.complete_run,
+                "tests": {t: {f: sorted(set(ls)) for f, ls in sorted(fs.items())} for t, fs in sorted(self.tests.items())}}
+
+    def digest(self) -> str:
+        return record_digest(self.to_record())
+
+    @classmethod
+    def from_record(cls, rec: Mapping[str, Any]) -> "CoverageMap":
+        if rec.get("format") != MAP_FORMAT:
+            raise ValidationError(f"not a {MAP_FORMAT} record")
+        return cls(rec["commit"], {t: {f: list(ls) for f, ls in fs.items()} for t, fs in rec["tests"].items()},
+                   bool(rec["complete_run"]))
+
+    @classmethod
+    def from_coverage_py(cls, report: Mapping[str, Any], commit: str, *, root_prefix: str = "") -> "CoverageMap":
+        """A coverage.py JSON report produced with dynamic contexts per test (`--cov-context=test` or
+        `dynamic_context = test_function`, `coverage json --show-contexts`). Context names are pytest node ids,
+        optionally suffixed with `|run`, `|setup` or `|teardown`; setup and teardown count for the test."""
+        files = report.get("files")
+        if not isinstance(files, dict):
+            raise ValidationError("not a coverage.py JSON report")
+        tests: dict[str, dict[str, list[int]]] = {}
+        for path, data in files.items():
+            ctxs = data.get("contexts")
+            if ctxs is None:
+                raise ValidationError("the coverage report has no per-test contexts (run with --show-contexts)")
+            rel = path[len(root_prefix):] if root_prefix and path.startswith(root_prefix) else path
+            for line, names in ctxs.items():
+                for n in names:
+                    if not n:
+                        continue              # the empty context: module import time, not attributable to one test
+                    t = n.split("|", 1)[0]
+                    tests.setdefault(t, {}).setdefault(rel, []).append(int(line))
+        return cls(commit, tests)
+
+    def tests_covering(self, file: str, lines: Iterable[int] | None) -> set[str]:
+        ls = None if lines is None else set(lines)
+        return {t for t, fs in self.tests.items() if file in fs and (ls is None or ls & set(fs[file]))}
+
+    def covered_files(self) -> set[str]:
+        return {f for fs in self.tests.values() for f in fs}
+
+
+def changed_since(root: str | Path, since: str, until: str) -> set[str] | None:
+    """Files changed between two commits, or None if `since` is unknown to the repository (the map cannot be
+    placed in history, so every file is stale)."""
+    r = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--no-renames", since, until],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    return set(r.stdout.split("\n")) - {""}
+
+
+__all__ = ["MAP_FORMAT", "CoverageMap", "changed_since"]
