@@ -93,6 +93,9 @@ def run(out: Path) -> dict:
 
     proc = None
     try:
+        sys.path.insert(0, str(ROOT / "tools"))
+        import fetch_policy_tools
+        fetch_policy_tools.ensure("cosign")           # the pinned, sha256-checked cosign the signer zone signs with
         proc, ready = start(state)
         report["deployment"] = {k: ready[k] for k in ("address", "ca_sha256", "public_key_sha256", "pid")}
         keys = dict(ready["public_keys"])
