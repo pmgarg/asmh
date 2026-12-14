@@ -785,6 +785,13 @@ class ControlPlane:
         self._dependencies[project_id] = ctl
         return ctl
 
+    def dependency_check_of(self, project_id: str) -> Callable[..., list] | None:
+        """D's merge-boundary port (re-review CP16-04, ``merge_checks(..., dependency_check_of=)``): the merge_check of
+        the project's composed dependency controller, or None when the project has none (D's check then refuses the
+        merge tree: fail closed, never an unchecked merge)."""
+        ctl = self._dependencies.get(project_id)
+        return ctl.merge_check if ctl is not None else None
+
     def _merge_binding_current(self, ctx: Any):
         """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""
         pid = ctx.command.project_id or ctx.entity.data.get("project_id")

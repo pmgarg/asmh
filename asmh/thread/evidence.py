@@ -103,21 +103,26 @@ class VerifiedRecord:
     record: Mapping[str, Any]
     signer_identity: str
     payload_digest: str
+    key_project: str | None = None          # the project of the project-scoped key that signed (None: unscoped key)
 
 
 class EvidenceVerifier:
     def __init__(self, trust_policy: Mapping[str, Any], keys: SignerKeyRegister,
-                 security_approvers: Iterable[str] = ()):
+                 security_approvers: Iterable[str] = (), *, require_project_keys: bool = False):
+        """`require_project_keys` (the production composition, asmh.thread.signed_path): a signature by a key that
+        is not bound to a project is refused, so no unscoped key can stand in for a project's key (CP16-05)."""
         rs = trust_policy.get("record_signers")
         if not isinstance(rs, Mapping) or not rs:
             raise ValidationError("trust policy has no record_signers (fail closed)")
         self.record_signers = {k: frozenset(v) for k, v in rs.items()}
         self.keys = keys
         self.security_approvers = frozenset(security_approvers)
+        self.require_project_keys = bool(require_project_keys)
 
-    def _open(self, envelope: Mapping[str, Any]) -> tuple[dict, str]:
+    def _open(self, envelope: Mapping[str, Any]) -> tuple[dict, str, str | None]:
+        reg = self.keys.snapshot()       # one register read per verification (a live register may change)
         try:
-            ver = verify_envelope(envelope, self.keys.keys())
+            ver = verify_envelope(envelope, reg.keys())
         except ValidationError as e:
             raise EvidenceRejected(f"signature: {e}") from e
         if ver.payload_type != IN_TOTO_PAYLOAD_TYPE:
@@ -137,14 +142,19 @@ class EvidenceVerifier:
         ptype = st.get("predicateType")
         if ptype not in self.record_signers:
             raise EvidenceRejected(f"predicate type {ptype!r} is not in the trust policy")
-        identities = {self.keys.identity(k) for k in ver.keyids}
+        identities = {reg.identity(k) for k in ver.keyids}
         allowed = identities & self.record_signers[ptype]
         if not allowed:
             raise EvidenceRejected(f"signer {sorted(identities)} not authorised for {ptype} (NFR-SE-08)")
-        return st, sorted(allowed)[0] + "|" + bytes_digest(ver.payload)
+        projects = {reg.project(k) for k in ver.keyids}
+        if len(projects) != 1:
+            raise EvidenceRejected("the record is signed by keys of different project scopes")
+        if self.require_project_keys and None in projects:
+            raise EvidenceRejected("signed by a key that is not bound to a project (LLD C19.3: key per project)")
+        return st, sorted(allowed)[0] + "|" + bytes_digest(ver.payload), next(iter(projects))
 
     def verify_evidence(self, envelope: Mapping[str, Any]) -> VerifiedRecord:
-        st, who = self._open(envelope)
+        st, who, kp = self._open(envelope)
         identity, pdigest = who.split("|", 1)
         if st["predicateType"] != EVIDENCE_PREDICATE:
             raise EvidenceRejected("not a verification-evidence statement")
@@ -157,10 +167,12 @@ class EvidenceVerifier:
             raise EvidenceRejected("statement subject does not bind exactly the record's artifacts and commit")
         if rec["verifier"]["kind"] == "service" and rec["verifier"]["identity"] != identity:
             raise EvidenceRejected("record names a verifier identity other than its signer")
-        return VerifiedRecord(EVIDENCE_PREDICATE, rec, identity, pdigest)
+        if kp is not None and rec.get("project_id") != kp:        # re-review CP16-05: LLD C19.3 project-scoped key
+            raise EvidenceRejected(f"signed with project {kp}'s key, for project {rec.get('project_id')!r}")
+        return VerifiedRecord(EVIDENCE_PREDICATE, rec, identity, pdigest, kp)
 
     def verify_revocation(self, envelope: Mapping[str, Any]) -> VerifiedRecord:
-        st, who = self._open(envelope)
+        st, who, kp = self._open(envelope)
         identity, pdigest = who.split("|", 1)
         if st["predicateType"] != REVOCATION_PREDICATE:
             raise EvidenceRejected("not an evidence-revocation statement")
@@ -174,7 +186,7 @@ class EvidenceVerifier:
             rb = rec["revoked_by"]
             if rb.get("kind") != "human" or rb.get("id") not in self.security_approvers:
                 raise EvidenceRejected("lifecycle-manager revocation must carry a human security approver's request")
-        return VerifiedRecord(REVOCATION_PREDICATE, rec, identity, pdigest)
+        return VerifiedRecord(REVOCATION_PREDICATE, rec, identity, pdigest, kp)
 
 
 @dataclass(frozen=True)

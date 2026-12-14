@@ -372,10 +372,13 @@ def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_re
     declare_protected_inputs(p.eng, p.prj, qa_reference=[ref], grader_material=[grader], actor=SVC,
                              idempotency_key="decl-1")
     p.ctx.scan_evidence = lambda r, scan: record_context_scan(p.eng, r, scan)
+    with pytest.raises(PolicyDenied, match="not resolved from authenticated records"):
+        p.ctx.build(run, task)            # CP16-06: an evaluation scan never accepts a caller-collection declaration
+    p.ctx.protected_of = src()            # (the records path is tests/dev/test_protected_inputs.py); bound as declared
     p.ctx.build(run, task)                                                  # the declared material: built
     rec = thaw(p.proj("record:context_scan", run["id"]).data)
     assert rec["binding"] == {"suite_digest": ps.suite_digest(), "manifest_tests": 1,
-                              "declaration": {"id": p.prj, "version": 1}}
+                              "declaration": {"id": p.prj, "version": 1, "digest": None}}
     assert rec["inventory"]["protected_tests"]["count"] == 1 and rec["inventory"]["grader_material"]["count"] == 1
     p.ctx.build(run, task)                                                  # same scan again: no new version
     assert p.proj("record:context_scan", run["id"]).version == 1

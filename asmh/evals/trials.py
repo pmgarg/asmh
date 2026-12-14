@@ -74,6 +74,7 @@ class TrialEntry:
     human_minutes: dict = field(default_factory=dict)
     labels: dict = field(default_factory=dict)  # {"isolation": MICROVM|CONTAINER|..., "model": PROVIDER|TEST_DOUBLE}
     registration: str = ""                # hash of the trial's start line (arm F projects carry it: N03)
+    authorization: dict | None = None     # CP16-03: the authorization it started under ({digest, content})
     execution: dict | None = None         # the signed asmh-trial-execution/1 record it ended with (N03)
 
 
@@ -137,6 +138,14 @@ class TrialRegister:
                 raise PolicyDenied(f"trial {tid} {slot} is not in the preregistered inventory (N03)")
             if self._prereg is not None and self.preregistration_digest != self._prereg:
                 raise PolicyDenied("a bound register starts trials only after its binding line")
+            if self._prereg is not None:
+                a = body.get("authorization")
+                c = (a.get("content") if isinstance(a, Mapping) else None) or {}
+                if not isinstance(a, Mapping) or a.get("digest") != record_digest(c) \
+                        or (c.get("trial_id"), c.get("arm"), c.get("task"), c.get("index")) != (tid, *slot) \
+                        or c.get("preregistration_digest") != self._prereg or c.get("batch_id") != self.batch_id:
+                    raise PolicyDenied(f"trial {tid}: a bound register starts a trial only under its own "
+                                       f"authorization (CP16-03)")
             if tid in self.entries:
                 raise PolicyDenied(f"trial {tid} already registered")
             if any((e.arm, e.task, e.index) == slot for e in self.entries.values()):
@@ -185,7 +194,8 @@ class TrialRegister:
             self.unsealed_head, self.head_record = body["head"], thaw(body["record"])
         elif ev == "start":
             self.entries[body["trial_id"]] = TrialEntry(body["trial_id"], body["arm"], body["task"], body["index"],
-                                                        registration=line_hash)
+                                                        registration=line_hash,
+                                                        authorization=thaw(body.get("authorization")))
         else:
             e = self.entries[body["trial_id"]]
             e.outcome, e.score = body["outcome"], body["score"]
@@ -235,11 +245,19 @@ class TrialRegister:
         return reg
 
     # ------------------------------------------------------------------ writes
-    def start(self, trial_id: str, *, arm: str, task: str, index: int) -> str:
+    def start(self, trial_id: str, *, arm: str, task: str, index: int, authorization: Any = None) -> str:
         """Enter a trial BEFORE it runs. A second trial for the same (arm, task, index) is refused (no reruns); on a
-        bound register, so is any trial that is not exactly in the preregistered inventory. Returns the start line's
-        hash (the trial's registration digest)."""
-        return self._write({"event": "start", "trial_id": trial_id, "arm": arm, "task": task, "index": int(index)})
+        bound register, so is any trial that is not exactly in the preregistered inventory, and any trial without
+        its verified authorization (checkpoint 16 review CP16-03: asmh.evals.results.authorize_qualified_trial, which
+        re-establishes the owner's protocol approval, the slice qualification and every signing key's current status
+        before anything starts). The start line carries the authorization, so the sealed register shows what each
+        trial started under. Returns the start line's hash (the trial's registration digest)."""
+        body = {"event": "start", "trial_id": trial_id, "arm": arm, "task": task, "index": int(index)}
+        if authorization is not None or self._prereg is not None:
+            if authorization is None or not getattr(authorization, "verified", False):
+                raise PolicyDenied(f"trial {trial_id}: no verified trial authorization (CP16-03)")
+            body["authorization"] = {"digest": authorization.digest, "content": authorization.content()}
+        return self._write(body)
 
     def finish(self, trial_id: str, *, outcome: str | None = None, score: float | None = None,
                human_minutes: Mapping[str, Any] | None = None, infrastructure_failure: bool = False,

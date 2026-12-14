@@ -433,6 +433,33 @@ def test_put_record_versions_a_lifecycle_free_record_as_events(store):
     assert rebuild(store) == live
 
 
+def test_an_in_transaction_effect_sees_what_was_committed_after_a_snapshot(store):
+    """Checkpoint 16 review CP15-05: a record write whose `then` reads the project's events after a snapshot sequence
+    in the SAME transaction can refuse when anything else was committed after the snapshot; the refusal rolls the
+    record back."""
+    eng = engine(store)
+    a, b = new_id("art"), new_id("art")
+    eng.put_record("merge_request", a, {"n": 1}, project_id=PRJ, actor=ACTOR, idempotency_key="k1")
+    with store.read() as u:
+        snap = u.events.since(0, project_id=PRJ)[-1].envelope["seq"]
+
+    def unchanged(ctx):
+        later = [e for e in ctx.view.event_subjects_since(snap, project_id=PRJ)
+                 if e["subject_type"] != "record:trial_limits"]
+        if later:
+            raise Conflict(f"committed after the snapshot: {[e['subject_type'] for e in later]}")
+
+    eng.put_record("trial_limits", PRJ, {"done": 1}, project_id=PRJ, actor=ACTOR, idempotency_key="t1", then=unchanged)
+    eng.put_record("merge_request", b, {"n": 2}, project_id=PRJ, actor=ACTOR, idempotency_key="k2")
+    with pytest.raises(Conflict, match="record:merge_request"):
+        eng.put_record("trial_limits", PRJ, {"done": 2}, project_id=PRJ, actor=ACTOR, idempotency_key="t2",
+                       expected_version=1, then=unchanged)
+    with store.read() as u:
+        assert u.projections.get("record:trial_limits", PRJ).data["done"] == 1        # rolled back
+        evs = [e.envelope for e in u.events.since(0, project_id=PRJ)]
+    assert all(set(e) >= {"seq", "id", "ts"} for e in evs)
+
+
 # ------------------------------------------------------------------------------------- nested transitions (S1.2.5)
 def _approval(store, eng, state_="GRANTED"):
     a = new_id("apr")

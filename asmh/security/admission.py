@@ -163,6 +163,12 @@ class OrgContext:
     # qualified(kind, identity)); the PACKAGE supplier of a dependency is "<ecosystem>:<registry>".
     suppliers: Any = None
     recorded_licence_texts: frozenset[str] = frozenset()
+    # Re-review CP16-04: the approved endpoint configuration of each approved registry identity, ecosystem ->
+    # registry -> asmh.security.dep_sources.RegistrySource (API base, artefact and CDN hosts, provenance kind). A
+    # registry without one is never reached. `trusted_publishers`: distribution -> the publisher the organisation
+    # pins ("github:owner/repo:workflow"), checked against verified provenance.
+    registry_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    trusted_publishers: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

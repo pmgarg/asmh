@@ -60,6 +60,7 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         assert {k for k in det if k.startswith("run:")} == {f"run:{r}" for r in runs}, det
         assert set(det.values()) == {"MICROVM"}, det
         assert any(k.startswith("verification:") for k in det), det
+        assert any(k.startswith("attempt:") for k in det), det          # CP16-01: the complete attempt history
         assert st["isolation"] == ["MICROVM"], st["isolation"]
         assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
         assert st["facts"] and not any(st["facts"].values()), st["facts"]
