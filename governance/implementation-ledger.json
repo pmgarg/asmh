@@ -2517,7 +2517,7 @@
    ]
   },
   "S1.1.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_transitions.py",
     "governance/handoffs/phase1-ws-a-batch-02.md",
@@ -2530,7 +2530,10 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-38.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-38.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit"
    },
    "requirements": [
     "FR-CP-01",
@@ -2568,7 +2571,7 @@
     "tests/dev/test_evaluation_projects.py::test_the_trial_runner_accepts_the_request_only_of_the_evaluation_project_it_creates"
    ],
    "limitations": [
-    "C02.9 committers composed so far: task_graph.update (A) and the design-stage records research_plan.update, interface_contract.update, adr.draft, design_compilation.submit (A). Other kinds are refused until their owners supply committers (C requirements, D protected tests and merge requests, B memory and trace links); the composition root binds them."
+    "C02.9 committers are composed for every phase 1 proposal kind with an owner: A (task_graph.update and the design-stage records), C (requirements), D (protected_test.submit, merge.request, rubric_score.submit), B (memory.propose, trace_link.propose). Kinds of later phases stay refused."
    ]
   },
   "S1.1.3": {
@@ -2785,7 +2788,7 @@
    "note": "Batch 11 (S1.2.1) adds the FAILED_RETRYABLE recovery pass to tick(); the S1.2.3 acceptance tests still pass on it."
   },
   "S1.2.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_planner_admission.py",
     "governance/handoffs/phase1-ws-a-batch-07.md",
@@ -2795,8 +2798,9 @@
    "candidate": {
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-36.md",
-    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit"
    },
    "requirements": [
     "FR-TG-01",
@@ -2897,7 +2901,7 @@
    ]
   },
   "S1.2.7": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_scheduler.py",
     "tests/dev/test_planner_admission.py",
@@ -2909,8 +2913,9 @@
    "candidate": {
     "branch": "phase1/ws-a-core",
     "handoff": "governance/handoffs/phase1-ws-a-batch-37.md",
-    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit"
    },
    "requirements": [
     "FR-TG-07"
@@ -2926,7 +2931,7 @@
    ]
   },
   "S1.2.8": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_project_lifecycle.py",
     "tests/dev/test_scheduler.py",
@@ -2937,7 +2942,10 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-33.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-33.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit"
    },
    "requirements": [
     "FR-CP-12"
@@ -3063,10 +3071,11 @@
    ]
   },
   "S1.3.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_crash_recovery.py",
-    "governance/handoffs/phase1-ws-a-batch-16.md"
+    "governance/handoffs/phase1-ws-a-batch-16.md",
+    "governance/handoffs/phase1-ws-exit-review-13.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -3077,7 +3086,10 @@
     "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
     "tests/dev/test_crash_recovery.py::test_every_kill_point_kind_is_exercised_for_implementation_runs",
     "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",
-    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
+    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
+    "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart",
+    "tests/dev/test_integration_flow.py::test_a_pending_human_approval_survives_a_restart_and_is_answered_once"
    ],
    "code_refs": [
     "asmh/sched/recovery.py",
@@ -3085,13 +3097,12 @@
     "asmh/core/intents.py",
     "asmh/sched/leases.py",
     "tests/dev/test_crash_recovery.py",
-    "tests/dev/test_composed_crash_drill.py"
+    "tests/dev/test_composed_crash_drill.py",
+    "asmh/core/budget.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-16.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3142,10 +3153,11 @@
    ]
   },
   "S1.3.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_budget_ledger.py",
-    "governance/handoffs/phase1-ws-a-batch-14.md"
+    "governance/handoffs/phase1-ws-a-batch-14.md",
+    "governance/handoffs/phase1-ws-exit-review-13.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -3166,7 +3178,9 @@
     "tests/dev/test_budget_ledger.py::test_exhaustion_suspends_with_an_escalation_and_touches_no_gate",
     "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
     "tests/dev/test_budget_ledger.py::test_only_running_or_verifying_tasks_are_suspended_for_budget",
-    "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget"
+    "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget",
+    "tests/dev/test_budget_ledger.py::test_a_reservation_left_open_by_a_crash_is_charged_at_its_maximum_on_recovery",
+    "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart"
    ],
    "code_refs": [
     "asmh/core/budget.py",
@@ -3175,9 +3189,7 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-14.md",
-    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -4027,14 +4039,19 @@
     "tests/dev/test_pi_adapter.py",
     "governance/handoffs/phase1-ws-c-batch-06.md",
     "governance/handoffs/phase1-ws-c-batch-11.md",
-    "https://github.com/pmgarg/asmh/actions/runs/49085437127"
+    "https://github.com/pmgarg/asmh/actions/runs/49085437127",
+    "governance/handoffs/phase1-ws-c-batch-20.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md",
-    "commit": "9e46716f81c4dd3b2a71f5f5eaaedf99adffe6cd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49085427673"
+    "branch": "phase1/ws-c-cp14k",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49144685780"
+    ],
+    "note": "exact-commit CI is PR 48 head 26e49cf (main a83e656), which composes phase1/ws-c-cp14k 92e90275bd8047e62cd886d40a59a2bc86cf1569 (plan rule 7: cross-owner tests are evidenced on the checkpoint commit)"
    },
    "requirements": [
     "FR-AD-03",
@@ -4062,7 +4079,11 @@
     "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
     "tests/dev/test_pi_composed.py::test_a_pi_run_whose_budget_cannot_take_a_call_never_reaches_the_model",
     "tests/dev/test_pi_adapter.py::test_line_range_edits_reach_the_tool_and_malformed_entries_are_refused",
-    "tests/dev/test_pi_adapter.py::test_the_builder_is_never_pointed_at_a_harness_path"
+    "tests/dev/test_pi_adapter.py::test_the_builder_is_never_pointed_at_a_harness_path",
+    "tests/dev/test_run_mediation.py::test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exist",
+    "tests/dev/test_run_mediation.py::test_program_cells_the_policy_allows_still_fail_against_the_container",
+    "tests/dev/test_model_provenance.py::test_the_provider_path_is_provider_and_any_other_transport_is_a_test_double",
+    "tests/dev/test_model_provenance.py::test_the_record_is_written_once_and_an_unrecorded_run_is_never_a_real_model"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -4107,14 +4128,16 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
-    "governance/handoffs/phase1-ws-c-batch-02.md"
+    "governance/handoffs/phase1-ws-c-batch-02.md",
+    "governance/handoffs/phase1-ws-c-batch-20.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-conformance",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-02.md",
-    "commit": "dde46be15d27636cd5144253afa80d022819fa88",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48955986101"
+    "branch": "phase1/ws-c-cp14k",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "IN_PROGRESS (checkpoint 13 re-review keeps C1 open): the FR-RT-13 subagent inheritance probe is unimplemented because no runtime offers subagents; composed qualification of the other declared capabilities is in tests/dev/test_pi_composed_qualification.py (handoff phase1-ws-c-batch-20.md cp14o)"
    },
    "requirements": [
     "FR-RT-02",
@@ -4128,7 +4151,10 @@
     "tests/dev/test_k1_conformance.py::test_each_missing_capability_rejects_the_runtime_and_logs_the_reason",
     "tests/dev/test_k1_conformance.py::test_the_manager_negotiates_with_probe_evidence_only",
     "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
-    "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed"
+    "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed",
+    "tests/dev/test_pi_qualification.py::test_every_declared_capability_of_the_real_pi_image_passes_its_probe",
+    "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent",
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -4433,14 +4459,16 @@
    "evidence": [
     "tests/dev/test_requirements.py",
     "governance/handoffs/phase1-ws-c-batch-05.md",
-    "governance/handoffs/phase1-ws-c-batch-09.md"
+    "governance/handoffs/phase1-ws-c-batch-09.md",
+    "governance/handoffs/phase1-ws-c-batch-20.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-09.md",
-    "commit": "3090d84f40d9cac5e2668ee299657ef56745c222",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49025574509"
+    "branch": "phase1/ws-c-cp14k",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact-commit CI is PR 48 head 26e49cf (main a83e656), which composes phase1/ws-c-cp14k 92e90275bd8047e62cd886d40a59a2bc86cf1569 (plan rule 7: cross-owner tests are evidenced on the checkpoint commit)"
    },
    "requirements": [
     "FR-RQ-03"
@@ -4928,7 +4956,7 @@
    ]
   },
   "S1.9.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_protected_store.py",
@@ -4985,10 +5013,12 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-29",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-29.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-29.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); IMPLEMENTED until CI of the exact commit",
+   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
    "integration_pending": [
     {
      "with": "A",
@@ -5204,7 +5234,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-17",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "integration_pending": [
     {
@@ -5283,22 +5315,28 @@
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-10.md",
     "tests/dev/test_verifier_validation.py",
-    "governance/handoffs/phase1-ws-d-batch-30.md"
+    "governance/handoffs/phase1-ws-d-batch-30.md",
+    "governance/handoffs/phase1-ws-d-batch-35.md"
    ],
    "independent_review": null,
    "requirements": [
     "FR-VR-19"
    ],
    "code_refs": [
+    "asmh/verify/environments.py",
     "asmh/verify/policy.py",
     "asmh/verify/qualification.py",
+    "asmh/verify/typed_records.py",
     "asmh/verify/validation.py"
    ],
    "acceptance_tests": [
-    "tests/dev/test_verifier_qualification.py::test_a_changed_verifier_needs_a_new_qualification",
-    "tests/dev/test_verifier_qualification.py::test_a_public_dev_suite_never_qualifies_a_release_and_a_held_out_one_must_be_approved",
+    "tests/dev/test_verification_environments.py::test_a_record_whose_identity_does_not_hash_to_the_digest_is_refused",
+    "tests/dev/test_verification_environments.py::test_the_evidence_environment_digest_resolves_to_the_executor_identity_and_its_isolation",
     "tests/dev/test_verifier_qualification.py::test_suite_digest_covers_every_file_and_malformed_suites_are_refused",
     "tests/dev/test_verifier_qualification.py::test_the_real_verifier_is_valid_on_the_dev_suite_and_the_result_names_suite_and_version",
+    "tests/dev/test_verifier_qualification_signed.py::test_a_public_suite_another_executor_or_changed_code_never_qualify",
+    "tests/dev/test_verifier_qualification_signed.py::test_a_signed_qualification_is_authenticated_and_its_bindings_come_from_the_envelope",
+    "tests/dev/test_verifier_qualification_signed.py::test_unsigned_tampered_or_relabelled_qualifications_never_qualify",
     "tests/dev/test_verifier_validation.py::test_a_broken_level_makes_the_verifier_invalid_and_its_levels_pending",
     "tests/dev/test_verifier_validation.py::test_missing_mandatory_level_or_malformed_counts_fail_closed",
     "tests/dev/test_verifier_validation.py::test_tally_counts_detection_at_the_seeded_level_and_unverifiable_known_good_as_false_alarm",
@@ -5306,14 +5344,14 @@
     "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-30",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-30.md"
+    "branch": "phase1/ws-d-batch-35",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-35.md"
    },
-   "note": "batch 30: qualification bound to computed verifier version (code + executor) and suite digest; public dev suite VALID but DESCRIPTIVE; held-out (Z6) run is an owner step; stays IN_PROGRESS",
+   "note": "batch 35 (review N07): qualification is K3 signed typed-record evidence verified with B's trust material; isolation class enforced (MICROVM required by default); per-run executor identity resolvable from evidence environment_digest; held-out run + microVM executor open; stays IN_PROGRESS",
    "integration_pending": [
     {
      "with": "owner+independent verifier",
-     "item": "Z6 held-out verifier suite (format asmh-verifier-suite/1, kind HELD_OUT) authored outside the repo and never given to the builder; run `python -m asmh.verify.qualification run --suite <dir> --out <file>` on the owner's machine; owner approves the suite digest; release promotion checks qualification_problems(result, executor, approved_suites) == []",
+     "item": "Z6 held-out verifier suite (format asmh-verifier-suite/1, kind HELD_OUT) authored outside the repo and never given to the builder; run under the verification controller's signer (sign_result), owner approves the suite digest; release promotion checks qualification_problems(envelope, executor, approved_suites, verifier) == [] (MICROVM required, needs S1.9.7 executor)",
      "exercise": "before any release-grade verifier claim (phase 1 exit report states DESCRIPTIVE until then)"
     }
    ]
@@ -6113,7 +6151,8 @@
    "evidence": [
     "governance/handoffs/phase1-ws-exit-batch-01.md",
     "governance/handoffs/phase1-ws-exit-batch-02.md",
-    "governance/handoffs/phase1-ws-exit-review-12.md"
+    "governance/handoffs/phase1-ws-exit-review-12.md",
+    "governance/handoffs/phase1-ws-exit-review-13.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6130,7 +6169,8 @@
     "tools/phase1_exit.py",
     "asmh/evals/trials.py",
     "asmh/evals/reviewers.py",
-    "tools/reviewer_cli.py"
+    "tools/reviewer_cli.py",
+    "asmh/evals/results.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
@@ -6158,14 +6198,28 @@
     "tests/dev/test_vertical_slice_protocol.py::test_container_or_test_double_runs_are_never_the_qualified_configuration",
     "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_the_protocol_approval_and_only_that_record_authorises",
     "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_an_audit_resolution_that_clears_exactly_its_disagreement",
-    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done"
+    "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done",
+    "tests/dev/test_trial_results.py::test_acceptance_comes_only_from_a_resolved_batch",
+    "tests/dev/test_trial_results.py::test_the_preregistration_is_owner_signed_and_exactly_the_protocol_inventory",
+    "tests/dev/test_trial_results.py::test_every_trial_is_registered_before_it_runs_and_every_preregistered_trial_runs",
+    "tests/dev/test_trial_results.py::test_caller_values_never_reach_a_qualified_result",
+    "tests/dev/test_trial_results.py::test_the_register_head_is_signed_by_the_service_and_final",
+    "tests/dev/test_trial_results.py::test_every_arm_and_ablation_ran_its_preregistered_configuration",
+    "tests/dev/test_trial_results.py::test_arm_f_results_agree_with_the_committed_state_of_their_project",
+    "tests/dev/test_trial_results.py::test_the_audit_clearance_binds_this_batch_register_protocol_and_population",
+    "tests/dev/test_trial_results.py::test_a_material_disagreement_blocks_the_resolved_batch",
+    "tests/dev/test_trial_results.py::test_costs_are_recomputed_from_the_executions_audit_and_qa_preparation",
+    "tests/dev/test_integration_flow.py::test_a_restart_never_extends_the_trial_deadline",
+    "tests/dev/test_integration_flow.py::test_a_pending_human_approval_survives_a_restart_and_is_answered_once",
+    "tests/dev/test_integration_flow.py::test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_batch",
+    "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_the_audit_completion_and_an_unaudited_sheet_is_never_signed"
    ],
    "candidate": {
     "branch": "phase1/ws-exit-integration",
-    "handoff": "governance/handoffs/phase1-ws-exit-batch-02.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "limitations": [
-    "Trial machinery only: no exit run has happened. Checkpoint 12 review corrections E01-E04, E07-E11 and EXIT 8-9 are in (handoff phase1-ws-exit-review-12.md) but remain open until the independent re-review. Real runs need: an OWNER_APPROVER key and the owner-signed protocol v3 review; a QA key and a signed slice pre-attestation; the owner-signed base bundle 1.0.0-phase1.3; SLICE-1 assets; the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
+    "Trial machinery only: no exit run has happened. Checkpoint 12 and 13 review corrections are in (handoffs phase1-ws-exit-review-12.md, -13.md) but remain open until the independent re-review. A qualified result now needs: an owner-signed trial preregistration, signed per-trial execution records and a signed register head from the evaluation service (separate owner-controlled account), the owner's signed audit completion, the owner-signed protocol v3 review, a QA key and signed slice pre-attestation, the owner-signed base bundle 1.0.0-phase1.3, SLICE-1 assets and the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
    ]
   },
   "S1.15.2": {
@@ -6174,7 +6228,7 @@
    "independent_review": null
   },
   "S1.16.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_control_predicates.py",
     "tests/dev/test_design_stage.py",
@@ -6231,7 +6285,10 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-30.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-30.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit"
    },
    "evidence_scope": "COMPONENT",
    "limitations": [
@@ -6239,7 +6296,7 @@
    ]
   },
   "S1.16.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_side_effects.py",
     "tests/dev/test_crash_recovery.py",
@@ -6267,7 +6324,10 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-a-batch-29.md"
+    "handoff": "governance/handoffs/phase1-ws-a-batch-29.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit"
    },
    "evidence_scope": "INTEGRATED",
    "limitations": [
@@ -6564,7 +6624,7 @@
    }
   },
   "S1.17.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -6574,7 +6634,8 @@
     "governance/handoffs/phase1-ws-d-batch-22.md",
     "governance/handoffs/phase1-ws-d-batch-26.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
-    "governance/handoffs/phase1-ws-d-batch-28.md"
+    "governance/handoffs/phase1-ws-d-batch-28.md",
+    "governance/handoffs/phase1-ws-d-batch-31.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6625,7 +6686,9 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-28",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "integration_pending": [
     {
@@ -6675,7 +6738,7 @@
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 28: checkpoint 12 review D6 (reconciliation on exact parents + re-read signed evidence; integrated merge path on the composed plane) and D7 isolation label; IMPLEMENTED until CI of the exact commit"
+   "note": "batch 28: checkpoint 12 review D6 (reconciliation on exact parents + re-read signed evidence; integrated merge path on the composed plane) and D7 isolation label; candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",
@@ -6953,14 +7016,16 @@
     "tests/dev/test_context_manager.py",
     "governance/handoffs/phase1-ws-c-batch-03.md",
     "governance/handoffs/phase1-ws-c-batch-09.md",
-    "tests/dev/test_increment_workspace.py"
+    "tests/dev/test_increment_workspace.py",
+    "governance/handoffs/phase1-ws-c-batch-20.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-flow",
-    "handoff": "governance/handoffs/phase1-ws-c-batch-15.md",
-    "commit": "9e46716f81c4dd3b2a71f5f5eaaedf99adffe6cd",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49085427673"
+    "branch": "phase1/ws-c-cp14k",
+    "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "note": "exact-commit CI is PR 48 head 26e49cf (main a83e656), which composes phase1/ws-c-cp14k 92e90275bd8047e62cd886d40a59a2bc86cf1569 (plan rule 7: cross-owner tests are evidenced on the checkpoint commit)"
    },
    "requirements": [
     "FR-CX-05"
@@ -6987,7 +7052,8 @@
     "tests/dev/test_context_manager.py::test_baseline_0_starts_from_the_owner_accepted_intake_commit_while_its_approval_is_current",
     "tests/dev/test_context_manager.py::test_an_intake_basis_is_never_accepted_with_evidence_at_another_sequence_or_as_a_merge",
     "tests/dev/test_context_manager.py::test_without_the_intake_basis_an_evidence_free_baseline_stays_refused_even_with_a_current_approval",
-    "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010"
+    "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010",
+    "tests/dev/test_cr0014_workdir.py::test_an_unauthorised_workspace_in_the_real_start_request_starts_nothing"
    ],
    "evidence_scope": "INTEGRATED",
    "evidence_levels": {
@@ -7120,7 +7186,7 @@
    ]
   },
   "S1.17.12": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -7151,10 +7217,12 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-28",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 28: reconcile() checks merge-commit parents; back to IMPLEMENTED until CI of the exact commit"
+   "note": "batch 28: reconcile() checks merge-commit parents; back to candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green"
   },
   "S1.17.13": {
    "status": "CANDIDATE_READY",
@@ -7226,7 +7294,7 @@
    "note": "batch 27: integration worker sites registered as non-decisions; IMPLEMENTED until CI of the exact commit"
   },
   "S1.18.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-07.md",
     "tests/dev/test_product_runtime.py",
@@ -7283,10 +7351,12 @@
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-32",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-32.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-32.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 32: review E06 one-to-one coverage + structured (whitespace-meaningful) criteria to human QA; IMPLEMENTED until CI of the exact commit",
+   "note": "batch 32: review E06 one-to-one coverage + structured (whitespace-meaningful) criteria to human QA; candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
    "integration_pending": [
     {
      "with": "A+EXIT+owner",

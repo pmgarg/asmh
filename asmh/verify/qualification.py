@@ -12,8 +12,11 @@ measurement usable as a qualification:
   isolated executor) on every candidate and writes {report (K5 verifier-validation-report), suite {id, kind, digest},
   verifier_version, isolation, detail}. Held-out suites (Z6, never visible to builders) are run with this command by
   the owner or the independent verifier on their machine; the builder only ever sees the public development suite;
-* ``qualification_problems(result, executor, approved_suites)`` is the promotion check: VALID, measured on THIS verifier
-  version, on a HELD_OUT suite whose digest the owner approved. A public development suite never qualifies a release
+* ``sign_result(result, signing)`` makes the result K3 signed evidence (typed record, asmh.verify.typed_records);
+  ``qualification_problems(envelope, executor, approved_suites, verifier, required_isolation="MICROVM")`` is the
+  promotion check on the VERIFIED envelope only: VALID, measured on THIS verifier version and executor identity, at
+  the required isolation class (a CONTAINER_NOT_MICROVM run never meets MICROVM), on a HELD_OUT suite whose digest the
+  owner approved. A public development suite never qualifies a release
   (it is descriptive), whatever its numbers.
 """
 from __future__ import annotations
@@ -30,8 +33,10 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, bytes_digest, canonical_json, record_digest
+from asmh.thread.api import EvidenceRejected
 from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
+from asmh.verify.typed_records import sign_typed_record, verify_typed_record
 from asmh.verify.validation import SEEDING_METHODS, SuiteCandidate, VerifierValidation
 
 SUITE_FORMAT = "asmh-verifier-suite/1"
@@ -175,20 +180,44 @@ def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:
         raise ValidationError("the suite changed while it was being run")
     return {"format": RESULT_FORMAT, "report": rep, "verifier_version": version,
             "isolation": dict(executor.identity()).get("isolation", "UNDECLARED"),
+            "executor": dict(executor.identity()),
             "suite": {"id": m["id"], "kind": m["kind"], "digest": digest_before},
             "detail": {str(k): v for k, v in detail.items()}}
 
 
-def qualification_problems(result: Mapping, executor: Any, approved_suites: Iterable[str]) -> list[str]:
-    """Why ``result`` does not qualify the CURRENT verifier for release use (empty: it does)."""
+REPORT_SCHEMA = "artifacts/verifier-validation-report.schema.json"
+ISOLATION_ORDER = {"UNDECLARED": 0, "CONTAINER_NOT_MICROVM": 1, "MICROVM": 2}
+
+
+def sign_result(result: Mapping, signing: Any) -> dict:
+    """The qualification as K3 signed evidence (typed record, review N07): the K5 report, bound to the suite and to the
+    executor identity it was measured on (incl. its isolation class), signed by the verification controller."""
+    b = {"suite": dict(result["suite"]), "verifier_version": result["verifier_version"],
+         "executor": dict(result["executor"])}
+    return sign_typed_record(signing, REPORT_SCHEMA, result["report"], b)
+
+
+def qualification_problems(envelope: Mapping, executor: Any, approved_suites: Iterable[str], verifier: Any, *,
+                           required_isolation: str = "MICROVM") -> list[str]:
+    """Why the signed qualification ``envelope`` does not qualify the CURRENT verifier for release use (empty: it
+    does). Everything is read from the verified envelope: signer, report, suite and executor identity; nothing from
+    the caller but the trust material, the approved suite digests and the required isolation class."""
+    try:
+        rep, b, _who = verify_typed_record(envelope, verifier, REPORT_SCHEMA)
+    except EvidenceRejected as e:
+        return [f"the qualification is not authenticated K3 evidence: {e}"]
     out = []
-    r = dict(result.get("report") or {})
-    if result.get("format") != RESULT_FORMAT or r.get("status") != "VALID":
-        out.append(f"the qualification is not VALID ({r.get('status')})")
-    if r.get("verifier_version") != result.get("verifier_version") or \
-            result.get("verifier_version") != verifier_version(executor):
+    if rep.get("status") != "VALID":
+        out.append(f"the qualification is not VALID ({rep.get('status')})")
+    if rep.get("verifier_version") != b.get("verifier_version") or b.get("verifier_version") != verifier_version(executor):
         out.append("the qualification was measured on another verifier version (code or executor changed since)")
-    s = dict(result.get("suite") or {})
+    ex = dict(b.get("executor") or {})
+    have = str(ex.get("isolation") or "UNDECLARED")
+    if ISOLATION_ORDER.get(have, 0) < ISOLATION_ORDER.get(required_isolation, 99):
+        out.append(f"the qualification ran under isolation {have}, {required_isolation} is required (NFR-SE-01)")
+    if ex != dict(executor.identity()):
+        out.append("the qualification's executor identity is not the current executor's")
+    s = dict(b.get("suite") or {})
     if s.get("kind") != "HELD_OUT":
         out.append(f"suite {s.get('id')} is {s.get('kind')}: only a held-out suite (Z6) qualifies a release")
     if s.get("digest") not in set(approved_suites or ()):
@@ -224,4 +253,4 @@ if __name__ == "__main__":
 
 
 __all__ = ["RESULT_FORMAT", "SUITE_FORMAT", "load_manifest", "qualification_problems", "result_digest", "run_suite",
-           "suite_digest", "verifier_version"]
+           "sign_result", "suite_digest", "verifier_version"]

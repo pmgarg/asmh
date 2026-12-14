@@ -357,3 +357,66 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
 - CI note: cp14h/cp14i C-branch CI fail 2 tests outside C's lane (test_composed_crash_drill: sandbox.create PENDING
   not re-dispatched after B cp24's SandboxManager; str08 stale asmh/verify/test_jobs.py::bind_reviews, D's file);
   8,171 others pass. Both pass in A's composed checkpoint 13.
+- Exact-commit CI on C's branch: cp14i e4694bb run 49133743509 (2 failed / 8,171 passed), cp14j 5138a7e run
+  49134611325 (2 failed / 8,173 passed); the 2 failures in both are the cross-owner gaps above. Per plan rule 7 the
+  exact-commit evidence for cross-owner tests is A's checkpoint 13 branch; C stories stay IMPLEMENTED in the ledger
+  until A records that run.
+
+## cp14l: pi-smoke-4 diagnosis
+- Run 49136692675 (cp14j 5138a7e, KVM runner): no model call, USD 0 spent; the run stayed STARTING and the task
+  LEASED, provenance UNRECORDED, wall 0.0 s. Root cause of the empty report: tools/pi_smoke.py stopped waiting at once
+  when the run was not yet RUNNING (`state != RUNNING or not alive` is true while STARTING), so a start still in
+  flight looked like an ended run and nothing said why. Fix: wait (draining the outbox) until the run leaves STARTING
+  (up to 5 min), and report the adapter's K1 start acks and every outbox error. Locally (fake key, proxy) the same
+  script starts the real container, records provenance PROVIDER and reaches the provider (401 for the fake key).
+- Rerun at cp14m aa64b9c: run 49144685780 (KVM runner, reservation:s1.6.2-pi-smoke-4, budget USD 0.05) PASSED:
+  model provenance PROVIDER (api.anthropic.com:443, claude-haiku-5-5), adapter ack STARTED, no outbox or provider
+  errors, 7 model calls all HTTP 200, 25,508 tokens, settled USD 0.001568, run COMPLETED, calc.py fixed, task
+  VERIFYING, monitor PASS, wall 15.3 s. Limitation: a one-file smoke task through the composed loop; it shows the
+  real-model path is mediated, budgeted and recorded, not autonomous engineering capability (that is S1.15.2).
+
+## cp14o: checkpoint 13 re-review corrections (main a83e656 merged)
+
+### C5 alternate Q01 paths (FR-RQ-07; K2 Q01 guard text "automated review report attached"; SR approval binds)
+- Root cause: the exact-version review check lived only in RequirementsService.submit_spec. A Q01 command sent any
+  other way (straight at the engine, a future caller) passed the K2 predicates (criteria_linted,
+  no_blocking_ambiguity), which do not look at the review. The SPEC approval also did not bind the review.
+- Change: `asmh/req/records.py:235` requirement_binds, the binds provider that B's approval.request(SPEC) effect calls
+  inside EVERY Q01 transaction, returns None unless `review_binding_problem` (`:255`) finds the attached review
+  is the review of exactly this content and version and covers this requirement. The effect then raises and Q01 does
+  not commit, whatever path issued it. The approval now binds [spec_binding, digest of the review]. A changed review
+  or content after Q01 makes the approval stale (grant refused, Q02 refused). `asmh/req/service.py:122`
+  attached_review uses the same check, so a forged review_set is never "current". No contract change (the K2
+  predicates are unchanged).
+- Tests: tests/dev/test_requirements.py `test_a_direct_q01_without_the_exact_current_review_never_commits` (direct
+  engine Q01: no review, review of earlier content, forged review set -> no commit, no approval; then the exact
+  review commits and is bound), `test_a_spec_approval_stops_being_current_when_its_review_no_longer_binds`,
+  `test_every_service_path_to_q01_refuses_a_review_of_other_content` (owner/API, evaluation operator, submit_spec).
+- Limitation: the provider checks the binding and the set membership; it does not recompute the deterministic review
+  (a set review depends on the other drafts and the report at review time).
+
+### C4 protected-source isolation required (SR-15, FR-VR-04)
+- Root cause: TaskContext scanned only when a protected_of port was supplied. No composition supplied one, so in
+  the real plane nothing was scanned. Request text counted as "public", so protected text in it was not flagged.
+- Change: `asmh/context/task_context.py:207` no port -> PolicyDenied for every worker kind (all but
+  VERIFICATION_JOB). `:114` plane_protected_of reads D's real tier-2 store (criterion and black-box subsets of every
+  criterion of the project's requirements, as the verification controller, purpose CONTEXT_LEAK_SCAN, logged) plus
+  composition extras. `:215` public = APPROVED requirement items only. `asmh/adapters/trial.py:152` PiTrial composes
+  it from cp.protected_store_of by default.
+- Tests: tests/dev/test_task_context.py `test_no_worker_context_is_built_without_the_protected_source_port`,
+  `test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against` (real
+  ProtectedTestStore, access log, all 6 worker kinds refused for a planted body line in the request).
+- Limitation: QA reference criteria and hidden grader material enter only through `extra_of` (the composition
+  that holds them must pass it). The scan is textual (whole text, or lines of 24+ characters).
+
+### C1 runtime conformance in the real composition (FR-RT-02/03/13, C11.4)
+- Change: `asmh/adapters/trial.py:90` PiTrial.qualify(policy_hook=, cancel_probe=) runs the suite into the trial's
+  durable ledger, the one the plane's RuntimeCatalogue negotiates with. `asmh/adapters/conformance.py:383`
+  run_suite(cancel_probe=). `:82` ProbeLedger.latest: at equal times, the newest record wins (a construction-time
+  FAILED record no longer shadows a later PASS).
+- Test: tests/dev/test_pi_composed_qualification.py, one real composed run (A's plane, B's SandboxManager and real
+  decider on the signed base bundle, C's launcher, manager and Pi adapter). `sudo touch` is asked as shell and
+  DENIED by B's floor, the model is told, and nothing ran. The run is then cancelled by R09 -> runtime.cancel ->
+  adapter -> R11: CANCELLED, no container. All 6 declared capabilities PASS, and effective == declared.
+- Status: S1.6.3 is back to IN_PROGRESS. The FR-RT-13 subagent inheritance probe is still unimplemented because no
+  runtime has subagents. The model is the scripted double (TEST_DOUBLE).

@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 
 HUMAN_COST_PARTS = ("approval_review", "fallback_qa", "owner_audit", "qa_preparation")
 PER_TRIAL_PARTS = ("approval_review", "fallback_qa")
@@ -58,21 +58,52 @@ class TrialEntry:
     infrastructure_failure: bool = False
     human_minutes: dict = field(default_factory=dict)
     labels: dict = field(default_factory=dict)  # {"isolation": MICROVM|CONTAINER|..., "model": PROVIDER|TEST_DOUBLE}
+    registration: str = ""                # hash of the trial's start line (arm F projects carry it: N03)
+    execution: dict | None = None         # the signed asmh-trial-execution/1 record it ended with (N03)
 
 
 class TrialRegister:
-    """Append-only, hash-chained register of one run batch. `path` None keeps it in memory (tests)."""
+    """Append-only, hash-chained register of one run batch. `path` None keeps it in memory (tests).
 
-    def __init__(self, batch_id: str, path: str | os.PathLike | None = None):
+    Re-review N03: bound to the owner's signed preregistration (asmh.evals.results.verify_preregistration), the
+    register's first line names its digest and `start` refuses any trial outside that exact inventory; `start`
+    returns the start line's hash, which an arm F project carries in its fixed evaluation data, so the event log
+    shows the registration came first. A trial ends with the evaluation service's signed execution record, and the
+    final head is sealed with the service's signed head record; nothing is appended after the seal. Only a bound,
+    sealed register with signed executions reaches a qualified analysis (asmh.evals.results.resolve_batch)."""
+
+    def __init__(self, batch_id: str, path: str | os.PathLike | None = None, *, preregistration: Any = None):
         if not batch_id:
             raise ValidationError("a trial register needs a batch id")
         self.batch_id, self.path = batch_id, None if path is None else Path(path)
         self.entries: dict[str, TrialEntry] = {}
         self.head = GENESIS
         self._lines: list[dict] = []
+        self.preregistration_digest: str | None = None
+        self.unsealed_head: str | None = None
+        self.head_record: dict | None = None
+        self._inventory: dict[str, Mapping[str, Any]] | None = None
+        if preregistration is not None:
+            self._bind(preregistration)
+            body = {"event": "bind", "preregistration": preregistration.digest}
+            self._append(body)
+            self._apply(body)
+
+    def _bind(self, pre: Any) -> None:
+        if not getattr(pre, "verified", False):
+            raise PolicyDenied("a trial register binds only a verified owner preregistration (N03)")
+        if pre.batch_id != self.batch_id:
+            raise PolicyDenied(f"preregistration is for batch {pre.batch_id}, not {self.batch_id}")
+        self._inventory = {e["trial_id"]: e for e in pre.inventory}
+
+    @property
+    def sealed(self) -> bool:
+        return self.head_record is not None
 
     # ------------------------------------------------------------------ persistence
     def _append(self, body: dict) -> None:
+        if self.head_record is not None:
+            raise PolicyDenied(f"trial register {self.batch_id} is sealed: nothing is appended after its signed head")
         line = {"prev": self.head, "batch_id": self.batch_id, **body}
         line["hash"] = record_digest(line)
         if self.path is not None:
@@ -84,8 +115,10 @@ class TrialRegister:
         self.head = line["hash"]
 
     @classmethod
-    def load(cls, batch_id: str, path: str | os.PathLike) -> "TrialRegister":
+    def load(cls, batch_id: str, path: str | os.PathLike, *, preregistration: Any = None) -> "TrialRegister":
         reg = cls(batch_id)
+        if preregistration is not None:
+            reg._bind(preregistration)
         p = Path(path)
         for n, raw in enumerate(p.read_text("utf-8").splitlines(), 1):
             line = json.loads(raw)
@@ -95,38 +128,69 @@ class TrialRegister:
             reg._apply({k: v for k, v in line.items() if k not in ("prev", "batch_id")})
             reg._lines.append({**line, "hash": h})
             reg.head = h
+        if preregistration is not None and reg.preregistration_digest != preregistration.digest:
+            raise PolicyDenied("the register on disk is not bound to this preregistration")
         reg.path = p
         return reg
 
     def _apply(self, body: Mapping[str, Any]) -> None:
-        if body["event"] == "start":
-            self.entries[body["trial_id"]] = TrialEntry(body["trial_id"], body["arm"], body["task"], body["index"])
+        if body["event"] == "bind":
+            if self.entries or self.preregistration_digest is not None:
+                raise PolicyDenied("a register binds its preregistration once, on its first line")
+            self.preregistration_digest = body["preregistration"]
+        elif body["event"] == "seal":
+            self.unsealed_head, self.head_record = body["head"], dict(body["record"])
+        elif body["event"] == "start":
+            self.entries[body["trial_id"]] = TrialEntry(body["trial_id"], body["arm"], body["task"], body["index"],
+                                                        registration=body.get("registration", ""))
         else:
             e = self.entries[body["trial_id"]]
             e.outcome, e.score = body["outcome"], body["score"]
             e.infrastructure_failure, e.human_minutes = body["infrastructure_failure"], dict(body["human_minutes"])
             e.labels = dict(body.get("labels") or {})
+            e.execution = dict(body["execution"]) if body.get("execution") else None
 
     # ------------------------------------------------------------------ writes
-    def start(self, trial_id: str, *, arm: str, task: str, index: int) -> None:
-        """Enter a trial BEFORE it runs. A second trial for the same (arm, task, index) is refused (no reruns)."""
+    def start(self, trial_id: str, *, arm: str, task: str, index: int) -> str:
+        """Enter a trial BEFORE it runs. A second trial for the same (arm, task, index) is refused (no reruns); on a
+        bound register, so is any trial that is not exactly in the preregistered inventory. Returns the start line's
+        hash (the trial's registration digest)."""
+        if self._inventory is not None and self._inventory.get(trial_id) != \
+                {"trial_id": trial_id, "arm": arm, "task": task, "index": int(index)}:
+            raise PolicyDenied(f"trial {trial_id} ({arm}, {task}, {index}) is not in the preregistered inventory (N03)")
         if trial_id in self.entries:
             raise PolicyDenied(f"trial {trial_id} already registered")
         if any((e.arm, e.task, e.index) == (arm, task, index) for e in self.entries.values()):
             raise PolicyDenied(f"arm {arm} task {task} trial {index} already started: a rerun would discard a result")
         body = {"event": "start", "trial_id": trial_id, "arm": arm, "task": task, "index": int(index)}
         self._append(body)
-        self._apply(body)
+        self._apply({**body, "registration": self.head})
+        return self.head
 
-    def finish(self, trial_id: str, *, outcome: str, score: float | None, human_minutes: Mapping[str, Any],
-               infrastructure_failure: bool = False, labels: Mapping[str, str] | None = None) -> None:
-        """End a started trial once, with its outcome (whatever it is), its measured per-trial human minutes and the
-        evidence labels of how it ran (`labels`: isolation and model provenance read from the run records, E11/C6)."""
+    def finish(self, trial_id: str, *, outcome: str | None = None, score: float | None = None,
+               human_minutes: Mapping[str, Any] | None = None, infrastructure_failure: bool = False,
+               labels: Mapping[str, str] | None = None, execution: Mapping[str, Any] | None = None) -> None:
+        """End a started trial once. With `execution` (the evaluation service's signed asmh-trial-execution/1
+        record) every value comes from that record and none may be given beside it; its signature is checked by the
+        resolver. Without it the caller's outcome, score, minutes and labels are kept, and the trial can only ever
+        reach a DESCRIPTIVE result (re-review N03)."""
         e = self.entries.get(trial_id)
         if e is None:
             raise PolicyDenied(f"trial {trial_id} was never started")
         if e.outcome is not None:
             raise PolicyDenied(f"trial {trial_id} already ended ({e.outcome}): results are never replaced")
+        if execution is not None:
+            if outcome is not None or score is not None or human_minutes is not None or labels or infrastructure_failure:
+                raise ValidationError("a trial ends with its signed execution record alone: no caller values beside it")
+            b = (execution.get("body") if isinstance(execution, Mapping) else None) or {}
+            if b.get("trial_id") != trial_id or b.get("registration") != e.registration \
+                    or b.get("batch_id") != self.batch_id:
+                raise PolicyDenied(f"the execution record is not for trial {trial_id} as registered")
+            outcome, score = b.get("outcome"), b.get("score")
+            infrastructure_failure, human_minutes = bool(b.get("infrastructure_failure")), b.get("human_minutes") or {}
+            labels = {"isolation": str(b.get("isolation")), "model": str(b.get("model"))}
+        if human_minutes is None:
+            raise ValidationError("a trial ends with its per-trial human minutes")
         if not outcome:
             raise ValidationError("a trial ends with an outcome")
         if infrastructure_failure:
@@ -142,6 +206,21 @@ class TrialRegister:
         body = {"event": "finish", "trial_id": trial_id, "outcome": outcome,
                 "score": None if score is None else float(score), "infrastructure_failure": bool(infrastructure_failure),
                 "human_minutes": mins, "labels": {str(k): str(v) for k, v in (labels or {}).items()}}
+        if execution is not None:
+            body["execution"] = thaw(execution)
+        self._append(body)
+        self._apply(body)
+
+    def seal(self, head_record: Mapping[str, Any]) -> None:
+        """Close the register with the evaluation service's signed head record (asmh.evals.results
+        register_head_body over `head`). Refused while a trial is open or when the record names another head; the
+        resolver checks its signature. Nothing is appended afterwards."""
+        if self.open_trials():
+            raise PolicyDenied(f"trials started but never ended: {self.open_trials()}")
+        b = (head_record.get("body") if isinstance(head_record, Mapping) else None) or {}
+        if b.get("head") != self.head or b.get("batch_id") != self.batch_id or b.get("count") != len(self):
+            raise PolicyDenied("the head record does not name this register's current head")
+        body = {"event": "seal", "head": self.head, "record": thaw(head_record)}
         self._append(body)
         self._apply(body)
 

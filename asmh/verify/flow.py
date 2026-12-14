@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, new_id,
                            record_digest, thaw)
+from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
 
@@ -230,6 +231,7 @@ class VerificationController:
                                # into the merge binding and the verified baseline (CONTAINER_NOT_MICROVM until the
                                # Firecracker executor of S1.9.7 exists; no reader may treat it as NFR-SE-01 met)
                                isolation=str(dict(run.executor).get("isolation") or "UNDECLARED"))
+            record_environment(self.engine, p.data["project_id"], dict(run.executor))   # N03/N04: resolvable isolation
             self.engine.record_data("task", task_id, {"obligation_set": obs, "verification_job": job_rec},
                                     expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
                                     note="verification controller: obligation set")

@@ -63,7 +63,8 @@ def test_forged_evaluation_data_from_any_other_creator_is_refused(eng, actor):
 @pytest.mark.parametrize("bad", [{"protocol_digest": "sha256:abc", "trial_id": "t", "arm": "F"},
                                  {"protocol_digest": "sha256:" + "a" * 64, "trial_id": "", "arm": "F"},
                                  {**EVAL, "operator": "anyone"}, {"trial_id": "t", "arm": "F"}, "yes", True,
-                                 {**EVAL, "slice": ""}, {**EVAL, "slice": 1}])
+                                 {**EVAL, "slice": ""}, {**EVAL, "slice": 1},
+                                 {**EVAL, "registration": "sha256:abc"}, {**EVAL, "registration": 7}])
 def test_evaluation_data_has_a_fixed_shape(eng, bad):
     with pytest.raises(PolicyDenied):
         create(eng, evaluation=bad)
@@ -77,6 +78,18 @@ def test_the_trial_runner_may_name_the_protocol_slice_and_it_is_fixed_too(eng):
     with pytest.raises(PolicyDenied, match="fixed when the project is created"):
         eng.record_data("project", pid, {"evaluation": {**EVAL, "slice": "SLICE-2"}}, expected_version=p.version,
                         project_id=pid, actor=TRIAL_RUNNER, note="change")
+
+
+def test_the_trial_registration_digest_is_part_of_the_fixed_evaluation_data(eng):
+    """Re-review N03: the project names the digest of its trial register start line, so the event log proves the
+    trial was registered before the project (its execution) existed; like the rest it can never change."""
+    reg = "sha256:" + "c" * 64
+    pid = create(eng, evaluation={**EVAL, "registration": reg})
+    p = data(eng, pid)
+    assert evaluation_of(p.data)["registration"] == reg
+    with pytest.raises(PolicyDenied, match="fixed when the project is created"):
+        eng.record_data("project", pid, {"evaluation": {**EVAL, "registration": "sha256:" + "d" * 64}},
+                        expected_version=p.version, project_id=pid, actor=TRIAL_RUNNER, note="change")
 
 
 def test_a_normal_project_can_never_become_an_evaluation_project(eng):
