@@ -2567,11 +2567,31 @@ def trial_authority(proto) -> dict:
     return {"authorization": seal_snapshot(a, results._SEALED), "authority": lambda: []}
 
 
+# The trial product's request (K5 api/request-submit): what a real-model run reads in its context bundle. The scripted
+# agents ignore it; the real-model development runs (tests/dev/kvm_real_model_trial.py) have nothing else to go on.
+TRIAL_REQUEST = {"text": "Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 "
+                         "and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {\"sum\": a+b}. "
+                         "A request with a missing or non-integer parameter gets HTTP 400. No other endpoints, no "
+                         "persistence, no authentication. Users: developers who call it from scripts."}
+
+
 def _new_trial_project(p, proto, runtime):
+    """The trial's project with its ACCEPTED request, recorded as the request API records it (record:project_request
+    SUBMITTED then ACCEPTED, the project's request_ref naming it), then P01."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
+    rid = "art_" + p.prj[4:]
+    p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                              "submitted_by": TRIAL_RUNNER, "status": "SUBMITTED", **TRIAL_REQUEST},
+                     project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="trial-request")
+    r = p.proj("record:project_request", rid)
+    p.eng.put_record("project_request", rid, {**thaw(r.data), "status": "ACCEPTED", "accepted_by": TRIAL_RUNNER,
+                                              "comment": "trial request"},
+                     project_id=p.prj, actor=TRIAL_RUNNER, expected_version=r.version,
+                     idempotency_key="trial-request:accept")
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "request_ref": {"id": rid, "version": r.version + 1},
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
@@ -2711,6 +2731,24 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
     assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
                                                        "trace_report_complete"], p10
+
+
+def test_the_trial_project_carries_its_accepted_request_into_the_discovery_context(store):
+    """Real-model run 2 (2026-12-14): the DISCOVERY agent got a context bundle with only its objective, because the
+    trial project had `request_accepted` but no request. The trial now records its request as the request API does,
+    and C's TaskContext puts it in the bundle of the project's runs."""
+    from asmh.context.bundle import BundleStore
+    from asmh.context.task_context import TaskContext
+    p, rec, op, agents = trial(store, rounds=3)
+    pj = p.proj("project", p.prj)
+    req = p.proj("record:project_request", pj.data["request_ref"]["id"])
+    assert req.data["status"] == "ACCEPTED" and req.data["text"] == TRIAL_REQUEST["text"]
+    assert req.version == pj.data["request_ref"]["version"]
+    ctx = TaskContext(store, bundles=BundleStore(), model_of=lambda t: ("m", {}), gateway_allows=lambda c: True,
+                      proposal_kinds_of=lambda r, k: ())
+    with store.read() as u:
+        (item,) = ctx._request(u, pj.data)
+    assert item.ref == f"request/{req.entity_id}" and TRIAL_REQUEST["text"][:40] in item.text
 
 
 @needs_grader
