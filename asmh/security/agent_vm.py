@@ -37,14 +37,16 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -61,6 +63,7 @@ INIT_PATH = "/asmh-agent-init"
 INIT_SRC = Path(__file__).resolve().parent / "guest" / "agent_init.py"
 BOOT_ARGS = f"console=ttyS0 reboot=k panic=1 pci=off ro quiet init={INIT_PATH}"
 DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
+MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
 _RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
 
 
@@ -269,6 +272,21 @@ class _Vm:
     error: str | None = None
     relays: list[socket.socket] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
+    removed: threading.Event = field(default_factory=threading.Event)
+    keep_console: Path | None = None  # where a failed VM's console is kept for diagnosis
+    _cleaned: threading.Lock = field(default_factory=threading.Lock)
+
+    def cleanup(self) -> None:
+        """Delete the run directory once (after the harvest); a failed VM's console is kept beside it."""
+        if not self._cleaned.acquire(blocking=False):
+            return
+        con = self.dir / "console.log"
+        if self.error is not None and self.keep_console is not None and con.is_file():
+            try:
+                shutil.copyfile(con, self.keep_console)
+            except OSError:
+                pass
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 class MicrovmRuntime:
@@ -280,6 +298,10 @@ class MicrovmRuntime:
                  host: str | None = None, vm: Mapping[str, int] | None = None,
                  docker: Sequence[str] = ("docker",)):
         self.artefacts, self.root = Path(artefacts), Path(runs_root)
+        worst = len(os.fsencode(str(self.root.resolve()))) + len(f"/{name_for('run_' + '0' * 26)}-xxxxxxxx/v.sock_65535")
+        if worst > MAX_UNIX_PATH:
+            raise ValidationError(f"runs_root {self.root} is too long: the VM's vsock socket paths would be {worst} "
+                                  f"bytes, over the {MAX_UNIX_PATH}-byte Unix socket limit (use a short root)")
         self.root.mkdir(parents=True, exist_ok=True)
         self.recorder, self.host = recorder, host or socket.gethostname()
         self.vm = {**DEFAULT_VM, **(vm or {})}
@@ -402,14 +424,18 @@ class MicrovmRuntime:
             vm.done.wait(timeout=60)
 
     def remove(self, name: str) -> None:
+        """Kill the VM if it still runs and forget it. The run directory (drive images, console) is deleted by the
+        harvest thread once the final isolation record is written, never under it: a slow harvest must not lose the
+        record (A's KVM trial 49232019742 left the record at BOOTING)."""
         with self._lock:
             vm = self._vms.pop(name, None)
         if vm is None:
             return
+        vm.removed.set()
         if vm.proc is not None and vm.proc.poll() is None:
             vm.proc.kill()
-            vm.done.wait(timeout=60)
-        shutil.rmtree(vm.dir, ignore_errors=True)
+        if vm.done.is_set():
+            vm.cleanup()
 
     def start_detached(self, name: str, image: str, argv: Sequence[str], flags: Sequence[str]) -> tuple[bool, str]:
         with self._lock:
@@ -516,7 +542,7 @@ class MicrovmRuntime:
         if problems:
             raise PolicyDenied(f"agent VM config refused: {problems}")
         (d / "vm.json").write_text(json.dumps(cfg, indent=1))
-        vm = _Vm(name, run_id, d)
+        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log")
         for s in sockets:
             vm.relays.append(_relay(f"{d / 'v.sock'}_{s['port']}", s["host"]))
         rec = {"status": "BOOTING", "isolation_class": ISOLATION_CLASS, "executor": EXECUTOR,
@@ -535,14 +561,28 @@ class MicrovmRuntime:
         if run_id is not None:
             self.recorder.write(run_id, rec)
         con = open(d / "console.log", "wb")
-        vm.proc = subprocess.Popen([str(fc), "--no-api", "--config-file", str(d / "vm.json"), "--level", "Warning"],
-                                   stdout=con, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                   env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
+        try:
+            vm.proc = subprocess.Popen([str(fc), "--no-api", "--config-file", str(d / "vm.json"), "--level",
+                                        "Warning"], stdout=con, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                       env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
+        except OSError as e:                          # the BOOTING record never stays: the boot failed
+            con.close()
+            vm.error = f"firecracker did not start: {e}"
+            for s in vm.relays:
+                s.close()
+            try:
+                if run_id is not None:
+                    self._final(vm, rec, "FAILED")
+            finally:
+                vm.cleanup()
+            raise
         vm.state = "running"
         threading.Thread(target=self._harvest, args=(vm, rec, rootfs, drives, con), daemon=True).start()
         return vm
 
     def _harvest(self, vm: _Vm, rec: dict[str, Any], rootfs: Path, drives: list[dict[str, Any]], con) -> None:
+        written = False
+        changed: list[str] = []
         try:
             vm.proc.wait()
             con.close()
@@ -566,15 +606,35 @@ class MicrovmRuntime:
                     if x["kind"] == "dir" and not x["read_only"]:
                         _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
             if vm.run_id is not None and self.recorder is not None:
-                status = "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED")
-                final = {**rec, "status": status, "exited_at": _now(), "exit_code": vm.exit_code,
-                         "firecracker_exit": vm.proc.returncode, **({"error": vm.error} if vm.error else {})}
-                self.recorder.write(vm.run_id, final)
+                self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"))
+                written = True
             vm.state = "done" if vm.error is None else "failed"
         except Exception as e:  # noqa: BLE001 - a harvest failure must end the run as failed, never as success
             vm.error, vm.state = f"harvest failed: {e!r}", "failed"
+            if vm.run_id is not None and self.recorder is not None and not written:
+                try:                                   # the record always leaves BOOTING: FAILED, never silent
+                    self._final(vm, rec, "TAMPERED" if changed else "FAILED")
+                except Exception as e2:  # noqa: BLE001 - reported on the VM; the resolver sees BOOTING (refused)
+                    vm.error += f"; final isolation record not written: {e2!r}"
+                    sys.stderr.write(f"asmh agent_vm {vm.name}: {vm.error}\n")
         finally:
             vm.done.set()
+            if vm.removed.is_set():
+                vm.cleanup()
+
+    def _final(self, vm: _Vm, rec: dict[str, Any], status: str) -> None:
+        final = {**rec, "status": status, "exited_at": _now(), "exit_code": vm.exit_code,
+                 "firecracker_exit": vm.proc.returncode if vm.proc is not None else None,
+                 **({"error": vm.error} if vm.error else {})}
+        last: Exception | None = None
+        for attempt in range(5):                      # a concurrent writer can move the version: re-read, retry
+            try:
+                self.recorder.write(vm.run_id, final)
+                return
+            except Conflict as e:
+                last = e
+                time.sleep(0.2 * (attempt + 1))
+        raise last  # type: ignore[misc]
 
 
 def _relay(listen_path: str, target: str) -> socket.socket:

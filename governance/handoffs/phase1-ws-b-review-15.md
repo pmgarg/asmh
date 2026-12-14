@@ -191,9 +191,21 @@ recorded in the ledger and below once complete.
 - **Limitations.** The CA lives only in the signer process and is re-created on restart, so client certificates are
   re-issued on every start. The KMS is the phase 1 local KMS (privacy.Kms), not an external one.
 
-## Ledger
-S1.5.1, S1.5.6, S1.13.5 and S1.4.3 are IMPLEMENTED with the new tests and code refs. They become CANDIDATE_READY only
-with the green exact-commit CI and KVM runs.
+## Candidate and execution evidence
+- Candidate: 642a7167537c323b80cda87b5bc2a394e8255e49 (frozen ref phase1/ws-b-cp30). It is c2654c6 plus A's
+  GRANTED_USES entry (asmh/core/claims.py, phase1/ws-a-cp15 657817b).
+- CI on the exact commit: https://github.com/pmgarg/asmh/actions/runs/49225520882, all jobs green.
+- KVM: run 49224290913 on c2654c6 (B code identical to 642a716) and run 49220467116 on e249e4d.
+  - All 10 Z4 roles PASS.
+  - agent_vm PASS, 15 cells. Copy-back includes the guest's deletion. The rootfs altered in the cache was rebuilt.
+    A rootfs altered during a run ended TAMPERED.
+  - signer_deployment PASS, 12 cells.
+- Earlier failures and how they were fixed:
+  - 49214924488: the exercise expectation was wrong; fixed in 5975fc3.
+  - 49216554187: the runner had no pinned cosign; fixed in e249e4d.
+  - CI 49220468393: three tests failed; fixed in c2654c6 and A's 657817b.
+- Ledger: S1.5.1, S1.5.6, S1.13.5 and S1.4.3 are CANDIDATE_READY at 642a716. Independent review and acceptance are not
+  claimed.
 
 ## For A
 - **Composition.**

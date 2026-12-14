@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -25,6 +26,12 @@ from asmh.security.api import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA256, KE
                                MicrovmRuntime, MicrovmSandboxBackend, SandboxManager, isolation_problems)
 
 PRJ = new_id("prj")
+
+
+def short_root() -> Path:
+    """VM run directories hold vsock Unix socket paths (108-byte limit): keep the runs root short."""
+    import tempfile
+    return Path(tempfile.mkdtemp(prefix="avt-", dir="/tmp"))
 ACT = {"id": "t", "kind": "service"}
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -201,7 +208,7 @@ class FakeAdapter:
 
 def test_microvm_backend_description_and_host_paths(tmp_path):
     eng, rid = world()
-    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", tmp_path / "runs"))
+    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", short_root()))
     be = MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
     assert be.host_paths(rid, "builder") == {"workspace": str(tmp_path / "ws" / "main"),
                                              "context_bundle": str(tmp_path / "bundles" / rid)}
@@ -216,7 +223,7 @@ def test_microvm_backend_description_and_host_paths(tmp_path):
 
 
 def test_microvm_backend_refuses_container_adapters(tmp_path):
-    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", tmp_path / "runs"))
+    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", short_root()))
     ad.isolation = "container"
     with pytest.raises(PolicyDenied):
         MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
@@ -231,14 +238,14 @@ def test_no_kvm_or_unpinned_artefacts_never_fall_back(tmp_path):
     art.mkdir()
     (art / "firecracker").write_bytes(b"not firecracker")
     (art / "vmlinux").write_bytes(b"not the kernel")
-    rt = MicrovmRuntime(art, tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(art, short_root(), docker=[str(fake_docker(tmp_path))])
     ok, err = rt.start_detached(av.name_for(new_id("run")), "img", ["true"], ["--network", "none", "--read-only"])
     assert not ok and "pinned" in err
     assert rt.run_once("img", ["true"], ["--network", "none", "--read-only"], 5)[0] == 125
 
 
 def test_agent_runs_need_the_recorder(tmp_path, monkeypatch):
-    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs")
+    rt = MicrovmRuntime(tmp_path / "art", short_root())
     monkeypatch.setattr(rt, "_pinned", lambda: (Path("/fc"), Path("/k")))
     ok, err = rt.start_detached(av.name_for(new_id("run")), "img", ["true"], ["--network", "none", "--read-only"])
     assert not ok and "recorder" in err
@@ -273,7 +280,7 @@ else:
 
 
 def test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity(tmp_path):
-    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(tmp_path / "art", short_root(), docker=[str(fake_docker(tmp_path))])
     targets = [("dir", "/workspace"), ("file", "/asmh/run/config.json"), ("dir", "/asmh/sock")]
     img, sha, image_id = rt.rootfs("img", targets)
     assert image_id == "sha256:" + "1" * 64 and av.sha256_file(img) == sha
@@ -289,7 +296,7 @@ def test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity(t
 
 
 def test_an_altered_cached_rootfs_is_rebuilt_never_booted(tmp_path):
-    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(tmp_path / "art", short_root(), docker=[str(fake_docker(tmp_path))])
     img, sha, _ = rt.rootfs("img", [("dir", "/workspace")])
     with open(img, "r+b") as f:
         f.seek(4096 * 3)
@@ -340,3 +347,111 @@ def test_image_symlinks_are_never_followed_on_the_host(tmp_path):
     (tree / "opt" / "venv" / "bin").symlink_to("/usr/bin")
     (tree / "usr" / "bin" / "python3").symlink_to("python3.12")
     assert av.MicrovmRuntime._guest_python(tree, {"Env": ["PATH=/opt/venv/bin:/usr/bin"]}) == "/usr/bin/python3"
+
+
+def test_a_runs_root_too_long_for_unix_socket_paths_is_refused_up_front(tmp_path):
+    with pytest.raises(ValidationError, match="Unix socket limit"):
+        MicrovmRuntime(tmp_path / "art", tmp_path / ("x" * 80))
+    MicrovmRuntime(tmp_path / "art", Path("/tmp") / "asmh-vms-t")
+
+
+# ------------------------------------------------------------------------------------------------ run lifecycle
+def fake_firecracker(tmp_path: Path, mode: str) -> Path:
+    """Scripted VMM for the host-side lifecycle (the real boot runs on the KVM runner): `exit` writes the guest's
+    exit code 0 into the status drive (real debugfs) and ends; `hang` runs until killed."""
+    script = tmp_path / "firecracker"
+    script.write_text(f"""#!{sys.executable}
+import json, subprocess, sys, time
+cfg = json.load(open(sys.argv[sys.argv.index("--config-file") + 1]))
+status = [d["path_on_host"] for d in cfg["drives"] if d["drive_id"] == "status"][0]
+print("fake vmm booted", flush=True)
+if {mode!r} == "hang":
+    time.sleep(600)
+open("exit_code", "w").write("0")
+subprocess.run([{shutil.which("debugfs")!r}, "-w", "-R", "write exit_code exit_code", status], check=True,
+               capture_output=True)
+""")
+    script.chmod(0o755)
+    return script
+
+
+def lifecycle_runtime(tmp_path, monkeypatch, mode):
+    eng, rid = world()
+    root = short_root()
+    rt = MicrovmRuntime(tmp_path / "art", root, recorder=IsolationRecorder(eng), docker=[str(fake_docker(tmp_path))])
+    kernel = tmp_path / "vmlinux"
+    kernel.write_bytes(b"k")
+    monkeypatch.setattr(rt, "_pinned", lambda: (fake_firecracker(tmp_path, mode), kernel))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    flags = sandbox_flags(network="none", workspace=ws, workspace_mode="ro", bundle=None)
+    return eng, rid, rt, root, flags
+
+
+def wait_done(rt, name, timeout=60):
+    import time
+    t0 = time.monotonic()
+    while rt.running(name) and time.monotonic() - t0 < timeout:
+        time.sleep(0.1)
+
+
+def wait_record(rec, rid, status, timeout=60):
+    import time
+    t0 = time.monotonic()
+    while (rec.current(rid)[0] or {}).get("status") != status and time.monotonic() - t0 < timeout:
+        time.sleep(0.1)
+    return rec.current(rid)
+
+
+def test_a_vm_that_exits_is_recorded_exited_and_its_directory_removed(tmp_path, monkeypatch):
+    eng, rid, rt, root, flags = lifecycle_runtime(tmp_path, monkeypatch, "exit")
+    name = av.name_for(rid)
+    ok, err = rt.start_detached(name, "img", ["true"], flags)
+    assert ok, err
+    wait_done(rt, name)
+    assert rt.status(name) == {"state": "done", "exit_code": 0, "error": None}
+    data, ver = IsolationRecorder(eng).current(rid)
+    assert ver == 2 and data["status"] == "EXITED" and data["firecracker_exit"] == 0
+    rt.remove(name)
+    assert not [p for p in root.iterdir() if p.name.startswith(name)]          # no run dir, no kept console
+
+
+def test_a_vm_removed_while_it_runs_never_stays_booting(tmp_path, monkeypatch):
+    """A's KVM trial 49232019742: the run failed, the sandbox was destroyed (remove() while the VM ran) and the
+    isolation record stayed BOOTING. The record must end FAILED, the harvest must not lose its files to remove(),
+    and the console of the failed VM is kept beside the runs root for diagnosis."""
+    eng, rid, rt, root, flags = lifecycle_runtime(tmp_path, monkeypatch, "hang")
+    name = av.name_for(rid)
+    ok, err = rt.start_detached(name, "img", ["true"], flags)
+    assert ok, err
+    rec = IsolationRecorder(eng)
+    assert rec.current(rid)[0]["status"] == "BOOTING"
+    import time
+    t0 = time.monotonic()
+    while not any("booted" in c.read_text() for c in root.glob(f"{name}-*/console.log")) and time.monotonic() - t0 < 30:
+        time.sleep(0.1)
+    rt.remove(name)                                                            # the destroy path, VM still running
+    data, ver = wait_record(rec, rid, "FAILED")
+    assert ver == 2 and data["status"] == "FAILED" and data["exit_code"] is None and "exit code" in data["error"]
+    assert isolation_problems(data)
+    t0 = time.monotonic()
+    while [p for p in root.iterdir() if p.is_dir() and p.name.startswith(name)] and time.monotonic() - t0 < 30:
+        time.sleep(0.1)
+    assert not [p for p in root.iterdir() if p.is_dir() and p.name.startswith(name)]   # deleted after the harvest
+    assert "fake vmm booted" in (root / f"{name}.console.log").read_text()
+
+
+def test_a_failing_harvest_still_ends_the_record_failed(tmp_path, monkeypatch):
+    eng, rid, rt, _root, flags = lifecycle_runtime(tmp_path, monkeypatch, "exit")
+    name = av.name_for(rid)
+
+    def broken(*a, **k):
+        raise OSError("debugfs vanished")
+    monkeypatch.setattr(av, "_debugfs_cat", broken)
+    ok, err = rt.start_detached(name, "img", ["true"], flags)
+    assert ok, err
+    wait_done(rt, name)
+    assert rt.status(name)["state"] == "failed" and "harvest failed" in rt.status(name)["error"]
+    data, ver = IsolationRecorder(eng).current(rid)
+    assert ver == 2 and data["status"] == "FAILED" and "debugfs vanished" in data["error"]
+    rt.remove(name)

@@ -11,12 +11,14 @@ program checks, from inside the VM, as the run's uid:
 * the root filesystem is read-only; /workspace is writable and its writes come back to the host directory;
 * the context bundle and the run config are read-only;
 * there is no network interface except lo, and no TCP connection leaves the VM;
-* control.sock and model.sock reach their own host sockets (and nothing else);
+* control.sock and model.sock reach their own host sockets (and nothing else), also through a loopback TCP
+  forwarder in the guest, the way Pi reaches its model (lo is up; it is the only interface);
 * the run's uid/gid and environment are the flags' ones.
 
 The run is an `execution_run` in a real engine: the runtime writes record:run_isolation (BOOTING, then EXITED) and the
 exercise resolves it with `isolation_problems` (pins, identity digest, no network). It then alters the cached rootfs
-and shows the runtime rebuilds it instead of booting it, and that a run on a rootfs changed during the run ends
+and shows the runtime rebuilds it instead of booting it, that a VM destroyed while it runs is recorded FAILED (never
+left BOOTING), and that a run on a rootfs changed during the run ends
 TAMPERED, never EXITED. No model calls, no secrets. Report: <out>/agent-vm.json. Exit status non-zero on any failure.
 """
 from __future__ import annotations
@@ -78,6 +80,18 @@ for name in ("control", "model"):
         cell("channel:" + name, got == b"host-" + name.encode() + b":ping-" + name.encode(), got)
     except OSError as e:
         cell("channel:" + name, False, e)
+# the way Pi reaches its model: a loopback TCP forwarder in the guest to /asmh/sock/model.sock (lo must be up)
+try:
+    import threading
+    lst = socket.socket(); lst.bind(("127.0.0.1", 0)); lst.listen(1)
+    def fwd():
+        c, _ = lst.accept(); u = socket.socket(socket.AF_UNIX); u.connect("/asmh/sock/model.sock")
+        u.sendall(c.recv(100)); c.sendall(u.recv(100)); c.close(); u.close()
+    threading.Thread(target=fwd, daemon=True).start()
+    t = socket.create_connection(lst.getsockname(), timeout=10); t.sendall(b"ping-model"); got = t.recv(100); t.close()
+    cell("loopback_to_model", got == b"host-model:ping-model", got)
+except OSError as e:
+    cell("loopback_to_model", False, e)
 cell("uid_gid", (os.getuid(), os.getgid()) == (int(sys.argv[1]), int(sys.argv[2])), (os.getuid(), os.getgid()))
 cell("env", os.environ.get("HOME") == "/tmp" and os.environ.get("ASMH_EXERCISE") == "1", os.environ.get("HOME"))
 cell("cwd", os.getcwd() == "/workspace", os.getcwd())
@@ -206,6 +220,29 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
         else:
             report["failures"].append(f"start run3: {err}")
         for s in servers3:
+            s.close()
+
+        # 4. the sandbox is destroyed while the VM runs (the composed path after a failed run): the record ends
+        #    FAILED, never left at BOOTING, and the failed VM's console is kept for diagnosis
+        rid4, _ws4, flags4, servers4 = fresh_run("run4")
+        name4 = av.name_for(rid4)
+        ok, err = rt.start_detached(name4, image, ["python3", "-c", "import time; time.sleep(120)"], flags4)
+        if ok:
+            time.sleep(8)
+            rt.remove(name4)
+            t0 = time.monotonic()
+            while (av.IsolationRecorder(eng).current(rid4)[0] or {}).get("status") == "BOOTING" \
+                    and time.monotonic() - t0 < 300:
+                time.sleep(0.5)
+            rec4, ver4 = av.IsolationRecorder(eng).current(rid4)
+            kept = rt.root / f"{name4}.console.log"
+            report["destroyed_while_running"] = {"record_status": (rec4 or {}).get("status"), "version": ver4,
+                                                 "console_kept": kept.is_file()}
+            if (rec4 or {}).get("status") != "FAILED" or ver4 != 2 or not av.isolation_problems(rec4):
+                report["failures"].append(f"a VM destroyed while running was not recorded FAILED: {rec4} v{ver4}")
+        else:
+            report["failures"].append(f"start run4: {err}")
+        for s in servers4:
             s.close()
         return report
     finally:
