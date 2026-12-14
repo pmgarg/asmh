@@ -1,7 +1,7 @@
 # Workstream B handoff: checkpoint 17 re-review (CP17-04, bundle signing evidence, signer deployment entry point)
 
-Base: main (contains f1704c8 and 06ae286). Branch phase1/ws-b-policy; frozen ref `phase1/ws-b-cp34` once
-exact-commit CI and KVM are green. CP16-04 and CP16-05 are CLOSED: their mechanisms and tests are kept as they are.
+Base: main (contains f1704c8 and 06ae286). Branch phase1/ws-b-policy; frozen ref `phase1/ws-b-cp34` = 6dd1778 (CI 49378487355 and
+kvm-role-sandbox 49378487343 green); CP17-03 support below follows on phase1/ws-b-policy (cp35 once green). CP16-04 and CP16-05 are CLOSED: their mechanisms and tests are kept as they are.
 Bundle 1.0.0-phase1.3 stays NOT FIT TO SIGN until the reviewer's focused signing review; nothing here signs or
 accepts anything.
 
@@ -57,3 +57,22 @@ test_signer_deploy.py::test_deployment_entry_point_reads_the_issued_client_confi
 
 * 5045dd9: the telemetry redactor no longer treats digit runs inside hex digests as card numbers (A's CI flake on
   4292901; production defect in the policy decision log). See phase1-ws-b-review-16.md.
+
+## CP17-03 support for A (hidden-variant store isolation from the builder boundary)
+
+A's producer (tools/qualify_slice.py, hidden-variants-frozen) uses these B functions (asmh.security.api):
+
+* `exposed_host_paths(spec)`: every host path an agent VM booted from a RunSpec can reach (mounted directories and
+  files, forwarded sockets and their directory). `_boot` computes it from the same parsed flags it boots with and
+  records it in the run's isolation record as `vm.exposed_host_paths` (inside the identity digest).
+* `run_exposure(rec)`: that list from an actual agent run's record:run_isolation (refused if absent: fail closed).
+* `exposure_problems(paths, store_dir)`: paths equal to, inside or above the store (links resolved).
+* `probe_store_unreachable(runtime, image, flags, *, canary, timeout=900)` (KVM): boots one agent VM with exactly
+  the adapter's run flags and searches the guest filesystem for the canary by name and content digest; returns
+  {completed, reachable, hits, scanned, exit, exposure_problems}; an incomplete probe counts as reachable.
+* KVM exercise (tools/agent_vm_exercise.py step 5): builder-flagged VM cannot reach a protected store; the same probe
+  with the store mounted finds it (sensitivity); run1's recorded exposure has no path inside or above the store.
+* Tests: test_agent_vm.py::test_exposure_of_the_real_run_flags_and_the_protected_store_check,
+  test_the_isolation_record_lists_the_runs_exposure.
+* Limitation: the rootfs comes from the runtime image; content baked into the image is not a host path, so only the
+  guest-side probe (by name and digest) covers it.
