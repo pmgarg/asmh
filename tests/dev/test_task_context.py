@@ -608,3 +608,16 @@ def test_a_rework_discovery_context_states_the_verified_denial_and_the_approval_
         t2 = {**t, "reason": [{**reason[0], **bad}]}
         c = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t2)["ref"]))
         assert not [k for k in c["contents"] if k.startswith("rework/")], bad
+
+
+def test_the_elicitation_instruction_names_the_review_rules_and_the_schemas_checkers():
+    """Real-model run 7: drafts failed the spec review the run never saw, constraint.add bodies used checker names
+    outside the K5 enum, and drafts cited assumptions no earlier report recorded."""
+    text = DELIVERABLES["ELICITATION"]
+    ent = json.loads((Path(__file__).resolve().parents[2]
+                      / "asmh/schemas/k5/entities/constraint.schema.json").read_text())
+    checkers = ent["properties"]["checker"]["properties"]["name"]["enum"]
+    assert all(c in text for c in checkers) and "MANUAL" in text
+    for must in ("Given", "When", "Then", "observable outcome", "vague", "`quality_characteristic`", "`target`",
+                 "title", "`assumption_ids`", "first report", "UNANSWERED"):
+        assert must in text, must

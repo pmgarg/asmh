@@ -95,7 +95,7 @@ def test_elicitation_report_then_a_draft_sourced_from_its_assumption(p):
     assert data["created_by"] == {"id": elic, "kind": "agent_role"}
     assert p.c["requirement.draft"](d)["id"] == r["id"]                            # no second requirement
     with pytest.raises(ValidationError, match="ASM-9 is not recorded"):
-        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(source_refs=[],
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Other", source_refs=[],
                                                                               assumption_ids=["ASM-9"])))
 
 
@@ -209,9 +209,12 @@ def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_rea
     a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
     first = thaw(p.proj("requirement", a).data)["review"]
     assert first["rounds"] == 0 and first["findings"] == [] and first["testability"] == "PASS"
-    b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
-                                     draft_body(title="Approve expense", statement="Expenses are approved quickly."),
-                                     key="d2"))["id"]
+    bad = draft_body(title="Approve expense", statement="Expenses are approved quickly by managers.")
+    with pytest.raises(ValidationError, match="specification review .* fails on this draft") as e:
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", bad, key="d2"))     # run 7: the run is told
+    assert "same title" in str(e.value) and "vague term" in str(e.value)
+    b = p.req.draft({**thaw(p.proj("task", elic).data), "id": elic}, bad, idempotency_key="d2-human")
+    p.req.attach_review(p.prj)                  # a draft recorded another way still gets the set's review
     ra, rb = (thaw(p.proj("requirement", r).data) for r in (a, b))
     assert ra["review"] == rb["review"] and sorted(ra["review_set"]) == sorted([a, b])   # one review of the set
     assert ra["review"]["consistency"] == "FAIL" and any("same title" in f for f in ra["review"]["findings"])
@@ -275,3 +278,29 @@ def test_whoever_submits_the_spec_can_still_grant_it(p):
         p.fire("requirement", rid, "Q02")
         assert p.state("requirement", rid) == "APPROVED", rid
         assert thaw(p.proj("requirement", rid).data)["spec_submitted_by"] == who
+
+
+def test_a_draft_the_specification_review_would_fail_is_refused_with_its_findings(p):
+    """Real-model run 7: drafts were ACCEPTED, then the spec review (computed after the run) failed testability and
+    nobody told the run. The committer refuses such a draft with the review's findings for it, so the run can fix it
+    in place; a clean draft and an unrelated earlier finding do not block it."""
+    elic = to_requirements(p).entity_id
+    cases = [
+        ([{"given": "a pending expense", "when": "the manager approves it", "then": "it works"}], "observable outcome"),
+        ([{"given": "a pending expense", "when": "the manager approves it", "then": ""}], "no Then clause"),
+        ([{"given": "a pending expense", "when": "the page loads", "then": "it is fast"}], "vague quantifier"),
+    ]
+    for n, (criteria, why) in enumerate(cases):
+        with pytest.raises(ValidationError, match=why):
+            p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
+                                         draft_body(title=f"T{n}", acceptance_criteria=criteria), key=f"x{n}"))
+    with pytest.raises(ValidationError, match="NON_FUNCTIONAL"):
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Latency", kind="NON_FUNCTIONAL"),
+                                     key="nf"))
+    assert not [r for r in p.listing("requirement") if r.data.get("project_id") == p.prj]    # nothing recorded
+    ok = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="ok"))
+    assert p.state("requirement", ok["id"]) == "DRAFT"
+    assert p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="ok"))["id"] == ok["id"]
+    with pytest.raises(ValidationError, match="same Given/When"):
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(
+            title="Other", acceptance_criteria=[{**crit(), "then": "the expense status is REJECTED"}]), key="c2"))
