@@ -87,7 +87,11 @@ DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_deci
 REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type, item ref prefix, proposal kind)
     "DESIGN": ("design_compilation", "design_compilation/{id}@{version}", "design_compilation.submit"),
     "RESEARCH": ("research_plan", "research-plan/{id}", "research_plan.update"),
+    # amendment 1: the DISCOVERY approval of the project's discovery_report (the record is the project, the
+    # digest its discovery_report_digest; the denied report is the context item "discovery-report")
+    "DISCOVERY": ("project", "discovery-report", "discovery_report.submit"),
 }
+REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY"}
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
@@ -497,10 +501,10 @@ class TaskContext:
 
 
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
-        """CR-0016: the denial a rework task answers, verified against committed state (the DENIED REVIEW approval of
-        exactly that digest of a record of this project), with the coverage findings and the ref of the item that
-        holds the denied record's content (CONSUMES already carries it once). A reason that does not verify is not
-        shown: a worker never revises against a denial that is not on record."""
+        """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
+        stage's kind, of exactly that digest, of a record of this project), with the findings and the ref of the item
+        that holds the denied content (CONSUMES already carries it once). A reason that does not verify is not shown:
+        a worker never revises against a denial that is not on record."""
         from asmh.core.interfaces import record_digest
         if kind not in REWORK_RECORDS:
             return []
@@ -510,26 +514,43 @@ class TaskContext:
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue
             apr = u.projections.get("approval", str(r.get("id")))
-            rec = u.projections.get(f"record:{rtype}", str(r.get("record")))
-            if apr is None or rec is None or apr.state != "DENIED" or rec.data.get("project_id") != pid:
+            if rtype == "project":
+                rec = u.projections.get("project", pid) if r.get("record") == pid else None
+            else:
+                rec = u.projections.get(f"record:{rtype}", str(r.get("record")))
+            if apr is None or rec is None or apr.state != "DENIED" \
+                    or (rtype != "project" and rec.data.get("project_id") != pid):
                 continue
             ad = thaw(apr.data)
-            if (ad.get("kind") != "REVIEW" or ad.get("project_id") != pid
+            if (ad.get("kind") != REWORK_APPROVAL[kind] or ad.get("project_id") != pid
                     or (ad.get("subject") or {}).get("id") != rec.entity_id
                     or r.get("digest") not in ((ad.get("binds") or {}).get("artifact_digests") or ())):
                 continue
-            current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
+            if rtype == "project":
+                current = rec.data.get("discovery_report_digest")
+                what = "discovery report"
+            else:
+                current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
+                what = rtype.replace("_", " ")
             ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
-            text = "\n".join([
-                f"Rework after a DENIED review (CR-0016). The independent review {apr.entity_id} DENIED {rtype} "
-                f"{rec.entity_id} at digest {r.get('digest')}.",
-                (f"Its content is the context item {ref}; it is still the denied version." if current == r.get("digest")
-                 else f"Its current content (item {ref}) has changed since the denial (now {current})."),
-                "Findings of the independent check (each must be resolved):", _json(r.get("findings") or {}),
-                f"Revise that {rtype.replace('_', ' ')} to resolve every finding and resubmit it with `{proposal}`. "
-                "Do not start over, and do not resubmit the denied content unchanged: a denial of a digest stands."])
-            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap(text, self.max_chars), "SPEC",
-                                     pinned=True))
+            findings = r.get("findings") or {}
+            lines = [f"Rework after a DENIED {REWORK_APPROVAL[kind]} approval (CR-0016). Approval {apr.entity_id} DENIED "
+                     f"the {what} {'of this project' if rtype == 'project' else rec.entity_id} at digest "
+                     f"{r.get('digest')}.",
+                     (f"Its content is the context item {ref}; it is still the denied version."
+                      if current == r.get("digest")
+                      else f"Its current content (item {ref}) has changed since the denial (now {current}).")]
+            if findings:
+                lines += ["Findings of the independent check (each must be resolved):", _json(findings)]
+            else:
+                lines += ["The approval records no reasons. Check the report against every approval check in "
+                          "'What to deliver' above."]
+            lines.append(f"Revise that {what} and resubmit it with `{proposal}`. Do not start over, and do not "
+                         "resubmit the denied content unchanged: a denial of a digest stands.")
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}",
+                                     _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+            if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
+                out += self._discovery(u, pid, dict(rec.data), task)
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
