@@ -3071,7 +3071,7 @@
    ]
   },
   "S1.3.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_crash_recovery.py",
     "governance/handoffs/phase1-ws-a-batch-16.md",
@@ -3102,10 +3102,7 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md",
-    "commit": "8ec19d3e41350bda5488463fbe9397dbca3b6d97",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49159079113",
-    "note": "exact commit = PR 49 head (checkpoint 14, merged as main e408590, same tree 7278514); core change on ws-a-core 50cae34 (ref phase1/ws-a-cp14b)"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3156,7 +3153,7 @@
    ]
   },
   "S1.3.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_budget_ledger.py",
     "governance/handoffs/phase1-ws-a-batch-14.md",
@@ -3192,10 +3189,7 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md",
-    "commit": "8ec19d3e41350bda5488463fbe9397dbca3b6d97",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49159079113",
-    "note": "exact commit = PR 49 head (checkpoint 14, merged as main e408590, same tree 7278514); core change on ws-a-core 50cae34 (ref phase1/ws-a-cp14b)"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3240,7 +3234,7 @@
    }
   },
   "S1.4.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3250,18 +3244,18 @@
     "tests/dev/test_policy_review12.py",
     "governance/handoffs/phase1-ws-b-review-12.md",
     "tests/dev/test_policy_floor_credentials.py",
-    "governance/handoffs/phase1-ws-b-review-13.md",
-    "governance/handoffs/phase1-ws-b-review-14.md"
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-14.md",
-    "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
+    "handoff": "governance/handoffs/phase1-ws-b-review-12.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49199909950"
-    ]
+     "https://github.com/pmgarg/asmh/actions/runs/49140711101"
+    ],
+    "composes": "608611e2b20d8b05e7453a4fb036ac4c668586cf"
    },
    "requirements": [
     "FR-POL-01",
@@ -3320,8 +3314,9 @@
     "tests/dev/test_policy_floor_credentials.py::test_the_whole_credential_directory_is_refused_not_only_private_keys",
     "tests/dev/test_policy_floor_credentials.py::test_ordinary_commands_are_not_mistaken_for_credential_reads",
     "tests/dev/test_policy_floor_credentials.py::test_write_content_mentioning_a_credential_path_is_not_a_credential_access",
-    "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
-    "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass"
+    "tests/dev/test_dep_install_hashes.py::test_agent_installs_without_recorded_hashes_are_denied",
+    "tests/dev/test_dep_install_hashes.py::test_hash_or_lockfile_installs_and_local_builds_pass_the_floor",
+    "tests/dev/test_dep_install_hashes.py::test_remote_direct_references_are_not_local"
    ],
    "code_refs": [
     "asmh/policy/engine.py",
@@ -3333,7 +3328,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.4.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3349,12 +3344,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-13.md",
-    "commit": "80696fc9788541481a8687a178f93e66505a02aa",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
+    "handoff": "governance/handoffs/phase1-ws-b-review-12.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
-    ]
+     "https://github.com/pmgarg/asmh/actions/runs/49140711101"
+    ],
+    "composes": "608611e2b20d8b05e7453a4fb036ac4c668586cf"
    },
    "requirements": [
     "FR-POL-04",
@@ -3520,7 +3516,7 @@
    ]
   },
   "S1.4.4": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3533,11 +3529,11 @@
    "evidence_scope": "COMPONENT",
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-13.md",
-    "commit": "80696fc9788541481a8687a178f93e66505a02aa",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "eb6e8dd4ae7ce522e66e9df746599d8a5099afcb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49082553161",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
+     "https://github.com/pmgarg/asmh/actions/runs/49082553179"
     ]
    },
    "requirements": [
@@ -3708,7 +3704,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_egress_proxy.py",
     "tests/dev/test_role_sandbox.py",
@@ -3720,12 +3716,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-13.md",
-    "commit": "80696fc9788541481a8687a178f93e66505a02aa",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
+    "handoff": "governance/handoffs/phase1-ws-b-review-12.md",
+    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
-    ]
+     "https://github.com/pmgarg/asmh/actions/runs/49140711101"
+    ],
+    "composes": "608611e2b20d8b05e7453a4fb036ac4c668586cf"
    },
    "requirements": [
     "NFR-SE-01",
@@ -3869,17 +3866,16 @@
    "evidence": [
     "tests/dev/test_signer_endpoint.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
-    "https://github.com/pmgarg/asmh/actions/runs/48968116586",
-    "governance/handoffs/phase1-ws-b-review-14.md"
+    "https://github.com/pmgarg/asmh/actions/runs/48968116586"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-14.md",
-    "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
+    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
+    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49199909950"
+     "https://github.com/pmgarg/asmh/actions/runs/48976802689"
     ]
    },
    "requirements": [
@@ -3892,8 +3888,7 @@
     "tests/dev/test_signer_endpoint.py::test_socket_directory_must_be_closed_to_others",
     "tests/dev/test_signer_endpoint.py::test_keys_are_useless_without_the_kms",
     "tests/dev/test_signer_endpoint.py::test_no_run_identity_for_the_signer_or_kms_audience",
-    "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked",
-    "tests/dev/test_signer_endpoint.py::test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only"
+    "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked"
    ],
    "code_refs": [
     "asmh/security/signer_server.py",
@@ -4133,7 +4128,7 @@
    ]
   },
   "S1.6.3": {
-   "status": "IMPLEMENTED",
+   "status": "IN_PROGRESS",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md",
@@ -4145,7 +4140,7 @@
     "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
     "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
-    "note": "IMPLEMENTED (checkpoint 14 C1): composed qualification covers every declared capability, tool behaviour and the FR-RT-13 no-subagent check, and gates every run (PiTrial.require_qualification). The subagent inheritance probe applies only to a runtime that declares subagents (none does). CANDIDATE_READY after commit + CI."
+    "note": "IN_PROGRESS (checkpoint 13 re-review keeps C1 open): the FR-RT-13 subagent inheritance probe is unimplemented because no runtime offers subagents; composed qualification of the other declared capabilities is in tests/dev/test_pi_composed_qualification.py (handoff phase1-ws-c-batch-20.md cp14o)"
    },
    "requirements": [
     "FR-RT-02",
@@ -4162,8 +4157,7 @@
     "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed",
     "tests/dev/test_pi_qualification.py::test_every_declared_capability_of_the_real_pi_image_passes_its_probe",
     "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent",
-    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
-    "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run"
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -5218,6 +5212,8 @@
     "governance/handoffs/phase1-ws-d-batch-28.md",
     "governance/handoffs/phase1-ws-d-batch-36.md",
     "tests/dev/test_microvm_executor.py",
+    "https://github.com/pmgarg/asmh/actions/runs/49205593910",
+    "https://github.com/pmgarg/asmh/actions/runs/49205594014",
     "governance/handoffs/phase1-ws-d-batch-40.md"
    ],
    "independent_review": null,
@@ -5252,6 +5248,7 @@
     "tests/dev/test_microvm_executor.py::test_a_widened_config_is_refused",
     "tests/dev/test_microvm_executor.py::test_a_report_the_candidate_side_could_have_written_is_not_a_result",
     "tests/dev/test_microvm_executor.py::test_the_relay_joins_a_driver_connection_to_the_candidate_test_interface_only",
+    "tests/dev/test_microvm_executor.py::test_a_step_killed_by_its_timeout_is_reported_as_timed_out",
     "tests/dev/test_microvm_identity.py::test_the_identity_names_the_digest_of_the_rootfs_actually_booted_and_it_is_reproducible",
     "tests/dev/test_microvm_identity.py::test_a_rootfs_found_by_name_is_never_reused",
     "tests/dev/test_microvm_identity.py::test_an_altered_artefact_refuses_the_next_boot_and_discards_a_finished_one"
@@ -5264,10 +5261,12 @@
     {
      "with": "A+B",
      "item": "NFR-SE-01 / LLD C13.5: FirecrackerExecutor (asmh/verify/microvm.py) must run on the KVM runner: A adds .github/workflows/kvm-verify-executor.yml (python -m asmh.verify.microvm_selftest, verdict MICROVM_VERIFICATION_EXECUTOR_OK) and composes it in ControlPlane where KVM is configured",
-     "exercise": "KVM runner job before phase 1 exit"
+     "exercise": "KVM runner job before phase 1 exit",
+     "exercised": "kvm-verify-executor runs 49205593910 and 49205594014 on a7c2d94 (python -m asmh.verify.microvm_selftest verdict MICROVM_VERIFICATION_EXECUTOR_OK; qualification of the public dev suite under MICROVM); ControlPlane.verification_executor composed (tests/dev/test_integration_flow.py::test_the_plane_composes_the_verification_executor_and_never_downgrades_a_microvm)"
     }
    ],
-   "note": "batch 40 (review CP15-08): identity binds the booted rootfs/kernel/firecracker, re-checked before every boot and after every exit; back to IMPLEMENTED until KVM run + exact-commit CI of this code are recorded"
+   "note": "batch 40 (review CP15-08): identity binds the booted rootfs/kernel/firecracker, re-checked before every boot and after every exit; back to IMPLEMENTED until KVM run + exact-commit CI of this code are recorded (batches 36-38 evidence: KVM 49205593910 on a7c2d94)",
+   "evidence_scope": "COMPONENT"
   },
   "S1.9.8": {
    "status": "CANDIDATE_READY",
@@ -5410,7 +5409,7 @@
    "evidence_scope": "INTEGRATED"
   },
   "S1.10.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
@@ -5420,12 +5419,9 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-13.md",
-    "commit": "80696fc9788541481a8687a178f93e66505a02aa",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
+    "commit": "4f7a3e2bec96eef35347daa813a523bb5489c7c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49070003225"
    },
    "requirements": [
     "FR-VR-10",
@@ -5937,22 +5933,18 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
-    "governance/handoffs/phase1-ws-b-review-13.md",
-    "governance/handoffs/phase1-ws-b-review-14.md"
+    "governance/handoffs/phase1-ws-b-review-13.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-14.md",
-    "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49199909950"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
+    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "requirements": [
     "FR-RL-01"
@@ -5966,14 +5958,11 @@
     "tests/dev/test_dependency_admission.py::test_scoped_script_approval_and_profiles",
     "tests/dev/test_dependency_admission.py::test_transitive_closure_takes_the_worst",
     "tests/dev/test_dependency_admission.py::test_only_the_active_digest_verified_policy_is_accepted",
+    "tests/dev/test_dep_install_hashes.py::test_the_admitted_closure_is_installed_by_its_recorded_hashes",
+    "tests/dev/test_dep_install_hashes.py::test_an_artifact_whose_bytes_differ_from_the_recorded_hash_is_refused_by_the_installer",
     "tests/dev/test_dep_install_hashes.py::test_a_requirement_outside_the_admitted_closure_is_refused",
-    "tests/dev/test_dep_install_hashes.py::test_controller_to_installer_end_to_end",
-    "tests/dev/test_dep_install_hashes.py::test_the_installer_takes_no_hashes_or_names_from_its_caller",
-    "tests/dev/test_dep_install_hashes.py::test_a_tampered_wheel_is_refused",
-    "tests/dev/test_dep_install_hashes.py::test_the_installer_itself_refuses_bytes_that_differ_from_the_admitted_hash",
-    "tests/dev/test_dep_install_hashes.py::test_no_admission_record_without_a_full_allow_and_a_matching_policy_decision",
-    "tests/dev/test_dep_install_hashes.py::test_a_decision_cannot_be_bound_to_another_artifact",
-    "tests/dev/test_dep_install_hashes.py::test_forged_or_rewritten_admissions_are_refused"
+    "tests/dev/test_dep_install_hashes.py::test_nothing_runs_without_a_full_allow_and_a_recorded_hash",
+    "tests/dev/test_dep_install_hashes.py::test_a_hash_mismatch_is_refused_at_admission_before_any_install"
    ],
    "code_refs": [
     "asmh/security/admission.py",
@@ -6242,7 +6231,7 @@
    ],
    "candidate": {
     "branch": "phase1/ws-exit-integration",
-    "handoff": "governance/handoffs/phase1-ws-exit-review-14.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
    },
    "limitations": [
     "Trial machinery only: no exit run has happened. Checkpoint 12 and 13 review corrections are in (handoffs phase1-ws-exit-review-12.md, -13.md) but remain open until the independent re-review. A qualified result now needs: an owner-signed trial preregistration, signed per-trial execution records and a signed register head from the evaluation service (separate owner-controlled account), the owner's signed audit completion, the owner-signed protocol v3 review, a QA key and signed slice pre-attestation, the owner-signed base bundle 1.0.0-phase1.3, SLICE-1 assets and the MicroVM verification executor (D, S1.9.7). Container or test-double runs are always DESCRIPTIVE."
