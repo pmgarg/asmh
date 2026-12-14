@@ -2349,7 +2349,10 @@ class PiRuntime:
         (self.work / "model").mkdir(parents=True, exist_ok=True)
         (self.work / "model").chmod(0o777)
         self.sock = self.work / "model" / "model.sock"
-        self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at)
+        # not a conformance test: C's composed qualification (C1, checkpoint 14) is exercised on the real image by
+        # tests/dev/test_pi_composed_qualification.py; a production trial calls PiTrial.qualify before launch_all
+        self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
+                             require_qualification=False)
         self.agent, self.p, self.plans = None, None, {}
 
     def bind(self, p, ids, pipeline, script):
@@ -2370,7 +2373,10 @@ class PiRuntime:
                         profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
-                        repo_of=lambda pid: p.product_repo)
+                        repo_of=lambda pid: p.product_repo,
+                        # C4: this harness holds no hidden grader material, and the trial's QA reference criterion
+                        # is matched exactly to the requirement the agents already hold (amendment 3)
+                        qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
 
     # ---------------------------------------------------------------- the conductor's launcher port
     def launch_all(self, pid):
