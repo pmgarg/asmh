@@ -9,7 +9,6 @@ from datetime import timedelta
 import pytest
 
 from asmh.core.api import Conflict, InMemoryStateStore, PolicyDenied, ValidationError, new_id
-from asmh.security.dep_controller import PypiRegistry
 from asmh.security.dep_install import ADMIT_SCOPE
 from tests.dev.policy_fixtures import AGENT
 from tests.dev.test_dep_controller import LOCK, ORG, Registry, publish
@@ -33,7 +32,7 @@ def plane(base_registry, tmp_path):
 
 
 def _ctl(p, pid, reg, tmp_path):
-    return p.cp.dependency_controller(pid, registry=PypiRegistry(reg.url, registry="pypi-proxy", clock=p.clock.dt),
+    return p.cp.dependency_controller(pid, registry=reg.pypi(clock=p.clock.dt),
                                       org=ORG, admission_policy=DOC, wheelhouse=tmp_path / "wheelhouse")
 
 
