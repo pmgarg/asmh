@@ -1593,13 +1593,48 @@ def test_a_denied_design_review_is_not_requested_again_for_the_same_digest(store
     assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
     (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
     p.approvals.deny(dr.entity_id, REVIEWER)
-    assert p.cp.design_stage.step(p.prj) == [] and p.cp.design_stage.step(p.prj) == []
+    (rw,) = p.cp.design_stage.step(p.prj)                                    # CR-0016: one rework task, no re-review
+    assert rw.startswith("rework DESIGN task tsk_"), rw
+    assert p.cp.design_stage.step(p.prj) == []                              # the rework task is live
     assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]) == 1
+    (task,) = [t for t in p.tasks() if t.data["kind"] == "DESIGN"]
+    (why,) = thaw(task.data["reason"])
+    assert why["type"] == "REVIEW_DENIED" and why["id"] == dr.entity_id and why["record"] == did
     content = dict(compilation(p), notes="revised after the denied review")
     cur = p.proj("record:design_compilation", did)
     p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": content, "submitted_by": planner},
                      project_id=p.prj, actor=planner, idempotency_key="dc-2", expected_version=cur.version)
     assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]      # a new version: a new review
+
+
+def test_denied_stage_reviews_get_bounded_rework_then_escalate(store, monkeypatch):
+    """CR-0016 (PROPOSED, recommended option): each denied version of the current design gets one rework DESIGN task
+    (carrying the denial and the derived coverage findings); after MAX_REWORK the stage is ESCALATED to the owner and
+    no further task is created. Nothing is granted or relaxed on the way. (Each rework run is taken as finished.)"""
+    from asmh.sched import design_stage as DSM
+    monkeypatch.setattr(DSM.DesignStageController, "_live_task", staticmethod(lambda view, pid, kind: False))
+    p = Platform(store)
+    elic = to_requirements(p)
+    rid, spec = approved_requirement(p, elic)
+    p.grant(spec, OWNER)
+    planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+    did, outs = new_id("art"), []
+    for i in range(DSM.MAX_REWORK + 1):
+        cur = p.proj("record:design_compilation", did)
+        p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": dict(compilation(p), notes=str(i)),
+                                                     "submitted_by": planner},
+                         project_id=p.prj, actor=planner, idempotency_key=f"dc-{i}",
+                         expected_version=cur.version if cur is not None else 0)
+        assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
+        (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
+        p.approvals.deny(dr.entity_id, REVIEWER)
+        outs.append(p.cp.design_stage.step(p.prj))
+        assert p.cp.design_stage.step(p.prj) == []                          # once per denied digest
+    assert [o[0].split(" task ")[0] for o in outs[:DSM.MAX_REWORK]] == ["rework DESIGN"] * DSM.MAX_REWORK
+    assert outs[-1][0].startswith("stage DESIGN escalated"), outs
+    assert len([t for t in p.tasks() if t.data["kind"] == "DESIGN"]) == DSM.MAX_REWORK
+    recs = p.listing(f"record:{DSM.REWORK_RECORD}")
+    assert sorted(r.data["status"] for r in recs) == ["ESCALATED"] + ["REWORK_TASK"] * DSM.MAX_REWORK
 
 
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
