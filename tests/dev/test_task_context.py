@@ -208,8 +208,8 @@ def _protected_of(plat, store):
     """C4: the plane's protected material (D's store through the composed control plane, when it has one)."""
     from asmh.context.api import plane_protected_of
     from asmh.verify.api import CONTROLLER
-    cp = getattr(plat, "cp", None)
-    return plane_protected_of(store, getattr(cp, "protected_store_of", None), CONTROLLER)
+    return plane_protected_of(store, lambda pid: plat.cp.protected_store_of(pid), CONTROLLER,   # read when used
+                              qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])   # none held here
 
 
 # ------------------------------------------------------------------ checkpoint 13 C4: required, from the plane
@@ -252,8 +252,11 @@ def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_chec
     ps = ProtectedTestStore(p.prj, lambda: "2026-12-13T10:00:00Z")
     ps.admit(CONTROLLER, ptest(criterion=crit, body=body, project_id=p.prj, requirement={"id": rid, "version": 1}),
              body, obligation=obligation(criteria=[crit]), approved_criteria=[crit], critical=False)
-    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER)
-    assert p.ctx.protected_of(p.prj) == [body] and p.ctx.protected_of("prj_other") == []
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER,
+                                            qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
+    assert p.ctx.protected_of(p.prj) == [body]
+    with pytest.raises(PolicyDenied, match="no protected test store"):      # a project without its store: refused
+        p.ctx.protected_of("prj_01J00000000000000000000077")
     assert {(r.action, r.purpose, r.allowed) for r in ps.access_log()[1:]} >= {
         ("criterion_subset", "CONTEXT_LEAK_SCAN", True), ("blackbox_subset", "CONTEXT_LEAK_SCAN", True)}
     for kind, role in APPLICABLE:
@@ -282,8 +285,11 @@ def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_chec
     ps = ProtectedTestStore(p.prj, lambda: "2026-12-13T10:00:00Z")
     ps.admit(CONTROLLER, ptest(criterion=crit, body=body, project_id=p.prj, requirement={"id": rid, "version": 1}),
              body, obligation=obligation(criteria=[crit]), approved_criteria=[crit], critical=False)
-    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER)
-    assert p.ctx.protected_of(p.prj) == [body] and p.ctx.protected_of("prj_other") == []
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER,
+                                            qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
+    assert p.ctx.protected_of(p.prj) == [body]
+    with pytest.raises(PolicyDenied, match="no protected test store"):      # a project without its store: refused
+        p.ctx.protected_of("prj_01J00000000000000000000077")
     assert {(r.action, r.purpose, r.allowed) for r in ps.access_log()[1:]} >= {
         ("criterion_subset", "CONTEXT_LEAK_SCAN", True), ("blackbox_subset", "CONTEXT_LEAK_SCAN", True)}
     task = {"id": new_id("tsk"), "project_id": p.prj, "objective": "build", "requirement_refs": [{"id": rid, "version": 1}]}
@@ -300,3 +306,56 @@ def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_chec
     for kind, role in APPLICABLE:
         with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
             p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
+
+
+
+def test_an_incomplete_protected_input_inventory_refuses_every_worker_context(p):
+    """C4 (checkpoint 14): every protected-input source (protected tests, QA reference criteria, grader material) is
+    required. A source not composed, a project without its protected store, or a source answering None refuses every
+    worker context; material from the QA reference or grader source is caught like a protected test; the scan
+    records which sources it checked (count and digest per source)."""
+    from asmh.context.api import PROTECTED_INPUTS, plane_protected_of
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.api import CONTROLLER
+    from asmh.verify.protected_store import ProtectedTestStore
+    to_requirements(p)
+    with_request(p)
+    ps = ProtectedTestStore(p.prj, lambda: "2026-12-14T10:00:00Z")
+    none = lambda pid: []                                                       # noqa: E731
+    task = {"id": new_id("tsk"), "project_id": p.prj, "objective": "x", "requirement_refs": []}
+    incomplete = {
+        "protected_tests": plane_protected_of(p.store, None, CONTROLLER, qa_reference_of=none, grader_material_of=none),
+        "qa_reference_criteria": plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=None,
+                                                    grader_material_of=none),
+        "grader_material": plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=none,
+                                              grader_material_of=None),
+        "no store": plane_protected_of(p.store, lambda pid: None, CONTROLLER, qa_reference_of=none,
+                                       grader_material_of=none),
+        "None answer": plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=lambda pid: None,
+                                          grader_material_of=none)}
+    assert set(PROTECTED_INPUTS) <= set(incomplete)
+    for name, src in incomplete.items():
+        p.ctx.protected_of = src
+        for kind, role in APPLICABLE:
+            with pytest.raises(PolicyDenied, match="protected|inventory"):
+                p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
+    ref = "QA reference RC-12: a second approval by the same manager is refused with 409 Conflict."
+    grader = "def test_hidden_grader_case(client): assert client.get('/audit?since=-1').status_code == 400"
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=lambda pid: [ref],
+                                            grader_material_of=lambda pid: [grader])
+    p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": "IMPLEMENTATION", "role": "builder"})
+    inv = p.ctx.last_scan["inventory"]
+    assert set(inv) == set(PROTECTED_INPUTS) and inv["qa_reference_criteria"]["count"] == 1 \
+        and inv["grader_material"]["count"] == 1 and inv["protected_tests"]["count"] == 0
+    for planted in (ref, grader):
+        rid = new_id("art")
+        p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                                  "status": "ACCEPTED", "submitted_by": SVC,
+                                                  "text": REQUEST + "\n" + planted},
+                         project_id=p.prj, actor=SVC, idempotency_key=f"req-{rid}")
+        proj = p.proj("project", p.prj)
+        p.eng.record_data("project", p.prj, {"request_ref": {"id": rid, "version": 1}},
+                          expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: planted request")
+        for kind, role in APPLICABLE:
+            with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
+                p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})

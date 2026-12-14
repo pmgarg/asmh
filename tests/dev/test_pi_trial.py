@@ -35,7 +35,8 @@ def trial(tmp_path, pi_image):  # noqa: F811
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     model = ScriptedModel(tmp_path / "model" / "model.sock", [])
-    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at)
+    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at,
+                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
     cp = CheckpointControlPlane(store, DIRECTORY, clock, review_jobs=Jobs(), workspace_of=lambda run: None,
                                 standin_guards={n: standin(n) for n in UNOWNED_GUARDS if n not in MINE},
                                 standin_effects={n: standin_effect(n) for n in UNOWNED_EFFECTS},
@@ -50,7 +51,8 @@ def trial(tmp_path, pi_image):  # noqa: F811
            run_identity=cp.run_identity(RUN_KEYS, "k1"), policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE,
            model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
-           pipeline=ProposalPipeline(store, committers=cs, decide=decide, clock=lambda: clock.at))
+           pipeline=ProposalPipeline(store, committers=cs, decide=decide, clock=lambda: clock.at),
+           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
     yield t, cp, model
     t.close()
     model.close()

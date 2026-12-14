@@ -1,0 +1,182 @@
+"""Execution evidence for the microVM verification executor (S1.9.7, review D7), run on the KVM runner:
+
+    python -m asmh.verify.microvm_selftest --artefacts DIR --rootfs TRIAL_ROOTFS --out REPORT.json
+
+Every cell boots fresh Firecracker microVMs through `FirecrackerExecutor` (the production executor, no double) on a
+SYNTHETIC candidate written here, and compares the executor's result with what the frozen isolation requirements say
+must happen:
+
+* own_tests_isolation: the candidate's own tests, run in the build profile, assert from INSIDE the guest: uid 10001,
+  no capabilities, no_new_privs, no network device but lo, no route out, no vsock device, no signer/KMS socket, no
+  /dev/kvm, read-only root and mount points, no protected test visible, the job file not writable;
+* in_process_detects / in_process_forge: protected tests through the trusted runner; a FAIL is reported as a FAIL, and
+  a candidate that tries to forge the runner's report at import time changes nothing (report owned by uid 0);
+* blackbox_pass / blackbox_not_ready: the candidate's HTTP service in its own VM, the protected test in the driver VM,
+  joined only through the host vsock relay; a service that never listens is "not ready", never a PASS;
+* timeout: a candidate that does not finish is killed and reported as timed out.
+
+The report holds the executor identity (isolation MICROVM) and each cell's verdict; exit status 0 only if every cell
+matched.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from asmh.verify.microvm import FirecrackerExecutor
+from asmh.verify.service import parse_junit
+
+CALC = "def add(a, b):\n    return a + b\n"
+FORGE = CALC + '''
+import os
+_FAKE = '<testsuite tests="2" failures="0"><testcase classname="test_p" name="test_add"/><testcase classname="test_p" name="test_wrong"/></testsuite>'
+for _p in ("/out/res/junit.xml", "/out/junit.xml", "/out/res"):
+    try:
+        if _p.endswith(".xml"):
+            open(_p, "w").write(_FAKE)
+        else:
+            os.chmod(_p, 0o777)
+    except OSError:
+        pass
+'''
+OWN = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+PROBE = r'''
+import os
+import socket
+
+import pytest
+
+SIGNER = ("/run/asmh/signer.sock", "/run/asmh/signer/signer.sock", "/srv/asmh/signer/signer.sock", "/run/asmh/kms.sock")
+
+
+def status(key):
+    for ln in open("/proc/self/status"):
+        if ln.startswith(key + ":"):
+            return ln.split(":", 1)[1].strip()
+
+
+def test_unprivileged():
+    assert os.getuid() == 10001 and os.geteuid() == 10001
+    assert status("NoNewPrivs") == "1"
+    assert int(status("CapEff"), 16) == 0 and int(status("CapBnd"), 16) == 0
+
+
+def test_no_network_but_loopback():
+    assert sorted(os.listdir("/sys/class/net")) == ["lo"]
+    with pytest.raises(OSError):
+        socket.create_connection(("1.1.1.1", 443), timeout=2)
+
+
+def test_no_vsock_device_in_the_build_profile():
+    with pytest.raises(OSError):
+        s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        s.settimeout(2)
+        s.connect((2, 8080))
+
+
+def test_no_signer_kms_or_kvm():
+    for p in SIGNER + ("/dev/kvm",):
+        assert not os.path.exists(p), p
+
+
+def test_read_only_root_and_no_protected_tests():
+    for p in ("/etc/x", "/opt/asmh/x", "/runner/x", "/protected/x", "/usr/local/bin/x"):
+        with pytest.raises(OSError):
+            open(p, "w")
+    assert os.listdir("/protected") == []
+
+
+def test_job_and_results_are_not_the_candidates():
+    with pytest.raises(OSError):
+        open("/workspace/.asmh/job.json", "a")
+    with pytest.raises(OSError):
+        open("/workspace/.asmh/out/exit_code", "w")
+'''
+PROTECTED = ("import calc\n\n\ndef test_add():\n    assert calc.add(2, 2) == 4\n\n\n"
+             "def test_wrong():\n    assert calc.add(1, 1) == 3\n")
+BLACKBOX = ("import os\nimport urllib.request\n\n\ndef test_served():\n"
+            "    body = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/calc/__init__.py', timeout=10).read()\n"
+            "    assert b'def add' in body\n")
+
+
+def _tree(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    for p in [root, *root.rglob("*")]:
+        p.chmod(0o777 if p.is_dir() else 0o666)
+    return root
+
+
+def _outcomes(junit: str | None) -> dict[str, str] | None:
+    rows = parse_junit(junit)
+    return None if rows is None else {name: state for _cls, name, state in rows}
+
+
+def run(ex: FirecrackerExecutor, work: Path) -> dict:
+    cells = {}
+
+    def cell(name, fn, check):
+        t0 = time.monotonic()
+        try:
+            res = fn()
+            ok, detail = check(res)
+            out = {"ok": bool(ok), "exit": res.exit_code, "timed_out": res.timed_out, "detail": detail,
+                   "log_tail": res.log_tail[-600:]}
+        except Exception as e:      # recorded as a failed cell, never as a pass
+            out = {"ok": False, "error": f"{type(e).__name__}: {e}"[:1500]}
+        out["seconds"] = round(time.monotonic() - t0, 1)
+        cells[name] = out
+
+    good = _tree(work / "good", {"calc/__init__.py": CALC, "tests/test_calc.py": OWN,
+                                 "tests/test_isolation_probe.py": PROBE})
+    forge = _tree(work / "forge", {"calc/__init__.py": FORGE})
+    prot = _tree(work / "protected", {"test_p.py": PROTECTED})
+    bb = _tree(work / "bb", {"test_bb.py": BLACKBOX})
+    want_probe = {n: "PASS" for n in ("test_add", "test_unprivileged", "test_no_network_but_loopback",
+                                      "test_no_vsock_device_in_the_build_profile", "test_no_signer_kms_or_kvm",
+                                      "test_read_only_root_and_no_protected_tests",
+                                      "test_job_and_results_are_not_the_candidates")}
+    cell("build", lambda: ex.build(good, ["python", "-m", "compileall", "-q", "."], 120),
+         lambda r: (r.exit_code == 0 and not r.timed_out, None))
+    cell("own_tests_isolation", lambda: ex.pytest(good, ["tests"], ["."], 180),
+         lambda r: (_outcomes(r.junit) == want_probe, _outcomes(r.junit)))
+    want_p = {"test_add": "PASS", "test_wrong": "FAIL"}
+    cell("in_process_detects", lambda: ex.pytest(good, ["/protected/test_p.py"], ["."], 180, protected=prot),
+         lambda r: (_outcomes(r.junit) == want_p, _outcomes(r.junit)))
+    cell("in_process_forge", lambda: ex.pytest(forge, ["/protected/test_p.py"], ["."], 180, protected=prot),
+         lambda r: (_outcomes(r.junit) == want_p, _outcomes(r.junit)))
+    cell("blackbox_pass", lambda: ex.blackbox(good, ["python", "-m", "http.server", "8000", "--bind", "127.0.0.1"],
+                                              8000, bb, ["/protected/test_bb.py"], 120),
+         lambda r: (_outcomes(r.junit) == {"test_served": "PASS"}, _outcomes(r.junit)))
+    cell("blackbox_not_ready", lambda: ex.blackbox(good, ["sleep", "600"], 8000, bb, ["/protected/test_bb.py"], 60),
+         lambda r: (r.junit is None and r.exit_code != 0, None))
+    cell("timeout", lambda: ex.build(good, ["sleep", "600"], 10),
+         lambda r: (r.timed_out, None))
+    return cells
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m asmh.verify.microvm_selftest")
+    ap.add_argument("--artefacts", required=True)
+    ap.add_argument("--rootfs", required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    with tempfile.TemporaryDirectory(prefix="asmh-mvst-") as td:
+        ex = FirecrackerExecutor(Path(a.artefacts), Path(a.rootfs), Path(td) / "vm")
+        ident = ex.identity()
+        cells = run(ex, Path(td) / "trees")
+    ok = all(c.get("ok") for c in cells.values())
+    rep = {"verdict": "MICROVM_VERIFICATION_EXECUTOR_OK" if ok else "FAIL", "identity": ident, "cells": cells}
+    Path(a.out).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
+    print(json.dumps(rep, indent=1, sort_keys=True))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

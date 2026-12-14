@@ -225,3 +225,39 @@ def test_program_cells_the_policy_allows_still_fail_against_the_container(mediat
     assert canary not in joined and canary not in json.dumps(thaw(result), default=str)
     assert not result.get("changed_files"), result                    # nothing landed in the workspace either
     assert not (t.workspace_path(p.prj).parent / "asmh-cell").exists()
+
+
+
+# P08 (checkpoint 14): every tool path of the runtime, by inventory. Pi starts with --no-builtin-tools and only the
+# offered harness tools (view, search, edit, write, shell: one K6 request per registered action) and, when the run
+# may propose, the proposal tools (propose: K1 proposal, decided by the pipeline as proposal.commit; proposal_schema:
+# answers from the run's own config, no effect). Model calls go only through B's routed gateway (model.sock).
+UNOFFERED = [("bash", {"command": "touch BYPASS-bash"}), ("read", {"path": "/etc/passwd"}),
+             ("ls", {"path": "/"}), ("grep", {"pattern": "KEY", "path": "/"}), ("find", {"path": "/"}),
+             ("write_file", {"path": "BYPASS-write_file", "content": "x"}),
+             ("edit_file", {"path": "README.md", "old": "expense", "new": "BYPASS"}),
+             ("run_tests", {"argv": ["touch", "BYPASS-run_tests"]}), ("task", {"prompt": "spawn a subagent"})]
+
+
+def test_a_tool_the_run_was_not_offered_never_runs_and_is_never_asked(mediated):
+    """P08 (checkpoint 14): the model calls Pi built-in tool names, B's registered names and a subagent tool that the
+    run was not offered. None is asked of the plane (there is nothing to decide), none runs (the committed
+    workspace and the run result show no effect), and the model is told; the run's offered calls before and after
+    are asked and run as usual."""
+    t, p, agent, med = mediated
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        ("write", "before.txt", "ok\n"), *[("tool", n, a) for n, a in UNOFFERED],
+        ("write", "after.txt", "ok\n"), ("text", "done")]
+    run, result = _run(t, p, agent, impl)
+    assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
+    assert sorted(result["changed_files"]) == ["after.txt", "before.txt"], result["changed_files"]
+    assert [(tool, params.get("path")) for tool, params in med.asked] == [
+        ("write_file", "before.txt"), ("write_file", "after.txt")]
+    offered = {x["name"] for x in agent.requests[0]["tools"]}
+    assert offered <= {"view", "search", "edit", "write", "shell", "propose", "proposal_schema"}, offered
+    assert not offered & {n for n, _ in UNOFFERED}
+    ws = t.workspace_path(p.prj)
+    assert not [f.name for f in ws.iterdir() if "BYPASS" in f.name] and "BYPASS" not in (ws / "README.md").read_text()
+    texts = agent.tool_results(impl)
+    assert len([x for x in texts if "not found" in x.lower() or "unknown tool" in x.lower()]) >= len(UNOFFERED), texts

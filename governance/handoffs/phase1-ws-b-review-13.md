@@ -127,3 +127,17 @@ batch, with Docker and the real Pi image. I asked C which B hook it still needs.
   - The local signer stays a unix-socket service with KMS-wrapped key passwords, not mTLS or a cloud KMS (S1.5.7
     limitation, unchanged).
   - The microVM executor itself is D's (D7). D will run its executor cells on the same runner.
+
+## Execution evidence and candidate record
+- **CI.** Exact commit 80696fc9788541481a8687a178f93e66505a02aa (tree 6042a6e4, ref phase1/ws-b-cp28): run
+  https://github.com/pmgarg/asmh/actions/runs/49154787772. Every job is green, python included.
+- **KVM (MICROVM).** Run https://github.com/pmgarg/asmh/actions/runs/49154755500 on 998f799. It has the same code
+  as 80696fc, which adds only the ledger.
+  - All 10 roles PASS with 0 failed cells: builder 3 boots/240 cells, candidate_blackbox 2/154, candidate_build
+    1/75, candidate_in_process 1/79, planner 3/252, research 3/237, research_experiment 2/193, semantic_judge 2/167,
+    test_author 1/85, trace_discovery 1/90.
+  - The P09 tunnel cells ran in both proxy-class boots. `tunnel_tls_checked_name` gave a TLSv1.3 handshake with
+    pypi.org through the proxy. The other-name, fronted-name and plain-text tunnels were closed.
+  - The D7 signer/KMS socket cells (4 connects and 1 find) passed in every role.
+- S1.4.1, S1.4.2, S1.4.4, S1.5.2, S1.10.1 and S1.13.5 are CANDIDATE_READY at 80696fc. Not claimed: independent
+  acceptance, or signing fitness of the base bundle.

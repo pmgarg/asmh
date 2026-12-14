@@ -147,3 +147,7 @@ from asmh.verify.typed_records import sign_typed_record, verify_typed_record  # 
 
 __all__ += ["environment_of", "isolation_of", "record_environment", "sign_qualification", "sign_typed_record",
             "verify_typed_record"]
+# microVM verification executor (review D7; batch 37)
+from asmh.verify.microvm import FirecrackerExecutor, verification_executor  # noqa: E402
+
+__all__ += ["FirecrackerExecutor", "verification_executor"]

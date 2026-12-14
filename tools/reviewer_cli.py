@@ -22,9 +22,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         [--protocol YAML]
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
-  reviewer_cli.py audit-resolution --credential-file PATH --batch ID --decision ID --trials T1,T2 --outcome
-        OPERATOR_UPHELD|OPERATOR_OVERRULED [--revalidated T1,..] [--note TEXT] --out FILE
-        OWNER_APPROVER only (CR-0012 C3, review E04): sign the resolution of one material audit disagreement
+  reviewer_cli.py audit-resolution --credential-file PATH --completion COMPLETION.json --decision ID
+        --evidence EVIDENCE.json --outcome OPERATOR_UPHELD|OPERATOR_OVERRULED [--revalidated T1,..] --out FILE
+        OWNER_APPROVER only (CR-0012 C3, review E04, re-review M06): sign the resolution of one material disagreement
+        of your signed audit completion; it binds the decision version and the evidence digest of every affected
+        trial (EVIDENCE.json: trial id -> digest, from the evaluation service's resolved batch)
   reviewer_cli.py audit-completion --credential-file PATH --sheet SHEET.json --out FILE
         OWNER_APPROVER only (re-review N01): the evaluation service's audit sheet for one batch, with the owner's
         verdict (AGREE or DISAGREE, material, affected trials, note) on every sampled decision and the owner's own
@@ -97,14 +99,27 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
     return _owner_sign(cred, PROTOCOL_REVIEW_FORMAT, body, summary, f"{decision.lower()} {d[7:19]}", confirm)
 
 
-def audit_resolution(cred, *, batch: str, decision: str, trials: list[str], outcome: str, revalidated: list[str],
-                     note: str, confirm) -> dict:
-    from asmh.evals.operator import RESOLUTION_FORMAT, AuditDisagreement, resolution_body
-    dis = AuditDisagreement(batch, decision, tuple(trials), True, note)
+def audit_resolution(cred, *, completion: dict, decision: str, evidence: dict, outcome: str, revalidated: list[str],
+                     confirm) -> dict:
+    """Re-review M06: the disagreement is taken from the owner's signed audit completion itself (decision, its record
+    version, trials, note), and the resolution binds the evidence digest of every affected trial as resolved by the
+    evaluation service (`evidence`: trial id -> digest of its signed execution record)."""
+    from asmh.evals.operator import RESOLUTION_FORMAT, audit_disagreements, resolution_body
+    body_c = (completion or {}).get("body") or {}
+    found = [d for d in audit_disagreements(body_c) if d.decision == decision and d.material]
+    if len(found) != 1:
+        raise ValidationError(f"the audit completion records no single material disagreement on {decision}")
+    dis = found[0]
+    missing = [t for t in dis.trials if not isinstance(evidence.get(t), str)]
+    if missing:
+        raise ValidationError(f"no evidence digest for affected trials {missing}")
+    if not set(revalidated) <= set(dis.trials):
+        raise ValidationError("re-validated trials must be affected trials of the disagreement")
     body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=cred.identity,
-                           resolved_at=_now())
-    summary = (f"Audit batch {batch}, operator decision {decision}, trials {trials}\nOutcome {outcome}; "
-               f"re-validated trials {revalidated or 'none'}; disagreement {dis.digest}")
+                           resolved_at=_now(), affected_evidence={t: evidence[t] for t in dis.trials})
+    summary = (f"Audit batch {dis.batch_id}, operator decision {decision} version {dis.decision_version}, trials "
+               f"{list(dis.trials)}\nOutcome {outcome}; re-validated trials {revalidated or 'none'}; disagreement "
+               f"{dis.digest}")
     return _owner_sign(cred, RESOLUTION_FORMAT, body, summary, f"resolve {dis.digest[7:19]}", confirm)
 
 
@@ -165,11 +180,10 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("audit-resolution")
     p.add_argument("--credential-file")
-    for a in ("--batch", "--decision", "--trials", "--out"):
+    for a in ("--completion", "--decision", "--evidence", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--outcome", required=True, choices=("OPERATOR_UPHELD", "OPERATOR_OVERRULED"))
     p.add_argument("--revalidated", default="")
-    p.add_argument("--note", default="")
     p = sub.add_parser("audit-completion")
     p.add_argument("--credential-file")
     p.add_argument("--sheet", required=True)
@@ -206,9 +220,11 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             print(f"signed protocol review written to {args.out}")
         elif args.cmd == "audit-resolution":
             split = lambda v: [x for x in v.split(",") if x]      # noqa: E731
-            rec = audit_resolution(load_credential(_cred_path(args)), batch=args.batch, decision=args.decision,
-                                   trials=split(args.trials), outcome=args.outcome,
-                                   revalidated=split(args.revalidated), note=args.note, confirm=confirm)
+            rec = audit_resolution(load_credential(_cred_path(args)),
+                                   completion=json.loads(Path(args.completion).read_text(encoding="utf-8")),
+                                   decision=args.decision,
+                                   evidence=json.loads(Path(args.evidence).read_text(encoding="utf-8")),
+                                   outcome=args.outcome, revalidated=split(args.revalidated), confirm=confirm)
             _write_new(args.out, rec)
             print(f"signed audit resolution written to {args.out}")
         elif args.cmd == "audit-completion":

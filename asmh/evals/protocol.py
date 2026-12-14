@@ -20,11 +20,11 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources
 from statistics import fmean
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
+from asmh.core.api import AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -250,6 +250,7 @@ class SliceQualification:
     slice_id: str
     items: Mapping[str, tuple[str, str]]     # item id -> (result, evidence ref)
     signer_key_id: str = ""
+    resolved: frozenset[str] = frozenset()   # items whose evidence ref resolved to authoritative evidence
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
@@ -259,6 +260,8 @@ class SliceQualification:
 
 PROTOCOL_REVIEW_FORMAT = "asmh-protocol-review/2"
 SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/1"
+QUALIFICATION_EVIDENCE_FORMAT = "asmh-qualification-evidence/1"
+EVIDENCE_SOURCES = ("CI_RUN", "KVM_RUN", "REPORT")
 REVIEW_DECISIONS = ("APPROVED", "CHANGES_REQUESTED")
 
 
@@ -308,20 +311,57 @@ def slice_qualification_body(protocol: Mapping[str, Any], slice_id: str,
                       for k, v in sorted(items.items())}}
 
 
-def verify_slice_qualification(record: Mapping[str, Any], trust: Any) -> SliceQualification:
-    """E07: a slice's runtime qualification from a record signed by the EVALUATION_SERVICE key that ran it."""
+def qualification_evidence_body(protocol: Mapping[str, Any], slice_id: str, item: str, *, result: str,
+                                source: Mapping[str, Any], observed_at: str) -> dict:
+    """What the service that observed one qualification item signs: the item, slice and protocol digest, the result,
+    and where it was observed ({kind: CI_RUN | KVM_RUN | REPORT, ref: run URL or report digest, commit})."""
+    return {"format_body": QUALIFICATION_EVIDENCE_FORMAT, "protocol_digest": protocol_digest(protocol),
+            "slice_id": slice_id, "item": item, "result": result, "source": dict(source), "observed_at": observed_at}
+
+
+def _resolves(evidence_of: Callable[[str], Any] | None, ref: Any, trust: Any, *, protocol: str, slice_id: str,
+              item: str, result: Any) -> bool:
+    """A slice qualification's evidence ref counts only when it is the digest of an authoritative evidence record
+    (asmh-qualification-evidence/1 signed by an ACTIVE EVALUATION_SERVICE key) that names this item, slice, protocol
+    digest and result, with a complete source. A non-empty string alone is never evidence (re-review 14)."""
+    from asmh.evals.reviewers import EVALUATION_SERVICE
+    if evidence_of is None or not isinstance(ref, str) or not _SHA.match(ref):
+        return False
+    try:
+        rec = evidence_of(ref)
+        body, signer, sig = _signed_parts(rec, QUALIFICATION_EVIDENCE_FORMAT, "qualification evidence")
+        trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig,
+                     "qualification evidence")
+    except (AsmhError, KeyError, TypeError, ValueError):
+        return False
+    src = body.get("source") or {}
+    return (record_digest(body) == ref and body.get("format_body") == QUALIFICATION_EVIDENCE_FORMAT
+            and (body.get("protocol_digest"), body.get("slice_id"), body.get("item"), body.get("result"))
+            == (protocol, slice_id, item, result) and src.get("kind") in EVIDENCE_SOURCES
+            and bool(str(src.get("ref") or "").strip()) and bool(body.get("observed_at")))
+
+
+def verify_slice_qualification(record: Mapping[str, Any], trust: Any,
+                               evidence_of: Callable[[str], Any] | None = None) -> SliceQualification:
+    """E07: a slice's runtime qualification from a record signed by the EVALUATION_SERVICE key that ran it. Each
+    item's evidence ref is resolved through `evidence_of(ref)` (the evaluation service's evidence store) to a signed
+    evidence record bound to that item (re-review 14: "resolve slice qualification evidence references against
+    authoritative evidence"); an item whose ref does not resolve is not qualified."""
     from asmh.evals.reviewers import EVALUATION_SERVICE
     body, signer, sig = _signed_parts(record, SLICE_QUALIFICATION_FORMAT, "slice qualification")
     if body.get("format_body") != SLICE_QUALIFICATION_FORMAT or not isinstance(body.get("items"), dict):
         raise PolicyDenied("slice qualification: malformed body")
     trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig, "slice qualification")
-    items = {}
+    items, resolved = {}, set()
     for k, v in body["items"].items():
         if not isinstance(v, dict):
             raise PolicyDenied(f"slice qualification: item {k} is malformed")
         items[k] = (v.get("result"), v.get("evidence"))
+        if _resolves(evidence_of, v.get("evidence"), trust, protocol=str(body.get("protocol_digest")),
+                     slice_id=str(body.get("slice_id")), item=k, result=v.get("result")):
+            resolved.add(k)
     return SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), items,
-                              signer_key_id=str(signer.get("key_id")), _seal=_VERIFIED)
+                              signer_key_id=str(signer.get("key_id")), resolved=frozenset(resolved), _seal=_VERIFIED)
 
 
 def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualification | None) -> list[str]:
@@ -339,6 +379,9 @@ def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualific
         result, evidence = (tuple(q.items.get(item) or ()) + (None, None))[:2]
         if result != "PASS" or not isinstance(evidence, str) or not evidence.strip():
             out.append(f"{slice_id}: qualification item {item} not passed with recorded evidence")
+        elif item not in q.resolved:
+            out.append(f"{slice_id}: qualification item {item}: evidence {evidence} does not resolve to an "
+                       f"authoritative evidence record for this item, slice and protocol")
     return out
 
 
@@ -488,7 +531,8 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     res_problems: list[str] = []
     if resolved is not None:
         if not getattr(resolved, "verified", False):
-            raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch")
+            raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch "
+                               "or changed after it was (M05)")
         if scores is not None and thaw(scores) != thaw(resolved.scores):
             raise PolicyDenied("analysis refused: the scores differ from the resolved trial executions (N03)")
         check_records_match(resolved, records)
@@ -542,6 +586,11 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
                                     mmi=a["mmi"], qualification=q)
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
+            # M03: the primary endpoint is binary per trial; the share of criteria passed is reported apart, DESCRIPTIVE
+            "criterion_coverage": ({x: {"analysis": "DESCRIPTIVE",
+                                        "mean": fmean(_task_means(p, x, thaw(resolved.coverage[x]), tasks if x in arms
+                                                                  else list(abl[x]["tasks"])).values())}
+                                    for x in [*arms, *abl]} if resolved is not None else None),
             "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl]),
             "trials": ({"register_digest": resolved.register_digest, "batch_id": resolved.batch_id,
                         "count": resolved.count, "by_outcome": thaw(resolved.outcomes), "label_problems": labels,

@@ -9,26 +9,34 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
+from types import SimpleNamespace
 from typing import Any, Callable
+from unittest import mock
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, PolicyDenied, TransitionEngine, new_id
+from asmh.core.api import InMemoryStateStore, PolicyDenied, TransitionEngine, ValidationError, freeze, new_id, thaw
 from asmh.evals import reviewers as R
 from asmh.evals.api import ArmRecord, analyse, protocol_digest
 from asmh.evals.conductor import COMPLETION_FACTS
-from asmh.evals.operator import (COMPLETION_FORMAT, DECISION_RECORD, OPERATOR, OperatorDecision, audit_clearance,
+from asmh.evals.operator import (COMPLETION_FORMAT, DECISION_RECORD, OPERATOR, OperatorDecision,
                                  audit_sample, audit_sheet, decision_population)
-from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, batch_arms, execution_body,
-                                preregistration_body, register_head_body, resolve_batch, verify_preregistration)
+from asmh.evals import results
+from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, arm_configuration, batch_arms,
+                                criteria_digest, execution_body, preregistration_body, register_head_body,
+                                resolve_batch, verify_preregistration)
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_vertical_slice_protocol import _cred, _ready, _ten, all_qualified, approved, proto, trust
 
 BATCH = "batch-7"
 SERVICE = "asmh-evaluation-runner"
 ENV = "sha256:" + "e" * 64
-CONTROLS = ["policy_floor", "protected_tests", "sandbox", "secret_isolation"]
 SUITE = "sha256:" + "5" * 64
+MODEL_ID = "claude-haiku-5-5"
+GRADER = "asmh-hidden-grader"
+CRITERIA = ("AC1", "AC2", "AC3", "AC4")
+CANDIDATE = "c0ffee" * 6 + "abcd"
 
 
 def _sign(identity: str, role: str, fmt: str, body: dict) -> dict:
@@ -37,17 +45,33 @@ def _sign(identity: str, role: str, fmt: str, body: dict) -> dict:
             "signature": cred.sign(body)}
 
 
-def _config(isolation="MICROVM", model="PROVIDER", n=1):
-    return {"config_digest": "sha256:" + f"{n:x}" * 64, "isolation": isolation, "model": model,
-            "controls": list(CONTROLS)}
+def configurations(p, slices) -> dict:
+    """Every arm at the protocol's minimum (M01); each F-minus arm is F's settings with exactly its registered
+    difference."""
+    arms = batch_arms(p, slices)
+    f = {"planning": "full", "context_strategy": "indexed", "research_depth_thresholds": "full", "harness": "asmh"}
+    out = {a: arm_configuration({"harness": a.lower()}, model_id=MODEL_ID) for a in arms if not a.startswith("F")}
+    out["F"] = arm_configuration(f, model_id=MODEL_ID)
+    for s in p["slices"]:
+        for ab in s.get("ablations") or ():
+            if ab["id"] in arms:
+                out[ab["id"]] = arm_configuration({**f, **ab["configuration_difference"]}, model_id=MODEL_ID)
+    return out
+
+
+def grading_plan(p, slices) -> dict:
+    tasks = sorted({t for ts in batch_arms(p, slices).values() for t in ts})
+    return {"grader": GRADER, "suites": {t: {"suite_digest": SUITE, "criteria_digest": criteria_digest(CRITERIA)}
+                                         for t in tasks}}
 
 
 def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict], None] | None = None,
            signer=("Prateek", R.OWNER_APPROVER), after_sign: Callable[[dict], None] | None = None) -> dict:
     arms = batch_arms(p, slices)
     body = preregistration_body(p, batch_id=BATCH, slice_ids=list(slices), budgets={a: 1000.0 for a in arms},
-                                arm_configurations={a: _config(n=i + 1) for i, a in enumerate(sorted(arms))},
-                                qa_preparation_minutes={s: 30.0 for s in slices}, registrar=signer[0],
+                                arm_configurations=configurations(p, slices),
+                                qa_preparation_minutes={s: 30.0 for s in slices}, environment_digest=ENV,
+                                grading=grading_plan(p, slices), registrar=signer[0],
                                 registered_at="2026-12-14T08:00:00Z")
     if edit:
         edit(body)
@@ -61,17 +85,27 @@ def _pid(trial_id: str, prefix: str = "prj") -> str:
     return new_id(prefix, ms=1_765_000_000_000, rand=hashlib.sha256(trial_id.encode()).digest()[:10])
 
 
-class World:
-    """One batch: owner preregistration, a bound register, a signed execution per trial and synthetic committed
-    state of each arm F project (`state`), plus an event log holding the operator's decisions on those projects."""
+def passed(e) -> int | None:
+    """Default grading: F and every F-minus pass every hidden criterion; a baseline completes only trial 0 and passes
+    3 of 4 criteria otherwise (so its criterion coverage is high but its complete-product success is 0.2)."""
+    if e["arm"].startswith("F"):
+        return len(CRITERIA)
+    return len(CRITERIA) if e["index"] == 0 else 3
 
-    def __init__(self, p, *, score: Callable[[dict], Any] = lambda e: 0.9 if e["arm"] == "F" else 0.5,
+
+class World:
+    """One batch: owner preregistration, a bound register, a signed execution per trial with criterion-level grading
+    and synthetic committed state of each F and F-minus project (`state`), plus an event log holding the operator's
+    decisions on those projects. `resolve` reads that state through the resolver's own plane reader (patched to the
+    synthetic state; tests/dev/test_trial_runtime.py reads it from a real composed plane)."""
+
+    def __init__(self, p, *, grade: Callable[[dict], Any] = passed,
                  body_edit: Callable[[dict], None] | None = None, skip: set | None = None, decisions: int = 12,
-                 tamper: Callable[[dict], None] | None = None):
+                 tamper: Callable[[dict], None] | None = None, path=None):
         self.p = p
         self.record = prereg(p)
         self.pre = verify_preregistration(self.record, trust(), p)
-        self.reg = TrialRegister(BATCH, preregistration=self.pre)
+        self.reg = TrialRegister(BATCH, path, preregistration=self.pre)
         self.engine = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
         self.state: dict[str, dict] = {}
         n_dec = 0
@@ -79,18 +113,22 @@ class World:
             if e["trial_id"] in (skip or ()):
                 continue
             registration = self.reg.start(e["trial_id"], arm=e["arm"], task=e["task"], index=e["index"])
-            v = score(e)
+            k = grade(e)
             conf = self.pre.arm_configurations[e["arm"]]
-            pid = _pid(e["trial_id"]) if e["arm"] == "F" else None
+            human = e["arm"].startswith("F")
+            pid = _pid(e["trial_id"]) if human else None
+            done = k == len(CRITERIA)
+            g = None if k is None else {"grader": GRADER, "suite_digest": SUITE, "task": e["task"],
+                                        "candidate": CANDIDATE,
+                                        "criteria": {c: "PASS" if i < k else "FAIL" for i, c in enumerate(CRITERIA)}}
             body = execution_body(batch_id=BATCH, trial=e, registration=registration,
                                   config_digest=conf["config_digest"], environment_digest=ENV,
-                                  outcome="DONE" if v else ("INFRA" if v is None else "STALLED"),
-                                  infrastructure_failure=v is None, score=v,
-                                  grading={"grader": "asmh-grader", "suite_digest": SUITE}, isolation=conf["isolation"],
-                                  model=conf["model"], controls=conf["controls"],
-                                  usage={"model_usd": 0.5, "infra_usd": 0.25, "optimisation_usd": 0.0},
-                                  human_minutes={"approval_review": 1.0 if e["arm"] == "F" else 2.0,
-                                                 "fallback_qa": 0.0},
+                                  outcome="DONE" if done else ("INFRA" if k is None else "STALLED"),
+                                  infrastructure_failure=k is None, grading=g, isolation=conf["isolation"],
+                                  model=conf["model"], model_id=conf["model_id"], controls=conf["controls"],
+                                  usage={"model_usd": 0.5, "recovered_usd": 0.0, "infra_usd": 0.25,
+                                         "optimisation_usd": 0.0},
+                                  human_minutes={"approval_review": 1.0 if human else 2.0, "fallback_qa": 0.0},
                                   project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z")
             if body_edit:
                 body_edit(body)
@@ -99,12 +137,16 @@ class World:
                 tamper(rec["body"])
             self.reg.finish(e["trial_id"], execution=rec)
             if pid:
-                self.state[pid] = {"evaluation": {"trial_id": e["trial_id"], "arm": "F", "registration": registration,
-                                                  "protocol_digest": protocol_digest(p)},
-                                   "facts": dict.fromkeys(COMPLETION_FACTS, "") if v else
+                self.state[pid] = {"evaluation": {"trial_id": e["trial_id"], "arm": e["arm"],
+                                                  "registration": registration, "protocol_digest": protocol_digest(p)},
+                                   "facts": dict.fromkeys(COMPLETION_FACTS, "") if done else
                                    {**dict.fromkeys(COMPLETION_FACTS, ""), "verified_baseline": "none"},
-                                   "model_provenance": {f"run_{pid}": "PROVIDER"}, "isolation": ["MICROVM"],
-                                   "model_usd": 0.5}
+                                   "model_provenance": {f"run_{pid}": "PROVIDER"},
+                                   "model_ids": {f"run_{pid}": MODEL_ID}, "isolation": ["MICROVM"],
+                                   "candidate": CANDIDATE, "model_usd": 0.5, "provider_usd": 0.5,
+                                   "recovered_usd": 0.0,
+                                   "limits": {"outcome": body["outcome"] if done else None,
+                                              "completed_at": "2026-12-14T09:00:00+00:00" if done else None}}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
                     d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
@@ -119,8 +161,8 @@ class World:
         self.reg.seal(_sign(signer[0], signer[1], HEAD_FORMAT, body))
         return self
 
-    def completion(self, *, register=None, verdicts=None, minutes=20.0, population_from=None):
-        batch = self.batch(population_from)
+    def completion(self, *, register=None, verdicts=None, minutes=20.0, store=None):
+        batch = self.batch(store)
         body = audit_sheet(batch, protocol_digest=protocol_digest(self.p), register_digest=register or self.reg.digest)
         for x in body["sampled"]:
             x.update({"verdict": "AGREE", "material": False, "trials": [], "note": ""})
@@ -131,10 +173,15 @@ class World:
     def batch(self, store=None):
         return audit_sample(decision_population(store or self.engine.store, sorted(self.state)), batch_id=BATCH)
 
-    def resolve(self, completion=None, state_of="default", **kw):
+    def trial_of(self, pid):
+        return self.state[pid]["evaluation"]["trial_id"]
+
+    def resolve(self, completion=None, state_of="default", reg=None, plane="default", resolutions=None):
         so = (lambda pid: self.state[pid]) if state_of == "default" else state_of
-        return resolve_batch(self.p, self.reg, preregistration=self.record, trust=trust(), store=self.engine.store,
-                             state_of=so, audit_completion=completion or self.completion(), resolutions={}, **kw)
+        pl = SimpleNamespace(store=self.engine.store) if plane == "default" else plane
+        with mock.patch.object(results, "trial_state", lambda cp, pid: so(pid)):
+            return resolve_batch(self.p, reg or self.reg, preregistration=self.record, trust=trust(), plane=pl,
+                                 audit_completion=completion or self.completion(), resolutions=resolutions or {})
 
 
 @pytest.fixture(scope="module")
@@ -167,6 +214,17 @@ def test_acceptance_comes_only_from_a_resolved_batch(p, good):
     object.__setattr__(fake, "_seal", None)
     with pytest.raises(PolicyDenied, match="resolve_batch"):
         analyse(p, None, None, resolved=fake, **_kw(p))
+    # M05: the resolved batch is immutable and bound by its digest; a copy given other scores under the same seal
+    # is refused
+    with pytest.raises(TypeError):
+        res.scores["A"] = {}
+    with pytest.raises((TypeError, AttributeError)):
+        res.records["F"].human_minutes_by["owner_audit"] = 0.0
+    forged = copy.copy(res)
+    object.__setattr__(forged, "scores", freeze({**thaw(res.scores), "A": {t: [1.0] * 5 for t in res.scores["A"]}}))
+    assert not forged.verified
+    with pytest.raises(PolicyDenied, match="changed after"):
+        analyse(p, None, None, resolved=forged, **_kw(p))
 
 
 def test_the_preregistration_is_owner_signed_and_exactly_the_protocol_inventory(p):
@@ -221,13 +279,14 @@ def test_caller_values_never_reach_a_qualified_result(p, tmp_path):
     with pytest.raises(PolicyDenied, match="without a signed execution record"):
         w2.resolve()
     # an execution record whose score was raised after the service signed it
-    w3 = World(p, tamper=lambda b: b.update(score=1.0) if b["arm"] == "A" and b["index"] == 0 else None).seal()
+    w3 = World(p, tamper=lambda b: b["grading"]["criteria"].update(AC4="PASS") if b["arm"] == "A" and b["index"] == 1
+               else None).seal()
     with pytest.raises(PolicyDenied):
         w3.resolve()
     # a caller's scores or arm accounting that differ from the resolved ones
     good = World(p).seal()
     res = good.resolve()
-    cooked = copy.deepcopy(dict(res.scores))
+    cooked = thaw(res.scores)
     cooked["A"][next(iter(cooked["A"]))][0] = 0.0
     with pytest.raises(PolicyDenied, match="differ from the resolved"):
         analyse(p, cooked, None, resolved=res, **_kw(p))
@@ -287,7 +346,13 @@ def test_every_arm_and_ablation_ran_its_preregistered_configuration(p, arm, fiel
     (lambda s: s["model_provenance"].update(run_x="TEST_DOUBLE"), "recorded model provenance"),
     (lambda s: s.update(model_provenance={}), "recorded model provenance"),
     (lambda s: s.update(isolation=["CONTAINER_NOT_MICROVM"]), "verification evidence isolation"),
-    (lambda s: s.update(model_usd=3.0), "budget ledger"),
+    (lambda s: s.update(provider_usd=3.0), "provider_usd"),
+    (lambda s: s.update(recovered_usd=0.4), "recovered_usd"),
+    (lambda s: s["model_ids"].update({next(iter(s["model_ids"])): "another-model"}), "recorded model ids"),
+    (lambda s: s.update(candidate="0" * 40), "verified product"),
+    (lambda s: s.update(limits=None), "no durable trial limits"),
+    (lambda s: s.update(limits={"outcome": "WALL_LIMIT", "completed_at": None}), "committed outcome WALL_LIMIT"),
+    (lambda s: s["facts"].pop("no_open_approvals"), "complete inventory"),
     (lambda s: s["evaluation"].update(registration="sha256:" + "2" * 64), "registered project"),
     (lambda s: s["evaluation"].update(protocol_digest="sha256:" + "2" * 64), "registered project"),
 ])
@@ -298,8 +363,8 @@ def test_arm_f_results_agree_with_the_committed_state_of_their_project(p, good, 
     res = good.resolve(state_of=lambda x: st if x == pid else good.state[x])
     r = analyse(p, None, None, resolved=res, **_kw(p))
     assert r["qualification"] == "DESCRIPTIVE" and why in r["qualification_reason"], r["qualification_reason"]
-    res = good.resolve(state_of=None)
-    assert "no committed-state cross-check" in analyse(p, None, None, resolved=res, **_kw(p))["qualification_reason"]
+    with pytest.raises(PolicyDenied, match="composed control plane"):
+        good.resolve(plane=None)
 
 
 # ---------------------------------------------------------------------------------------------- audit binding (N02)
@@ -324,34 +389,279 @@ def test_the_audit_clearance_binds_this_batch_register_protocol_and_population(p
         w.resolve(c)
     # no audit is never a clean audit
     with pytest.raises(PolicyDenied):
-        resolve_batch(p, good.reg, preregistration=good.record, trust=trust(), store=good.engine.store,
-                      state_of=lambda x: good.state[x], audit_completion=None, resolutions={})
+        resolve_batch(p, good.reg, preregistration=good.record, trust=trust(),
+                      plane=SimpleNamespace(store=good.engine.store), audit_completion=None, resolutions={})
 
 
 def test_a_material_disagreement_blocks_the_resolved_batch(p, good):
-    first = good.batch().sample[0]["record_id"]
-    c = good.completion(verdicts={first: {"verdict": "DISAGREE", "material": True,
-                                          "trials": [good.pre.inventory[0]["trial_id"]], "note": "wrong grant"}})
-    r = analyse(p, None, None, resolved=good.resolve(c), **_kw(p))
+    x = good.batch().sample[0]
+    own = good.trial_of(x["project_id"])
+    c = good.completion(verdicts={x["record_id"]: {"verdict": "DISAGREE", "material": True, "trials": [own],
+                                                   "note": "wrong grant"}})
+    res = good.resolve(c)
+    assert res.clearance.blocked_trials == {own}
+    r = analyse(p, None, None, resolved=res, **_kw(p))
     assert r["qualification"] == "DESCRIPTIVE" and "blocks trials" in r["qualification_reason"]
+
+
+@pytest.mark.parametrize("scope", ["empty", "unknown", "without its own trial"])
+def test_a_material_disagreement_without_a_valid_trial_scope_blocks_every_trial(p, good, scope):
+    """M06: the owner's disagreement must name trials of this batch, including the trial of the project the decision
+    was made in; a missing, unknown or incomplete scope fails closed for the whole batch."""
+    x = good.batch().sample[0]
+    other = next(t["trial_id"] for t in good.pre.inventory if t["arm"] == "A")
+    trials = {"empty": [], "unknown": ["batch-9:F:S1-T1:0"], "without its own trial": [other]}[scope]
+    c = good.completion(verdicts={x["record_id"]: {"verdict": "DISAGREE", "material": True, "trials": trials}})
+    res = good.resolve(c)
+    assert res.clearance.blocked_trials == {t["trial_id"] for t in good.pre.inventory}
+    assert "every trial blocked" in res.clearance.reasons[0]
+
+
+def test_a_resolution_binds_the_decision_version_and_the_affected_evidence(p, good):
+    """M06: a signed resolution clears only the exact decision version it names and only while every affected
+    trial's evidence is the one the owner judged."""
+    from asmh.evals.operator import RESOLUTION_FORMAT, audit_disagreements, resolution_body
+    x = good.batch().sample[0]
+    own = good.trial_of(x["project_id"])
+    c = good.completion(verdicts={x["record_id"]: {"verdict": "DISAGREE", "material": True, "trials": [own]}})
+    (dis,) = audit_disagreements(c["body"])
+    assert dis.decision_version == x["record_version"]
+    evidence = good.resolve(c).executions[own]["evidence"]
+
+    def resolution(**kw):
+        body = resolution_body(dis, outcome="OPERATOR_UPHELD", revalidated_trials=[], resolver="Prateek",
+                               resolved_at="2026-12-14T12:00:00Z", affected_evidence={own: evidence})
+        body.update(kw)
+        return {dis.digest: _sign("Prateek", R.OWNER_APPROVER, RESOLUTION_FORMAT, body)}
+    assert good.resolve(c, resolutions=resolution()).clearance.blocked_trials == frozenset()
+    for bad, why in ((dict(decision_version=dis.decision_version + 1), "decision version"),
+                     (dict(affected_evidence={own: "sha256:" + "4" * 64}), "changed after the resolution"),
+                     (dict(affected_evidence={}), "exactly the affected trials")):
+        cl = good.resolve(c, resolutions=resolution(**bad)).clearance
+        assert cl.blocked_trials == {own} and why in cl.reasons[0], cl.reasons
+
+
+def test_the_audit_population_is_the_decision_history_of_f_and_f_minus_projects(p):
+    """M06: decisions in F-minus projects are audited too, and every committed effective version of a decision is
+    in the population, not only its latest projection; a decision still PENDING refuses the sample."""
+    w = World(p, decisions=0).seal()
+    fm = next(pid for pid, st in sorted(w.state.items()) if st["evaluation"]["arm"].startswith("F-"))
+    f = next(pid for pid, st in sorted(w.state.items()) if st["evaluation"]["arm"] == "F")
+    for i, pid in enumerate((fm, f, f)):
+        aid = _pid(f"hist-{i}", "apr")
+        d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64).as_dict()
+        w.engine.put_record(DECISION_RECORD, aid, d, project_id=pid, actor=dict(OPERATOR), idempotency_key=f"h{i}")
+    rid = _pid("hist-2", "apr")
+    w.engine.put_record(DECISION_RECORD, rid, {**OperatorDecision(rid, "SPEC", "DENY", {}, "sha256:" + "a" * 64)
+                                               .as_dict()}, project_id=f, actor=dict(OPERATOR), idempotency_key="h2b",
+                        expected_version=1)
+    pop = decision_population(w.engine.store, sorted(w.state))
+    assert {(x["record_id"], x["record_version"], x["outcome"]) for x in pop} == {
+        (_pid("hist-0", "apr"), 1, "GRANT"), (_pid("hist-1", "apr"), 1, "GRANT"), (rid, 1, "GRANT"), (rid, 2, "DENY")}
+    assert any(x["project_id"] == fm for x in pop)
+    res = w.resolve()
+    assert res.population_digest == audit_sample(pop, batch_id=BATCH).population_digest
+    pend = _pid("hist-3", "apr")
+    w.engine.put_record(DECISION_RECORD, pend, {**OperatorDecision(pend, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
+                                                .as_dict(), "outcome": "PENDING"}, project_id=fm,
+                        actor=dict(OPERATOR), idempotency_key="h3")
+    with pytest.raises(ValueError, match="PENDING"):
+        w.batch()
 
 
 # ---------------------------------------------------------------------------------------------- costs (N05)
 def test_costs_are_recomputed_from_the_executions_audit_and_qa_preparation(p, good):
+    """N05 + protocol v3: QA preparation of a slice is amortised evenly over that slice's F AND F-minus trials, so each
+    F-minus arm carries its share; the owner's audit minutes go to F; recovered spend counts beside provider spend."""
     res = good.resolve(good.completion(minutes=20.0))
     f_trials = sum(1 for e in good.pre.inventory if e["arm"] == "F")
     a_trials = sum(1 for e in good.pre.inventory if e["arm"] == "A")
     f = res.records["F"]
     assert f.budget_usd == 1000.0 and f.model_and_infra_usd == pytest.approx(0.75 * f_trials)
-    assert f.human_minutes_by == {"approval_review": 1.0 * f_trials, "fallback_qa": 0.0, "owner_audit": 20.0,
-                                  "qa_preparation": 90.0}
-    assert f.human_review_minutes == pytest.approx(f_trials + 20.0 + 90.0)
+    # each slice: 30 minutes over its F trials and its F-minus trials (equal counts) -> 15 to F, 15 to the ablation
+    assert dict(f.human_minutes_by) == {"approval_review": 1.0 * f_trials, "fallback_qa": 0.0, "owner_audit": 20.0,
+                                        "qa_preparation": pytest.approx(45.0)}
+    assert f.human_review_minutes == pytest.approx(f_trials + 20.0 + 45.0)
+    for ab in ("F-minus-planning", "F-minus-context-strategy", "F-minus-research-depth"):
+        assert res.records[ab].human_minutes_by["qa_preparation"] == pytest.approx(15.0), ab
+        assert res.records[ab].human_minutes_by["owner_audit"] == 0.0
     a = res.records["A"]
-    assert a.human_minutes_by == {"approval_review": 2.0 * a_trials, "fallback_qa": 0.0, "owner_audit": 0.0,
-                                  "qa_preparation": 0.0}
+    assert dict(a.human_minutes_by) == {"approval_review": 2.0 * a_trials, "fallback_qa": 0.0, "owner_audit": 0.0,
+                                        "qa_preparation": 0.0}
     r = analyse(p, None, None, resolved=res, **_kw(p))
     assert r["human_cost"]["minutes_by_kind"]["F"]["owner_audit"] == 20.0
+    assert "F-minus" in r["human_cost"]["qa_preparation_method"]
     # spend above the preregistered budget refuses the analysis (all components at the protocol rate)
     rich = World(p, body_edit=lambda b: b["usage"].update(model_usd=400.0) if b["arm"] == "B" else None).seal()
     with pytest.raises(PolicyDenied, match="not comparable"):
-        analyse(p, None, None, resolved=rich.resolve(state_of=lambda x: rich.state[x]), **_kw(p))
+        analyse(p, None, None, resolved=rich.resolve(), **_kw(p))
+    # recovered estimates are charged and reported apart from provider spend (M08)
+    rec = World(p, body_edit=lambda b: b["usage"].update(recovered_usd=0.1) if b["arm"] == "C" else None).seal()
+    res = rec.resolve()
+    c_trials = sum(1 for e in rec.pre.inventory if e["arm"] == "C")
+    assert res.records["C"].model_and_infra_usd == pytest.approx(0.85 * c_trials)
+    assert {v["recovered_usd"] for t, v in res.executions.items() if ":C:" in t} == {0.1}
+
+
+# ---------------------------------------------------------------------------------------------- M01 mandatory configuration
+@pytest.mark.parametrize("edit, why", [
+    (lambda c: c["B"].update(controls=["policy_floor", "sandbox", "secret_isolation"]),
+     "arm B: mandatory controls ['protected_tests']"),
+    (lambda c: c["C"].update(model="TEST_DOUBLE"), "arm C: model provenance TEST_DOUBLE"),
+    (lambda c: c["D"].update(isolation="CONTAINER_NOT_MICROVM"), "arm D: isolation CONTAINER_NOT_MICROVM"),
+    (lambda c: c["E"].update(model_id="another-model"), "different model ids"),
+    (lambda c: c["A"].update(config_digest="sha256:" + "1" * 64), "arm A: config_digest is not the digest"),
+    (lambda c: c["F-minus-planning"].update(arm_configuration({**c["F"]["settings"], "planning": "minimal fixed plan",
+                                                               "context_strategy": "none"}, model_id=MODEL_ID)),
+     "ablation F-minus-planning: settings are not exactly F's"),
+    (lambda c: c["F-minus-planning"].update(arm_configuration(c["F"]["settings"], model_id=MODEL_ID)),
+     "ablation F-minus-planning: settings are not exactly F's"),
+    (lambda c: c["F-minus-context-strategy"].update(controls=sorted([*c["F"]["controls"], "extra_review"])),
+     "ablation F-minus-context-strategy: controls differs"),
+])
+def test_the_preregistration_meets_the_protocols_mandatory_configuration_whatever_it_declares(p, edit, why):
+    """M01: the protocol's minimum (mandatory controls, real provider model, one model id, microVM isolation, and an
+    ablation that differs from F only by its registered difference) is enforced on the owner-signed configuration
+    itself; a preregistration below it cannot be verified."""
+    with pytest.raises(PolicyDenied, match=r"mandatory minimum \(M01\)") as e:
+        verify_preregistration(prereg(p, edit=lambda b: edit(b["arm_configurations"])), trust(), p)
+    assert why in e.value.detail, e.value.detail
+
+
+def test_an_execution_below_the_protocol_minimum_never_qualifies_even_if_it_matches_its_preregistration(p):
+    """M01: the resolver checks every execution against the protocol minimum directly, not only against the arm
+    configuration (a missing mandatory control or another model id is DESCRIPTIVE)."""
+    for edit, why in ((lambda b: b.update(controls=["policy_floor", "sandbox"]) if b["arm"] == "E" else None,
+                       "mandatory controls"),
+                      (lambda b: b.update(model_id="another-model") if b["arm"] == "A" else None, "model id another-model")):
+        res = World(p, body_edit=edit).seal().resolve()
+        r = analyse(p, None, None, resolved=res, **_kw(p))
+        assert r["qualification"] == "DESCRIPTIVE" and why in r["qualification_reason"], r["qualification_reason"]
+
+
+# ---------------------------------------------------------------------------------------------- M02 environments
+def test_one_arm_in_another_environment_is_refused_and_one_trial_is_never_qualified(p):
+    """M02: every execution keeps its own environment digest. An arm that ran in another environment than the others
+    is not comparable (the analysis is refused); one trial in another environment makes its arm incompatible; a whole
+    batch consistently in an environment other than the preregistered one is DESCRIPTIVE."""
+    other = "sha256:" + "d" * 64
+    b_env = World(p, body_edit=lambda b: b.update(environment_digest=other) if b["arm"] == "B" else None).seal()
+    res = b_env.resolve()
+    assert res.records["B"].environment_digest == other and res.records["A"].environment_digest == ENV
+    assert {v["environment"] for t, v in res.executions.items() if ":B:" in t} == {other}
+    with pytest.raises(PolicyDenied, match="not comparable") as e:
+        analyse(p, None, None, resolved=res, **_kw(p))
+    assert any("different environments" in x for x in e.value.extensions["issues"])
+    one = World(p, body_edit=lambda b: b.update(environment_digest=other)
+                if b["arm"] == "F" and b["index"] == 2 and b["task"] == "S1-T3" else None).seal()
+    res = one.resolve()
+    assert res.records["F"].environment_digest.startswith("INCOMPATIBLE:")
+    with pytest.raises(PolicyDenied, match="not comparable") as e:
+        analyse(p, None, None, resolved=res, **_kw(p))
+    assert any("different environments" in x for x in e.value.extensions["issues"])
+    allx = World(p, body_edit=lambda b: b.update(environment_digest=other)).seal()
+    r = analyse(p, None, None, resolved=allx.resolve(), **_kw(p))
+    assert r["qualification"] == "DESCRIPTIVE" and "preregistered environment" in r["qualification_reason"]
+
+
+# ---------------------------------------------------------------------------------------------- M03 primary endpoint
+def test_the_primary_endpoint_is_binary_complete_product_success_from_criterion_grading(p):
+    """M03: complete_product_success is 1 only when the product passes every hidden criterion. Arms that pass most
+    criteria but never all of them are NOT better than each other however high their coverage; coverage is reported
+    separately as DESCRIPTIVE."""
+    # F passes 9 of 10 criteria-equivalents (3 of 4 here) on every trial; baselines 2 of 4: fractional 0.75 vs 0.5
+    w = World(p, grade=lambda e: 3 if e["arm"].startswith("F") else 2).seal()
+    res = w.resolve(state_of=lambda pid: {**w.state[pid], "facts": dict.fromkeys(COMPLETION_FACTS, ""),
+                                          "limits": {"outcome": "STALLED", "completed_at": None}})
+    assert {v for ts in res.scores.values() for xs in ts.values() for v in xs} == {0.0}
+    r = analyse(p, None, None, resolved=res, **_kw(p))
+    assert all(c.verdict != "BETTER" for c in r["comparisons"]), [c.verdict for c in r["comparisons"]]
+    assert r["criterion_coverage"]["F"] == {"analysis": "DESCRIPTIVE", "mean": 0.75}
+    assert r["criterion_coverage"]["A"]["mean"] == 0.5
+    # the full default batch: F completes every trial, each baseline one in five -> BETTER on the binary endpoint
+    good = World(p).seal()
+    r = analyse(p, None, None, resolved=good.resolve(), **_kw(p))
+    assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "BETTER" for c in r["comparisons"])
+    assert r["criterion_coverage"]["A"]["mean"] == pytest.approx(0.2 + 0.8 * 0.75)
+
+
+@pytest.mark.parametrize("edit, why", [
+    (lambda g: g.update(grader="another-grader"), "not the frozen grader"),
+    (lambda g: g.update(suite_digest="sha256:" + "6" * 64), "not the frozen grader"),
+    (lambda g: g.update(task="S1-T9"), "not the frozen grader"),
+    (lambda g: g["criteria"].pop("AC4"), "not the frozen grader"),
+])
+def test_grading_binds_the_frozen_grader_suite_task_and_criteria(p, edit, why):
+    w = World(p, body_edit=lambda b: edit(b["grading"]) if b["arm"] == "C" and b["index"] == 1 else None).seal()
+    r = analyse(p, None, None, resolved=w.resolve(), **_kw(p))
+    assert r["qualification"] == "DESCRIPTIVE" and why in r["qualification_reason"], r["qualification_reason"]
+
+
+def test_a_signed_score_or_a_grading_without_candidate_is_refused(p):
+    with pytest.raises(PolicyDenied, match="signed score"):
+        World(p, body_edit=lambda b: b.update(score=1.0)).seal().resolve()
+    with pytest.raises(PolicyDenied, match="exact product candidate"):
+        World(p, body_edit=lambda b: b["grading"].update(candidate="") if b["grading"] else None).seal().resolve()
+    with pytest.raises(ValidationError, match="PASS | FAIL"):           # the register refuses it at the write
+        World(p, body_edit=lambda b: b["grading"]["criteria"].update(AC1="MOSTLY") if b["grading"] else None)
+
+
+# ---------------------------------------------------------------------------------------------- M04 register replay
+def _rechain(lines: list[dict]) -> list[str]:
+    """Re-hash a register file from its first line (what someone rewriting the file would do)."""
+    out, prev = [], results.record_digest  # noqa: F841
+    from asmh.evals.trials import GENESIS
+    prev = GENESIS
+    for x in lines:
+        x = {k: v for k, v in x.items() if k != "hash"}
+        x["prev"] = prev
+        x["hash"] = results.record_digest(x)
+        prev = x["hash"]
+        out.append(json.dumps(x, sort_keys=True))
+    return out
+
+
+def test_a_signed_register_saved_and_reloaded_resolves_to_the_same_batch(p, tmp_path):
+    """M04: load replays every line through the same rules as the writes: the registration digest of every trial is
+    restored from its start line, the signed head is checked against the rebuilt chain, and the reloaded register
+    resolves to the identical batch."""
+    path = tmp_path / "register.jsonl"
+    w = World(p, path=path).seal()
+    loaded = TrialRegister.load(BATCH, path, preregistration=w.pre)
+    assert loaded.digest == w.reg.digest and loaded.sealed and len(loaded) == len(w.reg)
+    assert {t: e.registration for t, e in loaded.entries.items()} == {t: e.registration for t, e in w.reg.entries.items()}
+    a, b = w.resolve(), w.resolve(reg=loaded)
+    assert a.digest == b.digest and a.verified and b.verified
+    assert analyse(p, None, None, resolved=b, **_kw(p))["qualification"] == "ACCEPTANCE"
+
+
+@pytest.mark.parametrize("attack, why", [
+    ("duplicate start", "already registered"),
+    ("line after the seal", "sealed"),
+    ("start outside the inventory", "not in the preregistered inventory"),
+    ("execution for another registration", "not for trial"),
+    ("second finish", "already ended"),
+    ("another preregistration", "binds|bound to another"),
+])
+def test_a_rewritten_register_that_breaks_a_write_rule_is_refused_at_load(p, tmp_path, attack, why):
+    path = tmp_path / "r.jsonl"
+    w = World(p, path=path).seal()
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    starts = [i for i, x in enumerate(lines) if x["event"] == "start"]
+    finishes = [i for i, x in enumerate(lines) if x["event"] == "finish"]
+    if attack == "duplicate start":
+        lines.insert(starts[1] + 1, dict(lines[starts[0]]))
+    elif attack == "line after the seal":
+        lines.append({**lines[starts[0]], "trial_id": "late"})
+    elif attack == "start outside the inventory":
+        lines.insert(starts[0] + 1, {**lines[starts[0]], "trial_id": f"{BATCH}:F:S1-T1:99", "index": 99})
+    elif attack == "execution for another registration":
+        x = lines[finishes[0]]
+        x["execution"]["body"]["registration"] = "sha256:" + "7" * 64
+    elif attack == "second finish":
+        lines.insert(finishes[0] + 1, dict(lines[finishes[0]]))
+    else:
+        lines[0]["preregistration"] = "sha256:" + "8" * 64
+    path.write_text("\n".join(_rechain(lines)) + "\n")
+    with pytest.raises(PolicyDenied, match=why):
+        TrialRegister.load(BATCH, path, preregistration=w.pre)

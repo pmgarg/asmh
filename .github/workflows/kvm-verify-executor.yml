@@ -1,0 +1,66 @@
+# Workstream D (S1.9.7, checkpoint 14 re-review D7) on the owner's self-hosted KVM runner: the verification executor
+# runs every step in a fresh Firecracker microVM (asmh/verify/microvm.py FirecrackerExecutor). The selftest checks the
+# guest from inside (no network, read-only root, no signer/KMS socket, forged reports change nothing, black-box via
+# vsock only) and must end MICROVM_VERIFICATION_EXECUTOR_OK; then the public dev qualification suite runs on the
+# microVM executor (PUBLIC_DEV is DESCRIPTIVE: it never qualifies a release). Runs ONLY on pushes to phase1/ws-d-* and
+# phase1/ws-exit-* branches of this repository or a manual dispatch; never on pull_request, so fork code never reaches
+# the owner's machine. No model calls, no secrets.
+name: kvm-verify-executor
+on:
+  push:
+    branches: ["phase1/ws-d-*", "phase1/ws-exit-*"]
+    paths: ["asmh/verify/**", "tools/bench_env.py", "tools/build_trial_rootfs.sh",
+            ".github/workflows/kvm-verify-executor.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  verify-executor:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: MicroVM executor present on this commit
+        id: tool
+        run: |
+          if [ -f asmh/verify/microvm_selftest.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "asmh/verify/microvm_selftest.py is not on this commit, nothing to run"; fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: steps.tool.outputs.present == 'true'
+      - run: uv sync --frozen
+        if: steps.tool.outputs.present == 'true'
+      - name: Host prerequisites
+        if: steps.tool.outputs.present == 'true'
+        run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        if: steps.tool.outputs.present == 'true'
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs
+        if: steps.tool.outputs.present == 'true'
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: MicroVM verification executor selftest (in-guest cells)
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          uv run --frozen python -m asmh.verify.microvm_selftest --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/microvm-selftest.json"
+          grep -q '"MICROVM_VERIFICATION_EXECUTOR_OK"' "$RUNNER_TEMP/microvm-selftest.json"
+      - name: Public dev qualification suite on the microVM executor (DESCRIPTIVE)
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          uv run --frozen python -c "import sys; sys.path.insert(0, '.'); from pathlib import Path; \
+            from tests.dev.test_verifier_qualification import write_suite; write_suite(Path('$RUNNER_TEMP/suite'))"
+          uv run --frozen python -m asmh.verify.qualification run --suite "$RUNNER_TEMP/suite" \
+            --out "$RUNNER_TEMP/qualification.json" --microvm-artefacts "$HOME/.cache/asmh-bench" \
+            --microvm-rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4"
+      - name: Executor reports
+        if: always() && steps.tool.outputs.present == 'true'
+        run: |
+          for f in microvm-selftest.json qualification.json; do
+            echo "== $f"; cat "$RUNNER_TEMP/$f" 2>/dev/null || true
+          done

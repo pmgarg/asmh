@@ -24,16 +24,39 @@ of a qualified analysis from authenticated records, and `analyse` gives ACCEPTAN
 * the owner audit: the decision population is read from the event log of the batch's F projects; the signed audit
   completion and clearance must name this batch, this protocol, the final register digest and that population
   (N01, N02).
+
+Checkpoint 14 re-review corrections:
+
+* M01: the protocol's mandatory minimum is enforced independently of what the owner's record declares
+  (`mandatory_configuration_problems`, and again per execution): every mandatory control, a real provider model,
+  one model id, microVM isolation, and an F-minus configuration that is F's with exactly its registered difference;
+* M02: every execution keeps its own environment digest; each must be the batch's preregistered environment, an arm
+  with more than one is INCOMPATIBLE and arms in different environments are not comparable (analysis refused);
+* M03: the primary endpoint complete_product_success is binary, derived from criterion-level grading that binds the
+  frozen grader, the task's hidden suite and criterion set, and the exact product candidate (for F and F-minus the
+  project's verified product); the share of criteria passed is reported as DESCRIPTIVE coverage only. No score is
+  signed;
+* M05: `ResolvedBatch` holds deep-immutable snapshots and its digest, re-checked by `analyse`; committed state is
+  read here from the composed plane (`trial_state`), never handed in; the completion facts must be the complete
+  inventory;
+* M06: the audit population is the decision history of the F and F-minus projects (operator.decision_population);
+  disagreements are scoped to valid trials of this batch and resolutions bind decision version and evidence;
+* M08: provider spend and conservative recovered estimates are recorded and cross-checked apart; F and F-minus
+  results need the conductor's durable limits record with a matching outcome;
+* QA preparation minutes are amortised over each slice's F and F-minus trials (protocol v3).
 """
 from __future__ import annotations
 
 import math
 import re
+from types import MappingProxyType
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ReadView, budget_account, evaluation_of, record_digest, thaw
-from asmh.evals.trials import HUMAN_COST_PARTS, PER_TRIAL_PARTS
+from asmh.core.api import (FrozenDict, PolicyDenied, ReadView, ValidationError, budget_account, evaluation_of, freeze,
+                           record_digest, thaw)
+from asmh.evals.trials import (PER_TRIAL_PARTS, grading_result, human_step_arm,
+                               qa_preparation_shares)
 
 PREREG_FORMAT = "asmh-trial-preregistration/1"
 EXECUTION_FORMAT = "asmh-trial-execution/1"
@@ -41,6 +64,13 @@ HEAD_FORMAT = "asmh-trial-register-head/1"
 ISOLATION_CLASSES = ("MICROVM", "CONTAINER_NOT_MICROVM", "CONTAINER", "UNKNOWN")
 MODEL_SOURCES = ("PROVIDER", "TEST_DOUBLE", "UNRECORDED")
 OUTCOMES_DONE = "DONE"
+# re-review M01: the minimum every arm of a qualified batch runs under, from the protocol's governance (same mandatory
+# controls in every arm: sandbox, policy floor, secret isolation, protected tests; one real model id per slice) and
+# E11 (the qualified isolation class is a microVM). Enforced here, never taken from the preregistration.
+MANDATORY_CONTROLS = ("policy_floor", "protected_tests", "sandbox", "secret_isolation")
+REQUIRED_ISOLATION = "MICROVM"
+REQUIRED_MODEL = "PROVIDER"
+USAGE_KEYS = ("model_usd", "recovered_usd", "infra_usd", "optimisation_usd")
 _SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
 _SEALED = object()
 
@@ -83,15 +113,33 @@ def expected_inventory(p: Mapping[str, Any], batch_id: str, slice_ids: Sequence[
 
 def preregistration_body(p: Mapping[str, Any], *, batch_id: str, slice_ids: Sequence[str],
                          budgets: Mapping[str, float], arm_configurations: Mapping[str, Mapping[str, Any]],
-                         qa_preparation_minutes: Mapping[str, float], registrar: str, registered_at: str) -> dict:
-    """What the owner signs before the batch: the exact trial inventory and each arm's budget and configuration."""
+                         qa_preparation_minutes: Mapping[str, float], environment_digest: str,
+                         grading: Mapping[str, Any], registrar: str, registered_at: str) -> dict:
+    """What the owner signs before the batch: the exact trial inventory, each arm's budget and configuration (its
+    settings and their digest, isolation class, model provenance and model id, mandatory controls), the one
+    benchmark environment digest every trial runs in (M02), and the frozen grading of every task: the grader
+    identity and, per task, the hidden suite digest and the digest of its criterion ids (M03; the criteria themselves
+    are protected inputs)."""
     from asmh.evals.protocol import protocol_digest
     return {"format_body": PREREG_FORMAT, "batch_id": batch_id, "protocol_digest": protocol_digest(p),
             "slices": sorted(slice_ids), "inventory": expected_inventory(p, batch_id, sorted(slice_ids)),
             "budgets": {k: float(v) for k, v in sorted(budgets.items())},
-            "arm_configurations": {k: dict(v) for k, v in sorted(arm_configurations.items())},
+            "arm_configurations": {k: thaw(v) for k, v in sorted(arm_configurations.items())},
             "qa_preparation_minutes": {k: float(v) for k, v in sorted(qa_preparation_minutes.items())},
+            "environment_digest": environment_digest, "grading": thaw(grading),
             "registrar": registrar, "registered_at": registered_at}
+
+
+def arm_configuration(settings: Mapping[str, Any], *, model_id: str, isolation: str = REQUIRED_ISOLATION,
+                      model: str = REQUIRED_MODEL, controls: Sequence[str] = MANDATORY_CONTROLS) -> dict:
+    """One arm's preregistered configuration; `config_digest` is the digest of its settings."""
+    return {"settings": thaw(settings), "config_digest": record_digest(thaw(settings)), "isolation": isolation,
+            "model": model, "model_id": model_id, "controls": sorted(controls)}
+
+
+def criteria_digest(criterion_ids: Any) -> str:
+    """The public digest of one task's hidden criterion ids (the ids and texts stay protected inputs)."""
+    return record_digest(sorted(str(c) for c in criterion_ids))
 
 
 @dataclass(frozen=True)
@@ -104,6 +152,8 @@ class Preregistration:
     arm_configurations: Mapping[str, Mapping[str, Any]]
     qa_preparation_minutes: Mapping[str, float]
     digest: str
+    environment_digest: str = ""
+    grading: Mapping[str, Any] = field(default_factory=FrozenDict)
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
@@ -114,10 +164,55 @@ class Preregistration:
         return next((e for e in self.inventory if e["trial_id"] == trial_id), None)
 
 
+def mandatory_configuration_problems(p: Mapping[str, Any], slice_ids: Sequence[str],
+                                     confs: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """Re-review M01: why the arm configurations of a batch over `slice_ids` do not meet the protocol's minimum,
+    whatever they declare. Every arm runs every mandatory control, a real provider model, one model id for the whole
+    batch (governance.same_model), and the microVM isolation class (E11). Each F-minus ablation differs from F only
+    by its registered configuration_difference: its settings are exactly F's with those keys replaced (and differ
+    from F's), and isolation, model, model id and controls equal F's (preserves_mandatory_controls)."""
+    out = []
+    cand = p["analysis"]["candidate"]
+    for arm, c in sorted(confs.items()):
+        missing = sorted(set(MANDATORY_CONTROLS) - set(c.get("controls") or ()))
+        if missing:
+            out.append(f"arm {arm}: mandatory controls {missing} not configured")
+        if c.get("model") != REQUIRED_MODEL:
+            out.append(f"arm {arm}: model provenance {c.get('model')}, the protocol requires {REQUIRED_MODEL}")
+        if c.get("isolation") != REQUIRED_ISOLATION:
+            out.append(f"arm {arm}: isolation {c.get('isolation')}, the protocol requires {REQUIRED_ISOLATION}")
+        if not isinstance(c.get("model_id"), str) or not c["model_id"].strip():
+            out.append(f"arm {arm}: no model id")
+        if not isinstance(c.get("settings"), Mapping) or c.get("config_digest") != record_digest(thaw(c["settings"])):
+            out.append(f"arm {arm}: config_digest is not the digest of its settings")
+    ids = {c.get("model_id") for c in confs.values()}
+    if len(ids) > 1:
+        out.append(f"arms use different model ids {sorted(map(str, ids))}: one model per batch (governance.same_model)")
+    f = confs.get(cand) or {}
+    for s in p["slices"]:
+        if s["id"] not in slice_ids:
+            continue
+        for ab in s.get("ablations") or ():
+            c = confs.get(ab["id"]) or {}
+            diff = thaw(ab.get("configuration_difference") or {})
+            if ab.get("preserves_mandatory_controls") is not True or not diff:
+                out.append(f"ablation {ab['id']}: the protocol registers no control-preserving difference")
+                continue
+            want = {**thaw(f.get("settings") or {}), **diff}
+            if thaw(c.get("settings")) != want or want == thaw(f.get("settings") or {}):
+                out.append(f"ablation {ab['id']}: settings are not exactly {cand}'s with the registered difference "
+                           f"{sorted(diff)}")
+            for k in ("isolation", "model", "model_id", "controls"):
+                if thaw(c.get(k)) != thaw(f.get(k)):
+                    out.append(f"ablation {ab['id']}: {k} differs from {cand} (only the registered difference may)")
+    return out
+
+
 def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str, Any]) -> Preregistration:
     """The owner's signed trial inventory for one batch of protocol `p`: OWNER_APPROVER signature, exactly the
-    protocol's inventory for the named slices, a budget and a complete configuration for every arm, and a QA
-    preparation figure for every slice."""
+    protocol's inventory for the named slices, a budget and a complete configuration for every arm meeting the
+    protocol's mandatory minimum (M01), one environment digest (M02), the frozen grading of every task (M03), and a
+    QA preparation figure for every slice."""
     from asmh.evals.protocol import protocol_digest
     from asmh.evals.reviewers import OWNER_APPROVER
     body, signer, sig = _signed(record, PREREG_FORMAT, "trial preregistration")
@@ -141,29 +236,48 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
     if bad or set(budgets) != set(arms) or set(confs) != set(arms):
         raise PolicyDenied(f"trial preregistration: budget or configuration missing or malformed for arms "
                            f"{sorted(set(bad) | (set(arms) ^ set(budgets)) | (set(arms) ^ set(confs)))}")
+    mandatory = mandatory_configuration_problems(p, slices, confs)
+    if mandatory:
+        raise PolicyDenied("trial preregistration: arm configurations below the protocol's mandatory minimum (M01): "
+                           + "; ".join(mandatory))
+    if not _SHA.match(str(body.get("environment_digest"))):
+        raise PolicyDenied("trial preregistration: one benchmark environment digest is required (M02)")
+    g = body.get("grading") or {}
+    tasks = sorted({t for ts in arms.values() for t in ts})
+    suites = g.get("suites") if isinstance(g.get("suites"), Mapping) else {}
+    if not isinstance(g.get("grader"), str) or not g["grader"].strip() or sorted(suites) != tasks or not all(
+            isinstance(v, Mapping) and _SHA.match(str(v.get("suite_digest"))) and _SHA.match(str(v.get("criteria_digest")))
+            for v in suites.values()):
+        raise PolicyDenied("trial preregistration: the frozen grader and every task's hidden suite and criteria digests "
+                           "are required (M03)")
     qa = body.get("qa_preparation_minutes") or {}
     if set(qa) != set(slices) or not all(_usd(v) for v in qa.values()):
         raise PolicyDenied("trial preregistration: QA preparation minutes are required for exactly its slices")
     if not body.get("registered_at"):
         raise PolicyDenied("trial preregistration: registration time required")
     return Preregistration(str(body["batch_id"]), body["protocol_digest"], tuple(sorted(slices)),
-                           tuple(body["inventory"]), dict(budgets), {k: dict(v) for k, v in confs.items()}, dict(qa),
-                           record_digest(body), _seal=_SEALED)
+                           freeze(body["inventory"]), freeze(budgets), freeze(confs), freeze(qa), record_digest(body),
+                           body["environment_digest"], freeze(g), _seal=_SEALED)
 
 
 # ------------------------------------------------------------------ per-trial execution (N03, N04)
 def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str, config_digest: str,
-                   environment_digest: str, outcome: str, infrastructure_failure: bool, score: float | None,
-                   grading: Mapping[str, Any], isolation: str, model: str, controls: Sequence[str],
-                   usage: Mapping[str, float], human_minutes: Mapping[str, float], project_id: str | None,
-                   service: str, completed_at: str) -> dict:
-    """What the evaluation service that ran and graded one trial signs."""
+                   environment_digest: str, outcome: str, infrastructure_failure: bool,
+                   grading: Mapping[str, Any] | None, isolation: str, model: str, model_id: str,
+                   controls: Sequence[str], usage: Mapping[str, float], human_minutes: Mapping[str, float],
+                   project_id: str | None, service: str, completed_at: str) -> dict:
+    """What the evaluation service that ran and graded one trial signs. `grading` is the criterion-level result of
+    the frozen grader: {grader, suite_digest, task, candidate (the exact product commit graded), criteria: {id: PASS |
+    FAIL}}. No score is signed: the binary primary endpoint and the descriptive coverage are derived from the criteria
+    (M03). `usage.model_usd` is provider-reported spend and `usage.recovered_usd` the conservative estimate booked for
+    calls whose outcome a restart lost (M08); both are charged, and reported apart."""
     return {"format_body": EXECUTION_FORMAT, "batch_id": batch_id, "trial_id": trial["trial_id"],
             "arm": trial["arm"], "task": trial["task"], "index": trial["index"], "registration": registration,
             "config_digest": config_digest, "environment_digest": environment_digest, "outcome": outcome,
-            "infrastructure_failure": bool(infrastructure_failure), "score": None if score is None else float(score),
-            "grading": dict(grading), "isolation": isolation, "model": model, "controls": sorted(controls),
-            "usage": {k: float(usage.get(k, 0.0)) for k in ("model_usd", "infra_usd", "optimisation_usd")},
+            "infrastructure_failure": bool(infrastructure_failure),
+            "grading": None if grading is None else thaw(grading), "isolation": isolation, "model": model,
+            "model_id": model_id, "controls": sorted(controls),
+            "usage": {k: float(usage.get(k, 0.0)) for k in USAGE_KEYS},
             "human_minutes": {k: float(human_minutes.get(k, 0.0)) for k in PER_TRIAL_PARTS},
             "project_id": project_id, "service": service, "completed_at": completed_at}
 
@@ -175,18 +289,23 @@ def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
     if body.get("service") != signer.get("identity"):
         raise PolicyDenied("trial execution: the signer is not the service the record names")
     trust.verify(signer.get("identity"), EVALUATION_SERVICE, signer.get("key_id"), body, sig, "trial execution")
-    s = body.get("score")
+    if "score" in body:
+        raise PolicyDenied("trial execution: a signed score is not a result; the endpoint comes from the criteria (M03)")
+    g = body.get("grading")
     if body.get("infrastructure_failure"):
-        if s is not None:
-            raise PolicyDenied("trial execution: an infrastructure failure carries no score")
-    elif isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 1:
-        raise PolicyDenied("trial execution: a graded trial has a score in [0, 1]")
-    g = body.get("grading") or {}
-    if not body.get("infrastructure_failure") and (not g.get("grader") or not _SHA.match(str(g.get("suite_digest")))):
-        raise PolicyDenied("trial execution: the score names its grader and graded suite digest")
-    if not all(_usd(v) for v in (body.get("usage") or {}).values()) or \
-            set(body.get("usage") or {}) != {"model_usd", "infra_usd", "optimisation_usd"}:
-        raise PolicyDenied("trial execution: usage is model_usd, infra_usd and optimisation_usd >= 0")
+        if g is not None:
+            raise PolicyDenied("trial execution: an infrastructure failure carries no grading")
+    else:
+        try:
+            grading_result(g)
+        except ValidationError as e:
+            raise PolicyDenied(f"trial execution: {e.detail}") from None
+        if not g.get("grader") or not _SHA.match(str(g.get("suite_digest"))) or not g.get("task") \
+                or not isinstance(g.get("candidate"), str) or not g["candidate"].strip():
+            raise PolicyDenied("trial execution: the grading names its grader, graded suite digest, task and the exact "
+                               "product candidate (M03)")
+    if set(body.get("usage") or {}) != set(USAGE_KEYS) or not all(_usd(v) for v in body["usage"].values()):
+        raise PolicyDenied(f"trial execution: usage is exactly {list(USAGE_KEYS)} >= 0")
     if set(body.get("human_minutes") or {}) != set(PER_TRIAL_PARTS) or \
             not all(_usd(v) for v in body["human_minutes"].values()):
         raise PolicyDenied(f"trial execution: human minutes are exactly {list(PER_TRIAL_PARTS)} >= 0")
@@ -213,41 +332,67 @@ def verify_register_head(record: Mapping[str, Any], trust: Any, register: Any) -
     return body
 
 
-# ------------------------------------------------------------------ the resolved batch
+# ------------------------------------------------------------------ the resolved batch (M05)
 @dataclass(frozen=True)
 class ResolvedBatch:
+    """The authenticated result of one batch, built only by `resolve_batch`. Every mapping is a deep-immutable
+    snapshot (FrozenDict / tuples); `digest` covers all of it and `verified` re-computes it, so `analyse` checks the
+    exact binding it was sealed with (re-review M05)."""
     batch_id: str
     protocol_digest: str
     slices: tuple[str, ...]
     register_digest: str
     preregistration_digest: str
-    scores: Mapping[str, Mapping[str, list]]
+    scores: Mapping[str, Mapping[str, tuple]]          # arm -> task -> binary complete_product_success by index (M03)
+    coverage: Mapping[str, Mapping[str, tuple]]        # arm -> task -> share of criteria passed (DESCRIPTIVE only)
     records: Mapping[str, Any]
     outcomes: Mapping[str, Mapping[str, int]]
+    executions: Mapping[str, Mapping[str, Any]]        # trial id -> {evidence digest, environment, project, spend}
     problems: tuple[str, ...]            # provenance and cross-check problems: the result stays DESCRIPTIVE
     clearance: Any
     population_digest: str
     count: int
+    digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
+
+    def content(self) -> dict:
+        return {"batch_id": self.batch_id, "protocol_digest": self.protocol_digest, "slices": list(self.slices),
+                "register_digest": self.register_digest, "preregistration_digest": self.preregistration_digest,
+                "scores": thaw(self.scores), "coverage": thaw(self.coverage),
+                "records": {a: _record_dict(r) for a, r in sorted(self.records.items())},
+                "outcomes": thaw(self.outcomes), "executions": thaw(self.executions), "problems": list(self.problems),
+                "clearance": getattr(self.clearance, "completion_digest", None),
+                "blocked": sorted(getattr(self.clearance, "blocked_trials", ())),
+                "population_digest": self.population_digest, "count": self.count}
 
     @property
     def verified(self) -> bool:
-        return self._seal is _SEALED
+        return self._seal is _SEALED and isinstance(self.scores, FrozenDict) and isinstance(self.records, MappingProxyType) \
+            and self.digest == record_digest(self.content())
 
 
-StateOf = Callable[[str], Mapping[str, Any]]
+def _record_dict(r: Any) -> dict:
+    return {"budget_usd": r.budget_usd, "model_and_infra_usd": r.model_and_infra_usd,
+            "human_review_minutes": r.human_review_minutes, "optimisation_usd": r.optimisation_usd,
+            "environment_digest": r.environment_digest, "human_minutes_by": thaw(r.human_minutes_by)}
 
 
-def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mapping[str, Any],
-                  trust: Any, store: Any, state_of: StateOf | None,
-                  audit_completion: Mapping[str, Any] | None, resolutions: Mapping[str, Mapping[str, Any]]
-                  ) -> ResolvedBatch:
+def _tasks_of(p: Mapping[str, Any]) -> dict[str, str]:
+    return {t: s["id"] for s in p["slices"] for t in s["tasks"]}
+
+
+def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mapping[str, Any], trust: Any,
+                  plane: Any, audit_completion: Mapping[str, Any] | None,
+                  resolutions: Mapping[str, Mapping[str, Any]]) -> ResolvedBatch:
     """Resolve one batch from authenticated records (module docstring). Authenticity failures raise PolicyDenied
     (nothing is analysed). Provenance and cross-check failures are collected in `problems`, which keep the result
-    DESCRIPTIVE. `state_of(project_id)` reads the control plane's committed state of an F project
-    (ControlPlane.trial_state)."""
+    DESCRIPTIVE. `plane` is the composed control plane the batch's F and F-minus projects ran on: their committed
+    state is read from it here (`trial_state`), never handed in by the caller (M05), and so is the operator decision
+    history the owner audit samples (M06)."""
     from asmh.evals.operator import audit_clearance, audit_sample, decision_population
     from asmh.evals.protocol import ArmRecord, protocol_digest
+    if plane is None or not hasattr(plane, "store"):
+        raise PolicyDenied("a batch resolves only against the composed control plane its trials ran on (M05)")
     pre = verify_preregistration(preregistration, trust, p)
     if register.batch_id != pre.batch_id or register.preregistration_digest != pre.digest:
         raise PolicyDenied("the register is not bound to this batch's preregistration")
@@ -262,8 +407,10 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
         raise PolicyDenied(f"the register differs from the preregistered inventory: missing "
                            f"{sorted(inventory - started)[:5]}, unregistered {sorted(started - inventory)[:5]}")
     cand = p["analysis"]["candidate"]
+    grading = pre.grading
     problems: list[str] = []
     executions: dict[str, dict] = {}
+    evidence: dict[str, dict] = {}
     for e in sorted(register.entries.values(), key=lambda e: e.trial_id):
         if e.execution is None:
             raise PolicyDenied(f"trial {e.trial_id} ended without a signed execution record (caller values are "
@@ -276,96 +423,152 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
         if body["registration"] != e.registration:
             raise PolicyDenied(f"trial {e.trial_id}: the execution does not name this trial's registration")
         conf = pre.arm_configurations[e.arm]
+        t = e.trial_id
         if body["config_digest"] != conf["config_digest"]:
-            problems.append(f"trial {e.trial_id}: ran configuration {body['config_digest']}, preregistered "
+            problems.append(f"trial {t}: ran configuration {body['config_digest']}, preregistered "
                             f"{conf['config_digest']}")
-        if body["isolation"] != conf["isolation"]:
-            problems.append(f"trial {e.trial_id}: isolation {body['isolation']}, arm {e.arm} requires "
-                            f"{conf['isolation']} (N04, E11)")
-        if body["model"] != conf["model"]:
-            problems.append(f"trial {e.trial_id}: model provenance {body['model']}, arm {e.arm} requires "
-                            f"{conf['model']} (N04, C6)")
-        missing = sorted(set(conf["controls"]) - set(body["controls"]))
+        if body["isolation"] != conf["isolation"] or body["isolation"] != REQUIRED_ISOLATION:
+            problems.append(f"trial {t}: isolation {body['isolation']}, arm {e.arm} requires {REQUIRED_ISOLATION} "
+                            f"(M01, N04, E11)")
+        if body["model"] != conf["model"] or body["model"] != REQUIRED_MODEL:
+            problems.append(f"trial {t}: model provenance {body['model']}, arm {e.arm} requires {REQUIRED_MODEL} "
+                            f"(M01, N04, C6)")
+        if body.get("model_id") != conf["model_id"]:
+            problems.append(f"trial {t}: model id {body.get('model_id')}, the batch's model is {conf['model_id']} "
+                            f"(M01, governance.same_model)")
+        missing = sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
         if missing:
-            problems.append(f"trial {e.trial_id}: mandatory controls {missing} not in force (N04)")
-        if e.arm == cand:
-            problems += _cross_check(e.trial_id, body, e.registration, state_of, pre.protocol_digest)
-        executions[e.trial_id] = body
-    envs = {b["environment_digest"] for b in executions.values()}
-    # ---- the owner audit of exactly this batch (N01, N02): population from the event log of its F projects
-    f_projects = sorted({b["project_id"] for b in executions.values() if b["arm"] == cand and b["project_id"]})
-    population = decision_population(store, f_projects)
+            problems.append(f"trial {t}: mandatory controls {missing} not in force (M01, N04)")
+        if body["environment_digest"] != pre.environment_digest:
+            problems.append(f"trial {t}: ran in environment {body['environment_digest']}, the batch's preregistered "
+                            f"environment is {pre.environment_digest} (M02)")
+        if not body["infrastructure_failure"]:
+            g, suite = body["grading"], (grading.get("suites") or {}).get(body["task"]) or {}
+            if (g.get("grader"), g.get("suite_digest"), g.get("task")) != \
+                    (grading.get("grader"), suite.get("suite_digest"), body["task"]) \
+                    or criteria_digest(g["criteria"]) != suite.get("criteria_digest"):
+                problems.append(f"trial {t}: graded by {g.get('grader')} on suite {g.get('suite_digest')} for task "
+                                f"{g.get('task')} with another criterion set, not the frozen grader and hidden suite "
+                                f"of task {body['task']} (M03)")
+        if human_step_arm(e.arm, cand):
+            problems += _cross_check(t, body, e.registration, plane, pre.protocol_digest)
+        executions[t] = body
+        evidence[t] = {"evidence": record_digest(thaw(e.execution)), "environment": body["environment_digest"],
+                       "project_id": body["project_id"], "provider_usd": body["usage"]["model_usd"],
+                       "recovered_usd": body["usage"]["recovered_usd"]}
+    # ---- the owner audit of exactly this batch (N01, N02, M06): population from the decision history of its F and
+    # F-minus projects; a material disagreement must name valid trials of this batch
+    projects = sorted({b["project_id"] for b in executions.values() if human_step_arm(b["arm"], cand)
+                       and b["project_id"]})
+    population = decision_population(plane.store, projects)
     batch = audit_sample(population, batch_id=pre.batch_id)
     clearance = audit_clearance(batch, audit_completion, resolutions, trust, protocol_digest=protocol_digest(p),
-                                register_digest=register.digest)
-    # ---- scores and costs recomputed from the executions (N03, N05)
+                                register_digest=register.digest,
+                                trials={t: {"project_id": v["project_id"], "evidence": v["evidence"]}
+                                        for t, v in evidence.items()})
+    # ---- scores and costs recomputed from the executions (N03, N05, M03)
     scores: dict[str, dict[str, dict[int, Any]]] = {}
+    cover: dict[str, dict[str, dict[int, float]]] = {}
     outcomes: dict[str, dict[str, int]] = {}
     cost: dict[str, dict[str, float]] = {}
-    for b in executions.values():
+    envs: dict[str, set] = {}
+    task_slice = _tasks_of(p)
+    qa_share = qa_preparation_shares([(t, b["arm"], b["task"]) for t, b in executions.items()],
+                                     pre.qa_preparation_minutes, task_slice, candidate=cand)
+    for t, b in executions.items():
+        success, frac = (0.0, 0.0) if b["infrastructure_failure"] else grading_result(b["grading"])
         scores.setdefault(b["arm"], {}).setdefault(b["task"], {})[b["index"]] = \
-            None if b["infrastructure_failure"] else b["score"]
+            None if b["infrastructure_failure"] else success
+        cover.setdefault(b["arm"], {}).setdefault(b["task"], {})[b["index"]] = frac
         k = "INFRASTRUCTURE_FAILURE" if b["infrastructure_failure"] else b["outcome"]
         outcomes.setdefault(b["arm"], {})[k] = outcomes.setdefault(b["arm"], {}).get(k, 0) + 1
-        c = cost.setdefault(b["arm"], {"usd": 0.0, "opt": 0.0, **dict.fromkeys(PER_TRIAL_PARTS, 0.0)})
-        c["usd"] += b["usage"]["model_usd"] + b["usage"]["infra_usd"]
+        c = cost.setdefault(b["arm"], {"usd": 0.0, "opt": 0.0, "qa": 0.0, **dict.fromkeys(PER_TRIAL_PARTS, 0.0)})
+        c["usd"] += b["usage"]["model_usd"] + b["usage"]["recovered_usd"] + b["usage"]["infra_usd"]
         c["opt"] += b["usage"]["optimisation_usd"]
+        c["qa"] += qa_share.get(t, 0.0)
         for k2 in PER_TRIAL_PARTS:
             c[k2] += b["human_minutes"][k2]
+        envs.setdefault(b["arm"], set()).add(b["environment_digest"])
     records = {}
-    env = next(iter(envs)) if len(envs) == 1 else "MIXED:" + ",".join(sorted(envs))
     for arm, c in cost.items():
         mins = {"approval_review": c["approval_review"], "fallback_qa": c["fallback_qa"],
-                "owner_audit": clearance.audit_minutes if arm == cand else 0.0,
-                "qa_preparation": sum(pre.qa_preparation_minutes.values()) if arm == cand else 0.0}
+                "owner_audit": clearance.audit_minutes if arm == cand else 0.0, "qa_preparation": c["qa"]}
+        # M02: an arm is one environment or it is not comparable (protocol._check_records refuses the analysis)
+        env = next(iter(envs[arm])) if len(envs[arm]) == 1 else "INCOMPATIBLE:" + ",".join(sorted(envs[arm]))
         records[arm] = ArmRecord(pre.budgets[arm], round(c["usd"], 6), round(sum(mins.values()), 6),
-                                 round(c["opt"], 6), env, {k: round(v, 6) for k, v in mins.items()})
-    return ResolvedBatch(pre.batch_id, pre.protocol_digest, pre.slices, register.digest, pre.digest,
-                         {a: {t: [v for _, v in sorted(by.items())] for t, by in ts.items()}
-                          for a, ts in scores.items()},
-                         records, outcomes, tuple(problems), clearance, batch.population_digest, len(register),
-                         _seal=_SEALED)
+                                 round(c["opt"], 6), env, FrozenDict({k: round(v, 6) for k, v in mins.items()}))
+    by_index = lambda d: freeze({a: {t: [v for _, v in sorted(by.items())] for t, by in ts.items()}  # noqa: E731
+                                 for a, ts in d.items()})
+    res = ResolvedBatch(pre.batch_id, pre.protocol_digest, pre.slices, register.digest, pre.digest,
+                        by_index(scores), by_index(cover), MappingProxyType(dict(records)), freeze(outcomes), freeze(evidence),
+                        tuple(problems), clearance, batch.population_digest, len(register))
+    object.__setattr__(res, "digest", record_digest(res.content()))
+    object.__setattr__(res, "_seal", _SEALED)
+    return res
 
 
-def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, state_of: StateOf | None,
+def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plane: Any,
                  protocol: str) -> list[str]:
-    """Arm F: the signed execution must agree with the control plane's committed state of its project."""
+    """F and F-minus: the signed execution must agree with the control plane's committed state of its project, read
+    here from `plane` (M05): registration, the complete completion-fact inventory, every run's recorded model
+    provenance and model id, the isolation of the verification evidence, the product candidate the grader graded,
+    and provider and recovered spend apart (M08)."""
+    from asmh.evals.conductor import COMPLETION_FACTS
     pid = body.get("project_id")
-    if state_of is None or not pid:
-        return [f"trial {trial_id}: no committed-state cross-check of its project (N03)"]
-    st = state_of(pid)
+    if not pid:
+        return [f"trial {trial_id}: no project, so no committed-state cross-check (N03)"]
+    st = trial_state(plane, pid)
     out = []
     ev = st.get("evaluation") or {}
     if ev.get("trial_id") != trial_id or ev.get("registration") != registration or ev.get("arm") != body["arm"] \
             or ev.get("protocol_digest") != protocol:
         out.append(f"trial {trial_id}: project {pid} is not this trial's registered project (registration "
                    f"{ev.get('registration')})")
-    failed = {k: v for k, v in (st.get("facts") or {}).items() if v}
-    done = bool(st.get("facts")) and not failed
+    facts = st.get("facts") or {}
+    if set(facts) != set(COMPLETION_FACTS):
+        out.append(f"trial {trial_id}: completion facts {sorted(facts)} are not the complete inventory "
+                   f"{sorted(COMPLETION_FACTS)} (M05)")
+    failed = {k: v for k, v in facts.items() if v}
+    done = set(facts) == set(COMPLETION_FACTS) and not failed
     if (body["outcome"] == OUTCOMES_DONE) != done:
         out.append(f"trial {trial_id}: outcome {body['outcome']} but the committed completion facts say "
-                   f"{'DONE' if done else sorted(failed)}")
-    runs = st.get("model_provenance") or {}
+                   f"{'DONE' if done else sorted(failed) or 'incomplete'}")
+    runs, ids = st.get("model_provenance") or {}, st.get("model_ids") or {}
     if not runs or any(v != body["model"] for v in runs.values()):
         out.append(f"trial {trial_id}: recorded model provenance of its runs {dict(runs)} is not {body['model']}")
+    if set(ids) != set(runs) or any(v != body.get("model_id") for v in ids.values()):
+        out.append(f"trial {trial_id}: recorded model ids of its runs {dict(ids)} are not {body.get('model_id')}")
     iso = set(st.get("isolation") or ())
     if iso != {body["isolation"]}:
         out.append(f"trial {trial_id}: verification evidence isolation {sorted(iso)} is not {body['isolation']}")
-    spent = st.get("model_usd")
-    if not _usd(spent) or abs(float(spent) - body["usage"]["model_usd"]) > 1e-6:
-        out.append(f"trial {trial_id}: model spend {spent} recorded by the budget ledger, "
-                   f"{body['usage']['model_usd']} in the execution record")
+    g = body.get("grading") or {}
+    if not body["infrastructure_failure"] and g.get("candidate") != st.get("candidate"):
+        out.append(f"trial {trial_id}: graded candidate {g.get('candidate')} is not the project's verified product "
+                   f"{st.get('candidate')} (M03)")
+    lim = st.get("limits") or {}
+    if not lim:
+        out.append(f"trial {trial_id}: no durable trial limits record for project {pid} (M08)")
+    elif lim.get("outcome") != body["outcome"] and not (body["outcome"] != OUTCOMES_DONE and lim.get("outcome") != OUTCOMES_DONE):
+        out.append(f"trial {trial_id}: the conductor's committed outcome {lim.get('outcome')} is not {body['outcome']} "
+                   f"(completion outside the authorised limits is never DONE: M08)")
+    elif body["outcome"] == OUTCOMES_DONE and not lim.get("completed_at"):
+        out.append(f"trial {trial_id}: no committed completion time within the trial's limits (M08)")
+    for k in ("provider_usd", "recovered_usd"):
+        mine = body["usage"]["model_usd" if k == "provider_usd" else k]
+        if not _usd(st.get(k)) or abs(float(st[k]) - mine) > 1e-6:
+            out.append(f"trial {trial_id}: {k} {st.get(k)} in the budget ledger, {mine} in the execution record (M08)")
     return out
 
 
 def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
-    """The control plane's committed state of one arm F trial project, for the cross-check of its signed execution
-    record (`state_of` of resolve_batch): its fixed evaluation data, the completion facts (conductor), the recorded
-    model provenance of every run (C's record:run_model), the isolation class of the executor identity behind each
-    verification job's environment digest (D's isolation_of, record:verification_environment) and the project's
-    model spend in the budget ledger."""
+    """The control plane's committed state of one F or F-minus trial project, for the cross-check of its signed
+    execution record: its fixed evaluation data, the complete completion facts (conductor), the recorded model
+    provenance and model id of every run (C's record:run_model), the isolation class of the executor identity behind
+    each verification job's environment digest (D's isolation_of), the verified product commit (D's
+    record:verified_baseline of the highest sequence) and the project's model spend in the budget ledger, split into
+    provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
     from asmh.adapters.api import model_provenance_of
-    from asmh.evals.conductor import completion_facts
+    from asmh.evals.conductor import LIMITS_RECORD, completion_facts
     from asmh.verify.api import isolation_of
     with cp.store.read() as u:
         view = ReadView(u)
@@ -373,24 +576,36 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         if p is None:
             return {}
         runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
-        prov = {r: str(model_provenance_of(view, r).get("model_source") or "UNRECORDED") for r in sorted(runs)}
+        provs = {r: thaw(model_provenance_of(view, r)) for r in sorted(runs)}
         envs = sorted({str((thaw(t.data.get("verification_job")) or {}).get("environment_digest") or "")
                        for t in u.projections.list("task") if t.data.get("project_id") == project_id
                        and t.data.get("verification_job")})
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
+        recovered = sum(float(((r.data.get("actual") or {}).get("cost_usd")) or 0.0)
+                        for r in u.projections.list("record:budget_reservation")
+                        if r.data.get("project_id") == project_id and r.data.get("state") == "SETTLED"
+                        and r.data.get("recovered"))
+        bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
+                 if b.data.get("project_id") == project_id]
+        lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
     # D's reader: the executor identity recorded for the digest the signed evidence binds; UNDECLARED unless it
     # hashes to that digest (re-review N04)
     iso = sorted({isolation_of(cp.engine, project_id, d) if d else "UNDECLARED" for d in envs})
-    return {"evaluation": evaluation, "facts": completion_facts(cp, project_id), "model_provenance": prov,
-            "isolation": iso, "model_usd": float((acc.get("spent") or {}).get("cost_usd", 0.0))}
+    spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
+    base = max(bases, key=lambda b: b.get("sequence", -1), default=None)
+    return {"evaluation": evaluation, "facts": completion_facts(cp, project_id),
+            "model_provenance": {r: str(v.get("model_source") or "UNRECORDED") for r, v in provs.items()},
+            "model_ids": {r: str(v["model_id"]) for r, v in provs.items() if v.get("model_id")},
+            "isolation": iso, "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
+            "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
 
 
 def resolved_problems(p: Mapping[str, Any], resolved: Any, slice_ids: Sequence[str]) -> list[str]:
     """Why `resolved` cannot carry a qualified analysis of `p` over `slice_ids` (N02); empty when it can."""
     from asmh.evals.protocol import protocol_digest
     if not isinstance(resolved, ResolvedBatch) or not resolved.verified:
-        return ["results not resolved from authenticated evidence (N03)"]
+        return ["results not resolved from authenticated evidence, or changed after resolution (N03, M05)"]
     out = []
     if resolved.protocol_digest != protocol_digest(p):
         out.append("the resolved batch belongs to another protocol digest")
@@ -412,7 +627,9 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
+__all__ = ["MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+           "criteria_digest", "mandatory_configuration_problems",
+           "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",
            "preregistration_body", "register_head_body", "resolve_batch", "trial_state", "resolved_problems", "verify_execution",
            "verify_preregistration", "verify_register_head"]

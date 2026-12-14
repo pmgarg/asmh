@@ -72,7 +72,8 @@ def _trial(tmp_path, policy_of):
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)
-    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at)
+    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at,
+                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
     p = TrialPlatform(store, clock, workspace_of=lambda run: None, **t.control_plane_kwargs())
     merges = []
     bare, seed = tmp_path / "product.git", tmp_path / "seed"
@@ -98,7 +99,8 @@ def _trial(tmp_path, policy_of):
            model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
-           repo_of=lambda pid: bare)
+           repo_of=lambda pid: bare,
+           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
     t.bare = bare
     yield t, p, agent, merges
     t.close()

@@ -2349,7 +2349,10 @@ class PiRuntime:
         (self.work / "model").mkdir(parents=True, exist_ok=True)
         (self.work / "model").chmod(0o777)
         self.sock = self.work / "model" / "model.sock"
-        self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at)
+        # not a conformance test: C's composed qualification (C1, checkpoint 14) is exercised on the real image by
+        # tests/dev/test_pi_composed_qualification.py; a production trial calls PiTrial.qualify before launch_all
+        self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
+                             require_qualification=False)
         self.agent, self.p, self.plans = None, None, {}
 
     def bind(self, p, ids, pipeline, script):
@@ -2370,7 +2373,10 @@ class PiRuntime:
                         profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
-                        repo_of=lambda pid: p.product_repo)
+                        repo_of=lambda pid: p.product_repo,
+                        # C4: this harness holds no hidden grader material, and the trial's QA reference criterion
+                        # is matched exactly to the requirement the agents already hold (amendment 3)
+                        qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
 
     # ---------------------------------------------------------------- the conductor's launcher port
     def launch_all(self, pid):
@@ -2452,7 +2458,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None):
+          host_factory=None, world=None, registration=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2466,7 +2472,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
     `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
-    (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state."""
+    (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state.
+    `registration`: the trial's register start-line digest in its evaluation data (a registered trial: the conductor
+    keeps its limits and counts in committed state, re-review M08)."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
     template, digests = slice_preattestation()
@@ -2500,6 +2508,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
+    p.registration = registration
     if not resume:
         _new_trial_project(p, proto, runtime)
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -2519,7 +2528,8 @@ def _new_trial_project(p, proto, runtime):
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
-                                      "slice": "SLICE-1"}})
+                                      "slice": "SLICE-1",
+                                      **({"registration": p.registration} if p.registration else {})}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
 
 
@@ -2742,6 +2752,43 @@ def test_a_changing_worker_report_is_not_progress_but_a_durable_token_is(store):
     r = moving.run()
     assert r.outcome == "ROUND_LIMIT" and [x["source"] for x in r.progress] == ["ledger"] * 5
     assert set(p.cp.progress_sources(p.prj)) == {"protected_store"}         # no evidence store composed here
+
+
+def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store):
+    """Re-review M08: a registered trial's limits and cumulative rounds and human waiting live in committed state
+    (record:trial_limits). A restarted conductor continues the counts; one with other limits is refused; a final
+    outcome is never re-run; a verified increment committed after the wall limit is WALL_LIMIT, never DONE."""
+    from datetime import timedelta
+    from asmh.core.api import PolicyDenied
+    from asmh.evals.conductor import LIMITS_RECORD, Conductor
+    reg = "sha256:" + "ab" * 32
+    p, rec, op, _ = trial(store, registration=reg)
+    lim = p.proj(f"record:{LIMITS_RECORD}", p.prj).data
+    assert (lim["max_rounds"], lim["wall_limit_s"], lim["rounds"]) == (40, 4 * 3600.0, rec.rounds), dict(lim)
+    assert lim["started_at"] and lim["outcome"] is None and rec.outcome == "STALLED"
+    with pytest.raises(PolicyDenied, match="registered limits"):
+        Conductor(p.cp, p.prj, human=op, max_rounds=400, wait=lambda s: None).run()
+    with pytest.raises(PolicyDenied, match="registered limits"):
+        Conductor(p.cp, p.prj, human=op, max_rounds=40, human_wait_s=10 ** 6, wait=lambda s: None).run()
+    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    assert again.rounds == rec.rounds + 1 and p.proj(f"record:{LIMITS_RECORD}", p.prj).data["rounds"] == again.rounds
+    # completion is judged on committed time: inside the limit DONE, after it WALL_LIMIT (and that is final)
+    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    c.verified_increment = lambda: True
+    t0 = c.trial_started_at()
+    c.completed_at = lambda: t0 + timedelta(hours=5)
+    late = c.run()
+    assert late.outcome == "WALL_LIMIT"
+    assert p.proj(f"record:{LIMITS_RECORD}", p.prj).data["outcome"] == "WALL_LIMIT"
+    c2 = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    c2.verified_increment = lambda: True
+    c2.completed_at = lambda: t0 + timedelta(minutes=5)
+    assert c2.run().outcome == "WALL_LIMIT"                 # a restart never turns a late completion into DONE
+    # a registered trial that ran into its round limit stays there after a restart
+    q, r, op2, _ = trial(InMemoryStateStore(), registration=reg, rounds=2)
+    assert r.outcome == "ROUND_LIMIT", r.outcome
+    after = Conductor(q.cp, q.prj, human=op2, max_rounds=2, wait=lambda s: None).run()
+    assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
 
 
 def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):
@@ -3051,6 +3098,22 @@ def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(eviden
 
 
 @needs_grader
+def test_the_plane_composes_the_verification_executor_and_never_downgrades_a_microvm(store, tmp_path):
+    """D7 (checkpoint 14 re-review): the plane's verifier executor comes from D's composition helper. Without a
+    microVM configured it is the Docker executor (CONTAINER_NOT_MICROVM); a qualified trial that requires a microVM is
+    refused on such a plane; a configured microVM that cannot start (no KVM here, unpinned artefacts) is refused at
+    composition, never replaced by Docker."""
+    from asmh.verify.api import DockerExecutor, ExecutorUnavailable
+    p = Platform(store, Clock())
+    assert isinstance(p.cp.verification_executor(), DockerExecutor)
+    with pytest.raises(ExecutorUnavailable, match="required"):
+        p.cp.verification_executor(require_microvm=True)
+    with pytest.raises(ExecutorUnavailable, match="together"):
+        p.cp.verification_executor(artefacts=tmp_path)
+    with pytest.raises(ExecutorUnavailable):
+        p.cp.verification_executor(artefacts=tmp_path, rootfs=tmp_path / "rootfs.ext4")
+
+
 def test_a_restart_never_extends_the_trial_deadline(evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
     """A4/E09 deadlines: the trial's wall limit is anchored on the project's first committed event. After a restart
     past that deadline the new conductor ends the trial at WALL_LIMIT before its first round, however long the new
@@ -3257,7 +3320,7 @@ def test_operator_report_counts_every_outcome_and_audits_every_act():
     from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, signed_completion
     from asmh.evals.api import load_protocol, protocol_digest
     clear = audit_clearance(b, signed_completion(b, minutes=24), {}, trust(), protocol_digest=protocol_digest(
-        load_protocol()), register_digest=REGISTER_DIGEST)
+        load_protocol()), register_digest=REGISTER_DIGEST, trials={})
     rep = operator_report(log, audit=b, clearance=clear, human_review_rate=75)
     assert rep["decisions"]["SPEC"] == {"GRANT": 22, "DENY": 8, "LEFT_OPEN": 0, "SUBMIT": 0, "REGISTER": 0, "PENDING": 0}
     assert rep["decisions"]["SPEC_SUBMIT"]["SUBMIT"] == 6 and rep["decisions"]["REGISTER_MANIFEST"]["REGISTER"] == 4
@@ -3275,21 +3338,23 @@ def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
     from asmh.evals import reviewers as R
     from asmh.evals.api import load_protocol, protocol_digest
     from asmh.evals.operator import AuditDisagreement, audit_clearance, audit_sample, resolution_body
-    from tests.dev.test_vertical_slice_protocol import REGISTER_DIGEST, _cred, audit_log, signed_completion, trust
+    from tests.dev.test_vertical_slice_protocol import (REGISTER_DIGEST, TRIALS, _cred, audit_log, signed_completion,
+                                                        trust)
     b = audit_sample(audit_log(), batch_id="batch-1")
     x, y = (e["approval_id"] for e in b.sample[:2])
     verdicts = {x: {"verdict": "DISAGREE", "material": True, "trials": ["t1", "t2"]},
                 y: {"verdict": "DISAGREE", "material": False, "trials": ["t3"]}}        # not material: never blocks
     pd = protocol_digest(load_protocol())
     comp = signed_completion(b, verdicts)
-    d1 = AuditDisagreement("batch-1", x, ("t1", "t2"), True)
+    d1 = AuditDisagreement("batch-1", x, ("t1", "t2"), True, decision_version=None)
 
-    def clear(res, t):
-        return audit_clearance(b, comp, res, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
+    def clear(res, t, trials=TRIALS):
+        return audit_clearance(b, comp, res, t, protocol_digest=pd, register_digest=REGISTER_DIGEST, trials=trials)
 
     def resolution(dis, outcome="OPERATOR_UPHELD", revalidated=(), resolver="Prateek", signer=None, edit=None):
         body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=resolver,
-                               resolved_at="2026-12-14T09:00:00Z")
+                               resolved_at="2026-12-14T09:00:00Z",
+                               affected_evidence={k: TRIALS[k]["evidence"] for k in dis.trials})
         entry, cred = _cred(signer or resolver, R.OWNER_APPROVER)
         sig = cred.sign(body)
         body = {**body, **(edit or {})}
@@ -3307,6 +3372,13 @@ def test_a_material_disagreement_blocks_until_a_signed_resolution_names_it():
     assert clear({d1.digest: resolution(d1, "OPERATOR_OVERRULED", ["t1"])}, t).blocked_trials == {"t2"}
     unreg = trust()                                                          # resolver key not in the register
     assert clear({d1.digest: resolution(d1, resolver="mallory")}, unreg).blocked_trials
+    # M06: a resolution binds the evidence of the affected trials; evidence changed since keeps the block
+    moved = {**TRIALS, "t2": {**TRIALS["t2"], "evidence": "sha256:" + "9" * 64}}
+    assert clear({d1.digest: resolution(d1)}, t, trials=moved).blocked_trials == {"t1", "t2"}
+    # a disagreement whose scope leaves out the trial of the decision's own project blocks every trial
+    stray = signed_completion(b, {x: {"verdict": "DISAGREE", "material": True, "trials": ["t2"]}})
+    cl = audit_clearance(b, stray, {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST, trials=TRIALS)
+    assert cl.blocked_trials == set(TRIALS) and "every trial blocked" in cl.reasons[0]
 
 
 def test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_batch():
@@ -3323,7 +3395,7 @@ def test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_ba
     b = audit_sample(audit_log(), batch_id="batch-1")
     t = trust(("mallory", R.OWNER_APPROVER), ("asmh-svc", R.EVALUATION_SERVICE))
     ok = audit_clearance(b, signed_completion(b, minutes=18), {}, t, protocol_digest=pd,
-                         register_digest=REGISTER_DIGEST)
+                         register_digest=REGISTER_DIGEST, trials={})
     assert ok.verified and ok.blocked_trials == frozenset() and ok.audit_minutes == 18
     assert (ok.protocol_digest, ok.register_digest, ok.population_digest) == (pd, REGISTER_DIGEST, b.population_digest)
     other_batch = audit_sample(audit_log(), batch_id="batch-2")
@@ -3342,9 +3414,10 @@ def test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_ba
            signed_completion(b, minutes=-1)]
     for rec in bad:
         with pytest.raises((PolicyDenied, ValueError)):
-            audit_clearance(b, rec, {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
+            audit_clearance(b, rec, {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST, trials={})
     with pytest.raises(PolicyDenied):
-        audit_clearance(grown, signed_completion(b), {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST)
+        audit_clearance(grown, signed_completion(b), {}, t, protocol_digest=pd, register_digest=REGISTER_DIGEST,
+                        trials={})
 
 
 # ------------------------------------------------------------------ CR-0012 amendment 3: REGISTER_MANIFEST by the operator

@@ -90,7 +90,8 @@ def _request(role, ws, run=RUN):
 
 
 def test_the_adapter_refuses_before_anything_is_created(tmp_path, pi_image):  # noqa: F811
-    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], probe=False)
+    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], probe=False,
+                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
     a = t.adapter
     a.profile_of = lambda req: "test_author"                    # what the composition derives from committed state
     for ws in ({"ref": "projects/prj_x", "mode": "ro"}, {"ref": "assurance_inputs", "mode": "rw"},
@@ -105,7 +106,8 @@ def test_the_adapter_refuses_before_anything_is_created(tmp_path, pi_image):  # 
 
 
 def test_a_symlink_in_the_store_directory_is_refused(tmp_path, pi_image):  # noqa: F811
-    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], probe=False)
+    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], probe=False,
+                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
     a = t.adapter
     d = a.store_dir("assurance_inputs", RUN)
     d.mkdir(parents=True)
@@ -150,7 +152,8 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
     (tmp_path / "model").chmod(0o777)
     plans = {}
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", lambda k, tid: plans.get(k, plan)(k, tid))
-    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at)
+    t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at,
+                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
     p = TrialPlatform(store, clock, workspace_of=lambda run: None, **t.control_plane_kwargs())
     submitted = []
 
@@ -173,7 +176,8 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
            policy_bundle=lambda r: POLICY_BUNDLE,
            model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
-           pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at))
+           pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
+           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
     yield t, p, agent, submitted, plans
     t.close()
     agent.close()

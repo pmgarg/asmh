@@ -420,3 +420,54 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
   adapter -> R11: CANCELLED, no container. All 6 declared capabilities PASS, and effective == declared.
 - Status: S1.6.3 is back to IN_PROGRESS. The FR-RT-13 subagent inheritance probe is still unimplemented because no
   runtime has subagents. The model is the scripted double (TEST_DOUBLE).
+
+## cp14p: checkpoint 14 re-review corrections (main e408590)
+
+### C4 complete protected-input inventory, fail closed on incomplete composition (SR-15, FR-VR-04)
+- Root cause: QA reference criteria and grader material were an optional `extra_of`. A project without a protected
+  store was read as "nothing protected". So an incomplete source composition scanned less and still built the
+  context.
+- Change: `asmh/context/task_context.py:116` PROTECTED_INPUTS = protected_tests, qa_reference_criteria and
+  grader_material. `:119` ProtectedSources: each source is a required argument (`plane_protected_of(...,
+  qa_reference_of=, grader_material_of=)`), and a composition that holds none passes a source answering []. These
+  each refuse every worker context: a source not composed, no protected store for the project, or a source answering
+  None. `:260` the scan reads the inventory once and records `last_scan` (count and digest per source).
+  `asmh/adapters/trial.py` PiTrial.bind takes qa_reference_of / grader_material_of. Without them, contexts are
+  refused.
+- Tests: tests/dev/test_task_context.py `test_an_incomplete_protected_input_inventory_refuses_every_worker_context`
+  (5 incomplete compositions x 6 worker kinds refused; QA reference and grader text planted in the request are
+  refused; inventory recorded) and the C4 tests from cp14o (a project without its store is now refused).
+- Limitation: the composition supplies the QA reference and grader sources (EXIT/A know the held-out material); C
+  cannot discover them. The scan is textual.
+
+### C1 complete applicable runtime conformance (FR-RT-02/03/13, S1.6.7, C11.4)
+- Root cause: composed qualification was available but optional. A plane could start runs on a runtime never
+  qualified in its composition. Tool behaviour and the no-subagent check were not part of it.
+- Change: `asmh/adapters/trial.py:96` qualify(policy_hook, cancel_probe, offered_tools) covers every declared
+  capability (sandbox probes, the composed DENY hook, composed R09 cancel), tool behaviour (python, shell) and
+  FR-RT-13 (declares no subagents, and the tools the composed run offered its model are only the declared and
+  proposal tools). It writes runtime-qualification.json. `:134` qualification_problem: no report, incomplete,
+  another adapter or version, or older than 7 days. `:223` every R01 of the trial (launcher.launch, launch_all) is
+  refused until the report is complete; `require_qualification` defaults to True.
+  `asmh/adapters/runflow.py:266` recovery leaves such a run REQUESTED.
+- Tests: tests/dev/test_pi_composed_qualification.py: the full qualification (before it, launch and launch_all are
+  refused and the run stays REQUESTED; after it, 6 capabilities + 2 tool behaviours pass and the report is complete)
+  and `test_an_incomplete_composed_qualification_starts_no_run`. Dev fixtures that do not test conformance pass
+  require_qualification=False, with a comment.
+- Status: S1.6.3 is IMPLEMENTED (CANDIDATE_READY after the commit and CI are recorded). Subagent inheritance applies
+  only to a runtime declaring subagents (none does). The probes use the scripted model.
+
+### P08 every tool path (FR-POL-01/07)
+- Inventory of the runtime's paths:
+  - the harness tools (one K6 request per registered action; MODIFY only as decided, cp14i);
+  - propose (a K1 proposal decided by the pipeline as proposal.commit);
+  - proposal_schema (answers from the run's own config, no effect);
+  - model calls (B's routed gateway only).
+  Pi runs with --no-builtin-tools.
+- New test: tests/dev/test_run_mediation.py:242 `test_a_tool_the_run_was_not_offered_never_runs_and_is_never_asked`.
+  The model calls Pi built-in names (bash, read, ls, grep, find), B's registered names (write_file, edit_file,
+  run_tests) and a subagent tool (task). None is asked of the plane and none runs (committed workspace and run result
+  show only the offered writes), and the model is told. `asmh/adapters/scripted_agent.py` gains a ("tool", name,
+  input) action.
+- Limitation: C's dev harness decides proposals with a stand-in. The production pipeline is
+  `proposal_pipeline(decide=engine.decide)` (B).
