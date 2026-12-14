@@ -24,8 +24,8 @@ from asmh.evals.operator import (COMPLETION_FORMAT, DECISION_RECORD, OPERATOR, O
                                  audit_sample, audit_sheet, decision_population)
 from asmh.evals import results
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, arm_configuration, batch_arms,
-                                criteria_digest, execution_body, preregistration_body, register_head_body,
-                                resolve_batch, verify_preregistration)
+                                authorize_qualified_trial, criteria_digest, execution_body, preregistration_body,
+                                register_head_body, resolve_batch, verify_preregistration)
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_vertical_slice_protocol import HARNESS, _cred, _ready, _ten, all_qualified, approved, proto, trust
 
@@ -81,6 +81,40 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     return rec
 
 
+_AUTHORITY: dict = {}
+
+
+def authority(p) -> tuple:
+    """The owner's protocol approval and every slice's qualification for protocol `p` (cached per digest)."""
+    k = protocol_digest(p)
+    if k not in _AUTHORITY:
+        _AUTHORITY[k] = (approved(p), all_qualified(p))
+    return _AUTHORITY[k]
+
+
+_AUTHORIZED: dict = {}
+
+
+def authorization(p, pre, e, tr=None):
+    """CP16-03: the trial's verified authorization, established before it starts (cached per protocol,
+    preregistration and trial: the same inputs always give the same authorization)."""
+    review, quals = authority(p)
+    k = (protocol_digest(p), pre.digest, e["trial_id"])
+    if tr is not None or k not in _AUTHORIZED:
+        a = authorize_qualified_trial(p, trial_id=e["trial_id"], review=review, qualifications=quals,
+                                      preregistration=pre, trust=tr or trust(), authorized_at="2026-12-14T08:30:00Z")
+        if tr is not None:
+            return a
+        _AUTHORIZED[k] = a
+    return _AUTHORIZED[k]
+
+
+def authorization_state(a, registration: str) -> dict:
+    """The trial runner's record:trial_authorization of an F project, as trial_state reads it."""
+    return {"data": {"authorization": {"digest": a.digest, "content": a.content()}, "registration": registration,
+                     "protected_inputs": None}, "by_writer": True}
+
+
 DONE_EVENT = {"seq": 41, "id": "evt_done", "ts": "2026-12-14T09:00:00+00:00"}   # the committed completion event
 SCALING = ("C", "D")         # the compute-scaling arms (BEST_OF_N, REFINEMENT): their spend matches F's budget (CP15-04)
 
@@ -123,7 +157,9 @@ class World:
         for e in self.pre.inventory:
             if e["trial_id"] in (skip or ()):
                 continue
-            registration = self.reg.start(e["trial_id"], arm=e["arm"], task=e["task"], index=e["index"])
+            auth = authorization(p, self.pre, e)
+            registration = self.reg.start(e["trial_id"], arm=e["arm"], task=e["task"], index=e["index"],
+                                          authorization=auth)
             k = grade(e)
             conf = self.pre.arm_configurations[e["arm"]]
             human = e["arm"].startswith("F")
@@ -165,7 +201,8 @@ class World:
                                                   "facts": dict.fromkeys(COMPLETION_FACTS, ""),
                                                   "facts_digest": record_digest(dict.fromkeys(COMPLETION_FACTS, ""))}
                                               if done else None},
-                                   "completion_event": dict(DONE_EVENT) if done else None}
+                                   "completion_event": dict(DONE_EVENT) if done else None,
+                                   "authorization": authorization_state(auth, registration)}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
                     d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
@@ -271,7 +308,8 @@ def test_the_preregistration_is_owner_signed_and_exactly_the_protocol_inventory(
 def test_every_trial_is_registered_before_it_runs_and_every_preregistered_trial_runs(p):
     w = World(p, skip={f"{BATCH}:A:S1-T1:0"}).seal()
     with pytest.raises(PolicyDenied, match="not in the preregistered inventory"):
-        TrialRegister(BATCH, preregistration=w.pre).start("x", arm="F", task="S1-T1", index=99)
+        TrialRegister(BATCH, preregistration=w.pre).start("x", arm="F", task="S1-T1", index=99,
+                                                          authorization=authorization(p, w.pre, w.pre.inventory[0]))
     with pytest.raises(PolicyDenied, match="differs from the preregistered inventory"):
         w.resolve()
     with pytest.raises(PolicyDenied, match="verified owner preregistration"):
@@ -288,7 +326,8 @@ def test_caller_values_never_reach_a_qualified_result(p, tmp_path):
     # a register whose trials ended on caller values
     reg = TrialRegister(BATCH, preregistration=w.pre)
     for e in w.pre.inventory:
-        reg.start(e["trial_id"], arm=e["arm"], task=e["task"], index=e["index"])
+        reg.start(e["trial_id"], arm=e["arm"], task=e["task"], index=e["index"],
+                  authorization=authorization(p, w.pre, e))
         reg.finish(e["trial_id"], outcome="DONE", score=1.0, human_minutes={"approval_review": 0, "fallback_qa": 0},
                    labels={"isolation": "MICROVM", "model": "PROVIDER"})
     reg.seal(_sign(SERVICE, R.EVALUATION_SERVICE, HEAD_FORMAT,
@@ -329,7 +368,8 @@ def test_the_register_head_is_signed_by_the_service_and_final(p, tmp_path):
     held = f"{BATCH}:B:S1-T2:1"
     w2 = World(p, skip={held}).seal()
     with pytest.raises(PolicyDenied, match="sealed"):
-        w2.reg.start(held, arm="B", task="S1-T2", index=1)
+        w2.reg.start(held, arm="B", task="S1-T2", index=1,
+                     authorization=authorization(p, w2.pre, w2.pre.entry(held)))
     # a register on disk is rebuilt line by line; any change is refused at load
     path = tmp_path / "r.jsonl"
     w3 = World(p)
@@ -828,3 +868,186 @@ def test_the_conductor_declares_the_held_out_protected_inputs_before_any_work():
     material["grader"] = [b"hidden test body", b"another"]
     c._declare_protected_inputs()
     assert declared().version == 2 and declared().data["grader_material"]["count"] == 2
+
+
+# ------------------------------------------------------------------ authority before execution (checkpoint 16 CP16-03)
+def _revoked(identity: str, role: str) -> "R.ReviewerTrust":
+    """The trust register after `identity`'s `role` key was revoked (after qualification, before execution)."""
+    pairs = [("Prateek", R.OWNER_APPROVER), (SERVICE, R.EVALUATION_SERVICE)]
+    got = [_cred(i, r) for i, r in pairs]
+    reg = R.ReviewerRegister([e for e, _ in got]).revoke(_cred(identity, role)[0]["key_id"], "compromised",
+                                                         now="2026-12-14T08:45:00Z")
+    return R.ReviewerTrust(reg, [c for _, c in got])
+
+
+class SpendRecorder:
+    """The launcher of the trial: every launch_all is where model spend would start."""
+    def __init__(self):
+        self.calls = 0
+
+    def launch_all(self, pid):
+        self.calls += 1
+        return []
+
+
+def _registered_project(eng, a, registration="sha256:" + "7" * 64):
+    from asmh.core.api import TRIAL_RUNNER
+    pid = _pid(a.trial_id + registration)
+    eng.create("project", pid, project_id=pid, actor=TRIAL_RUNNER, idempotency_key="c",
+               data={"owner": "olivia", "risk_class": "LOW",
+                     "evaluation": {"protocol_digest": a.protocol_digest, "trial_id": a.trial_id, "arm": a.arm,
+                                    "registration": registration}})
+    return pid
+
+
+def _conductor(eng, pid, a, authority, launcher, **kw):
+    from asmh.evals.conductor import Conductor
+    cp = SimpleNamespace(engine=eng, store=eng.store)
+    c = Conductor(cp, pid, human=None, launcher=launcher, authorization=a, authority=authority, max_rounds=3,
+                  wait=lambda s: None, **kw)
+    return c
+
+
+def _records_of(eng, pid):
+    with eng.store.read() as u:
+        return {t: u.projections.get(f"record:{t}", pid) for t in ("trial_authorization", "trial_limits")}
+
+
+@pytest.mark.parametrize("revoked", [("Prateek", R.OWNER_APPROVER), (SERVICE, R.EVALUATION_SERVICE)])
+def test_a_key_revoked_after_qualification_refuses_the_trial_before_any_model_spend(p, revoked):
+    """CP16-03: the owner's or the evaluation service's key is revoked after the slice was qualified and the
+    authorization issued, but before execution. Neither a new authorization nor the trial is possible: the register
+    refuses to start it, and the conductor refuses before its first round, so the launcher (model spend) is never
+    called and nothing about the trial is committed."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    a = authorization(p, pre, e)
+    assert a.verified and a.recheck(p, trust()) == []
+    now = _revoked(*revoked)
+    review, quals = authority(p)
+    with pytest.raises(PolicyDenied, match="not authorised to start") as x:
+        authorize_qualified_trial(p, trial_id=e["trial_id"], review=review, qualifications=quals,
+                                  preregistration=pre, trust=now, authorized_at="2026-12-14T08:50:00Z")
+    assert any("no longer an ACTIVE" in str(i) for i in x.value.extensions["issues"]), x.value.extensions["issues"]
+    assert any("no longer an ACTIVE" in i for i in a.recheck(p, now)), a.recheck(p, now)
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _registered_project(eng, a)
+    spend = SpendRecorder()
+    with pytest.raises(PolicyDenied, match="no longer authorised"):
+        _conductor(eng, pid, a, lambda: a.recheck(p, now), spend).run()
+    assert spend.calls == 0
+    assert _records_of(eng, pid) == {"trial_authorization": None, "trial_limits": None}
+
+
+def test_a_registered_trial_without_its_authorization_never_starts(p):
+    """CP16-03: a bound register starts no trial without its own verified authorization, and the conductor runs no
+    round of a registered project without one (or without the authority recheck), or with another trial's."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    f = [x for x in pre.inventory if x["arm"] == "F"]
+    reg = TrialRegister(BATCH, preregistration=pre)
+    with pytest.raises(PolicyDenied, match="no verified trial authorization"):
+        reg.start(f[0]["trial_id"], arm="F", task=f[0]["task"], index=f[0]["index"])
+    with pytest.raises(PolicyDenied, match="its own authorization"):
+        reg.start(f[0]["trial_id"], arm="F", task=f[0]["task"], index=f[0]["index"],
+                  authorization=authorization(p, pre, f[1]))
+    forged = copy.copy(authorization(p, pre, f[0]))
+    object.__setattr__(forged, "budget_usd", 10_000.0)
+    with pytest.raises(PolicyDenied, match="no verified trial authorization"):
+        reg.start(f[0]["trial_id"], arm="F", task=f[0]["task"], index=f[0]["index"], authorization=forged)
+    a = authorization(p, pre, f[0])
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _registered_project(eng, a)
+    for auth, recheck, why in ((None, lambda: [], "no verified trial authorization"),
+                               (a, None, "no verified trial authorization"),
+                               (forged, lambda: [], "no verified trial authorization"),
+                               (authorization(p, pre, f[1]), lambda: [], "not this project's")):
+        spend = SpendRecorder()
+        with pytest.raises(PolicyDenied, match=why):
+            _conductor(eng, pid, auth, recheck, spend).run()
+        assert spend.calls == 0
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda q: q["budget"].update(human_review_rate=80), "protocol"),
+    (lambda q: q["slices"][0]["qa_manifest"].update(digest="sha256:" + "9" * 64), "protocol"),
+])
+def test_a_superseded_protocol_is_refused_before_the_trial_and_at_every_recheck(p, change, why):
+    """CP16-03: an authorization holds only for the exact protocol digest it was issued under: a changed protocol
+    (a new digest without its own owner approval) fails the authorization and every later recheck."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = pre.inventory[0]
+    a = authorization(p, pre, e)
+    q = copy.deepcopy(thaw(p))
+    change(q)
+    assert protocol_digest(q) != protocol_digest(p)
+    review, quals = authority(p)
+    with pytest.raises(PolicyDenied):
+        authorize_qualified_trial(q, trial_id=e["trial_id"], review=review, qualifications=quals,
+                                  preregistration=pre, trust=trust(), authorized_at="2026-12-14T08:50:00Z")
+    assert any(why in x for x in a.recheck(q, trust())), a.recheck(q, trust())
+
+
+@pytest.mark.parametrize("what", ["candidate", "environment"])
+def test_a_trial_on_another_candidate_or_environment_than_qualified_is_never_authorised(p, what):
+    """CP16-03: the slice was qualified on one harness candidate and benchmark environment; a preregistration (and
+    so a trial) for another one is never authorised."""
+    edit = (lambda b: b.update(harness_candidate={"commit": "f0" * 20, "tree": "e1" * 20})) if what == "candidate" \
+        else (lambda b: b.update(environment_digest="sha256:" + "4" * 64))
+    pre = verify_preregistration(prereg(p, edit=edit), trust(), p)
+    e = pre.inventory[0]
+    review, quals = authority(p)
+    with pytest.raises(PolicyDenied, match="not authorised to start") as x:
+        authorize_qualified_trial(p, trial_id=e["trial_id"], review=review, qualifications=quals,
+                                  preregistration=pre, trust=trust(), authorized_at="2026-12-14T08:50:00Z")
+    assert any(("candidate" if what == "candidate" else "environment") in str(i)
+               for i in x.value.extensions["issues"]), x.value.extensions["issues"]
+
+
+def test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result(p):
+    """CP16-03: the authority is rechecked before every round and before DONE. Withdrawn after the trial started,
+    the trial ends AUTHORITY_WITHDRAWN at the next check with no further round (no further spend), a restart keeps
+    that outcome, and the resolver never counts it."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    a = authorization(p, pre, e)
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _registered_project(eng, a)
+    state = {"trust": trust()}
+    spend = SpendRecorder()
+    c = _conductor(eng, pid, a, lambda: a.recheck(p, state["trust"]), spend)
+    c.round = lambda rec: (state.update(trust=_revoked("Prateek", R.OWNER_APPROVER)), spend.launch_all(pid), 1)[-1]
+    c._project_state = lambda: "DISCOVERY"
+    c.completion_snapshot = lambda: None
+    rec = c.run()
+    assert rec.outcome == "AUTHORITY_WITHDRAWN" and spend.calls == 1        # the round that ran, then nothing more
+    recs = _records_of(eng, pid)
+    assert recs["trial_authorization"].data["authorization"]["digest"] == a.digest
+    assert recs["trial_limits"].data["outcome"] == "AUTHORITY_WITHDRAWN"
+    again = _conductor(eng, pid, a, lambda: [], spend).run()             # a restart keeps the outcome
+    assert again.outcome == "AUTHORITY_WITHDRAWN" and spend.calls == 1
+    # the resolver: an execution that ended AUTHORITY_WITHDRAWN is never a qualified result
+    w = World(p, body_edit=lambda b: b.update(outcome="AUTHORITY_WITHDRAWN") if b["trial_id"] == e["trial_id"]
+              else None).seal()
+    res = w.resolve()
+    assert any("authority was withdrawn" in x for x in res.problems)
+    assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
+
+
+def test_the_resolver_requires_the_authorization_each_trial_started_under(p):
+    """CP16-03 at the resolver: every F project's committed record:trial_authorization (written by the trial runner)
+    names the authorization of the trial's register start line; anything else keeps the batch DESCRIPTIVE."""
+    w = World(p).seal()
+    pid = sorted(w.state)[0]
+    w.state[pid]["authorization"] = None
+    res = w.resolve()
+    assert any("record:trial_authorization" in x for x in res.problems)
+    w2 = World(p).seal()
+    pid = sorted(w2.state)[0]
+    w2.state[pid]["authorization"] = {**w2.state[pid]["authorization"], "by_writer": False}
+    assert any("record:trial_authorization" in x for x in w2.resolve().problems)
+    w3 = World(p).seal()
+    pid = sorted(w3.state)[0]
+    other = sorted(w3.state)[1]
+    w3.state[pid]["authorization"] = w3.state[other]["authorization"]
+    assert any("record:trial_authorization" in x for x in w3.resolve().problems)
+    assert analyse(p, None, None, resolved=w3.resolve(), **_kw(p))["qualification"] == "DESCRIPTIVE"

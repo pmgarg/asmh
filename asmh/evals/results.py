@@ -54,8 +54,8 @@ from types import MappingProxyType
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import (FrozenDict, PolicyDenied, ReadView, ValidationError, budget_account, evaluation_of, freeze,
-                           record_digest, thaw)
+from asmh.core.api import (TRIAL_RUNNER, FrozenDict, PolicyDenied, ReadView, ValidationError, budget_account,
+                           evaluation_of, freeze, record_digest, thaw)
 from asmh.evals.trials import (PER_TRIAL_PARTS, grading_result, human_step_arm,
                                qa_preparation_shares)
 
@@ -158,6 +158,7 @@ class Preregistration:
     environment_digest: str = ""
     grading: Mapping[str, Any] = field(default_factory=FrozenDict)
     harness_candidate: Mapping[str, str] = field(default_factory=FrozenDict)
+    signer: tuple[str, str] = ("", "")          # (identity, key id) of the OWNER_APPROVER key that signed it
     snapshot_digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -168,6 +169,11 @@ class Preregistration:
 
     def entry(self, trial_id: str) -> Mapping[str, Any] | None:
         return next((e for e in self.inventory if e["trial_id"] == trial_id), None)
+
+    def authority_problems(self, trust: Any) -> list[str]:
+        from asmh.evals.protocol import _authority_problems
+        from asmh.evals.reviewers import OWNER_APPROVER
+        return _authority_problems(trust, [(self.signer[0], OWNER_APPROVER, self.signer[1])], "trial preregistration")
 
 
 def mandatory_configuration_problems(p: Mapping[str, Any], slice_ids: Sequence[str],
@@ -265,8 +271,130 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
     cand = _candidate(body.get("harness_candidate"))
     return seal_snapshot(Preregistration(str(body["batch_id"]), body["protocol_digest"], tuple(sorted(slices)),
                                          freeze(body["inventory"]), freeze(budgets), freeze(confs), freeze(qa),
-                                         record_digest(body), body["environment_digest"], freeze(g), freeze(cand)),
+                                         record_digest(body), body["environment_digest"], freeze(g), freeze(cand),
+                                         (str(signer.get("identity")), str(signer.get("key_id")))),
                          _SEALED, "snapshot_digest")
+
+
+# ------------------------------------------------------------------ authority before execution (CP16-03)
+TRIAL_AUTHORIZATION_RECORD = "trial_authorization"
+
+
+@dataclass(frozen=True)
+class TrialAuthorization:
+    """Checkpoint 16 review CP16-03: the authority one registered trial starts under, established BEFORE it starts or
+    spends anything (`authorize_qualified_trial`): the exact protocol digest, the owner's protocol approval, the
+    slice qualification, the owner's preregistration with this trial in its inventory, the harness candidate and
+    benchmark environment they all bind, the arm's budget, the task's frozen grader and hidden suite, and the slice's
+    QA-attested manifest. A sealed snapshot (CP15-02); `recheck` re-establishes all of it against the CURRENT protocol
+    and key register before every later protected step (a round, DONE)."""
+    trial_id: str
+    batch_id: str
+    arm: str
+    task: str
+    index: int
+    slice_id: str
+    protocol_digest: str
+    review_digest: str
+    qualification_digest: str
+    preregistration_digest: str
+    candidate: Mapping[str, str]
+    environment_digest: str
+    budget_usd: float
+    grading: Mapping[str, Any]
+    qa_manifest: Mapping[str, Any]
+    authorized_at: str
+    digest: str = ""
+    _seal: Any = field(default=None, repr=False, compare=False)
+    _authority: Any = field(default=None, repr=False, compare=False)    # (review, qualification, preregistration)
+
+    @property
+    def verified(self) -> bool:
+        from asmh.evals.protocol import snapshot_intact
+        return snapshot_intact(self, _SEALED)
+
+    def content(self) -> dict:
+        from asmh.evals.protocol import snapshot_content
+        return snapshot_content(self)
+
+    def recheck(self, p: Mapping[str, Any], trust: Any) -> list[str]:
+        """Why this trial may not proceed NOW: the authorization or what it rests on changed after verification, the
+        protocol is not the authorised digest, or any signing key is no longer ACTIVE. Empty = proceed."""
+        if not self.verified or self._authority is None:
+            return ["the trial authorization is not a verified, unaltered authorization (CP16-03)"]
+        review, q, pre = self._authority
+        try:
+            return _authorization_problems(p, self.trial_id, review, q, pre, trust, expect=self)
+        except (PolicyDenied, ValidationError) as e:
+            return [str(e.detail)]
+
+
+def _authorization_problems(p: Mapping[str, Any], trial_id: str, review: Any, q: Any, pre: Any, trust: Any, *,
+                            expect: "TrialAuthorization | None" = None) -> list[str]:
+    from asmh.evals.protocol import authority_binding_problems, protocol_digest, run_authorised
+    out: list[str] = []
+    if pre is None or not getattr(pre, "verified", False):
+        return ["no verified, unaltered owner preregistration (CP15-02)"]
+    if pre.protocol_digest != protocol_digest(p):
+        return [f"the preregistration is for protocol {pre.protocol_digest}, not the current {protocol_digest(p)}"]
+    e = pre.entry(trial_id)
+    if e is None:
+        return [f"trial {trial_id} is not in the preregistered inventory"]
+    sid = next((s["id"] for s in p["slices"] if e["task"] in s["tasks"] and s["id"] in pre.slices), None)
+    if sid is None:
+        return [f"trial {trial_id}: task {e['task']} is in none of the preregistered slices"]
+    try:
+        run_authorised(p, review, sid, q)
+    except (PolicyDenied, ValidationError) as x:
+        out += [str(x.detail)] + [str(i) for i in (x.extensions or {}).get("issues", [])][:3]
+    out += authority_binding_problems(p, [sid], review, {sid: q} if q is not None else {}, trust=trust,
+                                      candidate=pre.harness_candidate, environment_digest=pre.environment_digest)
+    if q is None:
+        out.append(f"{sid}: no slice qualification")
+    out += pre.authority_problems(trust)
+    if not _usd(pre.budgets.get(e["arm"])) or pre.budgets[e["arm"]] <= 0:
+        out.append(f"trial {trial_id}: no positive preregistered budget for arm {e['arm']}")
+    suite = ((pre.grading or {}).get("suites") or {}).get(e["task"])
+    if not (pre.grading or {}).get("grader") or not suite:
+        out.append(f"trial {trial_id}: no frozen grader and hidden suite for task {e['task']} (M03)")
+    s = next(x for x in p["slices"] if x["id"] == sid)
+    if (s.get("qa_manifest") or {}).get("status") != "QA_ATTESTED":
+        out.append(f"{sid}: no QA-attested manifest registered in the protocol")
+    if expect is not None:
+        now = (protocol_digest(p), getattr(review, "digest", ""), getattr(q, "digest", ""), pre.digest,
+               thaw(pre.harness_candidate), pre.environment_digest, thaw(s.get("qa_manifest")))
+        was = (expect.protocol_digest, expect.review_digest, expect.qualification_digest,
+               expect.preregistration_digest, thaw(expect.candidate), expect.environment_digest,
+               thaw(expect.qa_manifest))
+        if now != was:
+            out.append("the authority the trial started under was superseded (protocol, review, qualification, "
+                       "preregistration, candidate, environment or QA manifest changed) (CP16-03)")
+    return out
+
+
+def authorize_qualified_trial(p: Mapping[str, Any], *, trial_id: str, review: Any,
+                              qualifications: Mapping[str, Any], preregistration: Any, trust: Any,
+                              authorized_at: str) -> TrialAuthorization:
+    """CP16-03: the only way to obtain the authorization a bound trial register requires to start a trial
+    (TrialRegister.start) and that the conductor requires before any round of a registered trial. `qualifications`:
+    slice id -> verified SliceQualification (the trial's own slice is used). Raises PolicyDenied with every problem;
+    nothing is started or spent when it does."""
+    from asmh.evals.protocol import protocol_digest, seal_snapshot
+    pre = preregistration
+    e = pre.entry(trial_id) if pre is not None and getattr(pre, "verified", False) else None
+    sid = next((s["id"] for s in p["slices"] if e and e["task"] in s["tasks"] and s["id"] in pre.slices), None)
+    qualification = (qualifications or {}).get(sid)
+    probs = _authorization_problems(p, trial_id, review, qualification, pre, trust)
+    if probs:
+        raise PolicyDenied(f"trial {trial_id} is not authorised to start (CP16-03)", issues=probs)
+    s = next(x for x in p["slices"] if x["id"] == sid)
+    a = TrialAuthorization(trial_id, pre.batch_id, e["arm"], e["task"], int(e["index"]), sid, protocol_digest(p),
+                           review.digest, qualification.digest, pre.digest, freeze(pre.harness_candidate),
+                           pre.environment_digest, float(pre.budgets[e["arm"]]),
+                           freeze({"grader": pre.grading["grader"], "suite": pre.grading["suites"][e["task"]]}),
+                           freeze(s.get("qa_manifest") or {}), authorized_at)
+    object.__setattr__(a, "_authority", (review, qualification, pre))
+    return seal_snapshot(a, _SEALED)
 
 
 # ------------------------------------------------------------------ per-trial execution (N03, N04)
@@ -405,6 +533,7 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
     DESCRIPTIVE. `plane` is the composed control plane the batch's F and F-minus projects ran on: their committed
     state is read from it here (`trial_state`), never handed in by the caller (M05), and so is the operator decision
     history the owner audit samples (M06)."""
+    from asmh.evals.conductor import AUTHORITY_WITHDRAWN
     from asmh.evals.operator import audit_clearance, audit_sample, decision_population
     from asmh.evals.protocol import ArmRecord, protocol_digest
     if plane is None or not hasattr(plane, "store"):
@@ -440,6 +569,9 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
             raise PolicyDenied(f"trial {e.trial_id}: the execution does not name this trial's registration")
         conf = pre.arm_configurations[e.arm]
         t = e.trial_id
+        problems += _start_authorization_problems(p, pre, e)
+        if body["outcome"] == AUTHORITY_WITHDRAWN:
+            problems.append(f"trial {t}: its authority was withdrawn while it ran (CP16-03)")
         if body["config_digest"] != conf["config_digest"]:
             problems.append(f"trial {t}: ran configuration {body['config_digest']}, preregistered "
                             f"{conf['config_digest']}")
@@ -470,7 +602,7 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
                                 f"{g.get('task')} with another criterion set, not the frozen grader and hidden suite "
                                 f"of task {body['task']} (M03)")
         if human_step_arm(e.arm, cand):
-            problems += _cross_check(t, body, e.registration, plane, pre.protocol_digest)
+            problems += _cross_check(t, body, e.registration, plane, pre.protocol_digest, e.authorization)
         executions[t] = body
         evidence[t] = {"evidence": record_digest(thaw(e.execution)), "environment": body["environment_digest"],
                        "project_id": body["project_id"], "provider_usd": body["usage"]["model_usd"],
@@ -530,8 +662,23 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
     return res
 
 
+def _start_authorization_problems(p: Mapping[str, Any], pre: Preregistration, e: Any) -> list[str]:
+    """CP16-03: the sealed register's start line of the trial carries the authorization it started under, for this
+    exact trial, preregistration, protocol, harness candidate and environment."""
+    from asmh.evals.protocol import protocol_digest
+    a = e.authorization or {}
+    c = a.get("content") or {}
+    want = {"trial_id": e.trial_id, "arm": e.arm, "task": e.task, "index": e.index, "batch_id": pre.batch_id,
+            "preregistration_digest": pre.digest, "protocol_digest": protocol_digest(p),
+            "candidate": thaw(pre.harness_candidate), "environment_digest": pre.environment_digest}
+    if not a or a.get("digest") != record_digest(c) or any(thaw(c.get(k)) != v for k, v in want.items()):
+        return [f"trial {e.trial_id}: did not start under its own verified authorization for this preregistration, "
+                f"protocol, candidate and environment (CP16-03)"]
+    return []
+
+
 def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plane: Any,
-                 protocol: str) -> list[str]:
+                 protocol: str, authorization: Mapping[str, Any] | None = None) -> list[str]:
     """F and F-minus: the signed execution must agree with the control plane's committed state of its project, read
     here from `plane` (M05): registration, the complete completion-fact inventory, every run's recorded model
     provenance and model id, the isolation of the verification evidence, the product candidate the grader graded,
@@ -542,6 +689,11 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
         return [f"trial {trial_id}: no project, so no committed-state cross-check (N03)"]
     st = trial_state(plane, pid)
     out = []
+    ar = st.get("authorization") or {}
+    if not ar.get("by_writer") or ((ar.get("data") or {}).get("authorization") or {}).get("digest") \
+            != (authorization or {}).get("digest") or (ar.get("data") or {}).get("registration") != registration:
+        out.append(f"trial {trial_id}: project {pid} has no record:trial_authorization committed by the trial runner "
+                   f"for the authorization its register start line names (CP16-03)")
     ev = st.get("evaluation") or {}
     if ev.get("trial_id") != trial_id or ev.get("registration") != registration or ev.get("arm") != body["arm"] \
             or ev.get("protocol_digest") != protocol:
@@ -627,20 +779,27 @@ def _sandbox_isolation_problems(d: Mapping[str, Any]) -> list[str]:
     return list(isolation_problems(d))
 
 
-def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
-    """Every run's latest record:run_isolation, from the event history: {run id: {data, by_manager}}. `by_manager`
-    is True only when every version of that record was committed by the sandbox manager service."""
+def _records_by(u: Any, project_id: str, record_type: str, writer: Mapping[str, str]) -> dict[str, dict]:
+    """Every latest record:<record_type> of the project, from the event history: {id: {data, by_writer}}.
+    `by_writer` is True only when every version of that record was committed by `writer`."""
     out: dict[str, dict] = {}
     for ev in u.events.since(0, project_id=project_id):
         pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
-        if pr.get("entity_type") != f"record:{RUN_ISOLATION_RECORD}":
+        if pr.get("entity_type") != f"record:{record_type}":
             continue
         rid = str(pr.get("entity_id"))
-        prev = out.get(rid, {"by_manager": True})
+        prev = out.get(rid, {"by_writer": True})
         actor = thaw(ev.envelope.get("actor")) or {}
         out[rid] = {"data": thaw(pr.get("data") or {}),
-                    "by_manager": prev["by_manager"] and {k: actor.get(k) for k in ("id", "kind")} == SANDBOX_MANAGER}
+                    "by_writer": prev["by_writer"] and {k: actor.get(k) for k in ("id", "kind")} == dict(writer)}
     return out
+
+
+def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
+    """Every run's latest record:run_isolation: {run id: {data, by_manager}}. `by_manager` is True only when every
+    version of that record was committed by the sandbox manager service."""
+    return {k: {"data": v["data"], "by_manager": v["by_writer"]}
+            for k, v in _records_by(u, project_id, RUN_ISOLATION_RECORD, SANDBOX_MANAGER).items()}
 
 
 def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
@@ -715,6 +874,8 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
                  if b.data.get("project_id") == project_id]
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
+        auth = _records_by(u, project_id, TRIAL_AUTHORIZATION_RECORD,
+                           {k: TRIAL_RUNNER[k] for k in ("id", "kind")}).get(project_id)
     ce = ((thaw(lim.data) if lim else {}) or {}).get("completion_event") or {}
     completion = event_of(cp.store, project_id, str(ce.get("id"))) if ce.get("id") else None
     # CP15-01: the isolation of EVERY execution of the project, each from authenticated evidence: every agent run from
@@ -734,6 +895,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             "isolation": iso, "isolation_detail": detail,
             "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
             "completion_event": completion,
+            "authorization": auth,
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
 
 
@@ -770,7 +932,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",

@@ -61,6 +61,8 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
 LIMITS_RECORD = "trial_limits"
+AUTHORIZATION_RECORD = "trial_authorization"     # CP16-03: the authority a registered trial started under
+AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a recheck after it started: never a result
 
 
 def _head_event(store: Any, project_id: str) -> dict | None:
@@ -93,7 +95,7 @@ def event_of(store: Any, project_id: str, event_id: str) -> dict | None:
             if ev.envelope.get("id") == event_id:
                 return {"seq": int(ev.envelope["seq"]), "id": str(ev.envelope["id"]), "ts": str(ev.envelope["ts"])}
     return None     # re-review M08: a registered trial's limits and cumulative progress, durable
-FINAL_OUTCOMES = frozenset({"DONE", "EXIT_STATE", "ROUND_LIMIT", "WALL_LIMIT"})
+FINAL_OUTCOMES = frozenset({"DONE", "EXIT_STATE", "ROUND_LIMIT", "WALL_LIMIT", AUTHORITY_WITHDRAWN})
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
                 "IMPLEMENTATION": ("P10",)}
@@ -162,7 +164,8 @@ class Conductor:
                  human_wait_s: float | None = None,
                  provenance: Callable[[str], Mapping[str, str]] | None = None,
                  clock: Callable[[], datetime] | None = None,
-                 protected_inputs: Callable[[str], tuple[Sequence[Any], Sequence[Any]]] | None = None):
+                 protected_inputs: Callable[[str], tuple[Sequence[Any], Sequence[Any]]] | None = None,
+                 authorization: Any = None, authority: Callable[[], list[str]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -184,12 +187,18 @@ class Conductor:
         # scan of the project must then read exactly this material, and an evaluation trial refuses a project
         # without the declaration.
         self.protected_inputs = protected_inputs
+        # checkpoint 16 review CP16-03: a registered trial runs only under its verified authorization
+        # (asmh.evals.results.authorize_qualified_trial) and `authority`, which re-establishes it against the CURRENT
+        # protocol and key register (TrialAuthorization.recheck) and returns why it no longer holds. It is checked
+        # before any work, before every round and before DONE.
+        self.authorization, self.authority = authorization, authority
 
     # ------------------------------------------------------------------------------------------------ the loop
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
         self._declare_protected_inputs()
+        self._authorize()
         lim = self._durable_limits()
         if lim is not None:                     # M08: a restart continues the trial's counts, never resets them
             rec.rounds, rec.human_wait_s = int(lim["rounds"]), float(lim["human_wait_used_s"])
@@ -210,6 +219,9 @@ class Conductor:
             rec.final_state = state
             if state in self.stop_states:
                 rec.outcome = "EXIT_STATE"
+                return self._end(rec)
+            if self.authority_problems():
+                rec.outcome, rec.blockers = AUTHORITY_WITHDRAWN, [{"authority": x} for x in self.authority_problems()]
                 return self._end(rec)
             snap = self.completion_snapshot()
             if snap is not None:
@@ -255,6 +267,55 @@ class Conductor:
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
             return self._end(rec)
+
+    # ------------------------------------------------------------------ authority (checkpoint 16 review CP16-03)
+    def authority_problems(self) -> list[str]:
+        """Why the trial's authority no longer holds now (empty for an unregistered project, which can never
+        qualify). Checked before every round and before DONE, so nothing more is spent once it is withdrawn."""
+        if not self._registered_trial():
+            return []
+        if self.authority is None:
+            return ["no authority recheck composed for a registered trial (CP16-03)"]
+        return list(self.authority())
+
+    def _registered_trial(self) -> bool:
+        return hasattr(self.cp, "engine") and self._registered()
+
+    def _authorize(self) -> None:
+        """Before any work of a registered trial: its verified authorization must be for this project's trial and
+        still hold (`authority`), and it is committed once as `record:trial_authorization` (keyed by the project,
+        with the protected-input declaration it starts with). A restart must present the same authorization.
+        Raises PolicyDenied, before any round and so before any model spend, otherwise."""
+        if not self._registered_trial():
+            return
+        a = self.authorization
+        if a is None or not getattr(a, "verified", False) or self.authority is None:
+            raise PolicyDenied(f"registered trial project {self.project_id}: no verified trial authorization and "
+                               f"authority recheck (CP16-03): nothing runs")
+        with self.cp.store.read() as u:
+            p = u.projections.get("project", self.project_id)
+            cur = u.projections.get(f"record:{AUTHORIZATION_RECORD}", self.project_id)
+            decl = u.projections.get(f"record:{PROTECTED_DECLARATION}", self.project_id)
+        ev = evaluation_of(p.data if p is not None else None) or {}
+        if (ev.get("trial_id"), ev.get("arm")) != (a.trial_id, a.arm):
+            raise PolicyDenied(f"the authorization is for trial {a.trial_id} arm {a.arm}, not this project's "
+                               f"{ev.get('trial_id')} arm {ev.get('arm')} (CP16-03)")
+        if ev.get("protocol_digest") != a.protocol_digest:
+            raise PolicyDenied("the project's protocol digest is not the one the trial was authorised under (CP16-03)")
+        if cur is not None:
+            # a restart: the same authorization only; if it no longer holds, the loop ends the trial AUTHORITY_WITHDRAWN
+            if thaw(cur.data)["authorization"]["digest"] != a.digest:
+                raise PolicyDenied("this trial started under another authorization: a restart presents the same one "
+                                   "(CP16-03)")
+            return
+        problems = self.authority_problems()
+        if problems:
+            raise PolicyDenied(f"trial {a.trial_id} is no longer authorised: nothing runs (CP16-03)", issues=problems)
+        body = {"authorization": {"digest": a.digest, "content": a.content()}, "registration": ev.get("registration"),
+                "protected_inputs": record_digest(thaw(decl.data)) if decl is not None else None}
+        self.cp.engine.put_record(AUTHORIZATION_RECORD, self.project_id, body, project_id=self.project_id,
+                                  actor=dict(TRIAL_RUNNER),
+                                  idempotency_key=f"{AUTHORIZATION_RECORD}:{self.project_id}:{a.digest}")
 
     def _declare_protected_inputs(self) -> None:
         """Declare the project's held-out protected inputs before any work (C4). A restart with the material already
