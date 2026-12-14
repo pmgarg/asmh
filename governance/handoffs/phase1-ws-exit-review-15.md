@@ -18,8 +18,8 @@ or seen, and nothing was signed on the owner's behalf.
 ## CP15-01: isolation of every agent run and verification job (RC14)
 - Normative: NFR-SE-01, S1.15.2, protocol v3 E11 (qualified isolation is a microVM).
 - Fix (EXIT resolver):
-  - `asmh/evals/results.py:592` `RUN_ISOLATION_RECORD`, `_run_isolation_records` (`:608`), `_agent_run_isolation`
-    (`:624`): an agent run is MICROVM only from B's record:run_isolation (id = run id) written in EVERY version by
+  - `asmh/evals/results.py:592` `RUN_ISOLATION_RECORD`, `_run_isolation_records` (`:615`), `_agent_run_isolation`
+    (`:631`): an agent run is MICROVM only from B's record:run_isolation (id = run id) written in EVERY version by
     `asmh-sandbox-manager` (service), status EXITED, class MICROVM, executor firecracker, firecracker and kernel sha256
     equal to the pins (`asmh.security.api` FIRECRACKER_SHA256 / KERNEL_SHA256; no pins = fail closed), and
     identity_digest recomputing over the booted artefacts. Anything else is `UNAUTHENTICATED:<why>` or its class.
@@ -27,7 +27,7 @@ or seen, and nothing was signed on the owner's behalf.
     only after every observed evidence id is read through B's evidence store (signature verified) and binds the
     job's environment digest; the job's own `isolation` string is never evidence.
   - `trial_state` returns `isolation` (the set over all runs and jobs, plus NO_AGENT_RUN / NO_VERIFICATION_JOB) and
-    `isolation_detail` per `run:<id>` / `verification:<task>`; `_cross_check` (`:565`) keeps a trial DESCRIPTIVE
+    `isolation_detail` per `run:<id>` / `verification:<task>`; `_cross_check` (`:564`) keeps a trial DESCRIPTIVE
     unless every one is the preregistered class.
 - C (cp14q 199e11f): the adapter's sandbox launcher is a seam (container CLI or B's MicrovmRuntime); the isolation
   kind is in the adapter digest; `PiTrial(evaluation=True)` refuses a container runtime, ContainerSandboxBackend,
@@ -40,7 +40,15 @@ or seen, and nothing was signed on the owner's behalf.
   start/resume).
 - KVM: `tests/dev/kvm_eval_trial.py` (run only by `.github/workflows/kvm-eval-trial.yml` on the owner's KVM runner):
   the composed trial with every agent run in B's microVM and every verification step on D's microVM executor; it
-  passes only if the resolver reads MICROVM for every agent run and verification job. Run id in the report.
+  passes only if the resolver reads MICROVM for every agent run and verification job. Run 49234820350 on a54352a
+  (B cp31, C cp14t, D cp23b): trial DONE in VERIFICATION; 7 agent runs (planner x4, research, test_author, builder),
+  each with record:run_isolation EXITED MICROVM by the sandbox manager; the verification job MICROVM through D's
+  executor; `isolation == ["MICROVM"]`. Report kept at
+  `/mnt/project-files/sdlc-harness/impl/phase1-review/kvm/kvm-eval-trial-49234820350.json` and in the run log.
+  Earlier attempts on this branch failed and were fixed at their cause: a too-long AF_UNIX path for the VM sockets
+  (now refused up front by B), the guest loopback down so Pi could not reach the model socket (B), no final
+  isolation record when a VM was destroyed mid-harvest (B), and a RESTART start request without its K1 checkpoint
+  (C cp14t).
 - Tests: `tests/dev/test_trial_results.py::test_every_agent_run_is_isolated_by_its_own_authenticated_record`,
   `::test_a_verification_job_is_isolated_only_through_its_signed_evidence`,
   `::test_a_microvm_verification_never_qualifies_agent_runs_that_were_not` (3 cases),
@@ -69,7 +77,7 @@ or seen, and nothing was signed on the owner's behalf.
   - `:574` `authority_binding_problems` + `analyse(trust=)`: the protocol review and every slice qualification must
     be signed by keys current in the register now, for the batch's harness candidate and environment; else
     DESCRIPTIVE. Preregistration and every execution carry `harness_candidate`; `resolve_batch` refuses an execution
-    of another candidate (`results.py:458`).
+    of another candidate (`results.py:459`).
   - `tools/reviewer_cli.py qualification-evidence` (`:167`): the evaluation service generates the signed record from
     the observed run (`gh api`, its own login, no token on the command line) or report. EVALUATION_SERVICE key only;
     no verdict argument exists.
@@ -82,7 +90,7 @@ or seen, and nothing was signed on the owner's behalf.
 ## CP15-04: matched spend (RC16), owner decision 2026-12-14 04:41 UTC
 - Decision (card): BEST_OF_N and REFINEMENT must SPEND within 5% of F's budget; every other arm is capped at it.
 - Fix: protocol YAML `budget.matched_spend_kinds: [BEST_OF_N, REFINEMENT]`; `check_protocol` requires it
-  (`protocol.py:87`); `_check_records` (`:701`) refuses a scaling arm whose spend is outside the tolerance.
+  (`protocol.py:88`); `_check_records` (`:704`) refuses a scaling arm whose spend is outside the tolerance.
   New protocol digest: `sha256:d525b5c817d36ce5e2762328f6aa4513f28ee4aa7c4123e7d395fb05e193f530` (needs the owner's
   approval after a passing re-review).
 - Tests: `test_vertical_slice_protocol.py::test_matched_spend_applies_to_the_compute_scaling_arms_and_caps_the_others`
@@ -93,7 +101,7 @@ or seen, and nothing was signed on the owner's behalf.
   before a human wait (`:229`); a restart with either open charges the open round and the wait up to now on the
   plane's clock (the whole remaining wait budget without a clock) and counts `interrupted`. `completion_event()`
   reads the committed head before and after the completion facts; DONE stores that event and its time.
-  `results._cross_check` refuses DONE without the exact committed completion event (`:582`) and any unreconciled
+  `results._cross_check` refuses DONE without the exact committed completion event (`:581`) and any unreconciled
   open round or wait (`:584`).
 - Tests: `tests/dev/test_integration_flow.py::test_round_and_wait_commencement_is_committed_before_the_work`,
   `tests/dev/test_trial_results.py::test_arm_f_results_agree_with_the_committed_state_of_their_project` (completion
@@ -103,7 +111,7 @@ or seen, and nothing was signed on the owner's behalf.
 - Fix (`asmh/evals/operator.py`): SPEC_SUBMIT reconciles only against the operator's DRAFT -> submitted transition of
   the same requirement with the pending version and review binding digest (`_spec_submit_effects`, `:440`);
   REGISTER_MANIFEST only against an operator-registered manifest with the pending requirements digest and template
-  digest (`:328`). The final record carries `reconciled_effect`.
+  digest (`:329`). The final record carries `reconciled_effect`.
 - Tests: `test_integration_flow.py::test_a_pending_manifest_act_reconciles_only_against_its_exact_registration` (3),
   `::test_a_pending_spec_submit_reconciles_only_against_its_exact_submission` (2).
 
