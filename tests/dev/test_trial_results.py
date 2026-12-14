@@ -11,7 +11,7 @@ import copy
 import hashlib
 import json
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from unittest import mock
 
 import pytest
@@ -687,16 +687,18 @@ def test_a_rewritten_register_that_breaks_a_write_rule_is_refused_at_load(p, tmp
 
 
 # ---------------------------------------------------------------------------------------------- CP15-01 isolation
-FC, KERNEL = "sha256:" + "f1" * 32, "sha256:" + "4e" * 32
+from asmh.security.api import FIRECRACKER_SHA256 as FC, KERNEL_SHA256 as KERNEL  # noqa: E402  the real pins
 
 
-def _iso_record(run_id: str, pid: str, **over) -> dict:
+def _iso_record(run_id: str, pid: str, *, signed: Mapping[str, Any] | None = None, **over) -> dict:
+    """`signed`: changes made before the identity digest (a consistent record); `over`: changes after it."""
     d = {"run_id": run_id, "project_id": pid, "status": "EXITED", "isolation_class": "MICROVM",
          "executor": "firecracker", "firecracker": {"version": "1.x", "sha256": FC}, "kernel": {"sha256": KERNEL},
          "rootfs": {"sha256": "sha256:" + "0f" * 32, "source_image": "asmh-pi-runtime:dev"},
          "guest_files": {"/init": "sha256:" + "1a" * 32},
          "vm": {"vcpu": 2, "mem_mib": 2048, "network": "none", "boot_args": "ro", "drives": [], "vsock_ports": [1]},
          "config_digest": "sha256:" + "c0" * 32}
+    d.update(signed or {})
     d["identity_digest"] = results.record_digest({k: d.get(k) for k in results._ISO_IDENTITY_KEYS})
     d.update(over)
     return d
@@ -711,7 +713,7 @@ def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     pid = _pid("iso")
     mgr = dict(results.SANDBOX_MANAGER)
-    R = {n: _pid(n, "run") for n in ("run_ok", "run_ok2", "run_b", "run_c", "run_k", "run_i", "run_w")}
+    R = {n: _pid(n, "run") for n in ("run_ok", "run_ok2", "run_b", "run_c", "run_k", "run_i", "run_n", "run_w")}
     cases = {
         "ok": (_iso_record(R["run_ok"], pid), mgr, "MICROVM"),
         "booting": (_iso_record(R["run_b"], pid, status="BOOTING"), mgr, "UNAUTHENTICATED:isolation record status BOOTING"),
@@ -719,6 +721,9 @@ def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
         "kernel": (_iso_record(R["run_k"], pid, kernel={"sha256": "sha256:" + "00" * 32}), mgr, "UNAUTHENTICATED:booted"),
         "identity": (_iso_record(R["run_i"], pid, rootfs={"sha256": "sha256:" + "ee" * 32}), mgr,
                      "UNAUTHENTICATED:identity digest"),
+        "network": (_iso_record(R["run_n"], pid, signed={"vm": {"vcpu": 2, "mem_mib": 2048, "network": "tap0", "boot_args": "ro",
+                                                     "drives": [], "vsock_ports": [1]}}), mgr,
+                    "UNAUTHENTICATED:agent VM had a network device"),
         "other writer": (_iso_record(R["run_w"], pid), {"id": "builder", "kind": "service"},
                          "UNAUTHENTICATED:isolation record not written"),
     }
@@ -732,11 +737,10 @@ def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
                    actor={"id": "mallory", "kind": "service"}, idempotency_key="iso-b", expected_version=1)
     with eng.store.read() as u:
         recs = results._run_isolation_records(u, pid)
-    with mock.patch.object(results, "_microvm_pins", lambda: (FC, KERNEL)):
-        for name, (data, _, want) in cases.items():
-            assert results._agent_run_isolation(recs.get(data["run_id"])).startswith(want), name
-        assert results._agent_run_isolation(recs[R["run_ok2"]]).startswith("UNAUTHENTICATED:isolation record not written")
-        assert results._agent_run_isolation(None) == "UNAUTHENTICATED:no isolation record"
+    for name, (data, _, want) in cases.items():
+        assert results._agent_run_isolation(recs.get(data["run_id"])).startswith(want), name
+    assert results._agent_run_isolation(recs[R["run_ok2"]]).startswith("UNAUTHENTICATED:isolation record not written")
+    assert results._agent_run_isolation(None) == "UNAUTHENTICATED:no isolation record"
     with mock.patch.object(results, "_microvm_pins", lambda: None):          # no pins composed: fail closed
         assert results._agent_run_isolation(recs[R["run_ok"]]).startswith("UNAUTHENTICATED:booted")
 

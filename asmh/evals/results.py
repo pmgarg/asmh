@@ -596,13 +596,20 @@ _ISO_IDENTITY_KEYS = ("isolation_class", "executor", "firecracker", "kernel", "r
 
 
 def _microvm_pins() -> tuple[str, str] | None:
-    """The pinned Firecracker and guest-kernel digests (B re-exports D's pins from asmh.security.api). None when the
-    composition does not provide them: then no agent run is authenticated as MICROVM (fail closed)."""
+    """The pinned Firecracker and guest-kernel digests (asmh.security.api). None when the composition does not
+    provide them: then no agent run is authenticated as MICROVM (fail closed)."""
     try:
-        from asmh.security.api import FIRECRACKER_SHA256, KERNEL_SHA256      # type: ignore[attr-defined]
+        from asmh.security.api import FIRECRACKER_SHA256, KERNEL_SHA256
     except ImportError:
         return None
     return FIRECRACKER_SHA256, KERNEL_SHA256
+
+
+def _sandbox_isolation_problems(d: Mapping[str, Any]) -> list[str]:
+    """B's own rule for an EXITED microVM record of an agent run (asmh.security.api.isolation_problems: EXITED,
+    MICROVM, pinned firecracker and kernel, identity digest recomputes, no network device)."""
+    from asmh.security.api import isolation_problems
+    return list(isolation_problems(d))
 
 
 def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
@@ -623,22 +630,26 @@ def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
 
 def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
     """MICROVM only for a run whose isolation record was written by the sandbox manager alone, reached EXITED, names
-    MICROVM on firecracker with the pinned firecracker and kernel digests, and whose identity digest recomputes."""
+    MICROVM on firecracker with the pinned firecracker and kernel digests, whose identity digest recomputes and whose
+    VM had no network device (B's isolation_problems, applied to every agent run)."""
     if rec is None:
         return "UNAUTHENTICATED:no isolation record"
     d = rec["data"]
     if not rec["by_manager"]:
         return "UNAUTHENTICATED:isolation record not written by the sandbox manager"
+    if d.get("isolation_class") != REQUIRED_ISOLATION:       # e.g. B's CONTAINER record of a container sandbox
+        return str(d.get("isolation_class") or "UNDECLARED")
     if d.get("status") != "EXITED":
         return f"UNAUTHENTICATED:isolation record status {d.get('status')}"
-    if d.get("isolation_class") != REQUIRED_ISOLATION:
-        return str(d.get("isolation_class") or "UNDECLARED")
     pins = _microvm_pins()
     if pins is None or d.get("executor") != "firecracker" or ((d.get("firecracker") or {}).get("sha256"),
                                                               (d.get("kernel") or {}).get("sha256")) != pins:
         return "UNAUTHENTICATED:booted artifacts are not the pinned firecracker and kernel"
     if d.get("identity_digest") != record_digest({k: d.get(k) for k in _ISO_IDENTITY_KEYS}):
         return "UNAUTHENTICATED:identity digest does not recompute"
+    problems = _sandbox_isolation_problems(d)
+    if problems:
+        return "UNAUTHENTICATED:" + "; ".join(problems)
     return REQUIRED_ISOLATION
 
 
