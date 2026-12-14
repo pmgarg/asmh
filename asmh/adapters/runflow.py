@@ -46,6 +46,29 @@ from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
 SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
+# mw.completion_gate (middleware-baseline.yaml, BLOCKING at before_completion, control plane; CP17-01): a run of a
+# pre-specification planner task completes only once its deliverable proposal was ACCEPTED for that run (the
+# context's DELIVERABLES). R12/T06 (run_result_valid) refuse it otherwise; the refusal names what is missing.
+COMPLETION_GATE = "completion_gate"
+COMPLETION_DELIVERABLES: dict[str, tuple[str, ...]] = {
+    "DISCOVERY": ("discovery_report.submit",),
+    "ELICITATION": ("elicitation_report.submit",),
+    "RESEARCH": ("research_plan.update", "research_report.submit"),
+    "PLANNING": ("task_graph.update",),
+}
+
+
+def completion_gate_problem(view: Any, task: Any, run_id: str) -> str | None:
+    """Why the run may not complete yet (None: it may). Reads committed proposal acks only."""
+    kinds = COMPLETION_DELIVERABLES.get(str(task.data.get("kind")))
+    if not kinds:
+        return None
+    ok = [p for p in view.projections(f"record:{ACK_RECORD}")
+          if p.data.get("run_id") == run_id and p.data.get("kind") in kinds and p.data.get("status") == "ACCEPTED"]
+    if ok:
+        return None
+    return (f"{COMPLETION_GATE}: a {task.data.get('kind')} run completes only after its "
+            f"{' or '.join(kinds)} proposal is ACCEPTED, and run {run_id} has none accepted")
 ACK_RECORD = "proposal_ack"
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
 MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
@@ -216,6 +239,9 @@ class RuntimeGuards:
         tok = task.data.get("lease_token")
         if not (same_token(result["fencing_token"], tok) and same_token(ctx.command.fencing_token, tok)):
             return False, f"run result from a stale run: token {result['fencing_token']} != current {tok}"
+        gate = completion_gate_problem(ctx.view, task, run.entity_id)
+        if gate is not None:
+            return False, gate
         return True, "ok"
 
     def proposals_settled(self, ctx):
