@@ -267,7 +267,8 @@ class PiTrial:
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
-                                 workspace=self._workspace, clock=self.clock)
+                                 workspace=self._workspace, clock=self.clock,
+                                 checkpoint_context=self.bundles.find)
         self.request_builder = builder
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
                                        request_builder=builder)

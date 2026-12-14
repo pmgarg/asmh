@@ -569,3 +569,20 @@ Base: main 753c38b (PR 50). Frozen ref phase1/ws-c-cp14q. The exact-candidate CI
 - B's KVM evidence for the agent microVM (B's thread): runs 49224290913 (c2654c6) and 49220467116 (e249e4d). The Pi
   image boots under MicrovmRuntime with C's flags, all 15 guest cells pass, and record:run_isolation reaches EXITED
   with isolation_problems empty. B's ref is phase1/ws-b-cp30 = 642a716.
+
+### cp14t: a RESTART run after a failed first start never started (A's KVM trial 49230355924)
+- Root cause: RequestBuilder sent `mode: RESTART` without the K1 `checkpoint` that start-request.schema.json requires
+  for RESTART. A run restarted after a failure at start has checkpoint_seq 0 (nothing was checkpointed), so no
+  checkpoint exists. runtime.start failed validation and was retried indefinitely.
+- Change in `asmh/adapters/runflow.py`:
+  - A RESTART with checkpoint_seq 0 is sent as a START from the task's starting point. The run keeps `restart_of`.
+  - A RESTART from seq > 0 carries {seq, workspace_commit, context_bundle_digest} from the restarted run's RUN
+    checkpoint record (record:checkpoint). It starts on the bundle that checkpoint recorded, found with
+    RequestBuilder(checkpoint_context=) = BundleStore.find in PiTrial.
+  - A missing checkpoint record or bundle refuses (Conflict, fail closed).
+- Tests in tests/dev/test_runtime_boundary.py:
+  - `test_a_restart_after_a_failed_first_start_starts_with_a_k1_valid_request`, memory and SQLite. It reproduces the
+    KVM case (first start refused, T03 restart, schema-valid START, then RUNNING), and fails on the previous code
+    with "'checkpoint' is a required property".
+  - `test_a_restart_from_a_recorded_checkpoint_names_it_and_its_bundle_or_refuses`.
+- Checks: 206 tests across the runflow, K1, Pi trial, context and boundary suites pass. lint-imports kept, plan check PASS.

@@ -188,3 +188,74 @@ def test_an_evaluation_trial_composes_with_bs_real_microvm_runtime_and_backend(t
     c = _trial(tmp_path / "c", require_qualification=False)
     with pytest.raises(PolicyDenied, match="only an adapter running on MicrovmRuntime"):
         MicrovmSandboxBackend(c.adapter, workspace_ref_of=lambda r: "wt/1")
+
+
+# ------------------------------------------------------------------------------------------------ RESTART runs
+def _fail_first_start(adapter):
+    from asmh.adapters.sdk import LaunchRefused
+    real, calls = adapter._launch, []
+
+    def launch(request, bundle):
+        calls.append(request["run_id"])
+        if len(calls) == 1:
+            raise LaunchRefused("first start fails (KVM trial: socket path too long)")
+        return real(request, bundle)
+    adapter._launch = launch
+    return calls
+
+
+def _restart_run(plat, impl, first):
+    for _ in range(3):
+        plat.tick()
+        plat.cp.dispatcher.drain()
+        run = plat.proj("task", impl).data.get("current_run_id")
+        if run and run != first:
+            return run
+    raise AssertionError(f"no restart run after {first}: task {plat.proj('task', impl).state}")
+
+
+def test_a_restart_after_a_failed_first_start_starts_with_a_k1_valid_request(plat):
+    """A's KVM trial (run 49230355924): the first run fails at start, T03 leases again and creates a RESTART run
+    (restart_of, checkpoint_seq 0). Nothing was checkpointed, so its start request is a K1-valid START from the
+    task's starting point (a RESTART without a checkpoint fails runtime/start-request.schema.json and was retried
+    for ever); the run starts."""
+    calls = _fail_first_start(plat.adapter)
+    impl, first, t = _requested(plat)
+    plat.launcher.launch(first)
+    plat.cp.dispatcher.drain()
+    assert plat.state("execution_run", first) == "FAILED" and plat.adapter.launches == 0
+    run = _restart_run(plat, impl, first)
+    r = thaw(plat.proj("execution_run", run).data)
+    assert r["mode"] == "RESTART" and r["restart_of"] == first and r.get("checkpoint_seq", 0) == 0
+    req = plat.manager._runs.build_request(run, "start", idempotency_key=f"{run}:{r['fencing_token']}")
+    from asmh.adapters.sdk import OPS, message_issues
+    assert message_issues(OPS["start"].request, req) == [] and req["mode"] == "START" and "checkpoint" not in req
+    plat.launcher.launch(run)
+    plat.cp.dispatcher.drain()
+    assert plat.state("execution_run", run) == "RUNNING" and plat.adapter.launches == 1 and calls[-1] == run
+
+
+def test_a_restart_from_a_recorded_checkpoint_names_it_and_its_bundle_or_refuses(plat, tmp_path):
+    """A RESTART from checkpoint seq > 0 carries the K1 `checkpoint` (seq, workspace commit, bundle digest) and
+    starts on the bundle that checkpoint recorded; a missing record or bundle refuses (fail closed)."""
+    from asmh.adapters.api import RequestBuilder
+    from asmh.core.api import Conflict
+    from tests.dev.k1_support import BUNDLE_DIGEST
+    impl, first, t = _requested(plat)
+    commit = "a" * 40
+    plat.eng.put_record("checkpoint", "art_01ARZ3NDEKTSV4RRFFQ69G5FCP",
+                        {"scope": "RUN", "key": first, "run_id": first, "task_id": impl, "seq": 2,
+                         "workspace_commit": commit, "context_bundle_digest": BUNDLE_DIGEST},
+                        project_id=plat.prj, actor={"id": "asmh-checkpoints", "kind": "service"},
+                        idempotency_key="cp-2")
+    r = {**thaw(plat.proj("execution_run", first).data), "mode": "RESTART", "restart_of": first, "checkpoint_seq": 2}
+    found = {BUNDLE_DIGEST: "bundle/1"}
+    b = RequestBuilder(plat.store, context=lambda run, task: {"ref": "fresh", "digest": "sha256:" + "f" * 64},
+                       credentials=lambda r: "h", policy_bundle=lambda r: {}, model=lambda t: ({}, "p"),
+                       workspace=lambda t: {"ref": "wt/1", "mode": "rw"}, checkpoint_context=found.get)
+    assert b._restart_checkpoint(r) == {"seq": 2, "workspace_commit": commit, "context_bundle_digest": BUNDLE_DIGEST}
+    with pytest.raises(Conflict, match="no RUN checkpoint 3"):
+        b._restart_checkpoint({**r, "checkpoint_seq": 3})
+    assert b._restart_checkpoint({**r, "checkpoint_seq": 0}) is None
+    from asmh.context.api import BundleStore
+    assert BundleStore().find(BUNDLE_DIGEST) is None
