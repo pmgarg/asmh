@@ -5209,17 +5209,23 @@
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-11.md",
     "tests/dev/test_verify_isolation.py",
-    "governance/handoffs/phase1-ws-d-batch-28.md"
+    "governance/handoffs/phase1-ws-d-batch-28.md",
+    "governance/handoffs/phase1-ws-d-batch-36.md",
+    "tests/dev/test_microvm_executor.py"
    ],
    "independent_review": null,
    "requirements": [
     "FR-VR-16"
    ],
    "code_refs": [
-    "asmh/verify/isolation.py",
+    "asmh/verify/guest/verify_agent.py",
+    "asmh/verify/guest/verify_init.sh",
     "asmh/verify/inproc_runner.py",
-    "asmh/verify/service.py",
-    "asmh/verify/protected_store.py"
+    "asmh/verify/isolation.py",
+    "asmh/verify/microvm.py",
+    "asmh/verify/microvm_selftest.py",
+    "asmh/verify/protected_store.py",
+    "asmh/verify/service.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_isolation.py::test_chk12_contract_check_passes",
@@ -5233,7 +5239,12 @@
     "tests/dev/test_verify_isolation.py::test_blackbox_correct_service_passes_and_wrong_one_fails",
     "tests/dev/test_verify_isolation.py::test_blackbox_service_that_never_listens_is_not_a_pass",
     "tests/dev/test_verify_isolation.py::test_blackbox_without_a_test_interface_is_unverifiable",
-    "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service"
+    "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service",
+    "tests/dev/test_microvm_executor.py::test_the_verification_rootfs_carries_every_guest_file_root_owned_and_the_mount_points",
+    "tests/dev/test_microvm_executor.py::test_without_kvm_or_pinned_artefacts_the_executor_is_unavailable_never_a_result",
+    "tests/dev/test_microvm_executor.py::test_a_widened_config_is_refused",
+    "tests/dev/test_microvm_executor.py::test_a_report_the_candidate_side_could_have_written_is_not_a_result",
+    "tests/dev/test_microvm_executor.py::test_the_relay_joins_a_driver_connection_to_the_candidate_test_interface_only"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-17",
@@ -5244,11 +5255,11 @@
    "integration_pending": [
     {
      "with": "A+B",
-     "item": "NFR-SE-01 / LLD C13.5: a Firecracker microVM verifier executor (asmh/security/sandbox.py profiles, KVM runner, CI job) replacing the Docker executor, which records isolation CONTAINER_NOT_MICROVM in its identity",
+     "item": "NFR-SE-01 / LLD C13.5: FirecrackerExecutor (asmh/verify/microvm.py) must run on the KVM runner: A adds .github/workflows/kvm-verify-executor.yml (python -m asmh.verify.microvm_selftest, verdict MICROVM_VERIFICATION_EXECUTOR_OK) and composes it in ControlPlane where KVM is configured",
      "exercise": "KVM runner job before phase 1 exit"
     }
    ],
-   "note": "batch 28: isolation class (CONTAINER_NOT_MICROVM) carried into the verification job, merge binding and verified baseline; Firecracker executor still owed"
+   "note": "batch 36 (review D7): FirecrackerExecutor (fresh microVM per call, isolation MICROVM) + KVM selftest CLI; stays IMPLEMENTED until the KVM runner selftest and exact-commit CI are recorded"
   },
   "S1.9.8": {
    "status": "CANDIDATE_READY",
