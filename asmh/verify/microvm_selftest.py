@@ -13,7 +13,10 @@ must happen:
   a candidate that tries to forge the runner's report at import time changes nothing (report owned by uid 0);
 * blackbox_pass / blackbox_not_ready: the candidate's HTTP service in its own VM, the protected test in the driver VM,
   joined only through the host vsock relay; a service that never listens is "not ready", never a PASS;
-* timeout: a candidate that does not finish is killed and reported as timed out.
+* timeout: a candidate that does not finish is killed and reported as timed out;
+* altered_rootfs / altered_kernel / altered_during_run (review CP15-08): on a COPY of the artefacts, a derived rootfs
+  or kernel changed after the identity was recorded refuses the next boot, and a rootfs changed while a VM runs
+  discards that step's result (ExecutorUnavailable, never a result).
 
 The report holds the executor identity (isolation MICROVM) and each cell's verdict; exit status 0 only if every cell
 matched.
@@ -27,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from asmh.verify.microvm import FirecrackerExecutor
+from asmh.verify.microvm import FirecrackerExecutor, sha256_file
 from asmh.verify.service import parse_junit
 
 CALC = "def add(a, b):\n    return a + b\n"
@@ -161,6 +164,55 @@ def run(ex: FirecrackerExecutor, work: Path) -> dict:
     return cells
 
 
+def tamper_cells(artefacts: Path, rootfs: Path, work: Path) -> dict:
+    import os
+    import shutil
+    import threading
+    from asmh.verify.service import ExecutorUnavailable
+    cells = {}
+    good = _tree(work / "t-good", {"calc/__init__.py": CALC})
+
+    def fresh(tag):
+        art = work / f"art-{tag}"
+        art.mkdir(parents=True)
+        for f in ("firecracker", "vmlinux"):
+            shutil.copy2(artefacts / f, art / f)
+        ex = FirecrackerExecutor(art, rootfs, work / f"vm-{tag}")
+        ex.identity()
+        return ex, art
+
+    def flip(path: Path):
+        os.chmod(path, 0o600)
+        with open(path, "r+b") as f:
+            f.seek(1 << 20)
+            b = f.read(1)
+            f.seek(1 << 20)
+            f.write(bytes([b[0] ^ 1]))
+
+    def refused(name, fn):
+        try:
+            res = fn()
+            cells[name] = {"ok": False, "detail": f"a result came back: exit {res.exit_code}"}
+        except ExecutorUnavailable as e:
+            cells[name] = {"ok": True, "detail": str(e)[:300]}
+        except Exception as e:
+            cells[name] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:600]}
+
+    ex, _art = fresh("rootfs")
+    flip(ex._rootfs)
+    refused("altered_rootfs", lambda: ex.build(good, ["true"], 30))
+    ex, art = fresh("kernel")
+    with open(art / "vmlinux", "ab") as f:
+        f.write(b"\0")
+    refused("altered_kernel", lambda: ex.build(good, ["true"], 30))
+    ex, _art = fresh("run")
+    t = threading.Timer(15.0, flip, args=(ex._rootfs,))
+    t.start()
+    refused("altered_during_run", lambda: ex.build(good, ["sleep", "30"], 60))
+    t.cancel()
+    return cells
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m asmh.verify.microvm_selftest")
     ap.add_argument("--artefacts", required=True)
@@ -171,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
         ex = FirecrackerExecutor(Path(a.artefacts), Path(a.rootfs), Path(td) / "vm")
         ident = ex.identity()
         cells = run(ex, Path(td) / "trees")
+        booted = {"rootfs_booted": sha256_file(ex._rootfs)}
+        cells["identity_is_booted_rootfs"] = {"ok": booted["rootfs_booted"] == ident["rootfs"], "detail": booted}
+        cells.update(tamper_cells(Path(a.artefacts), Path(a.rootfs), Path(td) / "tamper"))
     ok = all(c.get("ok") for c in cells.values())
     rep = {"verdict": "MICROVM_VERIFICATION_EXECUTOR_OK" if ok else "FAIL", "identity": ident, "cells": cells}
     Path(a.out).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")

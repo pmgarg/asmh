@@ -103,7 +103,12 @@ class Selection:
 
 class RuntimeCatalogue:
     def __init__(self, adapters: Iterable[AdapterBase], probes: ProbeLedger, *,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None,
+                 qualification_of: Callable[[Mapping[str, Any]], str | None] | None = None):
+        """`qualification_of(declaration)` -> why the runtime is not currently qualified in this composition, or None
+        (checkpoint 15 C1). When given, `select` never offers a runtime with a problem, so T03 (runtime_negotiable)
+        and R01 (RunLauncher) refuse it at the plane's own execution boundary, whoever drives the run."""
+        self.qualification_of = qualification_of
         self._decl: dict[str, Mapping[str, Any]] = {}
         self.adapters: dict[str, AdapterBase] = {}
         for a in adapters:
@@ -121,6 +126,11 @@ class RuntimeCatalogue:
     def declaration(self, adapter_digest: str) -> Mapping[str, Any] | None:
         return self._decl.get(adapter_digest)
 
+    def qualification_problem(self, decl: Mapping[str, Any] | None) -> str | None:
+        if decl is None:
+            return "runtime not registered in this catalogue"
+        return self.qualification_of(decl) if self.qualification_of is not None else None
+
     def select(self, task_data: Mapping[str, Any]) -> Selection:
         d = thaw(task_data)
         rejected = set(d.get("rejected_runtimes") or ())
@@ -135,6 +145,10 @@ class RuntimeCatalogue:
         reasons = []
         for decl in sorted(self._decl.values(), key=lambda x: (x["runtime"]["name"], x["adapter"]["digest"])):
             name = decl["runtime"]["name"]
+            why = self.qualification_problem(decl)
+            if why:
+                reasons.append(f"{name}: not qualified ({why})")
+                continue
             if name in rejected:
                 reasons.append(f"{name}: rejected for this task")
                 continue
@@ -235,7 +249,12 @@ class RunLauncher:
             return
         token = run.data.get("fencing_token")
         pid = run.data.get("project_id")
-        if not run.data.get("runtime"):
+        chosen = run.data.get("runtime")
+        if chosen:                    # selected before (e.g. by an earlier process): still qualified now? (C1)
+            why = self.catalogue.qualification_problem(self.catalogue.declaration(chosen.get("adapter_digest", "")))
+            if why:
+                raise PolicyDenied(f"R01 {run_id}: runtime {chosen.get('name')} not qualified: {why}")
+        if not chosen:
             sel = self.catalogue.select(task.data)
             if sel.runtime is None:
                 raise PreconditionFailed(f"R01: {sel.reason}")
@@ -546,7 +565,11 @@ class RequestBuilder:
     def __init__(self, store: StateStore, *, context: Callable, credentials: Callable, policy_bundle: Callable,
                  model: Callable, workspace: Callable, tools: Callable | None = None,
                  middleware: Callable | None = None, limits: Mapping[str, Any] | None = None, min_context_tokens: int = 8000,
-                 clock: Callable[[], datetime] | None = None, cancel_deadline_s: float = 30.0):
+                 clock: Callable[[], datetime] | None = None, cancel_deadline_s: float = 30.0,
+                 checkpoint_context: Callable[[str], str | None] | None = None):
+        """`checkpoint_context(digest)` -> the ref of the stored context bundle with that digest (BundleStore.find):
+        a RESTART run from a checkpoint starts on the bundle its checkpoint recorded (K1 s4)."""
+        self._checkpoint_context = checkpoint_context
         self._store = store
         self._clock, self._cancel_s = clock or (lambda: datetime.now(timezone.utc)), cancel_deadline_s
         self._ctx, self._cred, self._bundle, self._model, self._ws = context, credentials, policy_bundle, model, workspace
@@ -573,13 +596,28 @@ class RequestBuilder:
         lease = {"lease_id": t.get("lease_id"), "fencing_token": t.get("lease_token"),
                  "expires_at": rfc3339(datetime.fromtimestamp(t["lease_expires"], timezone.utc))}
         if op == "start":
+            mode, cp = r.get("mode", "START"), None
+            if mode == "RESTART":
+                cp = self._restart_checkpoint(r)
+                if cp is None:          # nothing was checkpointed (seq 0): the task's starting point = a plain START
+                    mode = "START"
+            if cp is not None:
+                ref = self._checkpoint_context(cp["context_bundle_digest"]) if self._checkpoint_context else None
+                if ref is None:
+                    raise Conflict(f"run {run_id}: the context bundle of checkpoint {cp['seq']} is not available: "
+                                   "no RESTART from it (fail closed)")
+                bundle = {"ref": ref, "digest": cp["context_bundle_digest"]}
+            else:
+                bundle = dict(self._ctx({**r, "id": run_id}, {**t, "id": task.entity_id}))
             start = {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
-                    "mode": r.get("mode", "START"), "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
-                    "context_bundle": dict(self._ctx({**r, "id": run_id}, {**t, "id": task.entity_id})), "credentials_handle": self._cred(r),
+                    "mode": mode, "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
+                    "context_bundle": bundle, "credentials_handle": self._cred(r),
                     "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
                     "model_profile": profile, "budget": dict(t.get("budget") or {}),
                     "workspace": dict(self._ws({**t, "id": task.entity_id})),
                     "limits": dict(self._limits)}
+            if cp is not None:
+                start["checkpoint"] = cp
             mw = self._middleware(t) if self._middleware is not None else None
             if mw is not None:
                 start["middleware_manifest"] = dict(mw)
@@ -593,6 +631,21 @@ class RequestBuilder:
             return {"run_id": run_id, "idempotency_key": idempotency_key, "reason": "control plane cancel",
                     "deadline": rfc3339(self._clock() + timedelta(seconds=self._cancel_s))}
         raise ValidationError(f"unknown K1 operation {op!r}")
+
+
+    def _restart_checkpoint(self, r: Mapping[str, Any]) -> dict[str, Any] | None:
+        """K1 start `checkpoint` of a RESTART run: the RUN checkpoint `checkpoint_seq` of the run it restarts
+        (record:checkpoint). None when nothing was checkpointed (seq 0); a seq without its record refuses."""
+        seq, of = int(r.get("checkpoint_seq") or 0), r.get("restart_of")
+        if seq <= 0 or not of:
+            return None
+        with self._store.read() as u:
+            recs = [p for p in u.projections.list("record:checkpoint")
+                    if p.data.get("scope") == "RUN" and p.data.get("key") == of and p.data.get("seq") == seq]
+        if len(recs) != 1 or not recs[0].data.get("workspace_commit"):
+            raise Conflict(f"RESTART of {of}: no RUN checkpoint {seq} recorded (fail closed)")
+        d = recs[0].data
+        return {"seq": seq, "workspace_commit": d["workspace_commit"], "context_bundle_digest": d["context_bundle_digest"]}
 
 
 def run_result_of(view: Any, task_data: Mapping[str, Any], run_id: str | None) -> Mapping[str, Any] | None:

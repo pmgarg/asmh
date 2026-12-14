@@ -11,7 +11,7 @@ import copy
 import hashlib
 import json
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from unittest import mock
 
 import pytest
@@ -27,7 +27,7 @@ from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, ar
                                 criteria_digest, execution_body, preregistration_body, register_head_body,
                                 resolve_batch, verify_preregistration)
 from asmh.evals.trials import TrialRegister
-from tests.dev.test_vertical_slice_protocol import _cred, _ready, _ten, all_qualified, approved, proto, trust
+from tests.dev.test_vertical_slice_protocol import HARNESS, _cred, _ready, _ten, all_qualified, approved, proto, trust
 
 BATCH = "batch-7"
 SERVICE = "asmh-evaluation-runner"
@@ -71,7 +71,7 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     body = preregistration_body(p, batch_id=BATCH, slice_ids=list(slices), budgets={a: 1000.0 for a in arms},
                                 arm_configurations=configurations(p, slices),
                                 qa_preparation_minutes={s: 30.0 for s in slices}, environment_digest=ENV,
-                                grading=grading_plan(p, slices), registrar=signer[0],
+                                grading=grading_plan(p, slices), harness_candidate=HARNESS, registrar=signer[0],
                                 registered_at="2026-12-14T08:00:00Z")
     if edit:
         edit(body)
@@ -79,6 +79,17 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     if after_sign:
         after_sign(rec["body"])
     return rec
+
+
+DONE_EVENT = {"seq": 41, "id": "evt_done", "ts": "2026-12-14T09:00:00+00:00"}   # the committed completion event
+SCALING = ("C", "D")         # the compute-scaling arms (BEST_OF_N, REFINEMENT): their spend matches F's budget (CP15-04)
+
+
+def scaling_usd(pre, arm: str) -> float:
+    """Per-trial model spend that makes a compute-scaling arm spend exactly its matched budget (2 human minutes and
+    0.25 infrastructure per trial at the protocol's rate of 75/hour)."""
+    n = sum(1 for e in pre.inventory if e["arm"] == arm)
+    return pre.budgets[arm] / n - 0.25 - 2.0 / 60.0 * 75.0
 
 
 def _pid(trial_id: str, prefix: str = "prj") -> str:
@@ -126,10 +137,11 @@ class World:
                                   outcome="DONE" if done else ("INFRA" if k is None else "STALLED"),
                                   infrastructure_failure=k is None, grading=g, isolation=conf["isolation"],
                                   model=conf["model"], model_id=conf["model_id"], controls=conf["controls"],
-                                  usage={"model_usd": 0.5, "recovered_usd": 0.0, "infra_usd": 0.25,
-                                         "optimisation_usd": 0.0},
+                                  usage={"model_usd": scaling_usd(self.pre, e["arm"]) if e["arm"] in SCALING
+                                         else 0.5, "recovered_usd": 0.0, "infra_usd": 0.25, "optimisation_usd": 0.0},
                                   human_minutes={"approval_review": 1.0 if human else 2.0, "fallback_qa": 0.0},
-                                  project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z")
+                                  project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z",
+                                  harness_candidate=HARNESS)
             if body_edit:
                 body_edit(body)
             rec = _sign(SERVICE, R.EVALUATION_SERVICE, EXECUTION_FORMAT, body)
@@ -146,7 +158,9 @@ class World:
                                    "candidate": CANDIDATE, "model_usd": 0.5, "provider_usd": 0.5,
                                    "recovered_usd": 0.0,
                                    "limits": {"outcome": body["outcome"] if done else None,
-                                              "completed_at": "2026-12-14T09:00:00+00:00" if done else None}}
+                                              "completed_at": "2026-12-14T09:00:00+00:00" if done else None,
+                                              "completion_event": dict(DONE_EVENT) if done else None},
+                                   "completion_event": dict(DONE_EVENT) if done else None}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
                     d = OperatorDecision(aid, "SPEC", "GRANT", {}, "sha256:" + "a" * 64)
@@ -195,7 +209,7 @@ def good(p):
 
 
 def _kw(p):
-    return dict(review=approved(p), qualifications=all_qualified(p))
+    return dict(review=approved(p), qualifications=all_qualified(p), trust=trust())
 
 
 # ---------------------------------------------------------------------------------------------- acceptance
@@ -345,7 +359,7 @@ def test_every_arm_and_ablation_ran_its_preregistered_configuration(p, arm, fiel
     (lambda s: s["facts"].update(verified_baseline="no verified baseline"), "completion facts"),
     (lambda s: s["model_provenance"].update(run_x="TEST_DOUBLE"), "recorded model provenance"),
     (lambda s: s.update(model_provenance={}), "recorded model provenance"),
-    (lambda s: s.update(isolation=["CONTAINER_NOT_MICROVM"]), "verification evidence isolation"),
+    (lambda s: s.update(isolation=["CONTAINER_NOT_MICROVM"]), "execution isolation"),
     (lambda s: s.update(provider_usd=3.0), "provider_usd"),
     (lambda s: s.update(recovered_usd=0.4), "recovered_usd"),
     (lambda s: s["model_ids"].update({next(iter(s["model_ids"])): "another-model"}), "recorded model ids"),
@@ -353,6 +367,11 @@ def test_every_arm_and_ablation_ran_its_preregistered_configuration(p, arm, fiel
     (lambda s: s.update(limits=None), "no durable trial limits"),
     (lambda s: s.update(limits={"outcome": "WALL_LIMIT", "completed_at": None}), "committed outcome WALL_LIMIT"),
     (lambda s: s["facts"].pop("no_open_approvals"), "complete inventory"),
+    (lambda s: s.update(completion_event={**DONE_EVENT, "id": "evt_other"}), "committed completion event"),
+    (lambda s: s.update(completion_event=None), "committed completion event"),
+    (lambda s: s["limits"].update(completed_at="2026-12-14T08:00:00+00:00"), "committed completion event"),
+    (lambda s: s["limits"].update(round_open=3), "interrupted work"),
+    (lambda s: s["limits"].update(wait_open_at="2026-12-14T08:30:00+00:00"), "interrupted work"),
     (lambda s: s["evaluation"].update(registration="sha256:" + "2" * 64), "registered project"),
     (lambda s: s["evaluation"].update(protocol_digest="sha256:" + "2" * 64), "registered project"),
 ])
@@ -499,7 +518,7 @@ def test_costs_are_recomputed_from_the_executions_audit_and_qa_preparation(p, go
     rec = World(p, body_edit=lambda b: b["usage"].update(recovered_usd=0.1) if b["arm"] == "C" else None).seal()
     res = rec.resolve()
     c_trials = sum(1 for e in rec.pre.inventory if e["arm"] == "C")
-    assert res.records["C"].model_and_infra_usd == pytest.approx(0.85 * c_trials)
+    assert res.records["C"].model_and_infra_usd == pytest.approx((scaling_usd(rec.pre, "C") + 0.35) * c_trials)
     assert {v["recovered_usd"] for t, v in res.executions.items() if ":C:" in t} == {0.1}
 
 
@@ -665,3 +684,135 @@ def test_a_rewritten_register_that_breaks_a_write_rule_is_refused_at_load(p, tmp
     path.write_text("\n".join(_rechain(lines)) + "\n")
     with pytest.raises(PolicyDenied, match=why):
         TrialRegister.load(BATCH, path, preregistration=w.pre)
+
+
+# ---------------------------------------------------------------------------------------------- CP15-01 isolation
+from asmh.security.api import FIRECRACKER_SHA256 as FC, KERNEL_SHA256 as KERNEL  # noqa: E402  the real pins
+
+
+def _iso_record(run_id: str, pid: str, *, signed: Mapping[str, Any] | None = None, **over) -> dict:
+    """`signed`: changes made before the identity digest (a consistent record); `over`: changes after it."""
+    d = {"run_id": run_id, "project_id": pid, "status": "EXITED", "isolation_class": "MICROVM",
+         "executor": "firecracker", "firecracker": {"version": "1.x", "sha256": FC}, "kernel": {"sha256": KERNEL},
+         "rootfs": {"sha256": "sha256:" + "0f" * 32, "source_image": "asmh-pi-runtime:dev"},
+         "guest_files": {"/init": "sha256:" + "1a" * 32},
+         "vm": {"vcpu": 2, "mem_mib": 2048, "network": "none", "boot_args": "ro", "drives": [], "vsock_ports": [1]},
+         "config_digest": "sha256:" + "c0" * 32}
+    d.update(signed or {})
+    d["identity_digest"] = results.record_digest({k: d.get(k) for k in results._ISO_IDENTITY_KEYS})
+    d.update(over)
+    return d
+
+
+def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
+    """Re-review CP15-01: an agent run counts as MICROVM only from B's sandbox-manager record of what it actually
+    booted: written by the manager alone (every version), EXITED, MICROVM on firecracker with the pinned firecracker
+    and kernel digests, identity digest recomputing. A run without a record, a record by anyone else, still BOOTING,
+    a container class, other artifacts or an edited identity is not MICROVM. Verification in a microVM never makes
+    the agent runs so."""
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _pid("iso")
+    mgr = dict(results.SANDBOX_MANAGER)
+    R = {n: _pid(n, "run") for n in ("run_ok", "run_ok2", "run_b", "run_c", "run_k", "run_i", "run_n", "run_w")}
+    cases = {
+        "ok": (_iso_record(R["run_ok"], pid), mgr, "MICROVM"),
+        "booting": (_iso_record(R["run_b"], pid, status="BOOTING"), mgr, "UNAUTHENTICATED:isolation record status BOOTING"),
+        "container": (_iso_record(R["run_c"], pid, isolation_class="CONTAINER_NOT_MICROVM"), mgr, "CONTAINER_NOT_MICROVM"),
+        "kernel": (_iso_record(R["run_k"], pid, kernel={"sha256": "sha256:" + "00" * 32}), mgr, "UNAUTHENTICATED:booted"),
+        "identity": (_iso_record(R["run_i"], pid, rootfs={"sha256": "sha256:" + "ee" * 32}), mgr,
+                     "UNAUTHENTICATED:identity digest"),
+        "network": (_iso_record(R["run_n"], pid, signed={"vm": {"vcpu": 2, "mem_mib": 2048, "network": "tap0", "boot_args": "ro",
+                                                     "drives": [], "vsock_ports": [1]}}), mgr,
+                    "UNAUTHENTICATED:agent VM had a network device"),
+        "other writer": (_iso_record(R["run_w"], pid), {"id": "builder", "kind": "service"},
+                         "UNAUTHENTICATED:isolation record not written"),
+    }
+    for n, (data, actor, _) in enumerate(cases.values()):
+        eng.put_record(results.RUN_ISOLATION_RECORD, data["run_id"], data, project_id=pid, actor=actor,
+                       idempotency_key=f"iso{n}")
+    # a later version by another actor taints a record the manager wrote first
+    eng.put_record(results.RUN_ISOLATION_RECORD, R["run_ok2"], _iso_record(R["run_ok2"], pid), project_id=pid, actor=mgr,
+                   idempotency_key="iso-a")
+    eng.put_record(results.RUN_ISOLATION_RECORD, R["run_ok2"], _iso_record(R["run_ok2"], pid), project_id=pid,
+                   actor={"id": "mallory", "kind": "service"}, idempotency_key="iso-b", expected_version=1)
+    with eng.store.read() as u:
+        recs = results._run_isolation_records(u, pid)
+    for name, (data, _, want) in cases.items():
+        assert results._agent_run_isolation(recs.get(data["run_id"])).startswith(want), name
+    assert results._agent_run_isolation(recs[R["run_ok2"]]).startswith("UNAUTHENTICATED:isolation record not written")
+    assert results._agent_run_isolation(None) == "UNAUTHENTICATED:no isolation record"
+    with mock.patch.object(results, "_microvm_pins", lambda: None):          # no pins composed: fail closed
+        assert results._agent_run_isolation(recs[R["run_ok"]]).startswith("UNAUTHENTICATED:booted")
+
+
+def test_a_verification_job_is_isolated_only_through_its_signed_evidence():
+    """Re-review CP15-01: a verification job's isolation is D's executor identity for the environment digest its
+    SIGNED evidence binds; the job's own isolation string is never evidence. No store, no evidence, evidence of
+    another environment or unreadable evidence: unauthenticated."""
+    env = "sha256:" + "ab" * 32
+    cp = SimpleNamespace(engine=None)
+    iso = lambda engine, pid, d: "MICROVM" if d == env else "UNDECLARED"          # noqa: E731
+
+    class Store:
+        def __init__(self, recs):
+            self.recs = recs
+
+        def get(self, eid):
+            if eid not in self.recs:
+                raise KeyError(eid)
+            return self.recs[eid]
+
+    job = {"environment_digest": env, "isolation": "MICROVM"}
+    obs = {"observed": [{"evidence_id": "ev1"}, {"evidence_id": "ev2"}]}
+    good = Store({"ev1": {"environment_digest": env}, "ev2": {"environment_digest": env}})
+    assert results._verification_isolation(cp, "p", good, job, obs, iso) == "MICROVM"
+    assert results._verification_isolation(cp, "p", None, job, obs, iso).startswith("UNAUTHENTICATED")
+    assert results._verification_isolation(cp, "p", good, job, {"observed": []}, iso).startswith("UNAUTHENTICATED")
+    other = Store({"ev1": {"environment_digest": env}, "ev2": {"environment_digest": "sha256:" + "cd" * 32}})
+    assert "another environment" in results._verification_isolation(cp, "p", other, job, obs, iso)
+    assert "unreadable" in results._verification_isolation(cp, "p", Store({"ev1": {"environment_digest": env}}),
+                                                           job, obs, iso)
+
+
+@pytest.mark.parametrize("detail, why", [
+    ({"run:run_1": "UNAUTHENTICATED:no isolation record", "verification:t1": "MICROVM"}, "UNAUTHENTICATED"),
+    ({"run:run_1": "CONTAINER_NOT_MICROVM", "verification:t1": "MICROVM"}, "CONTAINER_NOT_MICROVM"),
+    ({"run:run_1": "MICROVM", "verification:t1": "UNDECLARED"}, "UNDECLARED"),
+])
+def test_a_microvm_verification_never_qualifies_agent_runs_that_were_not(p, detail, why):
+    """CP15-01 at the resolver: one execution of the project that is not authenticated MICROVM keeps the trial
+    DESCRIPTIVE, whatever the verification ran in."""
+    w = World(p).seal()
+    for st in w.state.values():
+        st["isolation"], st["isolation_detail"] = sorted(set(detail.values())), dict(detail)
+    res = w.resolve()
+    assert any("execution isolation" in x and why in x for x in res.problems), res.problems[:3]
+    assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
+
+
+def test_the_conductor_declares_the_held_out_protected_inputs_before_any_work():
+    """Re-review CP15 (C4): the evaluation side declares the slice's QA reference criteria and grader material
+    (counts and digests only) for the project before the trial's first round; a restart with the same material adds
+    no version, other material is a new version that later context scans must match."""
+    from asmh.context.api import PROTECTED_DECLARATION
+    from asmh.evals.conductor import Conductor
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _pid("protected-inputs")
+    material = {"qa": ["criterion one", "criterion two"], "grader": [b"hidden test body"]}
+    c = Conductor(SimpleNamespace(engine=eng), pid, human=None,
+                  protected_inputs=lambda p: (material["qa"], material["grader"]))
+
+    def declared():
+        with eng.store.read() as u:
+            return u.projections.get(f"record:{PROTECTED_DECLARATION}", pid)
+
+    c._declare_protected_inputs()
+    first = declared()
+    assert first is not None and first.version == 1
+    assert first.data["qa_reference_criteria"]["count"] == 2 and first.data["grader_material"]["count"] == 1
+    assert "criterion one" not in json.dumps(thaw(first.data))          # digests only, never the material
+    c._declare_protected_inputs()                                       # restart, same material
+    assert declared().version == 1
+    material["grader"] = [b"hidden test body", b"another"]
+    c._declare_protected_inputs()
+    assert declared().version == 2 and declared().data["grader_material"]["count"] == 2

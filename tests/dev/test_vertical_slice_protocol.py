@@ -66,16 +66,28 @@ def approved(p: dict, reviewer: str = "Prateek", decision: str = "APPROVED", clo
 
 
 EVIDENCE: dict = {}          # the evaluation service's evidence store of the tests: digest -> signed evidence record
+HARNESS = {"commit": "a1" * 20, "tree": "b2" * 20}     # the exact harness candidate the slices are qualified on
+QENV = "sha256:" + "e" * 64                             # the benchmark environment (as preregistered in the batch)
+REPO = "pmgarg/asmh"
+
+
+def ci_run(run_id: int = 1, conclusion: str = "success", path: str = ".github/workflows/ci.yml",
+           commit: str = HARNESS["commit"], **over) -> dict:
+    """A workflow run as GET repos/{repo}/actions/runs/{id} reports it."""
+    return {"id": run_id, "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}", "status": "completed",
+            "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": REPO}, **over}
 
 
 def evidence_record(p: dict, sid: str, item: str, result: str = "PASS", *, signer="asmh-evaluation-runner",
-                    role=R.EVALUATION_SERVICE, edit=None) -> str:
-    """Sign one qualification evidence record, keep it in EVIDENCE and return its digest (the evidence ref)."""
+                    role=R.EVALUATION_SERVICE, edit=None, run=None) -> str:
+    """Generate one qualification evidence record from a (synthetic) workflow run, sign it, keep it in EVIDENCE and
+    return its digest (the evidence ref). The result is derived from the run's conclusion (CP15-03)."""
     from asmh.core.api import record_digest
-    from asmh.evals.protocol import qualification_evidence_body
-    body = qualification_evidence_body(p, sid, item, result=result, observed_at="2026-12-13T17:00:00Z",
-                                       source={"kind": "CI_RUN", "ref": f"https://github.com/pmgarg/asmh/actions/runs/1#{item}",
-                                               "commit": "f" * 40})
+    from asmh.evals.protocol import qualification_evidence_from_run
+    body = qualification_evidence_from_run(p, sid, item, run=run or ci_run(conclusion="success" if result == "PASS"
+                                                                           else "failure"),
+                                           repository=REPO, candidate=HARNESS, environment_digest=QENV,
+                                           observed_at="2026-12-13T17:00:00Z")
     if edit:
         edit(body)
     entry, cred = _cred(signer, role)
@@ -85,11 +97,12 @@ def evidence_record(p: dict, sid: str, item: str, result: str = "PASS", *, signe
     return ref
 
 
-def qualified(p: dict, sid: str, evidence_of="store", **over) -> SliceQualification:
+def qualified(p: dict, sid: str, evidence_of="store", candidate=None, environment=QENV, **over) -> SliceQualification:
     s = next(s for s in p["slices"] if s["id"] == sid)
     items = {i: ("PASS", evidence_record(p, sid, i)) for i in qualification_items(s)}
     items.update(over)
-    body = slice_qualification_body(p, sid, items, qualified_at="2026-12-13T18:00:00Z")
+    body = slice_qualification_body(p, sid, items, qualified_at="2026-12-13T18:00:00Z",
+                                    candidate=candidate or HARNESS, environment_digest=environment)
     entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
     rec = {"format": "asmh-slice-qualification/1", "body": body,
            "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
@@ -120,6 +133,115 @@ def test_slice_qualification_evidence_must_resolve_to_a_signed_record_for_that_i
         assert len(probs) == 1 and item in probs[0] and "authoritative" in probs[0], (why, probs)
     probs = qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", evidence_of=None))
     assert len(probs) == len(qualification_items(p["slices"][0])) and all("authoritative" in x for x in probs)
+
+
+
+def test_verified_authority_objects_changed_after_verification_authorise_nothing():
+    """Re-review CP15-02: a verified slice qualification, protocol review, owner preregistration and audit clearance
+    are sealed deep-immutable snapshots with a content digest re-checked where used. An item result or evidence ref
+    changed after verification (by object.__setattr__ or dataclasses.replace, which copies the seal), or a nested
+    mutable value, makes the object unverified; nested mappings cannot be mutated at all."""
+    import dataclasses
+    from asmh.core.api import freeze
+    p = _ready(proto())
+    item = qualification_items(p["slices"][0])[0]
+    q = qualified(p, "SLICE-1")
+    assert q.verified and qualification_problems(p, "SLICE-1", q) == []
+    with pytest.raises(TypeError):
+        q.items[item] = ("FAIL", "x")                                     # nested mapping is immutable
+    other_ref = evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(observed_at="2026-12-13T17:45:00Z"))
+    changes = {
+        "item result": dict(items=freeze({**q.items, item: ("FAIL", q.items[item][1])})),
+        "evidence ref": dict(items=freeze({**q.items, item: ("PASS", other_ref)})),
+        "resolved set": dict(resolved=frozenset()),
+        "candidate": dict(candidate=freeze({"commit": "0" * 40, "tree": "0" * 40})),
+        "environment": dict(environment_digest="sha256:" + "0" * 64),
+        "signers": dict(signers=()),
+        "mutable items": dict(items={**q.items}),
+    }
+    for why, kw in changes.items():
+        replaced = dataclasses.replace(q, **kw)
+        assert not replaced.verified, why
+        assert "not a signed evaluation-service record" in qualification_problems(p, "SLICE-1", replaced)[0], why
+        q2 = qualified(p, "SLICE-1")
+        for k, v in kw.items():
+            object.__setattr__(q2, k, v)
+        assert not q2.verified, why
+    r = approved(p)
+    assert r.verified
+    with pytest.raises(PolicyDenied, match="not a verified owner-signed record"):
+        run_authorised(p, dataclasses.replace(r, decision="APPROVED", reviewed_at="2026-12-14T00:00:00Z"), "SLICE-1", q)
+    with pytest.raises(PolicyDenied, match="not a verified owner-signed record"):
+        run_authorised(p, dataclasses.replace(r, protocol_digest=protocol_digest(p), reviewer="someone"), "SLICE-1", q)
+    c = cleared(p=p)
+    assert c.verified and not dataclasses.replace(c, blocked_trials=frozenset({"trial-1"})).verified
+    assert not dataclasses.replace(c, audit_minutes=c.audit_minutes + 1).verified
+    object.__setattr__(c, "blocked_trials", frozenset({"x"}))
+    assert not c.verified
+
+
+def test_qualification_evidence_is_generated_from_the_observed_run_for_the_exact_candidate():
+    """Re-review CP15-03: qualification evidence is generated from the actual workflow run (as the GitHub API reports
+    it) or a stored qualification report, never from a stated result. The run must be completed, of this repository,
+    on the harness candidate's exact commit; the result is PASS exactly when its conclusion is success; KVM_RUN means
+    a kvm-* workflow. Resolution re-checks that the signed source justifies the signed result for the qualification's
+    own candidate and environment."""
+    from asmh.core.api import record_digest
+    from asmh.evals.protocol import (QUALIFICATION_REPORT_FORMAT, qualification_evidence_from_report,
+                                     qualification_evidence_from_run)
+    p = _ready(proto())
+    item = qualification_items(p["slices"][0])[0]
+    kw = dict(repository=REPO, candidate=HARNESS, environment_digest=QENV, observed_at="2026-12-13T17:00:00Z")
+    body = qualification_evidence_from_run(p, "SLICE-1", item, run=ci_run(path=".github/workflows/kvm-role-sandbox.yml"),
+                                           **kw)
+    assert body["result"] == "PASS" and body["source"]["kind"] == "KVM_RUN" and body["candidate"] == HARNESS
+    assert qualification_evidence_from_run(p, "SLICE-1", item, run=ci_run(conclusion="failure"), **kw)["result"] == "FAIL"
+    refused = {
+        "another commit": ci_run(commit="c3" * 20),
+        "not completed": ci_run(status="in_progress"),
+        "another repository": ci_run(repository={"full_name": "someone/else"}),
+        "foreign url": ci_run(html_url="https://example.com/runs/1"),
+        "no conclusion": ci_run(conclusion=None),
+    }
+    for why, run in refused.items():
+        with pytest.raises(PolicyDenied):
+            qualification_evidence_from_run(p, "SLICE-1", item, run=run, **kw)
+    with pytest.raises(PolicyDenied, match="harness candidate"):
+        qualification_evidence_from_run(p, "SLICE-1", item, run=ci_run(), **{**kw, "candidate": {"commit": "x"}})
+    # resolution: the signed source must justify the signed result for this qualification's candidate and environment
+    bad = {
+        "result edited over a failed run": evidence_record(p, "SLICE-1", item, run=ci_run(conclusion="failure"),
+                                                           edit=lambda b: b.update(result="PASS")),
+        "KVM claimed for a CI workflow": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(kind="KVM_RUN")),
+        "run of another commit": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(head_sha="d4" * 20)),
+        "url of another run": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(run_id=2)),
+        "another candidate": evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(
+            candidate={"commit": HARNESS["commit"], "tree": "f" * 40})),
+        "another environment": evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(
+            environment_digest="sha256:" + "1" * 64)),
+    }
+    for why, ref in bad.items():
+        probs = qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", ref)}))
+        assert len(probs) == 1 and item in probs[0] and "authoritative" in probs[0], (why, probs)
+    # a qualification for another candidate or environment than its evidence: nothing resolves
+    assert len(qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", candidate={"commit": "c3" * 20,
+                                                                                      "tree": HARNESS["tree"]}))) \
+        == len(qualification_items(p["slices"][0]))
+    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", environment="sha256:" + "2" * 64))
+    # a stored qualification report: resolved by re-reading the report itself
+    report = {"format": QUALIFICATION_REPORT_FORMAT, "item": item, "slice_id": "SLICE-1", "candidate": HARNESS,
+              "environment_digest": QENV, "verdict": "PASS", "cells": {"x": "PASS"}}
+    EVIDENCE[record_digest(report)] = report
+    rb = qualification_evidence_from_report(p, "SLICE-1", item, report=report, observed_at="2026-12-13T17:10:00Z")
+    entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
+    EVIDENCE[record_digest(rb)] = {"format": "asmh-qualification-evidence/1", "body": rb, "signature": cred.sign(rb),
+                                   "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}}
+    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", record_digest(rb))})) == []
+    forged = {**report, "verdict": "FAIL"}
+    EVIDENCE[record_digest(rb)]["body"] = rb          # unchanged record; now the stored report differs
+    EVIDENCE[record_digest(report)] = forged
+    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", record_digest(rb))}))
+    EVIDENCE[record_digest(report)] = report
 
 
 REGISTER_DIGEST = "sha256:" + "e" * 64
@@ -384,7 +506,8 @@ def _ready(p):
 
 def _records(p, arms=None, **over):
     arms = arms or ["F", "A", "B", "C", "D", "E", *[ab["id"] for s in p["slices"] for ab in s["ablations"]]]
-    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV, HB) for x in arms}
+    # the compute-scaling arms C and D spend their matched budget (62.5 + 30 minutes at 75/hour = 100, CP15-04)
+    recs = {x: ArmRecord(100.0, 62.5 if x in ("C", "D") else 50.0, 30.0, 0.0, ENV, HB) for x in arms}
     for k, v in over.items():
         recs[k] = v
     return recs
@@ -450,7 +573,7 @@ def test_acceptance_only_with_review_bound_to_this_digest():
                    qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
     from tests.dev.test_trial_results import World
     close = World(p, grade=lambda e: 4).seal().resolve()      # every arm completes every trial: no difference
-    r = analyse(p, None, None, resolved=close, review=good, qualifications=all_qualified(p))
+    r = analyse(p, None, None, resolved=close, review=good, qualifications=all_qualified(p), trust=trust())
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "NO_DIFFERENCE" for c in r["comparisons"])
 
 
@@ -468,12 +591,35 @@ def test_infrastructure_failures_count_as_zero():
     ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV, HB)}, "not matched"),
     ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV, {**HB, "approval_review": 60.0})}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
     ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV, HB)}, "finite"),
+    ({"C": ArmRecord(100.0, 40.0, 30.0, 0.0, ENV, HB)}, "matched spend"),          # best-of-N spent 77.5 of 100
+    ({"D": ArmRecord(100.0, 20.0, 30.0, 0.0, ENV, HB)}, "matched spend"),          # refinement stopped early
 ])
 def test_budget_and_environment_equivalence_enforced(over, why):
     p = _ready(proto())
     with pytest.raises(PolicyDenied) as e:
         analyse(p, _scores(p), _records(p, **over))
     assert any(why in i for i in e.value.extensions["issues"]), e.value.extensions
+
+
+
+def test_matched_spend_applies_to_the_compute_scaling_arms_and_caps_the_others():
+    """Owner decision 2026-12-14 (CP15-04): every arm is allocated F's budget (within 5%); the compute-scaling arms
+    (BEST_OF_N, REFINEMENT) must also spend within 5% of it; every other arm only may not exceed it by more than 5%,
+    so an arm that finishes early is never padded. The rule is part of the protocol (its digest changes)."""
+    p = _ready(proto())
+    recs = _records(p, A=ArmRecord(100.0, 5.0, 10.0, 0.0, ENV, {**HB, "approval_review": 10.0}),     # 17.5 of 100
+                    C=ArmRecord(100.0, 58.0, 30.0, 0.0, ENV, HB),                                    # 95.5: within 5%
+                    D=ArmRecord(100.0, 67.0, 30.0, 0.0, ENV, HB))                                    # 104.5: within 5%
+    analyse(p, _scores(p), recs)
+    for arm, spent in (("C", 60.0), ("D", 110.0)):
+        with pytest.raises(PolicyDenied) as e:
+            analyse(p, _scores(p), {**recs, arm: ArmRecord(100.0, spent - 37.5, 30.0, 0.0, ENV, HB)})
+        assert any("matched spend" in i and f"arm {arm}" in i for i in e.value.extensions["issues"])
+    q = proto()
+    del q["budget"]["matched_spend_kinds"]
+    assert any("matched_spend_kinds" in x for x in check_protocol(q))
+    q["budget"]["matched_spend_kinds"] = ["BEST_OF_N"]
+    assert any("matched_spend_kinds" in x for x in check_protocol(q))
 
 
 def test_unset_review_rate_blocks_accounting_and_runs():

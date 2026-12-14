@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime
 from types import MappingProxyType
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -114,12 +115,14 @@ def expected_inventory(p: Mapping[str, Any], batch_id: str, slice_ids: Sequence[
 def preregistration_body(p: Mapping[str, Any], *, batch_id: str, slice_ids: Sequence[str],
                          budgets: Mapping[str, float], arm_configurations: Mapping[str, Mapping[str, Any]],
                          qa_preparation_minutes: Mapping[str, float], environment_digest: str,
-                         grading: Mapping[str, Any], registrar: str, registered_at: str) -> dict:
+                         grading: Mapping[str, Any], harness_candidate: Mapping[str, str], registrar: str,
+                         registered_at: str) -> dict:
     """What the owner signs before the batch: the exact trial inventory, each arm's budget and configuration (its
     settings and their digest, isolation class, model provenance and model id, mandatory controls), the one
     benchmark environment digest every trial runs in (M02), and the frozen grading of every task: the grader
     identity and, per task, the hidden suite digest and the digest of its criterion ids (M03; the criteria themselves
-    are protected inputs)."""
+    are protected inputs), and the exact harness candidate {commit, tree} every trial runs (CP15-03: the slice
+    qualifications must be for it)."""
     from asmh.evals.protocol import protocol_digest
     return {"format_body": PREREG_FORMAT, "batch_id": batch_id, "protocol_digest": protocol_digest(p),
             "slices": sorted(slice_ids), "inventory": expected_inventory(p, batch_id, sorted(slice_ids)),
@@ -127,7 +130,7 @@ def preregistration_body(p: Mapping[str, Any], *, batch_id: str, slice_ids: Sequ
             "arm_configurations": {k: thaw(v) for k, v in sorted(arm_configurations.items())},
             "qa_preparation_minutes": {k: float(v) for k, v in sorted(qa_preparation_minutes.items())},
             "environment_digest": environment_digest, "grading": thaw(grading),
-            "registrar": registrar, "registered_at": registered_at}
+            "harness_candidate": thaw(harness_candidate), "registrar": registrar, "registered_at": registered_at}
 
 
 def arm_configuration(settings: Mapping[str, Any], *, model_id: str, isolation: str = REQUIRED_ISOLATION,
@@ -154,11 +157,14 @@ class Preregistration:
     digest: str
     environment_digest: str = ""
     grading: Mapping[str, Any] = field(default_factory=FrozenDict)
+    harness_candidate: Mapping[str, str] = field(default_factory=FrozenDict)
+    snapshot_digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
     def verified(self) -> bool:
-        return self._seal is _SEALED
+        from asmh.evals.protocol import snapshot_intact
+        return snapshot_intact(self, _SEALED, "snapshot_digest")
 
     def entry(self, trial_id: str) -> Mapping[str, Any] | None:
         return next((e for e in self.inventory if e["trial_id"] == trial_id), None)
@@ -255,9 +261,12 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
         raise PolicyDenied("trial preregistration: QA preparation minutes are required for exactly its slices")
     if not body.get("registered_at"):
         raise PolicyDenied("trial preregistration: registration time required")
-    return Preregistration(str(body["batch_id"]), body["protocol_digest"], tuple(sorted(slices)),
-                           freeze(body["inventory"]), freeze(budgets), freeze(confs), freeze(qa), record_digest(body),
-                           body["environment_digest"], freeze(g), _seal=_SEALED)
+    from asmh.evals.protocol import _candidate, seal_snapshot
+    cand = _candidate(body.get("harness_candidate"))
+    return seal_snapshot(Preregistration(str(body["batch_id"]), body["protocol_digest"], tuple(sorted(slices)),
+                                         freeze(body["inventory"]), freeze(budgets), freeze(confs), freeze(qa),
+                                         record_digest(body), body["environment_digest"], freeze(g), freeze(cand)),
+                         _SEALED, "snapshot_digest")
 
 
 # ------------------------------------------------------------------ per-trial execution (N03, N04)
@@ -265,7 +274,8 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
                    environment_digest: str, outcome: str, infrastructure_failure: bool,
                    grading: Mapping[str, Any] | None, isolation: str, model: str, model_id: str,
                    controls: Sequence[str], usage: Mapping[str, float], human_minutes: Mapping[str, float],
-                   project_id: str | None, service: str, completed_at: str) -> dict:
+                   project_id: str | None, service: str, completed_at: str,
+                   harness_candidate: Mapping[str, str]) -> dict:
     """What the evaluation service that ran and graded one trial signs. `grading` is the criterion-level result of
     the frozen grader: {grader, suite_digest, task, candidate (the exact product commit graded), criteria: {id: PASS |
     FAIL}}. No score is signed: the binary primary endpoint and the descriptive coverage are derived from the criteria
@@ -279,7 +289,8 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
             "model_id": model_id, "controls": sorted(controls),
             "usage": {k: float(usage.get(k, 0.0)) for k in USAGE_KEYS},
             "human_minutes": {k: float(human_minutes.get(k, 0.0)) for k in PER_TRIAL_PARTS},
-            "project_id": project_id, "service": service, "completed_at": completed_at}
+            "project_id": project_id, "service": service, "completed_at": completed_at,
+            "harness_candidate": thaw(harness_candidate)}
 
 
 def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
@@ -311,6 +322,8 @@ def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
         raise PolicyDenied(f"trial execution: human minutes are exactly {list(PER_TRIAL_PARTS)} >= 0")
     if not _SHA.match(str(body.get("environment_digest"))) or not body.get("outcome"):
         raise PolicyDenied("trial execution: outcome and environment digest required")
+    from asmh.evals.protocol import _candidate
+    _candidate(body.get("harness_candidate"))
     return body
 
 
@@ -352,6 +365,8 @@ class ResolvedBatch:
     clearance: Any
     population_digest: str
     count: int
+    harness_candidate: Mapping[str, str] = field(default_factory=FrozenDict)   # CP15-03: the preregistered harness
+    environment_digest: str = ""                                               # and its one environment (M02)
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -363,7 +378,8 @@ class ResolvedBatch:
                 "outcomes": thaw(self.outcomes), "executions": thaw(self.executions), "problems": list(self.problems),
                 "clearance": getattr(self.clearance, "completion_digest", None),
                 "blocked": sorted(getattr(self.clearance, "blocked_trials", ())),
-                "population_digest": self.population_digest, "count": self.count}
+                "population_digest": self.population_digest, "count": self.count,
+                "harness_candidate": thaw(self.harness_candidate), "environment_digest": self.environment_digest}
 
     @property
     def verified(self) -> bool:
@@ -439,6 +455,9 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
         missing = sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
         if missing:
             problems.append(f"trial {t}: mandatory controls {missing} not in force (M01, N04)")
+        if thaw(body.get("harness_candidate")) != thaw(pre.harness_candidate):
+            problems.append(f"trial {t}: ran harness {body.get('harness_candidate')}, not the batch's preregistered "
+                            f"candidate {thaw(pre.harness_candidate)} (CP15-03)")
         if body["environment_digest"] != pre.environment_digest:
             problems.append(f"trial {t}: ran in environment {body['environment_digest']}, the batch's preregistered "
                             f"environment is {pre.environment_digest} (M02)")
@@ -501,7 +520,8 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
                                  for a, ts in d.items()})
     res = ResolvedBatch(pre.batch_id, pre.protocol_digest, pre.slices, register.digest, pre.digest,
                         by_index(scores), by_index(cover), MappingProxyType(dict(records)), freeze(outcomes), freeze(evidence),
-                        tuple(problems), clearance, batch.population_digest, len(register))
+                        tuple(problems), clearance, batch.population_digest, len(register),
+                        pre.harness_candidate, pre.environment_digest)
     object.__setattr__(res, "digest", record_digest(res.content()))
     object.__setattr__(res, "_seal", _SEALED)
     return res
@@ -540,7 +560,9 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
         out.append(f"trial {trial_id}: recorded model ids of its runs {dict(ids)} are not {body.get('model_id')}")
     iso = set(st.get("isolation") or ())
     if iso != {body["isolation"]}:
-        out.append(f"trial {trial_id}: verification evidence isolation {sorted(iso)} is not {body['isolation']}")
+        bad = {k: v for k, v in (st.get("isolation_detail") or {}).items() if v != body["isolation"]}
+        out.append(f"trial {trial_id}: execution isolation {sorted(iso)} is not {body['isolation']} for every agent "
+                   f"run and verification job (CP15-01){': ' + str(dict(list(bad.items())[:3])) if bad else ''}")
     g = body.get("grading") or {}
     if not body["infrastructure_failure"] and g.get("candidate") != st.get("candidate"):
         out.append(f"trial {trial_id}: graded candidate {g.get('candidate')} is not the project's verified product "
@@ -553,11 +575,99 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
                    f"(completion outside the authorised limits is never DONE: M08)")
     elif body["outcome"] == OUTCOMES_DONE and not lim.get("completed_at"):
         out.append(f"trial {trial_id}: no committed completion time within the trial's limits (M08)")
+    elif body["outcome"] == OUTCOMES_DONE and (not lim.get("completion_event")
+                                               or st.get("completion_event") != lim.get("completion_event")
+                                               or _ts(lim["completion_event"].get("ts")) != _ts(lim.get("completed_at"))):
+        out.append(f"trial {trial_id}: the completion time is not the committed completion event of project {pid} "
+                   f"(CP15-05)")
+    if lim and (lim.get("round_open") or lim.get("wait_open_at")):
+        out.append(f"trial {trial_id}: interrupted work of project {pid} was never reconciled (CP15-05)")
     for k in ("provider_usd", "recovered_usd"):
         mine = body["usage"]["model_usd" if k == "provider_usd" else k]
         if not _usd(st.get(k)) or abs(float(st[k]) - mine) > 1e-6:
             out.append(f"trial {trial_id}: {k} {st.get(k)} in the budget ledger, {mine} in the execution record (M08)")
     return out
+
+
+RUN_ISOLATION_RECORD = "run_isolation"          # B's sandbox manager: what each agent run actually booted (CP15-01)
+SANDBOX_MANAGER = {"id": "asmh-sandbox-manager", "kind": "service"}
+_ISO_IDENTITY_KEYS = ("isolation_class", "executor", "firecracker", "kernel", "rootfs", "guest_files", "vm",
+                      "config_digest")
+
+
+def _microvm_pins() -> tuple[str, str] | None:
+    """The pinned Firecracker and guest-kernel digests (asmh.security.api). None when the composition does not
+    provide them: then no agent run is authenticated as MICROVM (fail closed)."""
+    try:
+        from asmh.security.api import FIRECRACKER_SHA256, KERNEL_SHA256
+    except ImportError:
+        return None
+    return FIRECRACKER_SHA256, KERNEL_SHA256
+
+
+def _sandbox_isolation_problems(d: Mapping[str, Any]) -> list[str]:
+    """B's own rule for an EXITED microVM record of an agent run (asmh.security.api.isolation_problems: EXITED,
+    MICROVM, pinned firecracker and kernel, identity digest recomputes, no network device)."""
+    from asmh.security.api import isolation_problems
+    return list(isolation_problems(d))
+
+
+def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
+    """Every run's latest record:run_isolation, from the event history: {run id: {data, by_manager}}. `by_manager`
+    is True only when every version of that record was committed by the sandbox manager service."""
+    out: dict[str, dict] = {}
+    for ev in u.events.since(0, project_id=project_id):
+        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        if pr.get("entity_type") != f"record:{RUN_ISOLATION_RECORD}":
+            continue
+        rid = str(pr.get("entity_id"))
+        prev = out.get(rid, {"by_manager": True})
+        actor = thaw(ev.envelope.get("actor")) or {}
+        out[rid] = {"data": thaw(pr.get("data") or {}),
+                    "by_manager": prev["by_manager"] and {k: actor.get(k) for k in ("id", "kind")} == SANDBOX_MANAGER}
+    return out
+
+
+def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
+    """MICROVM only for a run whose isolation record was written by the sandbox manager alone, reached EXITED, names
+    MICROVM on firecracker with the pinned firecracker and kernel digests, whose identity digest recomputes and whose
+    VM had no network device (B's isolation_problems, applied to every agent run)."""
+    if rec is None:
+        return "UNAUTHENTICATED:no isolation record"
+    d = rec["data"]
+    if not rec["by_manager"]:
+        return "UNAUTHENTICATED:isolation record not written by the sandbox manager"
+    if d.get("isolation_class") != REQUIRED_ISOLATION:       # e.g. B's CONTAINER record of a container sandbox
+        return str(d.get("isolation_class") or "UNDECLARED")
+    if d.get("status") != "EXITED":
+        return f"UNAUTHENTICATED:isolation record status {d.get('status')}"
+    pins = _microvm_pins()
+    if pins is None or d.get("executor") != "firecracker" or ((d.get("firecracker") or {}).get("sha256"),
+                                                              (d.get("kernel") or {}).get("sha256")) != pins:
+        return "UNAUTHENTICATED:booted artifacts are not the pinned firecracker and kernel"
+    if d.get("identity_digest") != record_digest({k: d.get(k) for k in _ISO_IDENTITY_KEYS}):
+        return "UNAUTHENTICATED:identity digest does not recompute"
+    problems = _sandbox_isolation_problems(d)
+    if problems:
+        return "UNAUTHENTICATED:" + "; ".join(problems)
+    return REQUIRED_ISOLATION
+
+
+def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[str, Any], obs: Mapping[str, Any],
+                            isolation_of: Any) -> str:
+    """A verification job's isolation: its every observed evidence id must verify in B's evidence store and bind the
+    job's environment digest; the class is then D's executor identity recorded for that digest. The isolation string
+    in the job alone is never evidence."""
+    env = job.get("environment_digest")
+    ids = [o.get("evidence_id") for o in obs.get("observed") or [] if isinstance(o, Mapping) and o.get("evidence_id")]
+    if store is None or not ids or not env:
+        return "UNAUTHENTICATED:no signed evidence for the verification job"
+    try:
+        if any((store.get(e) or {}).get("environment_digest") != env for e in ids):
+            return "UNAUTHENTICATED:signed evidence binds another environment"
+    except Exception:                          # NotFound, rejected signature, revoked ...: fail closed
+        return "UNAUTHENTICATED:signed evidence unreadable"
+    return isolation_of(cp.engine, project_id, env)
 
 
 def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
@@ -568,7 +678,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     record:verified_baseline of the highest sequence) and the project's model spend in the budget ledger, split into
     provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
     from asmh.adapters.api import model_provenance_of
-    from asmh.evals.conductor import LIMITS_RECORD, completion_facts
+    from asmh.evals.conductor import LIMITS_RECORD, completion_facts, event_of
     from asmh.verify.api import isolation_of
     with cp.store.read() as u:
         view = ReadView(u)
@@ -577,9 +687,10 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             return {}
         runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
         provs = {r: thaw(model_provenance_of(view, r)) for r in sorted(runs)}
-        envs = sorted({str((thaw(t.data.get("verification_job")) or {}).get("environment_digest") or "")
-                       for t in u.projections.list("task") if t.data.get("project_id") == project_id
-                       and t.data.get("verification_job")})
+        jobs = [(t.entity_id, thaw(t.data.get("verification_job")) or {}, thaw(t.data.get("obligation_set")) or {})
+                for t in u.projections.list("task") if t.data.get("project_id") == project_id
+                and t.data.get("verification_job")]
+        run_iso = _run_isolation_records(u, project_id)
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
         recovered = sum(float(((r.data.get("actual") or {}).get("cost_usd")) or 0.0)
@@ -589,16 +700,33 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
                  if b.data.get("project_id") == project_id]
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
-    # D's reader: the executor identity recorded for the digest the signed evidence binds; UNDECLARED unless it
-    # hashes to that digest (re-review N04)
-    iso = sorted({isolation_of(cp.engine, project_id, d) if d else "UNDECLARED" for d in envs})
+    ce = ((thaw(lim.data) if lim else {}) or {}).get("completion_event") or {}
+    completion = event_of(cp.store, project_id, str(ce.get("id"))) if ce.get("id") else None
+    # CP15-01: the isolation of EVERY execution of the project, each from authenticated evidence: every agent run from
+    # B's sandbox manager record of what it booted, every verification job from its signed evidence and D's executor
+    # identity for the environment digest that evidence binds. Anything unauthenticated is named as such.
+    detail = {f"run:{r}": _agent_run_isolation(run_iso.get(r)) for r in sorted(runs)}
+    store = cp.evidence_store_of(project_id) if getattr(cp, "evidence_store_of", None) else None
+    for tid, job, obs in jobs:
+        detail[f"verification:{tid}"] = _verification_isolation(cp, project_id, store, job, obs, isolation_of)
+    iso = sorted(set(detail.values()) | ({"NO_AGENT_RUN"} if not runs else set())
+                 | ({"NO_VERIFICATION_JOB"} if not jobs else set()))
     spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
     base = max(bases, key=lambda b: b.get("sequence", -1), default=None)
     return {"evaluation": evaluation, "facts": completion_facts(cp, project_id),
             "model_provenance": {r: str(v.get("model_source") or "UNRECORDED") for r, v in provs.items()},
             "model_ids": {r: str(v["model_id"]) for r, v in provs.items() if v.get("model_id")},
-            "isolation": iso, "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
+            "isolation": iso, "isolation_detail": detail,
+            "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
+            "completion_event": completion,
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
+
+
+def _ts(v: Any) -> Any:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def resolved_problems(p: Mapping[str, Any], resolved: Any, slice_ids: Sequence[str]) -> list[str]:

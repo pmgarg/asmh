@@ -51,6 +51,14 @@ def policy_scope_binds(registry: Any) -> Callable[[Any, str], Mapping[str, Any] 
     return provider
 
 
+def _cite(d: Mapping[str, Any], decided: Callable[[Mapping[str, Any]], None],
+          execute: Callable[[Mapping[str, Any]], T]) -> Callable[[Mapping[str, Any]], T]:
+    def run(action: Mapping[str, Any]) -> T:
+        decided(d)
+        return execute(action)
+    return run
+
+
 class PolicyEnforcementPoint:
     def __init__(self, engine: PolicyEngine, *, approvals: Any = None,
                  rejection_limit: int = DEFAULT_REJECTION_LIMIT):
@@ -58,8 +66,14 @@ class PolicyEnforcementPoint:
             raise ValueError("rejection_limit must be at least 1")
         self.engine, self.approvals, self.rejection_limit = engine, approvals, rejection_limit
 
-    def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T]) -> T:
+    def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T], *,
+                decided: Callable[[Mapping[str, Any]], None] | None = None) -> T:
+        """`decided(decision)` (optional) receives the logged decision that authorises the execution, just before
+        `execute` runs (callers that must cite the decision, e.g. the dependency controller, bind its id)."""
         d = self.engine.decide(inp)
+        cite = decided if decided is not None else (lambda _d: None)
+        if d["decision"] in ("ALLOW", "MODIFY"):
+            execute = _cite(d, cite, execute)
         if d["decision"] == "ALLOW":
             return execute(inp["action"])
         if d["decision"] == "MODIFY":
@@ -69,7 +83,7 @@ class PolicyEnforcementPoint:
             self._recheck_modified(inp, m, d)
             return execute(m)
         if d["decision"] == "ASK":
-            return self._ask(inp, d, execute)
+            return self._ask(inp, d, execute, cite)
         if d["decision"] == "DEFER":
             raise Deferred("the action is deferred", decision=d)
         run_id = (inp.get("subject") or {}).get("run_id")
@@ -91,13 +105,15 @@ class PolicyEnforcementPoint:
                                             and again["modified_action"]["params"] == m["params"]):
             return
         raise PolicyDenied("the modified action is not authorised when decided again", decision=dict(again))
-    def _ask(self, inp: Mapping[str, Any], d: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T]) -> T:
+    def _ask(self, inp: Mapping[str, Any], d: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T],
+             cite: Callable[[Mapping[str, Any]], None] = lambda _d: None) -> T:
         if self.approvals is None:
             raise ApprovalRequired("the action needs an approval", decision=d)
         a, project = inp["action"], inp["project"]["id"]
         from asmh.policy.approvals import binds_digest
-        if self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"],
-                                     binds_digest(ask_binds(d))):
+        gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], binds_digest(ask_binds(d)))
+        if gid:
+            cite({**d, "approval_id": gid})                # the decision plus the grant that authorises this execution
             return execute(a)
         prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"])
         if prior and prior[1] in ("DENIED", "EXPIRED"):

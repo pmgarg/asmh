@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Sequence
 
 DOCKER = os.environ.get("ASMH_DOCKER", "docker")
+# The isolation this launcher gives a run (CP15-01): a container, never a microVM. A launcher with the same interface
+# (B's Firecracker agent-VM launcher, asmh.security) has KIND "microvm"; the adapter's start check requires the run's
+# recorded sandbox backend to be of the launcher's kind.
+KIND = "container"
 SUPPORTED_DOCKER_MAJOR = range(20, 40)          # runtime version range this layer supports (C11.3)
 
 
