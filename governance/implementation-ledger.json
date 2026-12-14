@@ -3647,7 +3647,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3661,7 +3661,12 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-17.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-17.md",
+    "commit": "873b673c4d1b4c9a794a3ee227268dadb2ab57ed",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49388880793",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49388880727"
+    ]
    },
    "requirements": [
     "NFR-SE-01",
