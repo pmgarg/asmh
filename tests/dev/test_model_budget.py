@@ -17,9 +17,11 @@ def e(run, reserved, usd=None, ws="EXIT"):
     return {"run": run, "purpose": "p", "workstream": ws, "reserved_usd": reserved, "usd": usd}
 
 
-def test_real_ledger_is_valid_and_owner_capped_at_75():
+def test_real_ledger_is_valid_and_owner_capped_at_97():
+    """Owner cards: USD 75 (2026-12-12 09:45 UTC), raised to USD 97 (2026-12-14 16:19 UTC) for the expiring credit."""
     d = json.loads((ROOT / "governance/budget/model-spend.json").read_text())
-    assert mb.lint(d) == [] and d["cap_usd"] == 75.0 and "09:45" in d["cap_decision"]
+    assert mb.lint(d) == [] and d["cap_usd"] == 97.0
+    assert "09:45" in d["cap_decision"] and "2026-12-14 16:19 UTC" in d["cap_decision"]
 
 
 def test_open_reservations_count_in_full_and_actuals_replace_them():
