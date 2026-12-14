@@ -81,3 +81,9 @@ __all__ += ["DependencyController", "DependencyOutcome", "PypiRegistry"]
 from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
 
 __all__ += ["SignerDeployment"]
+from asmh.security.signer import LiveKeyRegister  # noqa: F401,E402
+from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService,  # noqa: F401,E402
+                                          RemoteSigner, retire_project_keys)
+from asmh.security.dep_sources import PYPI_ORG, GuardedFetcher, RegistrySource  # noqa: F401,E402
+__all__ += ["LiveKeyRegister", "Principal", "ProjectKeyring", "ProjectKms", "ProjectSigningService", "RemoteSigner",
+            "retire_project_keys", "PYPI_ORG", "GuardedFetcher", "RegistrySource"]

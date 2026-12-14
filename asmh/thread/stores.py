@@ -168,6 +168,9 @@ class EvidenceStore:
     def append_revocation(self, envelope: Mapping[str, Any]) -> str:
         v = self.verifier.verify_revocation(envelope)
         rec = v.record
+        if getattr(v, "key_project", None) not in (None, self.project_id):
+            raise PolicyDenied(f"revocation signed with project {v.key_project}'s key refused by the store of "
+                               f"{self.project_id} (re-review CP16-05)")
         self.get(rec["evidence_id"])                 # this project's, verified (NotFound otherwise)
         new = self._conn.execute("SELECT 1 FROM evidence WHERE record_id = ?", (rec["revocation_id"],)).fetchone() is None
         self._insert((rec["revocation_id"], "REVOCATION", rec["evidence_id"], "", None, v.signer_identity,
