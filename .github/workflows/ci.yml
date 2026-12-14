@@ -41,15 +41,25 @@ jobs:
           HEAD_BRANCH: ${{ github.head_ref }}
           BASE_BRANCH: ${{ github.base_ref }}
         run: python3 -I tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
-  python:
+  python-shard:
+    # The developer and acceptance suite in 4 parallel shards (owner 2026-12-14 18:14 UTC: CI wall time). The shards
+    # split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json) and together run every
+    # file exactly once; each refuses any skip or xfail. The required check stays `python` (below), green only when
+    # every shard is green.
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Import contract (LLD-0.1)
+        if: matrix.shard == 0
         run: uv run --frozen lint-imports --no-cache
       - name: Generated artifacts are in sync (K5 examples, models, K2 tables)
+        if: matrix.shard == 0
         run: |
           uv run --frozen python tools/gen_k5_examples.py
           uv run --frozen python tools/gen_models.py
@@ -65,9 +75,21 @@ jobs:
         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
         run: if [ -f asmh/verify/images/browser/build.sh ]; then bash asmh/verify/images/browser/build.sh; fi
-      - name: Developer and acceptance tests (no skips or xfails allowed; grader tests may not skip)
-        env: { ASMH_REQUIRE_GRADER: "1" }
-        run: uv run --frozen python tools/run_tests.py
+      - name: Developer and acceptance tests, shard ${{ matrix.shard }}/4 (no skips or xfails allowed; grader tests may not skip)
+        env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
+        run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: "test-results-${{ matrix.shard }}", path: "test-results-${{ matrix.shard }}.xml" }
+  python:
+    # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
+    needs: python-shard
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All test shards passed
+        env: { RESULT: "${{ needs.python-shard.result }}" }
+        run: test "$RESULT" = success
   eval-corpus:
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
     # Brownfield tasks run third-party code only inside the offline runner image (--network none, no capabilities).
@@ -128,7 +150,9 @@ jobs:
     # Review 2026-12-12 item 2: a PR into main runs the full validator on GitHub's merge ref (the exact merge result of
     # the PR head with current main); stacked PRs between workstream branches keep the fast checks. Branch protection
     # "require branches to be up to date" keeps that merge result current at promotion.
-    if: github.event_name != 'pull_request' || github.base_ref == 'main'
+    # Owner 2026-12-14 18:14 UTC (CI wall time): plain branch pushes run the fast validator above; the full validator
+    # runs on every PR into main, on main itself, nightly and on manual dispatch.
+    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
