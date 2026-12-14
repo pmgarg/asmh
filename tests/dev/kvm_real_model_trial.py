@@ -144,7 +144,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
     p = op = None
     try:
-        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w", merges=True,
+        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=1500, work=work / "w", merges=True,
                                  policy_registry=base_registry, pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
                                  real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),

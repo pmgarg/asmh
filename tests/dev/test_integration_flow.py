@@ -2846,7 +2846,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0} if runtime.real_model
+                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
                                                   else {"wait": lambda s: None}),
                             **p.authority)
     if p.world is not None:
