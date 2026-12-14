@@ -2380,6 +2380,7 @@ class PiRuntime:
         from tests.dev.test_runflow import MODEL
         self.p, self.script = p, script
         rm = self.real_model
+        model_doc = MODEL if rm is None else {**MODEL, "model_id": rm.get("model_id", MODEL["model_id"])}
         if rm is None:
             self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
             gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
@@ -2393,8 +2394,8 @@ class PiRuntime:
                 gateway = rm["tap"](gateway)
         self.trial.bind(p.cp, model_gateway_for=gateway,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
-                        model=lambda task: (MODEL, PROFILE),
-                        profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
+                        model=lambda task: (model_doc, PROFILE),
+                        profile_document={**model_doc, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
                         repo_of=lambda pid: p.product_repo,

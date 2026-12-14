@@ -28,14 +28,21 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B'
 from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
-MODEL_ID = "claude-haiku-5-5"
-PRICE = (0.10, 0.50, 0.50, 2.50, 100_000)      # as tools/pi_smoke.py (USD per million tokens)
+# The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
+# (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
+PRICES = {
+    "claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50, 100_000),     # as tools/pi_smoke.py
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
+}
+MODEL_ID = os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5"
+assert MODEL_ID in PRICES, f"unknown model {MODEL_ID!r}: add its list price to PRICES first"
 
 
 def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
-    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICE)}, budget,
+    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID])}, budget,
                                                   lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     ledger = json.loads((Path(__file__).resolve().parents[2] / "governance/budget/model-spend.json").read_text())
@@ -46,7 +53,8 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
             calls.append(g)
             return g
         return build
-    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget}
+    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget,
+            "model_id": MODEL_ID}
 
 
 def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
