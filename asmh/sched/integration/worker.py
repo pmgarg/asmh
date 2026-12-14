@@ -43,24 +43,16 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, new_id, thaw
-from asmh.sched.integration.controller import IntegrationController, MergeChecks
+from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, IntegrationController, MergeChecks,
+                                               is_dependency_manifest)
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
 from asmh.verify.api import design_compilation as _compilation
 
-DEPENDENCY_MANIFESTS = ("requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "poetry.lock", "uv.lock",
-                        "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "go.sum",
-                        "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "pom.xml", "build.gradle")
 INTENT_DONE = ("CONFIRMED", "RECONCILED")
 INTENT_FAILED = ("ABORTED", "MISMATCH")
-
-
-def is_dependency_manifest(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return any(name == m or (m == "requirements" and name.startswith("requirements") and name.endswith(".txt"))
-               for m in DEPENDENCY_MANIFESTS)
 
 
 def monitor_findings(task_data: Mapping) -> list[str]:
@@ -80,7 +72,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  product_validation_of: Callable[[str], Callable[[str, str], tuple] | None] | None = None,
                  undeclared_dependencies_of: Callable[[str, str], list] | None = None,
                  constraint_graph_of: Callable[[str, str], str | None] | None = None,
-                 host_of: Callable[[str], Any] | None = None, target_branch: str = "main") -> MergeChecks:
+                 host_of: Callable[[str], Any] | None = None, target_branch: str = "main",
+                 dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -208,10 +201,20 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                            "(fail closed)"), None
         return True, "the current design declares no product interface: nothing runnable to validate", None
 
+    def dependencies(task_id: str, tree: str) -> list:
+        """Review CP16-04: B's dependency controller on the EXACT merge tree (``dependency_check_of(pid)`` ->
+        ``merge_check(tree, subject=...)``); [] = every declared dependency is admitted."""
+        pid = (data(task_id) or {}).get("project_id")
+        check = dependency_check_of(pid) if pid else None
+        if check is None:
+            return [f"no dependency controller for project {pid!r}: the merge tree cannot be checked (fail closed)"]
+        return list(check(tree, subject={"kind": "task", "id": task_id, "project_id": pid}))
+
     return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
                        product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
-                       isolation=isolation)
+                       isolation=isolation,
+                       dependencies=dependencies if dependency_check_of is not None else None)
 
 
 class IntegrationWorker:
@@ -296,4 +299,5 @@ class IntegrationWorker:
         return {"action": "WAITING", "intent": mr.intent, "reason": f"MERGE intent is {st}"}
 
 
-__all__ = ["DEPENDENCY_MANIFESTS", "IntegrationWorker", "RUNTIME_INTERFACE_KINDS", "is_dependency_manifest", "merge_checks"]
+__all__ = ["DEPENDENCY_MANIFESTS", "DEPS_FILE", "IntegrationWorker", "RUNTIME_INTERFACE_KINDS", "is_dependency_manifest",
+           "merge_checks"]
