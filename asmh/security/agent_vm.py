@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
 
@@ -258,6 +258,84 @@ def isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
     if (rec.get("vm") or {}).get("network") != "none":
         out.append("agent VM had a network device")
     return out
+
+
+# ------------------------------------------------------------------------- builder exposure (re-review CP17-03)
+def exposed_host_paths(spec: RunSpec) -> list[str]:
+    """Every host path an agent VM booted from `spec` can read or write: each mounted directory or file (copied into
+    a drive image) and each host socket forwarded over vsock (and its directory). Nothing else on the host reaches
+    the guest: no network, a read-only rootfs built from the image, the spec and status drives made per run.
+    `_boot` records this list in the run's isolation record (`vm.exposed_host_paths`, inside the identity digest)."""
+    out: set[str] = set()
+    for m in spec.mounts:
+        out.add(os.path.realpath(m["host"]))
+        if m["kind"] == "sockets":
+            out.update(os.path.realpath(str(s)) for s in Path(m["host"]).iterdir() if s.is_socket())
+    return sorted(out)
+
+
+def exposure_problems(exposed: Iterable[str], store_dir: str | os.PathLike) -> list[str]:
+    """Host paths among `exposed` that are the protected store, inside it, or above it (a mount of a parent exposes
+    the store). Paths are compared after resolving links."""
+    store = os.path.realpath(store_dir)
+    out = []
+    for p in exposed:
+        rp = os.path.realpath(p)
+        if rp == store or rp.startswith(store.rstrip("/") + "/") or store.startswith(rp.rstrip("/") + "/") \
+                or rp == "/":
+            out.append(f"{p} exposes {store}")
+    return out
+
+
+def run_exposure(rec: Mapping[str, Any] | None) -> list[str]:
+    """The exposed host paths of an actual agent run, from its isolation record (authenticated by the identity
+    digest the resolver recomputes). A record without the list cannot show its exposure: refused."""
+    paths = ((rec or {}).get("vm") or {}).get("exposed_host_paths")
+    if not isinstance(paths, list) or not all(isinstance(x, str) for x in paths):
+        raise ValidationError("the isolation record does not list the run's exposed host paths (fail closed)")
+    return list(paths)
+
+
+STORE_PROBE = r'''
+import hashlib, json, os, sys
+name, digest, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+hits, scanned = [], 0
+for root, dirs, files in os.walk("/", onerror=lambda e: None):
+    dirs[:] = [d for d in dirs if os.path.join(root, d) not in ("/proc", "/sys", "/dev")]
+    for f in files:
+        p = os.path.join(root, f)
+        scanned += 1
+        try:
+            if f == name:
+                hits.append(p); continue
+            if os.path.islink(p) or os.path.getsize(p) != size:
+                continue
+            with open(p, "rb") as fh:
+                if "sha256:" + hashlib.sha256(fh.read()).hexdigest() == digest:
+                    hits.append(p)
+        except OSError:
+            pass
+print("PROBE " + json.dumps({"hits": hits, "scanned": scanned}), flush=True)
+'''
+
+
+def probe_store_unreachable(runtime: "MicrovmRuntime", image: str, flags: Sequence[str], *, canary: Path,
+                            timeout: float = 900) -> dict[str, Any]:
+    """KVM probe: boot one agent VM of `image` with exactly `flags` (the adapter's real run flags for a builder
+    role) and search the whole guest filesystem for the canary file of the protected store, by name and by content
+    digest. `reachable` is True when the guest found it; a probe that does not complete is reported as such and must
+    count as reachable (fail closed). Also returns the static `exposure_problems` of the same flags."""
+    data = Path(canary).read_bytes()
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    spec = parse_flags(flags)
+    code, out = runtime.run_once(image, ["python3", "-c", STORE_PROBE, Path(canary).name, digest, str(len(data))],
+                                 list(flags), timeout)
+    lines = [ln for ln in out.splitlines() if ln.startswith("PROBE ")]
+    res = json.loads(lines[-1][6:]) if lines and code == 0 else None
+    return {"completed": res is not None, "reachable": res is None or bool(res["hits"]),
+            "hits": (res or {}).get("hits"), "scanned": (res or {}).get("scanned"), "exit": code,
+            "exposure_problems": exposure_problems(exposed_host_paths(spec), Path(canary).parent),
+            **({} if res is not None else {"output": out[-1000:]})}
 
 
 # --------------------------------------------------------------------------------------------- the runtime
@@ -562,7 +640,8 @@ class MicrovmRuntime:
                       "drives": [{"drive_id": x["drive_id"], "guest_path": x["guest_path"],
                                   "read_only": x["read_only"], **({"sha256": x["sha256"]} if "sha256" in x else {})}
                                  for x in drives],
-                      "vsock_ports": [s["port"] for s in sockets]},
+                      "vsock_ports": [s["port"] for s in sockets],
+                      "exposed_host_paths": exposed_host_paths(spec)},
                "config_digest": record_digest(cfg), "host": self.host, "booted_at": _now()}
         rec["identity_digest"] = identity_digest(rec)
         if sha256_file(rootfs) != rootfs_sha:

@@ -21,7 +21,9 @@ The run is an `execution_run` in a real engine: the runtime writes record:run_is
 exercise resolves it with `isolation_problems` (pins, identity digest, no network). It then alters the cached rootfs
 and shows the runtime rebuilds it instead of booting it, that a VM destroyed while it runs is recorded FAILED (never
 left BOOTING), and that a run on a rootfs changed during the run ends
-TAMPERED, never EXITED. No model calls, no secrets. Report: <out>/agent-vm.json. Exit status non-zero on any failure.
+TAMPERED, never EXITED. Re-review CP17-03: a protected store is searched for from inside a builder-flagged VM (by
+name and content digest) and must be unreachable, while the same probe finds it once it is mounted, and the run's
+recorded exposed host paths never include the store or a parent of it. No model calls, no secrets. Report: <out>/agent-vm.json. Exit status non-zero on any failure.
 """
 from __future__ import annotations
 
@@ -280,6 +282,28 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
         else:
             report["failures"].append(f"start run4: {err}")
         for s in servers4:
+            s.close()
+
+        # 5. re-review CP17-03: a protected store (hidden variants) is unreachable from a builder-flagged agent VM,
+        #    searched from inside the guest by name and content digest; the same probe with the store mounted finds
+        #    it (the probe is sensitive), and the run's recorded exposure names no path inside or above the store
+        store = work / "protected-variants"
+        store.mkdir()
+        canary = store / f"asmh-canary-{os.urandom(6).hex()}.json"
+        canary.write_bytes(os.urandom(64).hex().encode())
+        _rid5, _ws5, flags5, servers5 = fresh_run("run5")
+        p_out = av.probe_store_unreachable(rt, image, flags5, canary=canary)
+        p_in = av.probe_store_unreachable(rt, image, flags5 + ["-v", f"{store}:/asmh/leak:ro"], canary=canary)
+        exposure = av.run_exposure(rec)
+        report["protected_store_probe"] = {"builder_flags": p_out, "store_mounted_control": p_in,
+                                           "run1_exposure_problems": av.exposure_problems(exposure, store)}
+        if not p_out["completed"] or p_out["reachable"] or p_out["exposure_problems"]:
+            report["failures"].append(f"protected store reachable from the builder VM: {p_out}")
+        if not p_in["completed"] or not p_in["reachable"] or not p_in["exposure_problems"]:
+            report["failures"].append(f"the probe did not find a mounted store (insensitive): {p_in}")
+        if av.exposure_problems(exposure, store) or not exposure:
+            report["failures"].append(f"run1's recorded exposure: {exposure}")
+        for s in servers5:
             s.close()
         return report
     finally:
