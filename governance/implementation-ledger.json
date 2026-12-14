@@ -3071,7 +3071,7 @@
    ]
   },
   "S1.3.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_crash_recovery.py",
     "governance/handoffs/phase1-ws-a-batch-16.md",
@@ -3102,7 +3102,10 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md",
+    "commit": "8ec19d3e41350bda5488463fbe9397dbca3b6d97",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49159079113",
+    "note": "exact commit = PR 49 head (checkpoint 14, merged as main e408590, same tree 7278514); core change on ws-a-core 50cae34 (ref phase1/ws-a-cp14b)"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
@@ -3153,7 +3156,7 @@
    ]
   },
   "S1.3.4": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_budget_ledger.py",
     "governance/handoffs/phase1-ws-a-batch-14.md",
@@ -3189,7 +3192,10 @@
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
-    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md"
+    "handoff": "governance/handoffs/phase1-ws-exit-review-13.md",
+    "commit": "8ec19d3e41350bda5488463fbe9397dbca3b6d97",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49159079113",
+    "note": "exact commit = PR 49 head (checkpoint 14, merged as main e408590, same tree 7278514); core change on ws-a-core 50cae34 (ref phase1/ws-a-cp14b)"
    },
    "evidence_scope": "COMPONENT",
    "integration_pending": [
