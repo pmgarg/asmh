@@ -599,6 +599,17 @@ class DesignStageController:
                     cov = derive_coverage(comp, crit) if comp is not None and crit else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
                 rework.append((kind, rec.entity_id, dig, apr, findings, n))
+            # CR-0016 amendment 1 (PROPOSED; real-model run 49402337268): the same bounded rework for a DISCOVERY
+            # approval DENIED for the project's current discovery report (subject = the project, bound to
+            # discovery_report_digest). The approval's own checks stay with its decider; findings are left empty.
+            pj = view.projection("project", project_id)
+            ddig = thaw(pj.data).get("discovery_report_digest") if pj is not None and pj.state == "DISCOVERY" else None
+            apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
+            if apr is not None and not self._live_task(view, project_id, "DISCOVERY") \
+                    and view.projection(f"record:{REWORK_RECORD}", rework_id(project_id, project_id, ddig)) is None:
+                n = sum(1 for p in view.projections(f"record:{REWORK_RECORD}")
+                        if p.data.get("project_id") == project_id and p.data.get("kind") == "DISCOVERY")
+                rework.append(("DISCOVERY", project_id, ddig, apr, {}, n))
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
                 prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
@@ -640,12 +651,12 @@ class DesignStageController:
         return out
 
     @staticmethod
-    def _denied(view, project_id: str) -> dict[tuple[str, str], str]:
-        """(artifact, digest) -> the DENIED REVIEW approval of exactly that digest."""
+    def _denied(view, project_id: str, *, kind: str = "REVIEW") -> dict[tuple[str, str], str]:
+        """(subject, digest) -> the DENIED approval of `kind` of exactly that digest."""
         out = {}
         for a in view.projections("approval"):
             d = thaw(a.data)
-            if d.get("kind") == "REVIEW" and d.get("project_id") == project_id and a.state == "DENIED":
+            if d.get("kind") == kind and d.get("project_id") == project_id and a.state == "DENIED":
                 for dg in (d.get("binds") or {}).get("artifact_digests") or ():
                     out[((d.get("subject") or {}).get("id"), dg)] = a.entity_id
         return out
@@ -674,8 +685,8 @@ class DesignStageController:
         self.engine.put_record(REWORK_RECORD, rework_id(project_id, rid, dig), body, project_id=project_id,
                                actor=self.requested_by, idempotency_key=f"rework:{rid}:{dig}", expected_version=0,
                                then=then)
-        return (f"stage {kind} escalated: review of {rid} denied after {n} rework tasks" if escalate
-                else f"rework {kind} task {body_task[0] if body_task else ''} for denied review of {rid}")
+        return (f"stage {kind} escalated: approval of {rid} denied after {n} rework tasks" if escalate
+                else f"rework {kind} task {body_task[0] if body_task else ''} for denied approval of {rid}")
 
     @staticmethod
     def _author(u, rec) -> str | None:
