@@ -1,0 +1,66 @@
+# EXIT (checkpoint 16 review, section 5): ONE real-model composed development run on the owner's self-hosted KVM
+# runner: the composed phase 1 trial (agent runs in B's microVMs, verification on D's microVM executor) with the
+# provider behind B's budgeted gateway (tests/dev/kvm_real_model_trial.py). Development evidence only, never a qualified
+# result. Manual dispatch ONLY (never push or pull_request, so fork code never reaches the owner's machine). The model
+# key stays on the runner (~/.config/asmh/anthropic-api-key) and is read at call time, never as an argument or env
+# value. Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json; the aggregate cap is
+# checked first and the run refuses a budget above USD 5 (the owner's no-approval limit).
+name: real-model-trial
+on:
+  workflow_dispatch:
+    inputs:
+      ledger_run:
+        description: "OPEN reservation in governance/budget/model-spend.json (its run field)"
+        required: true
+      budget_usd:
+        description: "budget for this run (USD, <= the reservation, <= 5)"
+        required: true
+      model:
+        description: "provider model for every agent run"
+        required: true
+        default: claude-haiku-5-5
+        type: choice
+        options: [claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5]
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  real-model-trial:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: Aggregate model budget (owner cap across all workstreams and runners)
+        env:
+          BUDGET: ${{ inputs.budget_usd }}
+        run: python3 -I tools/model_budget.py check --usd "$BUDGET"
+      - name: Host prerequisites
+        run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs (D's verification executor)
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: Runner and Pi images
+        run: |
+          bash tools/build_runner_image.sh
+          bash tools/build_pi_image.sh
+      - name: One real-model composed trial (spends at most the budget)
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+          ASMH_MODEL_BUDGET_USD: ${{ inputs.budget_usd }}
+          ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+          ASMH_MODEL_ID: ${{ inputs.model }}
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
+          export ASMH_KVM_REPORT="$RUNNER_TEMP/real-model-trial.json"
+          uv run --frozen python -m pytest -q -p no:cacheprovider tests/dev/kvm_real_model_trial.py
+      - name: Trial report
+        if: always()
+        run: cat "$RUNNER_TEMP/real-model-trial.json" 2>/dev/null || true

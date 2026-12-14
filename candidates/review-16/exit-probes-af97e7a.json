@@ -1,0 +1,21 @@
+{
+ "cp16_03": {
+  "verdict": "DEFECT_PRESENT",
+  "launcher_calls": 1,
+  "refusal": null
+ },
+ "cp16_06": {
+  "verdict": "DEFECT_PRESENT",
+  "declared": {
+   "qa_reference_criteria": {
+    "count": 1,
+    "digest": "sha256:65b61eaa77f8bf536f16582d6a24d04796d1427ef3d9403decc9f834202fe126"
+   },
+   "grader_material": {
+    "count": 1,
+    "digest": "sha256:cc81c968b568e2fa2bf36d8540b655bdb4d84c6069bfe66ad190e968a0cc9279"
+   },
+   "project_id": "prj_<id>"
+  }
+ }
+}

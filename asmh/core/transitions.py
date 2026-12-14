@@ -115,6 +115,14 @@ class ReadView:
     def projections(self, entity_type: str) -> list[Projection]:
         return self._u.projections.list(entity_type)
 
+    def event_subjects_since(self, after_seq: int, *, project_id: str) -> list[dict]:
+        """The committed events of one project after `after_seq`, as {seq, id, ts, subject_type} (read-only, in the
+        caller's transaction). An in-transaction effect uses it to refuse a write when anything was committed after
+        the snapshot it acts on (the trial conductor's exact completion snapshot, checkpoint 16 review CP15-05)."""
+        return [{"seq": int(e.envelope["seq"]), "id": str(e.envelope["id"]), "ts": str(e.envelope["ts"]),
+                 "subject_type": str((e.envelope.get("subject") or {}).get("type", ""))}
+                for e in self._u.events.since(int(after_seq), project_id=project_id)]
+
 
 @dataclass(frozen=True)
 class GuardContext:
