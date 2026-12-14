@@ -5217,7 +5217,8 @@
     "tests/dev/test_verify_isolation.py",
     "governance/handoffs/phase1-ws-d-batch-28.md",
     "governance/handoffs/phase1-ws-d-batch-36.md",
-    "tests/dev/test_microvm_executor.py"
+    "tests/dev/test_microvm_executor.py",
+    "governance/handoffs/phase1-ws-d-batch-40.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -5250,13 +5251,14 @@
     "tests/dev/test_microvm_executor.py::test_without_kvm_or_pinned_artefacts_the_executor_is_unavailable_never_a_result",
     "tests/dev/test_microvm_executor.py::test_a_widened_config_is_refused",
     "tests/dev/test_microvm_executor.py::test_a_report_the_candidate_side_could_have_written_is_not_a_result",
-    "tests/dev/test_microvm_executor.py::test_the_relay_joins_a_driver_connection_to_the_candidate_test_interface_only"
+    "tests/dev/test_microvm_executor.py::test_the_relay_joins_a_driver_connection_to_the_candidate_test_interface_only",
+    "tests/dev/test_microvm_identity.py::test_the_identity_names_the_digest_of_the_rootfs_actually_booted_and_it_is_reproducible",
+    "tests/dev/test_microvm_identity.py::test_a_rootfs_found_by_name_is_never_reused",
+    "tests/dev/test_microvm_identity.py::test_an_altered_artefact_refuses_the_next_boot_and_discards_a_finished_one"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-17",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
+    "branch": "phase1/ws-d-batch-40",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-40.md"
    },
    "integration_pending": [
     {
@@ -5265,7 +5267,7 @@
      "exercise": "KVM runner job before phase 1 exit"
     }
    ],
-   "note": "batch 36 (review D7): FirecrackerExecutor (fresh microVM per call, isolation MICROVM) + KVM selftest CLI; stays IMPLEMENTED until the KVM runner selftest and exact-commit CI are recorded"
+   "note": "batch 40 (review CP15-08): identity binds the booted rootfs/kernel/firecracker, re-checked before every boot and after every exit; back to IMPLEMENTED until KVM run + exact-commit CI of this code are recorded"
   },
   "S1.9.8": {
    "status": "CANDIDATE_READY",
