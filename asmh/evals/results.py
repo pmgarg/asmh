@@ -278,6 +278,7 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
 
 # ------------------------------------------------------------------ authority before execution (CP16-03)
 TRIAL_AUTHORIZATION_RECORD = "trial_authorization"
+RUNTIME_ADAPTER = {"id": "asmh-runtime-adapter", "kind": "service"}   # C's writer of record:run_model (runflow)
 PROTECTED_INPUTS_FORMAT = "asmh-protected-inputs/2"     # C's declaration resolved from authenticated records (CP16-06)
 
 
@@ -802,9 +803,9 @@ def _records_by(u: Any, project_id: str, record_type: str, writer: Mapping[str, 
         if pr.get("entity_type") != f"record:{record_type}":
             continue
         rid = str(pr.get("entity_id"))
-        prev = out.get(rid, {"by_writer": True})
+        prev = out.get(rid, {"by_writer": True, "versions": 0})
         actor = thaw(ev.envelope.get("actor")) or {}
-        out[rid] = {"data": thaw(pr.get("data") or {}),
+        out[rid] = {"data": thaw(pr.get("data") or {}), "versions": prev["versions"] + 1,
                     "by_writer": prev["by_writer"] and {k: actor.get(k) for k in ("id", "kind")} == dict(writer)}
     return out
 
@@ -954,7 +955,7 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
     each verification job's environment digest (D's isolation_of), the verified product commit (D's
     record:verified_baseline of the highest sequence) and the project's model spend in the budget ledger, split into
     provider-settled spend and the conservative estimates booked by restart recovery (settle_orphans)."""
-    from asmh.adapters.api import model_provenance_of
+    from asmh.adapters.api import MODEL_RECORD, model_provenance_of
     from asmh.context.api import context_scan_problems
     from asmh.evals.conductor import LIMITS_RECORD, completion_facts, event_of
     with cp.store.read() as u:
@@ -963,7 +964,13 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         if p is None:
             return {}
         runs = [r.entity_id for r in u.projections.list("execution_run") if r.data.get("project_id") == project_id]
-        provs = {r: thaw(model_provenance_of(view, r)) for r in sorted(runs)}
+        # section 7 sweep (classes 1 and 3): a run's model provenance counts only as the runtime adapter's one
+        # record of it; a second version or another writer makes it UNAUTHENTICATED
+        model_recs = _records_by(u, project_id, MODEL_RECORD, RUNTIME_ADAPTER)
+        provs = {r: (thaw(model_provenance_of(view, r)) if model_recs.get(r, {}).get("by_writer")
+                     and model_recs[r]["versions"] == 1 else
+                     ({"model_source": "UNAUTHENTICATED"} if r in model_recs else {"model_source": "UNRECORDED"}))
+                 for r in sorted(runs)}
         run_iso = _run_isolation_records(u, project_id)
         acc = budget_account(view, "project", project_id) or {}
         evaluation = thaw(evaluation_of(p.data)) or {}
@@ -974,6 +981,8 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
         bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
                  if b.data.get("project_id") == project_id]
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
+        lim_by_runner = _records_by(u, project_id, LIMITS_RECORD,
+                                    {k: TRIAL_RUNNER[k] for k in ("id", "kind")}).get(project_id, {}).get("by_writer")
         decl = u.projections.get("record:protected_inputs", project_id)
         auth = _records_by(u, project_id, TRIAL_AUTHORIZATION_RECORD,
                            {k: TRIAL_RUNNER[k] for k in ("id", "kind")}).get(project_id)
@@ -995,7 +1004,8 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             "model_provenance": {r: str(v.get("model_source") or "UNRECORDED") for r, v in provs.items()},
             "model_ids": {r: str(v["model_id"]) for r, v in provs.items() if v.get("model_id")},
             "isolation": iso, "isolation_detail": detail,
-            "candidate": (base or {}).get("commit"), "limits": thaw(lim.data) if lim else None,
+            "candidate": (base or {}).get("commit"),
+            "limits": thaw(lim.data) if lim and lim_by_runner else None,     # only the trial runner's own record
             "completion_event": completion,
             "authorization": auth,
             # CP16-06: the protected-input declaration resolved from authenticated records, and every worker run's

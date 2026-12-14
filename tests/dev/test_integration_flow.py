@@ -3492,7 +3492,7 @@ def test_operator_denies_when_a_check_fails_and_records_why(store):
     rep["journeys"] = []
     rid = _discovery_request(p, rep)
     from asmh.evals.conductor import Conductor
-    c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=1, wait=lambda s: None)
+    c = Conductor(p.cp, p.prj, human=op, max_rounds=1, wait=lambda s: None)
     c.run()
     assert p.state("approval", rid) == "DENIED"
     (d,) = op.log

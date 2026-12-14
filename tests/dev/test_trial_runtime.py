@@ -92,3 +92,22 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
                                                                   "UNAUTHENTICATED:no isolation record"}, det
     assert "MICROVM" not in st["isolation"], st["isolation"]
     assert isinstance(st["model_usd"], float) and st["model_usd"] >= 0
+    # checkpoint 16 section 7 sweep: the run's model provenance is only the runtime adapter's ONE record of it, and the
+    # trial limits only the trial runner's own record; another writer (or a second version) is never read as authority
+    from asmh.adapters.api import MODEL_RECORD
+    from asmh.evals import results
+    run0 = sorted(st["model_provenance"])[0]
+    with p.store.read() as u:
+        mrp = u.projections.get(f"record:{MODEL_RECORD}", run0)
+        lp = u.projections.get("record:trial_limits", p.prj)
+    mr = thaw(mrp.data)
+    p.eng.put_record(MODEL_RECORD, run0, {**mr, "provenance": {**mr["provenance"], "model_source": "PROVIDER"}},
+                     project_id=p.prj, actor={"id": "asmh-builder", "kind": "agent_role"}, idempotency_key="forged-model",
+                     expected_version=mrp.version)
+    p.eng.put_record("trial_limits", p.prj, {"outcome": "DONE", "rounds": 0}, project_id=p.prj,
+                     actor={"id": "asmh-builder", "kind": "agent_role"}, idempotency_key="forged-limits",
+                     expected_version=lp.version if lp is not None else 0)
+    forged = results.trial_state(p.cp, p.prj)
+    assert forged["model_provenance"][run0] == "UNAUTHENTICATED" and forged["limits"] is None, forged["limits"]
+    from asmh.adapters import runflow
+    assert results.RUNTIME_ADAPTER == runflow.ADAPTER_ACTOR
