@@ -3416,7 +3416,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.4.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md",
@@ -3430,13 +3430,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-12.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
+    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49140711101"
-    ],
-    "composes": "608611e2b20d8b05e7453a4fb036ac4c668586cf"
+     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
+     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
+    ]
    },
    "requirements": [
     "FR-POL-05",
@@ -3643,7 +3643,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3657,13 +3657,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-12.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
+    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49140711101"
-    ],
-    "composes": "608611e2b20d8b05e7453a4fb036ac4c668586cf"
+     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
+     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
+    ]
    },
    "requirements": [
     "NFR-SE-01",
@@ -3887,7 +3887,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.6": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_signer_endpoint.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
@@ -3898,11 +3898,12 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-14.md",
-    "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
+    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
+    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49199909950"
+     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
+     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
     ]
    },
    "requirements": [
@@ -5962,7 +5963,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -5973,11 +5974,12 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-14.md",
-    "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
+    "handoff": "governance/handoffs/phase1-ws-b-review-15.md",
+    "commit": "642a7167537c323b80cda87b5bc2a394e8255e49",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49225520882",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49199909950"
+     "https://github.com/pmgarg/asmh/actions/runs/49224290913",
+     "https://github.com/pmgarg/asmh/actions/runs/49220467116"
     ]
    },
    "requirements": [
