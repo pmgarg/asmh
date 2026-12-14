@@ -86,6 +86,9 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         out.append("budget.tolerance must be a number in [0, 0.05]")
     if sorted(b.get("matched_spend_kinds") or []) != sorted(MATCHED_SPEND_KINDS):
         out.append(f"budget.matched_spend_kinds must be {list(MATCHED_SPEND_KINDS)} (owner decision CP15-04)")
+    if isinstance(tol, (int, float)) and thaw(b.get("spend_bounds")) != spend_bounds_for(tol):
+        out.append(f"budget.spend_bounds must be {spend_bounds_for(tol)}: spend is measured against "
+                   f"{b.get('matched_to')}'s preregistered budget only, never compounded (owner decision CP15-04)")
     missing = REQUIRED_BUDGET_PARTS - set(b.get("includes") or [])
     if missing:
         out.append(f"budget.includes lacks {sorted(missing)}")
@@ -665,9 +668,16 @@ class ArmRecord:
     optimisation_usd: float
     environment_digest: str
     human_minutes_by: Mapping[str, float] | None = None
+    # checkpoint 16 review (CP15-04): the part of model_and_infra_usd that restart recovery booked as a conservative
+    # estimate (settle_orphans), not measured provider spend. It counts toward every ceiling, never toward a floor.
+    estimated_usd: float = 0.0
 
     def spent(self, rate_per_hour: float) -> float:
         return self.model_and_infra_usd + self.optimisation_usd + self.human_review_minutes / 60.0 * rate_per_hour
+
+    def measured(self, rate_per_hour: float) -> float:
+        """Spend without the recovery estimates: what the arm demonstrably used."""
+        return self.spent(rate_per_hour) - self.estimated_usd
 
 
 def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[str, ArmRecord]) -> list[str]:
@@ -686,7 +696,7 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
         out.append(f"arms ran in different environments: {sorted(envs)}")
     for x in arms:
         r = records[x]
-        for f in ("budget_usd", "model_and_infra_usd", "human_review_minutes", "optimisation_usd"):
+        for f in ("budget_usd", "model_and_infra_usd", "human_review_minutes", "optimisation_usd", "estimated_usd"):
             v = getattr(r, f)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
                 out.append(f"arm {x}: {f} must be a finite number >= 0")
@@ -696,14 +706,49 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
         if not parts and abs(sum(float(r.human_minutes_by[k]) for k in HUMAN_COST_PARTS) - r.human_review_minutes) > 1e-6:
             parts.append(f"arm {x}: human minutes by kind do not add up to human_review_minutes {r.human_review_minutes}")
         out += parts
-        if ref is None or abs(r.budget_usd - ref) > b["tolerance"] * ref:
-            out.append(f"arm {x}: budget {r.budget_usd} not matched to {b['matched_to']} ({ref})")
-        if kinds.get(x) in MATCHED_SPEND_KINDS and ref is not None \
-                and abs(r.spent(rate) - ref) > b["tolerance"] * ref:
-            out.append(f"arm {x}: a compute-scaling arm ({kinds[x]}) spent {r.spent(rate):.2f}, not within "
-                       f"{b['tolerance']:.0%} of {b['matched_to']}'s budget {ref} (matched spend, CP15-04)")
-        if r.spent(rate) > r.budget_usd * (1 + b["tolerance"]):
-            out.append(f"arm {x}: actual spend {r.spent(rate):.2f} exceeds its matched budget {r.budget_usd}")
+        if r.estimated_usd > r.model_and_infra_usd + 1e-9:
+            out.append(f"arm {x}: recovery estimates {r.estimated_usd} exceed its model and infrastructure spend")
+        out += _spend_problems(x, r, kinds.get(x), ref, b, rate)
+    return out
+
+
+def spend_bounds_for(tolerance: float) -> dict:
+    """The protocol's explicit reading of the owner's CP15-04 decision, as fractions of the matched_to arm's
+    preregistered budget. It is part of the protocol data, so it is part of the digest the owner approves."""
+    return {"reference": "MATCHED_TO_PREREGISTERED_BUDGET",
+            "matched_spend": [round(1 - tolerance, 6), round(1 + tolerance, 6)],
+            "other_arms_max": 1.0, "own_allocation_is_ceiling": True,
+            "estimates_count_toward_floor": False, "compounded": False}
+
+
+def _spend_problems(x: str, r: ArmRecord, kind: Any, ref: float | None, b: Mapping[str, Any],
+                    rate: float) -> list[str]:
+    """Owner decision 2026-12-14 (CP15-04), as the checkpoint 16 review reads it: every comparison is against F's
+    preregistered budget itself, and the two tolerances are never compounded. With F = 100 USD:
+    - every arm's allocation lies within 5% of F (SRS FR-EV-15), and no arm spends above its own allocation (the
+      conductor's durable trial limit);
+    - a compute-scaling arm (BEST_OF_N, REFINEMENT) spends 95-105 USD; the floor counts measured spend only (recovery
+      estimates never lift an arm into range), the ceiling counts everything;
+    - every other arm spends at most 100 USD.
+    Unsuccessful trials stay in the spend: nothing is dropped or padded."""
+    out, tol, total = [], b["tolerance"], r.spent(rate)
+    bounds = thaw(b.get("spend_bounds"))
+    if bounds != spend_bounds_for(tol):
+        return [f"arm {x}: budget.spend_bounds is not the registered reading of the matched-spend rule"]
+    if ref is None or not _positive_number(ref):
+        return [f"arm {x}: {b['matched_to']}'s preregistered budget is not a positive number"]
+    if abs(r.budget_usd - ref) > tol * ref:
+        out.append(f"arm {x}: budget {r.budget_usd} not matched to {b['matched_to']} ({ref})")
+    if total > r.budget_usd + 1e-9:
+        out.append(f"arm {x}: actual spend {total:.2f} exceeds its matched budget {r.budget_usd}")
+    if kind in MATCHED_SPEND_KINDS:
+        lo, hi = bounds["matched_spend"][0] * ref, bounds["matched_spend"][1] * ref
+        if r.measured(rate) < lo - 1e-9 or total > hi + 1e-9:
+            out.append(f"arm {x}: a compute-scaling arm ({kind}) spent {total:.2f} (measured {r.measured(rate):.2f}), "
+                       f"not within {tol:.0%} of {b['matched_to']}'s budget {ref}: {lo:.2f}-{hi:.2f} (matched spend, "
+                       f"CP15-04)")
+    elif total > bounds["other_arms_max"] * ref + 1e-9:
+        out.append(f"arm {x}: actual spend {total:.2f} exceeds {b['matched_to']}'s budget {ref} (spend cap, CP15-04)")
     return out
 
 

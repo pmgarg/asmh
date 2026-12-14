@@ -501,8 +501,10 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
         cover.setdefault(b["arm"], {}).setdefault(b["task"], {})[b["index"]] = frac
         k = "INFRASTRUCTURE_FAILURE" if b["infrastructure_failure"] else b["outcome"]
         outcomes.setdefault(b["arm"], {})[k] = outcomes.setdefault(b["arm"], {}).get(k, 0) + 1
-        c = cost.setdefault(b["arm"], {"usd": 0.0, "opt": 0.0, "qa": 0.0, **dict.fromkeys(PER_TRIAL_PARTS, 0.0)})
+        c = cost.setdefault(b["arm"], {"usd": 0.0, "est": 0.0, "opt": 0.0, "qa": 0.0,
+                                       **dict.fromkeys(PER_TRIAL_PARTS, 0.0)})
         c["usd"] += b["usage"]["model_usd"] + b["usage"]["recovered_usd"] + b["usage"]["infra_usd"]
+        c["est"] += b["usage"]["recovered_usd"]
         c["opt"] += b["usage"]["optimisation_usd"]
         c["qa"] += qa_share.get(t, 0.0)
         for k2 in PER_TRIAL_PARTS:
@@ -515,7 +517,8 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
         # M02: an arm is one environment or it is not comparable (protocol._check_records refuses the analysis)
         env = next(iter(envs[arm])) if len(envs[arm]) == 1 else "INCOMPATIBLE:" + ",".join(sorted(envs[arm]))
         records[arm] = ArmRecord(pre.budgets[arm], round(c["usd"], 6), round(sum(mins.values()), 6),
-                                 round(c["opt"], 6), env, FrozenDict({k: round(v, 6) for k, v in mins.items()}))
+                                 round(c["opt"], 6), env, FrozenDict({k: round(v, 6) for k, v in mins.items()}),
+                                 round(c["est"], 6))
     by_index = lambda d: freeze({a: {t: [v for _, v in sorted(by.items())] for t, by in ts.items()}  # noqa: E731
                                  for a, ts in d.items()})
     res = ResolvedBatch(pre.batch_id, pre.protocol_digest, pre.slices, register.digest, pre.digest,

@@ -609,7 +609,7 @@ def test_matched_spend_applies_to_the_compute_scaling_arms_and_caps_the_others()
     p = _ready(proto())
     recs = _records(p, A=ArmRecord(100.0, 5.0, 10.0, 0.0, ENV, {**HB, "approval_review": 10.0}),     # 17.5 of 100
                     C=ArmRecord(100.0, 58.0, 30.0, 0.0, ENV, HB),                                    # 95.5: within 5%
-                    D=ArmRecord(100.0, 67.0, 30.0, 0.0, ENV, HB))                                    # 104.5: within 5%
+                    D=ArmRecord(105.0, 67.0, 30.0, 0.0, ENV, HB))                                    # 104.5: within 5%
     analyse(p, _scores(p), recs)
     for arm, spent in (("C", 60.0), ("D", 110.0)):
         with pytest.raises(PolicyDenied) as e:
@@ -620,6 +620,53 @@ def test_matched_spend_applies_to_the_compute_scaling_arms_and_caps_the_others()
     assert any("matched_spend_kinds" in x for x in check_protocol(q))
     q["budget"]["matched_spend_kinds"] = ["BEST_OF_N"]
     assert any("matched_spend_kinds" in x for x in check_protocol(q))
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: b.pop("spend_bounds"),
+    lambda b: b["spend_bounds"].update(matched_spend=[0.95, 1.1025]),     # the compounded reading
+    lambda b: b["spend_bounds"].update(other_arms_max=1.05),
+    lambda b: b["spend_bounds"].update(estimates_count_toward_floor=True),
+    lambda b: b["spend_bounds"].update(compounded=True),
+])
+def test_the_spend_rule_is_protocol_data_so_the_digest_carries_it(change):
+    """Checkpoint 16 review: the corrected interpretation changes the digest the owner approves; any other reading
+    is refused by the protocol check and by the analysis."""
+    p = _ready(proto())
+    before = protocol_digest(p)
+    change(p["budget"])
+    assert protocol_digest(p) != before
+    assert any("spend_bounds" in x for x in check_protocol(p))
+    with pytest.raises(PolicyDenied):
+        analyse(p, _scores(p), _records(p))
+
+
+@pytest.mark.parametrize("arm, rec, why", [
+    # checkpoint 16 review: the old rule allowed allocation 105 and then spend 5% above it (110.25 = 10.25% over F)
+    ("C", ArmRecord(105.0, 72.75, 30.0, 0.0, ENV, HB), "matched spend"),                   # 110.25 for best-of-N
+    ("D", ArmRecord(105.0, 70.0, 30.0, 0.0, ENV, HB), "exceeds its matched budget"),      # 107.5 > own 105
+    ("A", ArmRecord(105.0, 66.0, 30.0, 0.0, ENV, HB), "spend cap"),                       # 103.5: other arms <= F
+    ("B", ArmRecord(100.0, 63.0, 30.0, 0.0, ENV, HB), "spend cap"),                       # 100.5: by cents over F
+    # estimates never lift a scaling arm into range: measured 89.5 + 6 estimated = 95.5
+    ("C", ArmRecord(100.0, 58.0, 30.0, 0.0, ENV, HB, 6.0), "matched spend"),
+    ("A", ArmRecord(100.0, 5.0, 30.0, 0.0, ENV, HB, 6.0), "recovery estimates"),
+])
+def test_spend_tolerance_is_measured_against_f_and_never_compounded(arm, rec, why):
+    """CP15-04 as the checkpoint 16 review reads the owner decision: with F = 100, BEST_OF_N and REFINEMENT spend
+    95-105 and every other arm at most 100; allocation and spend tolerances do not add up. Each case passed the
+    checkpoint 16 rule (spend <= own allocation * 1.05, scaling arms within 5% of F) caught the first case only: the D, A and B cases fail
+    against af97e7a, and the estimate cases need the new estimated_usd split."""
+    p = _ready(proto())
+    with pytest.raises(PolicyDenied) as e:
+        analyse(p, _scores(p), _records(p, **{arm: rec}))
+    assert any(why in i and f"arm {arm}" in i for i in e.value.extensions["issues"]), e.value.extensions
+
+
+def test_spend_at_the_edges_of_f_passes():
+    p = _ready(proto())
+    analyse(p, _scores(p), _records(p, C=ArmRecord(105.0, 67.5, 30.0, 0.0, ENV, HB),      # 105.0 exactly
+                                    D=ArmRecord(100.0, 57.5, 30.0, 0.0, ENV, HB, 0.0),    # 95.0 exactly
+                                    A=ArmRecord(100.0, 62.5, 30.0, 0.0, ENV, HB)))        # 100.0 exactly
 
 
 def test_unset_review_rate_blocks_accounting_and_runs():

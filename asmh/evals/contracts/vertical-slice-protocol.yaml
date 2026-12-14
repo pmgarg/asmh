@@ -78,8 +78,17 @@ budget:
   matched_to: F                      # every arm is allocated F's pre-declared total budget
   tolerance: 0.05                    # allocated budgets within 5% of F's (SRS FR-EV-15, LLD C17.6 SR-23 rule)
   matched_spend_kinds: [BEST_OF_N, REFINEMENT]   # owner decision 2026-12-14 (CP15-04): the compute-scaling arms
-                                     # must also SPEND within 5% of F's budget (they sample or refine until it is
-                                     # used); every other arm's spend is capped at its budget plus 5%, never padded
+                                     # must SPEND within 5% of F's preregistered budget (F = 100 USD: 95-105 USD;
+                                     # recovery estimates never count toward the 95 floor); every other arm's spend is
+                                     # capped at F's budget (at most 100 USD); no arm spends above its own allocation;
+                                     # tolerances are never compounded; spend is never padded
+  spend_bounds:                      # the same rule as data (checkpoint 16 review), fractions of F's preregistered budget
+    reference: MATCHED_TO_PREREGISTERED_BUDGET
+    matched_spend: [0.95, 1.05]      # BEST_OF_N and REFINEMENT spend, measured spend toward the floor
+    other_arms_max: 1.0              # every other arm
+    own_allocation_is_ceiling: true  # no arm spends above its own preregistered allocation
+    estimates_count_toward_floor: false
+    compounded: false
   includes: [model_tokens, infrastructure, human_review_minutes, harness_optimisation_spend]
   human_review_rate: 75              # USD per hour (owner decision 2026-12-11 13:51 UTC, review 03 decision 5)
   currency: USD
