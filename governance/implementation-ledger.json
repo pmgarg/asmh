@@ -4133,19 +4133,20 @@
    ]
   },
   "S1.6.3": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_k1_conformance.py",
     "governance/handoffs/phase1-ws-c-batch-02.md",
-    "governance/handoffs/phase1-ws-c-batch-20.md"
+    "governance/handoffs/phase1-ws-c-batch-20.md",
+    "tests/dev/test_runtime_boundary.py"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-c-cp14k",
+    "branch": "phase1/ws-c-cp14q",
     "handoff": "governance/handoffs/phase1-ws-c-batch-20.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
-    "note": "IMPLEMENTED (checkpoint 14 C1): composed qualification covers every declared capability, tool behaviour and the FR-RT-13 no-subagent check, and gates every run (PiTrial.require_qualification). The subagent inheritance probe applies only to a runtime that declares subagents (none does). CANDIDATE_READY after commit + CI."
+    "commit": "199e11fe201d4a0946d1c2205ab8241a5bc84f0c",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49215506938",
+    "note": "Checkpoint 15 C1: current runtime qualification is enforced by the plane's own execution boundary (RuntimeCatalogue qualification_of at T03/R01, R01 re-check of a pre-chosen runtime, AdapterManager start/resume), not only by PiTrial. CI on the exact commit green. Subagent inheritance probe applies only to a runtime that declares subagents (none does). Not ACCEPTED: independent review pending."
    },
    "requirements": [
     "FR-RT-02",
@@ -4153,7 +4154,10 @@
     "FR-RT-13"
    ],
    "code_refs": [
-    "asmh/adapters/conformance.py"
+    "asmh/adapters/conformance.py",
+    "asmh/adapters/runflow.py",
+    "asmh/adapters/manager.py",
+    "asmh/adapters/trial.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_k1_conformance.py::test_each_missing_capability_rejects_the_runtime_and_logs_the_reason",
@@ -4163,7 +4167,10 @@
     "tests/dev/test_pi_qualification.py::test_every_declared_capability_of_the_real_pi_image_passes_its_probe",
     "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent",
     "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
-    "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run"
+    "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
+    "tests/dev/test_runtime_boundary.py::test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task",
+    "tests/dev/test_runtime_boundary.py::test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified",
+    "tests/dev/test_runtime_boundary.py::test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {

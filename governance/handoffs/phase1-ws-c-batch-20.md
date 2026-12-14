@@ -564,3 +564,8 @@ Base: main 753c38b (PR 50). Frozen ref phase1/ws-c-cp14q. The exact-candidate CI
   sandbox, context and runflow suites (255). lint-imports kept, plan check PASS.
 - Limitation: the Firecracker boot of the Pi image is B's KVM exercise (tools/agent_vm_exercise.py). A real
   evaluation agent run in a microVM on the candidate still needs A's KVM dispatch.
+- Exact-candidate CI: cp14q 199e11f, run https://github.com/pmgarg/asmh/actions/runs/49215506938, success (every job
+  green). S1.6.3 is recorded CANDIDATE_READY at 199e11f; not ACCEPTED.
+- B's KVM evidence for the agent microVM (B's thread): runs 49224290913 (c2654c6) and 49220467116 (e249e4d). The Pi
+  image boots under MicrovmRuntime with C's flags, all 15 guest cells pass, and record:run_isolation reaches EXITED
+  with isolation_problems empty. B's ref is phase1/ws-b-cp30 = 642a716.
