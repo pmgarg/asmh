@@ -1637,6 +1637,46 @@ def test_denied_stage_reviews_get_bounded_rework_then_escalate(store, monkeypatc
     assert sorted(r.data["status"] for r in recs) == ["ESCALATED"] + ["REWORK_TASK"] * DSM.MAX_REWORK
 
 
+def test_a_denied_discovery_gets_bounded_rework_then_escalates(store, monkeypatch):
+    """CR-0016 amendment 1 (PROPOSED, recommended option; real-model run 49402337268): a DISCOVERY approval DENIED for
+    the project's current discovery report gets one rework DISCOVERY task (reason REVIEW_DENIED naming the denied
+    approval and digest) once the denied run has ended; after MAX_REWORK the stage is ESCALATED and no task is
+    created. P02 still needs a GRANTED DISCOVERY approval of the current digest: nothing is granted on the way."""
+    from asmh.sched import design_stage as DSM
+    p = Platform(store)
+    p.prj = new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
+                       "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+    p.tick()
+    outs = []
+    for i in range(DSM.MAX_REWORK + 1):
+        disc = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY"][-1]
+        rep = discovery_report(p.prj)
+        rep["report"]["users"][0]["goals"] = [f"approve fast {i}"]                # a new version each time
+        apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, rep, brownfield=False)
+        p.approvals.deny(apr, OWNER)
+        if i == 0:
+            assert p.cp.design_stage.step(p.prj) == []                          # the denied run is still live
+            monkeypatch.setattr(DSM.DesignStageController, "_live_task",
+                                staticmethod(lambda view, pid, kind: False))
+        outs.append(p.cp.design_stage.step(p.prj))
+        assert p.cp.design_stage.step(p.prj) == []                              # once per denied digest
+        with pytest.raises(PreconditionFailed):
+            fire_project(p.eng, p.prj, "P02", actor=SVC, key=f"p02-{i}")
+        if i == 0:
+            (rw,) = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY" and t.data.get("reason")]
+            (why,) = thaw(rw.data["reason"])
+            assert why["type"] == "REVIEW_DENIED" and why["id"] == apr and why["record"] == p.prj
+            assert why["digest"] == p.proj("project", p.prj).data["discovery_report_digest"]
+            p.tick()
+    assert [o[0].split(" task ")[0] for o in outs[:DSM.MAX_REWORK]] == ["rework DISCOVERY"] * DSM.MAX_REWORK
+    assert outs[-1][0].startswith("stage DISCOVERY escalated"), outs
+    assert len([t for t in p.tasks() if t.data["kind"] == "DISCOVERY"]) == 1 + DSM.MAX_REWORK
+    assert p.state("project", p.prj) == "DISCOVERY"
+
+
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
     p = Platform(store)
     with pytest.raises(ValidationError, match="offered twice"):
