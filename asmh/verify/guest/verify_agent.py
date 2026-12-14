@@ -77,6 +77,12 @@ def mounts(job):
     run("mount", "-o", "remount,bind,ro", "/runner")
 
 
+def exit_status(rc):
+    """Shell convention: a process ended by signal N reports 128+N. `timeout -s KILL` signals its whole process
+    group, itself included, so a timed-out step comes back as -9 from subprocess; the host reads 137 (timed out)."""
+    return 128 - rc if rc < 0 else rc
+
+
 def timed(argv, timeout_s, drop=True, cwd="/ws", extra_env=None, caps=None):
     env = dict(ENV, **(extra_env or {}))
     pre = DROP if drop else (caps or [])
@@ -84,7 +90,7 @@ def timed(argv, timeout_s, drop=True, cwd="/ws", extra_env=None, caps=None):
     with open(os.path.join(OUT, "log"), "wb") as log:
         os.chmod(os.path.join(OUT, "log"), 0o644)
         r = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
-    return r.returncode
+    return exit_status(r.returncode)
 
 
 def pump(a, b):

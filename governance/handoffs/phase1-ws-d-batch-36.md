@@ -82,3 +82,13 @@ Docker executor stays for developer CI and keeps CONTAINER_NOT_MICROVM.
 - The product validation journeys (S1.18.x, browser) still use the Docker product sandbox; not moved in this batch.
 - Held-out (Z6) qualification is owner material: synthetic fixtures only here. Signer/KMS: B's items (a) predicate
   check and (b) KVM cell that the guest cannot reach the signer or KMS.
+
+## Addendum (cp22b, cp22c)
+
+- cp22b (28dc3cc): `asmh.verify.api` exports `FirecrackerExecutor` and `verification_executor(*, artefacts, rootfs,
+  require_microvm)`; a configured microVM is checked at composition and never silently downgraded to Docker.
+- cp22c: first KVM run (checkpoint 15, run 49204674249) passed every selftest cell except `timeout`: `timeout -s KILL`
+  signals its own process group, so the step returned -9 and was read as exit -9, not timed out (it failed closed as
+  a build error). Fix: the guest agent reports a signal-killed step as 128+N (`exit_status`), and the host normalises
+  any negative code the same way, so 137 = timed out. Test:
+  `test_microvm_executor.py::test_a_step_killed_by_its_timeout_is_reported_as_timed_out`.
