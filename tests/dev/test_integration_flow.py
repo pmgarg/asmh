@@ -2573,7 +2573,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None, real_model=None):
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=False):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2591,7 +2591,10 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
     every agent run boots in B's Firecracker microVM and every verification step runs on D's microVM executor.
     `registration`: the trial's register start-line digest in its evaluation data (a registered trial: the conductor
-    keeps its limits and counts in committed state, re-review M08)."""
+    keeps its limits and counts in committed state, re-review M08).
+    `dev_qa` (real-model DEVELOPMENT runs only, with `merges`): the QA stand-in of dev_qa_register registers the
+    request-derived runtime manifest instead of the operator registering the slice's pre-attested template (the
+    agents' own criteria cannot match the slice's fixed reference criterion)."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
     template, digests = slice_preattestation()
@@ -2636,7 +2639,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.host_factory, p.world = host_factory, world
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
-                       merges, merge_ports, policy_registry, versions, resume)
+                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa)
 
 
 def trial_authority(proto) -> dict:
@@ -2658,9 +2661,47 @@ def trial_authority(proto) -> dict:
 # The trial product's request (K5 api/request-submit): what a real-model run reads in its context bundle. The scripted
 # agents ignore it; the real-model development runs (tests/dev/kvm_real_model_trial.py) have nothing else to go on.
 TRIAL_REQUEST = {"text": "Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 "
-                         "and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {\"sum\": a+b}. "
-                         "A request with a missing or non-integer parameter gets HTTP 400. No other endpoints, no "
-                         "persistence, no authentication. Users: developers who call it from scripts."}
+                         "(or $PORT when set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON "
+                         "body {\"sum\": a+b}. A request with a missing or non-integer parameter gets HTTP 400. GET "
+                         "/health answers HTTP 200 once the service is ready. Packaging: `build.sh` (run from the "
+                         "repository root) writes dist/product.tar.gz containing server.py, and `install.sh ARTIFACT "
+                         "TARGET` installs server.py into the directory TARGET from ARTIFACT, which is either that "
+                         "tarball or a directory holding server.py. No other endpoints, no persistence, no "
+                         "authentication. Users: developers who call it from scripts."}
+
+
+def dev_qa_manifest(criteria):
+    """DEVELOPMENT ONLY (real-model development runs; owner card 2026-12-14 on who registers the QA manifest): the
+    runtime manifest a QA stand-in writes from TRIAL_REQUEST alone, before and independently of anything the agents
+    write. Its checks are the request's observable behaviour; as the stand-in cannot read the agents' criteria, every
+    check names every mandatory criterion (coarse, strict mapping: one failing check fails every criterion). Never
+    used in a qualified trial: there a human QA pre-attests per slice (CR-0012 amendment 3)."""
+    def check(cid, path, field, expected):
+        return {"id": cid, "criteria": sorted(criteria), "channel": "API", "mandatory": True,
+                "actions": [{"op": "api", "method": "GET", "path": path}],
+                "oracle": {"type": "EXPECTED_OUTPUT", "field": field, "expected": expected}}
+    m = trial_manifest(criteria)
+    m["readiness"] = {"port": 8080, "ready_path": "/health", "health_path": "/health",
+                      "dependencies_path": "/health", "timeout_s": 20}
+    m["checks"] = [check("dev-sum", "/add?a=2&b=3", "body.sum", 5),
+                   check("dev-sum-negative", "/add?a=-4&b=10", "body.sum", 6),
+                   check("dev-missing-parameter", "/add?a=2", "code", 400),
+                   check("dev-non-integer", "/add?a=x&b=3", "code", 400)]
+    return m
+
+
+def dev_qa_register(pv, pid) -> list[str]:
+    """DEVELOPMENT QA stand-in (see dev_qa_manifest): once the project's mandatory criteria are APPROVED and no ACTIVE
+    manifest is bound to them, the trial's QA identity attests and registers the request-derived manifest through D's
+    ordinary human-QA path (K07 attestation, FR-VR-36 registration). Labelled in every report as DEVELOPMENT."""
+    req = pv.requirements(pid)
+    if not req.mandatory_criteria or pv.manifest_ready(pid)[0]:
+        return []
+    m = dev_qa_manifest(req.mandatory_criteria)
+    reg = pv.registry(pid)
+    reg.attest_obligations(m["checks"], QA_HUMAN)
+    r = reg.register(m, req, produced_by=QA_HUMAN)
+    return [f"DEVELOPMENT QA stand-in registered runtime manifest {r.id} for {len(req.mandatory_criteria)} criteria"]
 
 
 def _new_trial_project(p, proto, runtime):
@@ -2683,7 +2724,7 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume):
+                merge_ports, policy_registry, versions, resume, dev_qa=False):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -2763,7 +2804,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                       **({"candidate_source_of": runtime.candidate_source_of} if runtime else {}))
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
-            workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
+            if dev_qa:
+                workers["qa manifest (DEVELOPMENT QA stand-in)"] = lambda pid: dev_qa_register(pv, pid)
+            else:
+                workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
             p.merges = True
             workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
                                                   + (f" {a['reasons']}" if a.get("reasons") else "")
@@ -3827,6 +3871,29 @@ def _manifest_world(store, *, bound=True, evaluation=True, slice_id="SLICE-1", c
     op = EvaluationOperator(store, rc, qa_manifests={"SLICE-1": qa} if qa else {},
                             operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
     return p, op, pv, rid
+
+
+def test_the_development_qa_stand_in_registers_the_request_derived_manifest_once(store):
+    """Real-model DEVELOPMENT runs: for criteria the agents wrote (no exact match with the slice's reference criterion,
+    so the operator leaves it open), the QA stand-in attests and registers the request-derived manifest through D's
+    human-QA path: every check names every mandatory criterion, the attester and registrar are the trial's QA
+    identity, and nothing is registered again while the manifest is ACTIVE for the same requirements."""
+    p, op, pv, rid = _manifest_world(store, criterion=crit(then="the expense status is APPROVED and the approver is recorded"))
+    assert op.register_manifests(p.prj, pv)[0].startswith("left the runtime manifest")  # inexact: left for a human QA
+    assert pv.manifest_ready(p.prj)[0] is False
+    (msg,) = dev_qa_register(pv, p.prj)
+    assert msg.startswith("DEVELOPMENT QA stand-in registered runtime manifest")
+    assert pv.manifest_ready(p.prj) == (True, "")
+    (man,) = p.listing("record:runtime_manifest")
+    rec = man.data["record"]
+    assert rec["produced_by"]["principal"] == QA_HUMAN
+    crits = set(pv.requirements(p.prj).mandatory_criteria)
+    assert crits and all(set(c["criteria"]) == crits for c in rec["manifest"]["checks"])
+    assert {c["id"] for c in rec["manifest"]["checks"]} == {"dev-sum", "dev-sum-negative", "dev-missing-parameter",
+                                                            "dev-non-integer"}
+    atts = p.listing("record:obligation_attestation")
+    assert len(atts) == 4 and {a.data["by"] for a in atts} == {"human:quinn"}
+    assert dev_qa_register(pv, p.prj) == []
 
 
 def test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests(store):

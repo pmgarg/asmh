@@ -8,8 +8,15 @@ reservation and settlement from the provider's usage). The model key is read fro
 it never enters the repository, the logs or a command line.
 
 This is DEVELOPMENT evidence, never a qualified result: no preregistration, no trial authorization, no held-out
-grading. Whatever stage the trial reaches is reported as is (a stall is a finding, not a failure of the run); the run
-passes when it ran under PROVIDER provenance within its budget with every agent run in a microVM.
+grading, and the runtime manifest comes from the DEVELOPMENT QA stand-in (test_integration_flow.dev_qa_register).
+Whatever stage the trial reaches is reported as is (a stall is a finding, not a failure of the run); the run passes
+when it ran under PROVIDER provenance within its budget with every agent run in a microVM.
+
+The report keeps the checkpoint 17 review's evidence classes apart (`evidence_classes`, `evidence_class` = the
+highest reached): PROVIDER_CONNECTIVITY (provider calls settled under PROVIDER provenance), DIAGNOSTIC (the composed
+flow ran and reports where it stopped), FUNCTIONAL_SDLC (a REAL verified increment: an agent-built candidate merged
+and reconciled with current signed verification evidence, i.e. a verified baseline of sequence >= 1, and the
+project reached DONE). QUALIFIED is never reached here.
 
   ASMH_BENCH_ARTEFACTS=<dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> ASMH_MODEL_BUDGET_USD=<usd> \\
   ASMH_LEDGER_RUN=<reservation> [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key] \\
@@ -102,6 +109,26 @@ def _diagnostics(p, op) -> dict:
     return out
 
 
+def _evidence_classes(p, report: dict) -> dict:
+    """The evidence classes this run reached, from committed state (never from the agents' claims)."""
+    from asmh.sched.integration.controller import latest_verified_baseline
+    base = latest_verified_baseline(p.eng, p.prj)
+    with p.store.read() as u:
+        merges = sorted(f"{m.data.get('target')}:{m.state}" for m in u.projections.list("side_effect_intent")
+                        if m.data.get("project_id") == p.prj)
+    increment = base is not None and int(base.get("sequence") or 0) >= 1
+    classes = {"PROVIDER_CONNECTIVITY": report.get("model_calls", 0) > 0
+               and set((report.get("model_provenance") or {}).values()) == {"PROVIDER"},
+               "DIAGNOSTIC": True,
+               "FUNCTIONAL_SDLC": increment and report.get("outcome") == "DONE",
+               "QUALIFIED": False}
+    order = ["QUALIFIED", "FUNCTIONAL_SDLC", "DIAGNOSTIC", "PROVIDER_CONNECTIVITY"]
+    return {"evidence_classes": classes, "evidence_class": next((c for c in order if classes[c]), "NONE"),
+            "verified_increment": {"baseline": base and {k: base.get(k) for k in ("sequence", "commit", "verified_commit",
+                                                                                  "tree")},
+                                   "merge_intents": merges}}
+
+
 def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
@@ -111,7 +138,8 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
     report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
                     "budget_usd": budget, "ledger_run": os.environ["ASMH_LEDGER_RUN"],
-                    "evidence_class": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)"}
+                    "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
+                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks, every check names every criterion"}
     gateways: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
     p = op = None
@@ -119,7 +147,8 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w", merges=True,
                                  policy_registry=base_registry, pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
-                                 real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways))
+                                 real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
+                                 dev_qa=True)
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
                       blockers=list(rec.blockers)[:20], rounds=rec.rounds)
     finally:
@@ -138,6 +167,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
                           model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
                           statuses=sorted({str(r.status) for r in recs}),
                           budget_account_usd=st["model_usd"])
+            report.update(_evidence_classes(p, report))
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     assert report["model_calls"] > 0, report
