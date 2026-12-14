@@ -235,12 +235,21 @@ def _main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run")
     r.add_argument("--suite", required=True)
     r.add_argument("--out", required=True)
-    sub.add_parser("version")
+    v = sub.add_parser("version")
+    for p in (r, v):        # review D7: qualify under the microVM executor (KVM runner); default the container executor
+        p.add_argument("--microvm-artefacts", help="pinned firecracker + vmlinux (tools/bench_env.py fetch)")
+        p.add_argument("--microvm-rootfs", help="pinned trial rootfs (tools/build_trial_rootfs.sh)")
     a = ap.parse_args(argv)
+    ex: Any = DockerExecutor()
+    if a.microvm_artefacts or a.microvm_rootfs:
+        from asmh.verify.microvm import FirecrackerExecutor
+        if not (a.microvm_artefacts and a.microvm_rootfs):
+            ap.error("--microvm-artefacts and --microvm-rootfs go together")
+        ex = FirecrackerExecutor(Path(a.microvm_artefacts), Path(a.microvm_rootfs))
     if a.cmd == "version":
-        print(verifier_version(DockerExecutor()))
+        print(verifier_version(ex))
         return 0
-    res = run_suite(Path(a.suite))
+    res = run_suite(Path(a.suite), executor=ex)
     Path(a.out).write_text(json.dumps(res, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     rows = {x["level"]: x for x in res["report"]["per_level"]}
     print(f"{res['suite']['kind']} {res['suite']['id']} {res['suite']['digest']}: {res['report']['status']} "
