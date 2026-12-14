@@ -97,5 +97,5 @@ def _diagnostics(p, roots: list) -> dict:
     except Exception as e:                       # diagnostics never hide the original failure
         out["store_error"] = repr(e)
     out["consoles"] = {str(c): c.read_bytes()[-3000:].decode(errors="replace")
-                       for root in roots for c in sorted(Path(root).rglob("console.log"))[-6:]}
+                       for root in roots for c in sorted(Path(root).rglob("*console.log"))[-6:]}
     return out
