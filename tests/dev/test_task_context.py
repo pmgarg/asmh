@@ -538,7 +538,7 @@ def test_a_rework_design_context_states_the_verified_denial_its_findings_and_whe
 
 def test_a_rework_context_is_only_for_the_stage_kinds_that_are_reviewed():
     from asmh.context.api import REWORK_RECORDS
-    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH"}
+    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH", "DISCOVERY"}
     assert all(REWORK_RECORDS[k][2] in proposal_kinds_for("research" if k == "RESEARCH" else "planner", k)
                for k in REWORK_RECORDS)
 
@@ -578,3 +578,33 @@ def test_the_discovery_instruction_states_what_the_discovery_approval_checks():
     props = json.loads((Path(__file__).resolve().parents[2]
                         / "asmh/schemas/k5/artifacts/discovery-report.schema.json").read_text())["properties"]
     assert "risks" not in props and "and risks" not in text
+
+
+def test_a_rework_discovery_context_states_the_verified_denial_and_the_approval_checks(p):
+    """CR-0016 amendment 1: a DENIED DISCOVERY approval of the project's current discovery_report_digest opens a
+    rework DISCOVERY task (A); its context pins the verified denial and points at the denied report."""
+    from tests.dev.test_integration_flow import (OWNER, PROJECT_BUDGET, accept_request, discovery_report,
+                                                 fire_project)
+    p.prj = new_id("prj")
+    ref = accept_request(p.eng, p.prj)
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+    p.tick()
+    disc = p.task_of("DISCOVERY")
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
+    p.approvals.deny(apr, OWNER)
+    dig = p.proj("project", p.prj).data["discovery_report_digest"]
+    reason = [{"type": "REVIEW_DENIED", "id": apr, "record": p.prj, "digest": dig, "findings": {}}]
+    t = {**thaw(disc.data), "id": disc.entity_id, "reason": reason}
+    c = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = c["contents"][f"rework/{apr}"]
+    assert "DENIED DISCOVERY approval" in text and dig in text and "still the denied version" in text
+    assert "discovery-report" in text and "approval records no reasons" in text
+    assert "`discovery_report.submit`" in text and "discovery-report" in c["contents"]
+    assert "requirement_seeds" in c["contents"]["objective"]                  # the checks it is pointed to
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"id": new_id("apr")}):
+        t2 = {**t, "reason": [{**reason[0], **bad}]}
+        c = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t2)["ref"]))
+        assert not [k for k in c["contents"] if k.startswith("rework/")], bad
