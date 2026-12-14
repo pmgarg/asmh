@@ -2356,8 +2356,9 @@ class PiRuntime:
         kw = {}
         if microvm:
             from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
-            kw = {"runtime": MicrovmRuntime(microvm["artefacts"], self.work / "vms"),
-                  "sandbox_backend": MicrovmSandboxBackend}
+            # the VMs' vsock relay sockets live under the runs root: keep it short (AF_UNIX paths are <= 107 bytes)
+            vms = microvm.get("runs_root") or tempfile.mkdtemp(prefix="asmh-vms-")
+            kw = {"runtime": MicrovmRuntime(microvm["artefacts"], vms), "sandbox_backend": MicrovmSandboxBackend}
         self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
                              require_qualification=False, **kw)
         self.agent, self.p, self.plans = None, None, {}

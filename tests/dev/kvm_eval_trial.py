@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from asmh.core.api import InMemoryStateStore, thaw
@@ -28,8 +29,9 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
     report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
     world: list = []
+    work = Path(tempfile.mkdtemp(prefix="asmh-kt-"))    # short: every AF_UNIX socket path stays <= 107 bytes
     try:
-        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w",
+        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w",
                                  merges=True, policy_registry=base_registry, pi=True, world=world,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs})
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=list(rec.errors),
@@ -64,12 +66,13 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         report["verdict"] = "KVM_EVAL_TRIAL_MICROVM_OK"
     finally:
         if world and "verdict" not in report:
-            report["diagnostics"] = _diagnostics(world[0][0], tmp_path / "w")
+            vms = getattr(getattr(getattr(world[0][1], "trial", None), "adapter", None), "runtime", None)
+            report["diagnostics"] = _diagnostics(world[0][0], [work / "w", Path(getattr(vms, "root", work))])
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
 
 
-def _diagnostics(p, work: Path) -> dict:
+def _diagnostics(p, roots: list) -> dict:
     """What a failed KVM trial needs for its diagnosis: every run's state and error, the runtime and sandbox events,
     the isolation records and the tail of every VM console still on disk."""
     out: dict = {}
@@ -93,6 +96,6 @@ def _diagnostics(p, work: Path) -> dict:
                              for i in u.outbox.items() if i.last_error or i.state != "DONE"][-20:]
     except Exception as e:                       # diagnostics never hide the original failure
         out["store_error"] = repr(e)
-    out["consoles"] = {str(c.relative_to(work)): c.read_bytes()[-3000:].decode(errors="replace")
-                       for c in sorted(work.rglob("console.log"))[-6:]}
+    out["consoles"] = {str(c): c.read_bytes()[-3000:].decode(errors="replace")
+                       for root in roots for c in sorted(Path(root).rglob("console.log"))[-6:]}
     return out
