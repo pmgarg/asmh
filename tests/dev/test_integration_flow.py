@@ -2387,7 +2387,8 @@ TRIAL_SCRIPT = {
                                   {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                                    "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
                                    "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
-                                   "assumption_ids": []})],
+                                   "assumption_ids": []}),
+                                 ("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
     "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
     "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
                              {"compilation": compilation(p, kind="API_OPERATION")})],
@@ -2669,6 +2670,13 @@ TRIAL_REQUEST = {"text": "Build a small HTTP service in Python (standard library
                          "tarball or a directory holding server.py. No other endpoints, no persistence, no "
                          "authentication. Users: developers who call it from scripts."}
 
+
+
+def elicitation_report(project_id):
+    """The ELICITATION run's deliverable (C's completion gate, CR-0016 part 1): the K5 minimal example, READY_FOR_SPEC."""
+    r = json.loads((ROOT / "asmh/schemas/examples/artifacts/elicitation-report/valid-min.json").read_text())
+    r.update(project_id=project_id, assumptions=[], ambiguities=[], validation_outcome="READY_FOR_SPEC")
+    return r
 
 def dev_qa_manifest(criteria):
     """DEVELOPMENT ONLY (real-model development runs; owner card 2026-12-14 on who registers the QA manifest): the
