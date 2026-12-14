@@ -45,3 +45,25 @@ def project_evidence_path(project_id: str, *, address: tuple[str, int], server_n
     verifier = EvidenceVerifier(trust_policy, LiveKeyRegister(records), security_approvers=security_approvers,
                                 require_project_keys=True)
     return EvidenceProducer(signer), EvidenceStore(store_path, verifier, project_id=project_id)
+
+
+CLIENT_FORMAT = "asmh-signer-client/1"
+
+
+def evidence_path_from_client(project_id: str, client_dir: str | os.PathLike, *, store_path: str | os.PathLike,
+                              trust_policy: Mapping[str, Any], key_register: str | os.PathLike | None = None,
+                              security_approvers: Iterable[str] = ()) -> tuple[EvidenceProducer, EvidenceStore]:
+    """Deployment entry point: the verification controller's host has the client directory the signer zone issued
+    (`clients/<identity>/`: ca.pem, cert.pem, key.pem, client.json). `key_register` overrides client.json's path
+    when the register is mounted or copied elsewhere on this host. Refuses a project the certificate was not issued
+    for (the signer would refuse it too) and a client config of another format."""
+    d = Path(client_dir)
+    cfg = json.loads((d / "client.json").read_text())
+    if not isinstance(cfg, dict) or cfg.get("format") != CLIENT_FORMAT:
+        raise ValidationError(f"{d}/client.json is not a {CLIENT_FORMAT} signer client config")
+    if project_id not in (cfg.get("projects") or []):
+        raise ValidationError(f"the signer client {cfg.get('identity')} is not issued for project {project_id}")
+    return project_evidence_path(project_id, address=tuple(cfg["address"]), server_name=cfg["server_name"],
+                                 client_dir=d, identity=cfg["identity"],
+                                 key_register=key_register or cfg["key_register"], store_path=store_path,
+                                 trust_policy=trust_policy, security_approvers=security_approvers)

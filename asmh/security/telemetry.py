@@ -25,6 +25,10 @@ _PHONE = re.compile(r"(?<![\w.+])(\+\d{1,3}[\s.-]?\d{1,4}[\s.-]?\d{3,4}[\s.-]?\d
 _SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,3})?\b")
 _DIGIT_RUN = re.compile(r"\d+(?:[ -]\d+)*")
+# a hex digest (32+ lowercase hex characters, standalone): its digit runs are never card numbers. Without this a
+# sha256 such as "...3476889916705e0f..." lost a Luhn-valid digit run to [REDACTED_CARD] (about 1 in 500 digests),
+# and a policy decision's logged parameters then no longer matched its params digest (A's CI flake, 2026-12-14).
+_HEX_DIGEST = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{32,}(?![0-9A-Za-z])")
 
 
 def _luhn(digits: str) -> bool:
@@ -90,7 +94,12 @@ class Redactor:
 
         s = sub(_SECRET, "[REDACTED_SECRET]", s)
         s = sub(_EMAIL, "[REDACTED_EMAIL]", s)
-        s = _DIGIT_RUN.sub(cards, s)
+        parts, last = [], 0
+        for m in _HEX_DIGEST.finditer(s):          # card search runs only outside hex digests
+            if re.search(r"[a-f]", m.group(0)):
+                parts += [_DIGIT_RUN.sub(cards, s[last:m.start()]), m.group(0)]
+                last = m.end()
+        s = "".join(parts) + _DIGIT_RUN.sub(cards, s[last:])
         s = sub(_SSN, "[REDACTED_SSN]", s)
         s = sub(_IBAN, "[REDACTED_IBAN]", s)
         s = sub(_PHONE, "[REDACTED_PHONE]", s)

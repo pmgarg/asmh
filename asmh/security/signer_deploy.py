@@ -45,12 +45,15 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import ValidationError
+from asmh.core.api import Unavailable, ValidationError
 from asmh.security.privacy import Kms
 from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, parse_scope,
                                           project_principal, retire_project_keys)
 from asmh.security.signer import accepted_identities
 from asmh.security.signer_server import SignerCa, SignerServer, SignerTlsServer
+
+
+CLIENT_FORMAT = "asmh-signer-client/1"   # clients/<identity>/client.json: what the service host needs besides the cert
 
 
 def keyring(state: Path) -> ProjectKeyring:
@@ -83,14 +86,16 @@ class SignerDeployment:
             ident, projects = parse_scope(text)
             principals[int(uid)] = project_principal(ident, projects)
         self.keyring = keyring(self.state)
-        for ident, projects in sorted(scopes.items()):
-            for pid in sorted(projects):
-                if not self.keyring.retired(pid):     # a retired project keeps no key; its requests are refused
-                    self.keyring.ensure(pid, ident)
-        for pr in principals.values():
-            for pid in sorted(pr.projects):
-                if not self.keyring.retired(pid):
-                    self.keyring.ensure(pid, pr.identity)
+        # first start of a (project, identity): its key is made here. After a revocation or a retirement nothing is
+        # made: the server starts, refuses those requests (no_active_key) and lists them in ready.json (CP17-04)
+        self.without_key: list[str] = []
+        pairs = {(pid, ident) for ident, projects in scopes.items() for pid in projects}
+        pairs |= {(pid, pr.identity) for pr in principals.values() for pid in pr.projects}
+        for pid, ident in sorted(pairs):
+            try:
+                self.keyring.ensure(pid, ident)
+            except Unavailable:
+                self.without_key.append(f"{ident}@{pid}")
         self._log_lock = threading.Lock()
         self.service = ProjectSigningService(self.keyring, trust_policy=trust_policy, on_log=self._log)
         ca = SignerCa(_private_dir(self.state / "ca"))
@@ -106,6 +111,11 @@ class SignerDeployment:
                 os.chmod(d / dst, 0o600)
                 if src != ca.ca_pem:
                     src.unlink()
+            cfg = {"format": CLIENT_FORMAT, "identity": ident, "projects": sorted(projects),
+                   "address": list(self.tls.address), "server_name": host,
+                   "key_register": str(self.keyring.register_path)}
+            (d / "client.json").write_text(json.dumps(cfg, indent=1, sort_keys=True))
+            os.chmod(d / "client.json", 0o600)
             self.clients[ident] = str(d)
         self.unix = SignerServer(self.service, _private_dir(self.state / "sock") / "signer.sock", principals)
         self.ready = {
@@ -113,7 +123,8 @@ class SignerDeployment:
             "socket": str(self.state / "sock" / "signer.sock"), "clients": self.clients,
             "scopes": {i: sorted(p) for i, p in sorted(scopes.items())},
             "ca_sha256": "sha256:" + hashlib.sha256(ca.ca_pem.read_bytes()).hexdigest(),
-            "key_register": str(self.keyring.register_path), "keys": self.keyring.records()}
+            "key_register": str(self.keyring.register_path), "keys": self.keyring.records(),
+            "without_active_key": self.without_key}
         tmp = self.state / "ready.json.tmp"
         tmp.write_text(json.dumps(self.ready, indent=1, sort_keys=True))
         tmp.replace(self.state / "ready.json")

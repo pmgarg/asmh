@@ -3333,7 +3333,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.4.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3349,12 +3349,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-13.md",
-    "commit": "80696fc9788541481a8687a178f93e66505a02aa",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
-    "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
-    ]
+    "handoff": "governance/handoffs/phase1-ws-b-review-17.md"
    },
    "requirements": [
     "FR-POL-04",
@@ -3401,7 +3396,10 @@
     "tests/dev/test_policy_mandatory.py::test_weakened_bundle_with_rewritten_tests_is_refused",
     "tests/dev/test_policy_floor.py::test_a_bundle_that_allows_everything_is_refused_at_load",
     "tests/dev/test_policy_high_water.py::test_activation_checks_and_advances_the_high_water_atomically",
-    "tests/dev/test_policy_high_water.py::test_advance_revalidates_against_the_state_it_writes_over"
+    "tests/dev/test_policy_high_water.py::test_advance_revalidates_against_the_state_it_writes_over",
+    "tests/dev/test_bundle_digest_reproduction.py::test_script_reproduces_the_base_bundle_digest",
+    "tests/dev/test_bundle_digest_reproduction.py::test_script_tracks_any_change_and_ignores_only_the_signature",
+    "tests/dev/test_bundle_digest_reproduction.py::test_script_refuses_links_and_unusual_paths"
    ],
    "code_refs": [
     "asmh/policy/bundle.py",
@@ -3411,7 +3409,8 @@
     "tools/policy_sign.py",
     "tools/policy_sign.md",
     "tools/fetch_policy_tools.py",
-    "asmh/policy/mandatory.py"
+    "asmh/policy/mandatory.py",
+    "tools/bundle_digest.sh"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -3643,7 +3642,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3657,7 +3656,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md",
+    "commit": "5f4efe48407fa826d87fab4735b0736e1e027415",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49349016211",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49346991908",
+     "https://github.com/pmgarg/asmh/actions/runs/49349016214"
+    ]
    },
    "requirements": [
     "NFR-SE-01",
@@ -3893,7 +3898,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-17.md"
    },
    "requirements": [
     "FR-RL-05"
@@ -3908,12 +3913,13 @@
     "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked",
     "tests/dev/test_signer_endpoint.py::test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only",
     "tests/dev/test_signer_deploy.py::test_signer_zone_deployment_and_authenticated_signing",
-    "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities",
     "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities_with_projects",
     "tests/dev/test_signer_deploy.py::test_one_key_per_project_and_identity_with_project_kek",
     "tests/dev/test_signer_deploy.py::test_service_refuses_cross_project_and_unscoped_signing",
     "tests/dev/test_signer_deploy.py::test_rotation_revocation_retirement_with_history",
-    "tests/dev/test_signer_deploy.py::test_rotation_crash_before_destroy_never_leaves_an_active_entry_without_its_key"
+    "tests/dev/test_signer_deploy.py::test_rotation_crash_before_destroy_never_leaves_an_active_entry_without_its_key",
+    "tests/dev/test_signer_deploy.py::test_ensure_never_reprovisions_after_revocation_or_retirement",
+    "tests/dev/test_signer_deploy.py::test_deployment_entry_point_reads_the_issued_client_config"
    ],
    "code_refs": [
     "asmh/security/signer_server.py",
@@ -5493,7 +5499,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-17.md"
    },
    "requirements": [
     "FR-VR-10",
@@ -5512,7 +5518,8 @@
     "tests/dev/test_evidence.py::test_revocation_signers",
     "tests/dev/test_signer_endpoint.py::test_d7_verification_results_are_signed_only_with_their_execution_claims",
     "tests/dev/test_signer_deploy.py::test_verifier_binds_key_to_its_project",
-    "tests/dev/test_signer_deploy.py::test_production_composition_refuses_unscoped_keys"
+    "tests/dev/test_signer_deploy.py::test_production_composition_refuses_unscoped_keys",
+    "tests/dev/test_signer_deploy.py::test_deployment_entry_point_reads_the_issued_client_config"
    ],
    "code_refs": [
     "asmh/thread/evidence.py",
@@ -5525,7 +5532,7 @@
    ]
   },
   "S1.10.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
@@ -5535,7 +5542,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md",
+    "commit": "5f4efe48407fa826d87fab4735b0736e1e027415",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49349016211",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49346991908",
+     "https://github.com/pmgarg/asmh/actions/runs/49349016214"
+    ]
    },
    "requirements": [
     "FR-VR-11"
@@ -5813,7 +5826,7 @@
    ]
   },
   "S1.12.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_evidence.py",
     "tests/dev/jcs_reference.py",
@@ -5826,7 +5839,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md",
+    "commit": "5f4efe48407fa826d87fab4735b0736e1e027415",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49349016211",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49346991908",
+     "https://github.com/pmgarg/asmh/actions/runs/49349016214"
+    ]
    },
    "requirements": [
     "FR-DT-03"
@@ -5948,7 +5967,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_telemetry_redaction.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -5956,9 +5975,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-    "commit": "d653bff87183b35835288b24fc3292f886c21b54",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48981912864"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "NFR-PR-05"
@@ -5969,7 +5986,8 @@
     "tests/dev/test_telemetry_redaction.py::test_ordinary_numbers_and_ids_survive",
     "tests/dev/test_telemetry_redaction.py::test_redacting_sink_redacts_before_storage",
     "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
-    "tests/dev/test_telemetry_redaction.py::test_policy_log_redact_is_the_shared_pipeline"
+    "tests/dev/test_telemetry_redaction.py::test_policy_log_redact_is_the_shared_pipeline",
+    "tests/dev/test_telemetry_redaction.py::test_hex_digests_are_never_redacted_as_card_numbers"
    ],
    "code_refs": [
     "asmh/security/telemetry.py",
@@ -6007,7 +6025,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -6018,7 +6036,13 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md",
+    "commit": "5f4efe48407fa826d87fab4735b0736e1e027415",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49349016211",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49346991908",
+     "https://github.com/pmgarg/asmh/actions/runs/49349016214"
+    ]
    },
    "requirements": [
     "FR-RL-01"
@@ -6064,7 +6088,8 @@
     "tests/dev/test_dep_sources.py::test_a_revoked_admission_never_installs_or_merges_again",
     "tests/dev/test_dep_sources.py::test_proposal_admission_install_build_merge_path",
     "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies",
-    "tests/dev/test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester"
+    "tests/dev/test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester",
+    "tests/dev/test_dep_install_hashes.py::test_a_digest_with_a_luhn_valid_digit_run_is_admitted"
    ],
    "code_refs": [
     "asmh/security/admission.py",

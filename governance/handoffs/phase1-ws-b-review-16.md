@@ -113,3 +113,25 @@ lane). Drift: C19.3 key granularity, settled by CR-0015.
   (`remove_grace_s`, default 20 s) for the guest's own exit, then kills; a VM that never exits is still recorded
   FAILED, and nothing is recorded EXITED without the guest's exit code. Regression test (deterministic window):
   test_agent_vm.py::test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit (fails on 265f818: FAILED).
+
+## Candidate (recorded 2026-12-14 18:15 UTC)
+
+* phase1/ws-b-cp33 = 944355a (B files byte-identical in checkpoint 17 integration head 5f4efe4).
+* 944355a: kvm-role-sandbox 49346991908 green (attempt 2); CI 49346991924 9,069 passed, 1 failed:
+  tests/dev/test_model_budget.py::test_real_ledger_is_valid_and_owner_capped_at_75 (A's test; the owner raised the
+  cap to USD 97 on 2026-12-14 16:19 UTC, not a B change).
+* Ledger candidate = checkpoint 17 head 5f4efe4: CI 49349016211 green, kvm-eval-trial 49349016214 green (composed
+  agent microVMs incl. the teardown fix). Stories S1.13.5, S1.5.6, S1.10.1, S1.10.2, S1.12.2, S1.5.1 CANDIDATE_READY;
+  none ACCEPTED.
+
+## Follow-up: redactor took digits inside digests for card numbers (A's CI flake, 4292901)
+
+* Root cause: the telemetry redactor (asmh/security/telemetry.py, used by the policy engine's decision log) searched
+  card numbers in every digit run, including runs inside hex digests; about 1 in 500 sha256 values carries a
+  Luhn-valid 13-19 digit run starting 2-6. The logged dep.add parameters were then redacted, no longer matched the
+  decision's params digest, and recording the admission was refused (fail closed, but a production defect, not a test
+  defect). The test was nondeterministic because its wheels carried the current time.
+* Fix: no card search inside standalone hex digests (32+ hex characters with a letter a-f); test wheels are built
+  with a fixed timestamp. Tests: test_telemetry_redaction.py::test_hex_digests_are_never_redacted_as_card_numbers,
+  test_dep_install_hashes.py::test_a_digest_with_a_luhn_valid_digit_run_is_admitted (both fail on the previous
+  redactor). S1.13.3 back to IMPLEMENTED until CI.
