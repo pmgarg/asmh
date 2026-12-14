@@ -414,6 +414,40 @@ def authorize_qualified_trial(p: Mapping[str, Any], *, trial_id: str, review: An
     return seal_snapshot(a, _SEALED)
 
 
+def execution_eligibility_problems(a: TrialAuthorization, observed: Mapping[str, Any] | None) -> list[str]:
+    """Checkpoint 17 review CP17-06: what a registered trial is ABOUT to execute on, against its verified
+    authorization, before execution and at every protected boundary (each conductor round, DONE). `observed` comes
+    from the composed runtime, never from the trial's own records: {harness_candidate {commit, tree} (the running
+    checkout), environment_digest (recomputed from the benchmark artefacts), config_digest (the arm configuration the
+    runtime was composed from), runtime {isolation, qualified, adapter_digest} (the evaluation adapter and its current
+    composed qualification), budget_usd (the project's budget account cap)}. Empty = eligible."""
+    if not getattr(a, "verified", False) or a._authority is None:
+        return ["the trial authorization is not a verified, unaltered authorization (CP17-06)"]
+    if not isinstance(observed, Mapping):
+        return ["no observed execution context for a registered trial (CP17-06)"]
+    pre = a._authority[2]
+    conf = (pre.arm_configurations or {}).get(a.arm) or {}
+    out: list[str] = []
+    if thaw(observed.get("harness_candidate")) != thaw(a.candidate):
+        out.append(f"the running harness {thaw(observed.get('harness_candidate'))} is not the authorised candidate "
+                   f"{thaw(a.candidate)} (CP17-06)")
+    if observed.get("environment_digest") != a.environment_digest:
+        out.append(f"the execution environment {observed.get('environment_digest')} is not the authorised "
+                   f"{a.environment_digest} (CP17-06)")
+    if not conf.get("config_digest") or observed.get("config_digest") != conf.get("config_digest"):
+        out.append(f"the composed arm configuration {observed.get('config_digest')} is not arm {a.arm}'s "
+                   f"preregistered {conf.get('config_digest')} (CP17-06)")
+    rt = observed.get("runtime")
+    if not isinstance(rt, Mapping) or rt.get("isolation") != "microvm" or rt.get("qualified") is not True \
+            or not _SHA.match(str(rt.get("adapter_digest") or "")):
+        out.append("the agent runtime is not a currently qualified microVM evaluation runtime (CP17-06, CP15-01)")
+    b = observed.get("budget_usd")
+    if isinstance(b, bool) or not isinstance(b, (int, float)) or not math.isfinite(b) or b <= 0 \
+            or b > a.budget_usd + 1e-9:
+        out.append(f"the project's budget cap {b} is not within the authorised budget {a.budget_usd} (CP17-06)")
+    return out
+
+
 # ------------------------------------------------------------------ per-trial execution (N03, N04)
 def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str, config_digest: str,
                    environment_digest: str, outcome: str, infrastructure_failure: bool,
@@ -1121,7 +1155,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["verification_history", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["verification_history", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",

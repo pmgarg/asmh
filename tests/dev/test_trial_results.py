@@ -889,11 +889,30 @@ def _registered_project(eng, a, registration="sha256:" + "7" * 64):
     return pid
 
 
-def _conductor(eng, pid, a, authority, launcher, **kw):
+def observed_execution(a, **over) -> dict:
+    """CP17-06: the execution context a composed evaluation runtime observes when it is exactly what `a` authorised
+    (the running candidate, the recomputed environment, the arm's preregistered configuration, a currently qualified
+    microVM runtime, a project budget cap within the authorised budget)."""
+    pre = a._authority[2]
+    return {"harness_candidate": thaw(a.candidate), "environment_digest": a.environment_digest,
+            "config_digest": pre.arm_configurations[a.arm]["config_digest"],
+            "runtime": {"isolation": "microvm", "qualified": True, "adapter_digest": "sha256:" + "ad" * 32},
+            "budget_usd": min(5.0, a.budget_usd), **over}
+
+
+def _conductor(eng, pid, a, authority, launcher, *, p, trust_of=None, execution=None, sources=True, **kw):
+    """A registered trial's conductor composed as production composes it: the authority recheck derived from the
+    verified authorization (current protocol `p`, key register `trust_of`, observed execution). `authority` is an
+    extra composed check. The protected-input declaration itself is C's (tested in test_conductor_protected_inputs);
+    here it is a stand-in so these tests reach the authority loop."""
     from asmh.evals.conductor import Conductor
     cp = SimpleNamespace(engine=eng, store=eng.store)
     c = Conductor(cp, pid, human=None, launcher=launcher, authorization=a, authority=authority, max_rounds=3,
-                  wait=lambda s: None, **kw)
+                  wait=lambda s: None, protocol_of=lambda: p,
+                  trust_of=trust_of or (lambda: trust()),
+                  execution_of=execution or ((lambda: observed_execution(a)) if a is not None else None),
+                  protected_sources={"stand-in": True} if sources else None, **kw)
+    c._declare_protected_inputs = lambda: None
     return c
 
 
@@ -923,7 +942,7 @@ def test_a_key_revoked_after_qualification_refuses_the_trial_before_any_model_sp
     pid = _registered_project(eng, a)
     spend = SpendRecorder()
     with pytest.raises(PolicyDenied, match="no longer authorised"):
-        _conductor(eng, pid, a, lambda: a.recheck(p, now), spend).run()
+        _conductor(eng, pid, a, lambda: [], spend, p=p, trust_of=lambda: now).run()   # derived recheck, not the callback
     assert spend.calls == 0
     assert _records_of(eng, pid) == {"trial_authorization": None, "trial_limits": None}
 
@@ -969,13 +988,16 @@ def test_a_registered_trial_without_its_authorization_never_starts(p):
     a = authorization(p, pre, f[0])
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     pid = _registered_project(eng, a)
-    for auth, recheck, why in ((None, lambda: [], "no verified trial authorization"),
-                               (a, None, "no verified trial authorization"),
-                               (forged, lambda: [], "no verified trial authorization"),
-                               (authorization(p, pre, f[1]), lambda: [], "not this project's")):
+    for auth, kw, why in ((None, {}, "no verified trial authorization"),
+                          (a, {"execution": None, "trust_of": None, "p": None}, "no verified trial authorization"),
+                          (forged, {}, "no verified trial authorization"),
+                          (authorization(p, pre, f[1]), {}, "not this project's")):
         spend = SpendRecorder()
+        c = _conductor(eng, pid, auth, lambda: [], spend, **{"p": p, **kw})
+        if "p" in kw:                                   # nothing composed for the recheck at all
+            c.protocol_of = c.trust_of = c.execution_of = None
         with pytest.raises(PolicyDenied, match=why):
-            _conductor(eng, pid, auth, recheck, spend).run()
+            c.run()
         assert spend.calls == 0
 
 
@@ -1026,7 +1048,7 @@ def test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result(p):
     pid = _registered_project(eng, a)
     state = {"trust": trust()}
     spend = SpendRecorder()
-    c = _conductor(eng, pid, a, lambda: a.recheck(p, state["trust"]), spend)
+    c = _conductor(eng, pid, a, None, spend, p=p, trust_of=lambda: state["trust"])
     c.round = lambda rec: (state.update(trust=_revoked("Prateek", R.OWNER_APPROVER)), spend.launch_all(pid), 1)[-1]
     c._project_state = lambda: "DISCOVERY"
     c.completion_snapshot = lambda: None
@@ -1035,7 +1057,7 @@ def test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result(p):
     recs = _records_of(eng, pid)
     assert recs["trial_authorization"].data["authorization"]["digest"] == a.digest
     assert recs["trial_limits"].data["outcome"] == "AUTHORITY_WITHDRAWN"
-    again = _conductor(eng, pid, a, lambda: [], spend).run()             # a restart keeps the outcome
+    again = _conductor(eng, pid, a, None, spend, p=p, trust_of=lambda: state["trust"]).run()   # restart keeps it
     assert again.outcome == "AUTHORITY_WITHDRAWN" and spend.calls == 1
     # the resolver: an execution that ended AUTHORITY_WITHDRAWN is never a qualified result
     w = World(p, body_edit=lambda b: b.update(outcome="AUTHORITY_WITHDRAWN") if b["trial_id"] == e["trial_id"]
@@ -1043,6 +1065,73 @@ def test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result(p):
     res = w.resolve()
     assert any("authority was withdrawn" in x for x in res.problems)
     assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"harness_candidate": {"commit": "f0" * 20, "tree": "e1" * 20}}, "authorised candidate"),
+    ({"environment_digest": "sha256:" + "4" * 64}, "execution environment"),
+    ({"config_digest": "sha256:" + "5" * 64}, "arm configuration"),
+    ({"runtime": {"isolation": "container", "qualified": True, "adapter_digest": "sha256:" + "ad" * 32}},
+     "qualified microVM"),
+    ({"runtime": {"isolation": "microvm", "qualified": False, "adapter_digest": "sha256:" + "ad" * 32}},
+     "qualified microVM"),
+    ({"budget_usd": 10_000.0}, "budget cap"),
+    ({"budget_usd": float("nan")}, "budget cap"),
+    (None, "no observed execution context"),
+])
+def test_a_registered_trial_runs_only_on_the_execution_its_authorization_covers(p, over, why):
+    """CP17-06: before any spend and at every round, the composed runtime's observed candidate, environment, arm
+    configuration, runtime qualification and budget cap must be what the verified authorization covers. Any other
+    execution refuses the trial before its first round (no launch), and nothing about it is committed."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    a = authorization(p, pre, e)
+    assert results.execution_eligibility_problems(a, observed_execution(a)) == []
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _registered_project(eng, a)
+    spend = SpendRecorder()
+    seen = None if over is None else observed_execution(a, **over)
+    with pytest.raises(PolicyDenied, match="no longer authorised") as x:
+        _conductor(eng, pid, a, None, spend, p=p, execution=lambda: seen).run()
+    assert any(why in str(i) for i in x.value.extensions["issues"]), x.value.extensions["issues"]
+    assert spend.calls == 0 and _records_of(eng, pid) == {"trial_authorization": None, "trial_limits": None}
+
+
+def test_a_supplied_callback_never_replaces_the_derived_authority_recheck(p):
+    """CP17-06: the recheck comes from the verified authorization (current protocol, key register, observed
+    execution); a composed callback that says all is well cannot override a revoked key or a lost qualification,
+    and a qualification lost mid-trial ends it AUTHORITY_WITHDRAWN at the next round with no further spend."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    a = authorization(p, pre, e)
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _registered_project(eng, a)
+    spend = SpendRecorder()
+    with pytest.raises(PolicyDenied, match="no longer authorised"):
+        _conductor(eng, pid, a, lambda: [], spend, p=p, trust_of=lambda: _revoked("Prateek", R.OWNER_APPROVER)).run()
+    assert spend.calls == 0
+    seen = {"x": observed_execution(a)}
+    c = _conductor(eng, pid, a, lambda: [], spend, p=p, execution=lambda: seen["x"])
+    lost = {**observed_execution(a), "runtime": {"isolation": "microvm", "qualified": False,
+                                                 "adapter_digest": "sha256:" + "ad" * 32}}
+    c.round = lambda rec: (seen.update(x=lost), spend.launch_all(pid), 1)[-1]
+    c._project_state = lambda: "DISCOVERY"
+    c.completion_snapshot = lambda: None
+    assert c.run().outcome == "AUTHORITY_WITHDRAWN" and spend.calls == 1
+
+
+def test_a_registered_trial_without_protected_sources_consumes_nothing(p):
+    """CP17-06: a registered, authorised trial whose authenticated protected-input sources are not composed never
+    starts: no declaration, no authorization record, no round, no launch."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    a = authorization(p, pre, e)
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _registered_project(eng, a)
+    spend = SpendRecorder()
+    with pytest.raises(PolicyDenied, match="no protected-input sources"):
+        _conductor(eng, pid, a, None, spend, p=p, sources=False).run()
+    assert spend.calls == 0 and _records_of(eng, pid) == {"trial_authorization": None, "trial_limits": None}
 
 
 def test_the_resolver_requires_the_authorization_each_trial_started_under(p):

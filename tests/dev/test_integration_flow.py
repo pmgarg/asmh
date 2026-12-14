@@ -2652,11 +2652,25 @@ def trial_authority(proto) -> dict:
     from asmh.evals.api import protocol_digest
     from asmh.evals.protocol import seal_snapshot
     from asmh.core.api import freeze
-    a = results.TrialAuthorization("t1", "batch-plane", "F", "S1-T1", 0, "SLICE-1", protocol_digest(proto),
-                                   "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64,
-                                   freeze({"commit": "a1" * 20, "tree": "b2" * 20}), "sha256:" + "e" * 64, 100.0,
-                                   freeze({}), freeze({}), "2026-12-14T08:30:00Z")
-    return {"authorization": seal_snapshot(a, results._SEALED), "authority": lambda: []}
+    from types import SimpleNamespace
+
+    class PlaneAuthorization(results.TrialAuthorization):
+        def recheck(self, p, trust):            # the stand-in rests on no signed records: nothing to re-establish
+            return []
+    conf = "sha256:" + "c" * 64
+    a = PlaneAuthorization("t1", "batch-plane", "F", "S1-T1", 0, "SLICE-1", protocol_digest(proto),
+                           "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64,
+                           freeze({"commit": "a1" * 20, "tree": "b2" * 20}), "sha256:" + "e" * 64, 100.0,
+                           freeze({}), freeze({}), "2026-12-14T08:30:00Z")
+    object.__setattr__(a, "_authority", (None, None, SimpleNamespace(arm_configurations={"F": {"config_digest": conf}})))
+    a = seal_snapshot(a, results._SEALED)
+    seen = {"harness_candidate": {"commit": "a1" * 20, "tree": "b2" * 20}, "environment_digest": "sha256:" + "e" * 64,
+            "config_digest": conf, "runtime": {"isolation": "microvm", "qualified": True,
+                                               "adapter_digest": "sha256:" + "ad" * 32}, "budget_usd": 5.0}
+    # CP17-06: the composed recheck (protocol, key register, observed execution) and the protected-input sources;
+    # the declaration from those sources is C's, tested in test_conductor_protected_inputs.py
+    return {"authorization": a, "authority": lambda: [], "protocol_of": lambda: proto, "trust_of": lambda: None,
+            "execution_of": lambda: seen, "protected_sources": {"stand-in": True}}
 
 
 # The trial product's request (K5 api/request-submit): what a real-model run reads in its context bundle. The scripted
@@ -2991,7 +3005,7 @@ def test_a_changing_worker_report_is_not_progress_but_a_durable_token_is(store):
     assert set(p.cp.progress_sources(p.prj)) == {"protected_store"}         # no evidence store composed here
 
 
-def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store):
+def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store, monkeypatch):
     """Re-review M08: a registered trial's limits and cumulative rounds and human waiting live in committed state
     (record:trial_limits). A restarted conductor continues the counts; one with other limits is refused; a final
     outcome is never re-run; a verified increment committed after the wall limit is WALL_LIMIT, never DONE."""
@@ -2999,6 +3013,7 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     from asmh.core.api import PolicyDenied
     from asmh.evals.conductor import LIMITS_RECORD, Conductor
     reg = "sha256:" + "ab" * 32
+    monkeypatch.setattr(Conductor, "_declare_protected_inputs", lambda self: None)     # C's, tested on its own
     p, rec, op, _ = trial(store, registration=reg)
     lim = p.proj(f"record:{LIMITS_RECORD}", p.prj).data
     assert (lim["max_rounds"], lim["wall_limit_s"], lim["rounds"]) == (40, 4 * 3600.0, rec.rounds), dict(lim)
@@ -3032,7 +3047,7 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
 
 
-def test_round_and_wait_commencement_is_committed_before_the_work(store):
+def test_round_and_wait_commencement_is_committed_before_the_work(store, monkeypatch):
     """Re-review CP15-05: a registered trial commits a round as used before its work starts, and an open human wait
     (with its start on the plane's clock) before it waits. A crash in either leaves the commitment behind: the
     restarted conductor counts the interrupted round, charges the interrupted wait up to the restart, records the
@@ -3040,6 +3055,7 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     completion facts held, read before and after the facts."""
     from asmh.evals.conductor import LIMITS_RECORD, Conductor
     reg = "sha256:" + "cd" * 32
+    monkeypatch.setattr(Conductor, "_declare_protected_inputs", lambda self: None)     # C's, tested on its own
     p, rec, op, _ = trial(store, registration=reg)
     lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
     before = int(lim()["rounds"])
