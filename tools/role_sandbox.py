@@ -787,6 +787,15 @@ def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: li
             print(f"{role}: {verdict} ({len(results)} boots, {n_cells} cells)", flush=True)
             if verdict != "PASS":
                 failed.append(role)
+        if set(roles) == set(z4_roles()):
+            # CP15-01: the agent runtime itself in a microVM (MicrovmRuntime, adapter flags, record:run_isolation).
+            import agent_vm_exercise
+            rep = agent_vm_exercise.run(artefacts, out, "asmh-pi-runtime:dev")
+            summary["agent_vm"] = {"verdict": rep.get("verdict"), "failures": rep.get("failures"),
+                                   "cells_checked": len(rep.get("cells") or {})}
+            print(f"agent_vm: {rep.get('verdict')} ({len(rep.get('cells') or {})} cells)", flush=True)
+            if rep.get("verdict") != "PASS":
+                failed.append("agent_vm")
         summary["verdict"] = "PASS" if not failed else "FAIL"
         summary["failed_roles"] = failed
         (out / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True))

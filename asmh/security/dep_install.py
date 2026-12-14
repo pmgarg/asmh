@@ -34,11 +34,12 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from email.parser import Parser
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 
 _SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
 _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?"
@@ -71,23 +72,36 @@ class AdmittedArtifact:
 
 @dataclass(frozen=True)
 class ClosureAdmission:
-    """One admission decision bound to its exact closure. `digest` covers every other field."""
+    """One admission decision bound to its exact closure. `digest` covers every other field.
+
+    Review 15 CP15-07: `decision` is ALLOW, or ASK with the authority that makes an ASK installable: `approvals` names
+    the granted approvals, ("admission", id) for an ASK closure (scope dep.admit / dependency-closure / view_digest)
+    and ("policy", id) for an ASK policy decision (the PEP's scope dep.add / target / params digest). `view_digest` is
+    the digest of the exact dependency view the controller decided (closure, registry facts, per-artifact decisions,
+    admission policy digest, scope)."""
     project_id: str
     decision: str
     artifacts: tuple[AdmittedArtifact, ...]
     rules: tuple[str, ...]
     admission_policy_digest: str
     policy_decision_id: str
+    view_digest: str = ""
+    approvals: tuple[tuple[str, str], ...] = ()
 
     def body(self) -> dict[str, Any]:
         return {"project_id": self.project_id, "decision": self.decision,
                 "artifacts": [a.as_dict() for a in self.artifacts], "rules": list(self.rules),
                 "admission_policy_digest": self.admission_policy_digest,
-                "policy_decision_id": self.policy_decision_id}
+                "policy_decision_id": self.policy_decision_id, "view_digest": self.view_digest,
+                "approvals": [list(x) for x in self.approvals]}
 
     @property
     def digest(self) -> str:
         return record_digest(self.body())
+
+    def approval(self, kind: str) -> str | None:
+        ids = [i for k, i in self.approvals if k == kind]
+        return ids[0] if len(ids) == 1 else None
 
     @classmethod
     def from_body(cls, d: Mapping[str, Any]) -> "ClosureAdmission":
@@ -95,11 +109,13 @@ class ClosureAdmission:
                    tuple(AdmittedArtifact(**{k: str(a[k]) for k in ("ecosystem", "name", "version", "sha256",
                                                                        "source")}) for a in d["artifacts"]),
                    tuple(str(r) for r in d["rules"]), str(d["admission_policy_digest"]),
-                   str(d["policy_decision_id"]))
+                   str(d["policy_decision_id"]), str(d["view_digest"]),
+                   tuple((str(k), str(i)) for k, i in d["approvals"]))
 
 
 def bind_closure(resolved: Sequence[Mapping[str, Any]], admissions: Sequence[Any], *, project_id: str,
-                 admission_policy: Mapping[str, Any], policy_decision_id: str) -> ClosureAdmission:
+                 admission_policy: Mapping[str, Any], policy_decision_id: str, view_digest: str = "",
+                 approvals: Sequence[tuple[str, str]] = ()) -> ClosureAdmission:
     """Bind admit_closure's decisions to the exact resolved closure they were made for. Each decision must be about
     that entry's exact artifact (ecosystem, name, version, sha256, source). The closure takes the worst decision."""
     if not resolved or len(resolved) != len(admissions):
@@ -118,15 +134,59 @@ def bind_closure(resolved: Sequence[Mapping[str, Any]], admissions: Sequence[Any
     decs = {a.decision for a in admissions}
     worst = "DENY" if "DENY" in decs else "ASK" if "ASK" in decs else "ALLOW"
     return ClosureAdmission(project_id, worst, tuple(arts), tuple(rules), record_digest(dict(admission_policy)),
-                            policy_decision_id)
+                            policy_decision_id, view_digest, tuple((str(k), str(i)) for k, i in approvals))
+
+
+ADMIT_SCOPE = ("dep.admit", "dependency-closure")      # (action, target) of an ASK closure's approval; params = view
+ASK_ROLES = frozenset({"owner", "security_approver"})    # APPROVER_ROLES["ASK"]
+
+
+def _utc(ts: str) -> datetime:
+    return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def granted_problem(u: Any, approval_id: str | None, *, project_id: str, action: str, target: str,
+                    params_digest: str, binds_digest: str, now: datetime) -> str | None:
+    """None when `approval_id` is a GRANTED, unexpired approval decided by a human ASK approver for exactly this
+    (project, action, target, params digest) and binds digest; otherwise why not."""
+    if not approval_id:
+        return "no approval named"
+    p = u.projections.get("approval", approval_id)
+    if p is None:
+        return f"no approval {approval_id}"
+    d = p.data
+    sc = d.get("scope") or {}
+    if p.state != "GRANTED":
+        return f"approval {approval_id} is {p.state}, not GRANTED"
+    if (d.get("project_id"), sc.get("action"), sc.get("target"), sc.get("params_digest")) != (
+            project_id, action, target, params_digest):
+        return f"approval {approval_id} is for another scope"
+    if d.get("binds_digest") != binds_digest:
+        return f"approval {approval_id} binds another state"
+    if d.get("kind") != "ASK" or d.get("required_role") not in ASK_ROLES:
+        return f"approval {approval_id} is not an ASK approval of a security approver or owner"
+    ap = d.get("approver") or {}
+    if ap.get("kind") != "human":
+        return f"approval {approval_id} was not decided by a human"
+    try:
+        if _utc(d["expires_at"]) <= now:
+            return f"approval {approval_id} has expired"
+    except (KeyError, ValueError):
+        return f"approval {approval_id} has no valid expiry"
+    return None
 
 
 class EngineDependencyAdmissions:
     """Admissions as committed, hash-chained records of the control plane (`record:dependency_admission`), written
-    only by the admission service and read back verified by the installer."""
+    only by the admission service and read back verified by the installer. Every check runs again at `load`, so an
+    approval that was revoked, went stale or expired since the admission was recorded stops the install."""
 
-    def __init__(self, engine: Any, *, project_id: str):
-        self.engine, self.project_id = engine, project_id
+    def __init__(self, engine: Any, *, project_id: str, clock: Any = _now):
+        self.engine, self.project_id, self.clock = engine, project_id, clock
 
     def _policy_decision(self, u: Any, ca: ClosureAdmission) -> str | None:
         ev = u.events.find(ca.policy_decision_id, ca.policy_decision_id)
@@ -135,31 +195,67 @@ class EngineDependencyAdmissions:
         p = ev.payload
         if ev.envelope.get("project_id") != ca.project_id:
             return "the policy decision is for another project"
-        if p.get("action_type") != "dep.add" or p.get("decision") != "ALLOW":
-            return f"the policy decision is {p.get('action_type')} {p.get('decision')}, not an ALLOW of dep.add"
-        params = ((p.get("input_redacted") or {}).get("action") or {}).get("params")
+        if p.get("action_type") != "dep.add" or p.get("decision") not in ("ALLOW", "ASK"):
+            return f"the policy decision is {p.get('action_type')} {p.get('decision')}, not an ALLOW or ASK of dep.add"
+        action = (p.get("input_redacted") or {}).get("action") or {}
+        params = action.get("params")
         if not isinstance(params, Mapping) or record_digest(dict(params)) != p.get("params_digest"):
             return "the policy decision's logged parameters do not match its params digest"
         asked = (_norm(params.get("name") or ""), str(params.get("version")), str(params.get("hash")),
                  str(params.get("registry")))
         if asked not in {(a.name, a.version, a.sha256, a.ecosystem) for a in ca.artifacts}:
             return "the policy decision is not for an artifact of this closure (name, version, hash, registry)"
+        if p.get("decision") == "ASK":
+            why = granted_problem(u, ca.approval("policy"), project_id=ca.project_id, action="dep.add",
+                                  target=str(action.get("target")), params_digest=str(p.get("params_digest")),
+                                  binds_digest=record_digest({"policy_bundle_digest": p.get("bundle_digest")}),
+                                  now=self.clock())
+            if why:
+                return f"the policy decision is ASK and its grant does not authorise this install: {why}"
         return None
 
-    def record(self, ca: ClosureAdmission) -> str:
+    def _authority(self, u: Any, ca: ClosureAdmission) -> str | None:
+        if ca.decision == "ALLOW":
+            if ca.approval("admission") is not None:
+                return "an ALLOW closure carries no admission approval"
+        elif ca.decision == "ASK":
+            if not _SHA.match(ca.view_digest):
+                return "an ASK closure needs the digest of its dependency view"
+            why = granted_problem(u, ca.approval("admission"), project_id=ca.project_id, action=ADMIT_SCOPE[0],
+                                  target=ADMIT_SCOPE[1], params_digest=ca.view_digest,
+                                  binds_digest=self._admission_binds(u, ca), now=self.clock())
+            if why:
+                return f"ASK closure without a current granted review of its exact view: {why}"
+        else:
+            return f"closure decision {ca.decision} never authorises installation"
+        if {k for k, _ in ca.approvals} - {"policy", "admission"} or len(ca.approvals) != len(set(ca.approvals)):
+            return "unknown or repeated approvals"
+        return self._policy_decision(u, ca)
+
+    @staticmethod
+    def _admission_binds(u: Any, ca: ClosureAdmission) -> str:
+        """The admission review binds the policy bundle the dep.add was decided under (as the PEP's ASK does)."""
+        ev = u.events.find(ca.policy_decision_id, ca.policy_decision_id)
+        bundle = None if ev is None else ev.payload.get("bundle_digest")
+        return record_digest({"policy_bundle_digest": bundle})
+
+    def record(self, ca: ClosureAdmission, *, view: Mapping[str, Any] | None = None) -> str:
         if ca.project_id != self.project_id:
             raise InstallRefused("admission for another project")
-        if ca.decision != "ALLOW":
-            raise InstallRefused(f"closure decision {ca.decision}: only a full ALLOW authorises installation "
-                                 f"(ASK never does) {list(ca.rules)[:10]}")
+        if ca.decision not in ("ALLOW", "ASK"):
+            raise InstallRefused(f"closure decision {ca.decision}: never installable {list(ca.rules)[:10]}")
+        if view is not None and record_digest(dict(view)) != ca.view_digest:
+            raise InstallRefused("the dependency view does not match the admission's view digest")
         _locked_checks(ca.artifacts)
         with self.engine.store.read() as u:
-            why = self._policy_decision(u, ca)
+            why = self._authority(u, ca)
         if why:
             raise InstallRefused(f"admission refused: {why}")
         aid = new_id("dep")
-        self.engine.put_record(ADMISSION_RECORD, aid, {**ca.body(), "digest": ca.digest}, project_id=self.project_id,
-                               actor=dict(ADMISSION_ACTOR), idempotency_key=f"admit:{ca.digest}")
+        self.engine.put_record(ADMISSION_RECORD, aid, {**ca.body(), "digest": ca.digest,
+                                                       **({"view": dict(view)} if view is not None else {})},
+                               project_id=self.project_id, actor=dict(ADMISSION_ACTOR),
+                               idempotency_key=f"admit:{ca.digest}")
         return aid
 
     def load(self, admission_id: str) -> ClosureAdmission:
@@ -170,18 +266,18 @@ class EngineDependencyAdmissions:
             data = dict(p.data)
             try:
                 ca = ClosureAdmission.from_body(data)
-            except (KeyError, TypeError) as e:
+            except (KeyError, TypeError, ValueError) as e:
                 raise InstallRefused(f"admission {admission_id} is malformed: {e!r}") from e
             if data.get("digest") != ca.digest or p.version != 1:
                 raise InstallRefused(f"admission {admission_id} does not match its digest (or was rewritten)")
+            if "view" in data and record_digest(thaw(data["view"])) != ca.view_digest:
+                raise InstallRefused(f"admission {admission_id}: its view does not match its view digest")
             ev = u.events.find(admission_id, f"admit:{ca.digest}")
             if ev is None or dict(ev.envelope.get("actor") or {}) != ADMISSION_ACTOR:
                 raise InstallRefused(f"admission {admission_id} was not written by the admission service")
             if ca.project_id != self.project_id or data.get("project_id") != self.project_id:
                 raise InstallRefused("admission for another project")
-            if ca.decision != "ALLOW":
-                raise InstallRefused(f"admission {admission_id} is {ca.decision}")
-            why = self._policy_decision(u, ca)
+            why = self._authority(u, ca)
         if why:
             raise InstallRefused(f"admission {admission_id}: {why}")
         _locked_checks(ca.artifacts)
@@ -214,21 +310,42 @@ def _installer() -> list[str]:
     raise InstallRefused("no hash-enforcing installer (uv) is available: refusing to install (fail closed)")
 
 
-def _requires(meta_text: str) -> list[str]:
+def _requires(meta_text: str, env: Mapping[str, str]) -> list[str]:
+    """Distributions the artifact needs in the target environment (markers evaluated; extras are not requested).
+    A requirement or marker the evaluator does not understand counts as needed (fail closed)."""
+    from asmh.security.pep508 import eval_marker, parse_requirement
     meta = Parser().parsestr(meta_text)
     out = []
     for r in meta.get_all("Requires-Dist") or []:
-        if "extra ==" in r.replace('"', "").replace("'", ""):
-            continue
-        m = _REQ_NAME.match(r)
-        if m:
-            out.append(_norm(m.group(1)))
+        try:
+            name, _spec, marker = parse_requirement(r)
+            if marker is not None and not eval_marker(marker, env):
+                continue
+        except ValidationError:
+            m = _REQ_NAME.match(r)
+            name = _norm(m.group(1)) if m else r
+        out.append(name)
     return out
 
 
-def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact]) -> list[str]:
+def _target_environment(python: str | None) -> dict[str, str]:
+    from asmh.security.pep508 import default_environment
+    if python is None:
+        v = sys.version_info
+        return default_environment(f"{v.major}.{v.minor}", f"{v.major}.{v.minor}.{v.micro}")
+    r = subprocess.run([python, "-I", "-c", "import sys; v = sys.version_info; print(v.major, v.minor, v.micro)"],
+                       capture_output=True, text=True, timeout=30, check=False)
+    if r.returncode != 0:
+        raise InstallRefused(f"target interpreter {python} does not run")
+    ma, mi, mc = r.stdout.split()
+    return default_environment(f"{ma}.{mi}", f"{ma}.{mi}.{mc}")
+
+
+def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
+                          env: Mapping[str, str] | None = None) -> list[str]:
     """Problems before anything runs: an admitted artifact missing from the wheelhouse, or one that requires a
     distribution outside the closure."""
+    env = env if env is not None else _target_environment(None)
     by_hash: dict[str, Path] = {}
     for f in sorted(Path(wheelhouse).glob("*.whl")):
         by_hash.setdefault("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest(), f)
@@ -247,7 +364,7 @@ def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact]) ->
         meta = Parser().parsestr(text)
         if (_norm(meta["Name"] or ""), str(meta["Version"])) != (a.name, a.version):
             problems.append(f"{f.name}: is {meta['Name']} {meta['Version']}, not the admitted {a.name} {a.version}")
-        problems += [f"{a.name} requires {r}, which is not in the admitted closure" for r in _requires(text)
+        problems += [f"{a.name} requires {r}, which is not in the admitted closure" for r in _requires(text, env)
                      if r not in names]
     return problems
 
@@ -261,7 +378,7 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     target = Path(target)
     if target.exists() and any(target.iterdir()):
         raise ValidationError(f"install target {target} is not empty")
-    problems = _wheelhouse_artifacts(Path(wheelhouse), ca.artifacts)
+    problems = _wheelhouse_artifacts(Path(wheelhouse), ca.artifacts, _target_environment(python))
     if problems:
         raise InstallRefused("; ".join(problems))
     lines = [f"{a.name}=={a.version} --hash={a.sha256}\n" for a in ca.artifacts]

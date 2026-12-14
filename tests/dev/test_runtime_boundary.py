@@ -160,3 +160,31 @@ def test_an_evaluation_trial_refuses_container_isolation(tmp_path):
     decl = t.adapter.declare()
     assert t.catalogue.select({}).runtime is None                       # not yet qualified: never offered
     assert "has not been qualified" in t.catalogue.qualification_problem(decl)
+
+
+def test_an_evaluation_trial_composes_with_bs_real_microvm_runtime_and_backend(tmp_path):
+    """CP15-01 with B's real classes (asmh.security.api): PiTrial(runtime=MicrovmRuntime, sandbox_backend=
+    MicrovmSandboxBackend, evaluation=True) composes; the backend's description is a microVM one, which the adapter's
+    plan check accepts for its own kind and a container adapter refuses; B's backend refuses a container adapter.
+    The boot itself (Firecracker, /dev/kvm) is exercised on the KVM runner (tools/agent_vm_exercise.py)."""
+    from types import SimpleNamespace
+    from asmh.core.api import InMemoryStateStore  # noqa: F401
+    from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
+    rt = MicrovmRuntime(tmp_path / "artefacts", tmp_path / "vms")
+    t = _trial(tmp_path / "e", evaluation=True, runtime=rt, sandbox_backend=MicrovmSandboxBackend)
+    assert t.adapter.isolation == "microvm" and t.adapter.runtime is rt
+    be = MicrovmSandboxBackend(t.adapter, workspace_ref_of=lambda r: "wt/1")
+    run = "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    paths = be.host_paths(run, "builder")
+    plan = SimpleNamespace(role="builder", network="none",
+                           drives=[{"drive_id": k, "path_on_host": v} for k, v in paths.items()])
+    desc = be.create(run, plan)
+    assert desc["kind"] == "microvm" and desc["isolation_class"] == "MICROVM"
+    rec = {"status": "ACTIVE", "backend": dict(desc), "stores": {"workspace": "rw", "context_bundle": "ro"}}
+    mine = plan_mount_problems(rec, {}, network="none", kind=t.adapter.isolation)
+    assert not any("backend, not" in x for x in mine)
+    assert any("planned for a 'microvm' backend, not 'container'" in x
+               for x in plan_mount_problems(rec, {}, network="none"))
+    c = _trial(tmp_path / "c", require_qualification=False)
+    with pytest.raises(PolicyDenied, match="only an adapter running on MicrovmRuntime"):
+        MicrovmSandboxBackend(c.adapter, workspace_ref_of=lambda r: "wt/1")
