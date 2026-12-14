@@ -3098,6 +3098,22 @@ def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(eviden
 
 
 @needs_grader
+def test_the_plane_composes_the_verification_executor_and_never_downgrades_a_microvm(store, tmp_path):
+    """D7 (checkpoint 14 re-review): the plane's verifier executor comes from D's composition helper. Without a
+    microVM configured it is the Docker executor (CONTAINER_NOT_MICROVM); a qualified trial that requires a microVM is
+    refused on such a plane; a configured microVM that cannot start (no KVM here, unpinned artefacts) is refused at
+    composition, never replaced by Docker."""
+    from asmh.verify.api import DockerExecutor, ExecutorUnavailable
+    p = Platform(store, Clock())
+    assert isinstance(p.cp.verification_executor(), DockerExecutor)
+    with pytest.raises(ExecutorUnavailable, match="required"):
+        p.cp.verification_executor(require_microvm=True)
+    with pytest.raises(ExecutorUnavailable, match="together"):
+        p.cp.verification_executor(artefacts=tmp_path)
+    with pytest.raises(ExecutorUnavailable):
+        p.cp.verification_executor(artefacts=tmp_path, rootfs=tmp_path / "rootfs.ext4")
+
+
 def test_a_restart_never_extends_the_trial_deadline(evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
     """A4/E09 deadlines: the trial's wall limit is anchored on the project's first committed event. After a restart
     past that deadline the new conductor ends the trial at WALL_LIMIT before its first round, however long the new

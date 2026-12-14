@@ -82,7 +82,7 @@ from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_G
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
                              protected_test_binds, review_request_port,
                              resolved_observations,
-                             threat_model, verification_outcome)
+                             threat_model, verification_executor, verification_outcome)
 
 K2 = k2()
 PREDICATES = frozenset(p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre)
@@ -794,6 +794,15 @@ class ControlPlane:
     def increment_workspaces(self, *, repo: Any, root: Any) -> IncrementWorkspaces:
         """C's RequestBuilder workspace (S1.17.8): one increment workspace per task, from increment_workspace."""
         return IncrementWorkspaces(self.engine, self.increment_workspace, repo=repo, root=root)
+
+    def verification_executor(self, *, artefacts: Any = None, rootfs: Any = None,
+                              require_microvm: bool = False) -> Any:
+        """D7 (checkpoint 14 re-review): the executor the plane's verifier runs every step in. With the pinned
+        Firecracker artefacts and trial rootfs configured: D's microVM executor (identity MICROVM, so the signed
+        evidence's environment digest resolves to MICROVM through isolation_of), checked now and never silently
+        downgraded; without them the Docker executor (CONTAINER_NOT_MICROVM). A qualified arm-F trial composes it with
+        `require_microvm=True`, which refuses a plane without a microVM."""
+        return verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=require_microvm)
 
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
