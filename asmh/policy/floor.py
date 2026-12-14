@@ -173,30 +173,32 @@ def _local_spec(a: str) -> bool:
 
 
 def _install_reason(name: str, args: list[str]) -> str | None:
-    """Review 13 P07: an agent installs packages only by recorded hash. A pip/uv install of anything but local paths
-    needs `--require-hashes`; requirement files, other indexes and `uv add` (which resolves) need it too; npm, yarn
-    and pnpm install only from their lockfile (`npm ci`, `--frozen-lockfile`)."""
+    """Review 13 P07 / review 14 M07: dependencies are installed only by the controller, from a committed admission
+    (asmh/security/dep_install.py). An agent may install its own workspace code without dependencies
+    (`pip install --no-deps .`), and nothing else: no index or registry install, no requirements or lock file (agent
+    hashes and agent lockfiles are not admissions), no `uv add/sync`, npm/pnpm/yarn, poetry, pipenv or conda."""
     if re.fullmatch(r"python[0-9.]*", name) and args[:2] in (["-m", "pip"], ["-m", "pip3"]):
         name, args = "pip", args[2:]
     if name == "uv" and args[:1] == ["pip"]:
         name, args = "pip", args[1:]
-    if name == "uv" and args[:1] == ["add"]:
-        return "unhashed_package_install:uv_add"
-    if re.fullmatch(r"pip[0-9.]*", name) and args[:1] == ["install"]:
+    if name == "uv" and (args[:1] in (["add"], ["sync"], ["lock"], ["tool"]) or args[:1] == ["run"]
+                         and "--no-sync" not in args) or name == "uvx":
+        return f"unadmitted_package_install:uv_{args[0] if args else 'x'}"
+    if re.fullmatch(r"pip[0-9.]*", name) and args[:1] in (["install"], ["sync"], ["download"]):
+        if args[0] != "install":
+            return f"unadmitted_package_install:pip_{args[0]}"
         rest = args[1:]
-        if "--require-hashes" in rest:
-            return None
         specs, i = [], 0
         while i < len(rest):
             a = rest[i]
             opt = a.split("=", 1)[0]
             if opt in ("-r", "--requirement", "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-c",
-                       "--constraint") or a.startswith(("-r", "-i", "-f", "-c")) and len(a) > 2 and a[1] != "-":
-                return "unhashed_package_install:pip"
+                       "--constraint", "--require-hashes") or a.startswith(("-r", "-i", "-f", "-c")) and len(a) > 2 \
+                    and a[1] != "-":
+                return "unadmitted_package_install:pip"
             if opt in ("-e", "--editable"):
                 val = a.split("=", 1)[1] if "=" in a else (rest[i + 1] if i + 1 < len(rest) else "")
-                if not _local_spec(val):
-                    return "unhashed_package_install:pip"
+                specs.append(val)
                 i += 1 if "=" in a else 2
                 continue
             if opt in _PIP_VALUE_OPTS and "=" not in a:
@@ -205,16 +207,19 @@ def _install_reason(name: str, args: list[str]) -> str | None:
             if not a.startswith("-"):
                 specs.append(a)
             i += 1
-        if any(not _local_spec(x) for x in specs):
-            return "unhashed_package_install:pip"
+        if not specs or any(not _local_spec(x) for x in specs) or "--no-deps" not in rest:
+            return "unadmitted_package_install:pip"
         return None
-    if name in ("npm", "pnpm", "yarn"):
-        sub = next((a for a in args if not a.startswith("-")), "install" if name == "yarn" else "")
-        if name == "npm" and sub in ("install", "i", "add", "isntall", "in", "ins", "inst", "insta", "instal"):
-            return "unhashed_package_install:npm"
-        if name in ("pnpm", "yarn") and sub in ("add", "install", "i") and not (
-                sub != "add" and "--frozen-lockfile" in args or "--immutable" in args):
-            return f"unhashed_package_install:{name}"
+    if name in ("npm", "pnpm", "yarn", "bun"):
+        sub = next((a for a in args if not a.startswith("-")), "install")
+        if sub in ("install", "i", "in", "ins", "inst", "insta", "instal", "isntall", "add", "ci", "clean-install",
+                   "install-clean", "update", "up", "upgrade", "x", "exec", "dlx"):
+            return f"unadmitted_package_install:{name}"
+    if name == "npx" or name in ("poetry", "pipenv", "pipx") and args[:1] in (["install"], ["add"], ["sync"],
+                                                                             ["run"]) \
+            or name in ("conda", "mamba", "micromamba") and args[:1] in (["install"], ["create"], ["update"]) \
+            or name in ("gem", "cargo", "go") and args[:1] in (["install"], ["get"]):
+        return f"unadmitted_package_install:{name}"
     return None
 
 
