@@ -5977,7 +5977,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_telemetry_redaction.py",
     "governance/handoffs/phase1-ws-b-batch-06.md"
@@ -5985,9 +5985,7 @@
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-    "commit": "d653bff87183b35835288b24fc3292f886c21b54",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48981912864"
+    "handoff": "governance/handoffs/phase1-ws-b-review-16.md"
    },
    "requirements": [
     "NFR-PR-05"
@@ -5998,7 +5996,8 @@
     "tests/dev/test_telemetry_redaction.py::test_ordinary_numbers_and_ids_survive",
     "tests/dev/test_telemetry_redaction.py::test_redacting_sink_redacts_before_storage",
     "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
-    "tests/dev/test_telemetry_redaction.py::test_policy_log_redact_is_the_shared_pipeline"
+    "tests/dev/test_telemetry_redaction.py::test_policy_log_redact_is_the_shared_pipeline",
+    "tests/dev/test_telemetry_redaction.py::test_hex_digests_are_never_redacted_as_card_numbers"
    ],
    "code_refs": [
     "asmh/security/telemetry.py",
@@ -6099,7 +6098,8 @@
     "tests/dev/test_dep_sources.py::test_a_revoked_admission_never_installs_or_merges_again",
     "tests/dev/test_dep_sources.py::test_proposal_admission_install_build_merge_path",
     "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies",
-    "tests/dev/test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester"
+    "tests/dev/test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester",
+    "tests/dev/test_dep_install_hashes.py::test_a_digest_with_a_luhn_valid_digit_run_is_admitted"
    ],
    "code_refs": [
     "asmh/security/admission.py",

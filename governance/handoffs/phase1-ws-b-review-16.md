@@ -123,3 +123,15 @@ lane). Drift: C19.3 key granularity, settled by CR-0015.
 * Ledger candidate = checkpoint 17 head 5f4efe4: CI 49349016211 green, kvm-eval-trial 49349016214 green (composed
   agent microVMs incl. the teardown fix). Stories S1.13.5, S1.5.6, S1.10.1, S1.10.2, S1.12.2, S1.5.1 CANDIDATE_READY;
   none ACCEPTED.
+
+## Follow-up: redactor took digits inside digests for card numbers (A's CI flake, 4292901)
+
+* Root cause: the telemetry redactor (asmh/security/telemetry.py, used by the policy engine's decision log) searched
+  card numbers in every digit run, including runs inside hex digests; about 1 in 500 sha256 values carries a
+  Luhn-valid 13-19 digit run starting 2-6. The logged dep.add parameters were then redacted, no longer matched the
+  decision's params digest, and recording the admission was refused (fail closed, but a production defect, not a test
+  defect). The test was nondeterministic because its wheels carried the current time.
+* Fix: no card search inside standalone hex digests (32+ hex characters with a letter a-f); test wheels are built
+  with a fixed timestamp. Tests: test_telemetry_redaction.py::test_hex_digests_are_never_redacted_as_card_numbers,
+  test_dep_install_hashes.py::test_a_digest_with_a_luhn_valid_digit_run_is_admitted (both fail on the previous
+  redactor). S1.13.3 back to IMPLEMENTED until CI.
