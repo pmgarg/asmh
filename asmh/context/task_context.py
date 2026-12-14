@@ -51,9 +51,10 @@ DELIVERABLES: dict[str, str] = {
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
                 "capability, signals) as `proposal_schema` shows. Do not write code.",
-    "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Keep "
-                "`research_plan.update` current, add evidence with `research_evidence.add`, and `adr.draft` for a "
-                "decision the research settles. Do not write code.",
+    "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
+                "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
+                "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
+                "below. Do not write code.",
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
                       "changes when you stop.",

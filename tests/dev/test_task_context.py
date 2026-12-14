@@ -540,3 +540,27 @@ def test_a_rework_context_is_only_for_the_stage_kinds_that_are_reviewed():
     assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH"}
     assert all(REWORK_RECORDS[k][2] in proposal_kinds_for("research" if k == "RESEARCH" else "planner", k)
                for k in REWORK_RECORDS)
+
+
+def test_every_kind_a_deliverable_names_has_a_phase_1_committer():
+    """Real-model run 5: the RESEARCH instruction named research_evidence.add, which no phase 1 owner commits, so the
+    run's proposal was refused and it delivered nothing. Every kind an instruction names is committed by an owner."""
+    from asmh.req.api import proposal_committers as req_committers
+    from asmh.sched.proposals import design_committers, planner_committers
+    from asmh.thread.api import proposal_committers as thread_committers
+    composed = (set(planner_committers(None, None)) | set(design_committers(None, lambda: None))
+                | set(req_committers(None)) | set(thread_committers(None, current_of=lambda *a: None, clock=str)))
+    named = {k for text in DELIVERABLES.values() for k in re.findall(r"`([a-z_]+\.[a-z_]+)`", text)} & CONTRACT_KINDS
+    assert named <= composed, sorted(named - composed)
+
+
+def test_only_composed_kinds_are_offered_and_named_in_the_objective():
+    from asmh.adapters.api import proposal_kinds_for
+    full = proposal_kinds_for("research", "RESEARCH")
+    assert "research_evidence.add" in full
+    composed = {"research_plan.update", "adr.draft"}
+    offered = proposal_kinds_for("research", "RESEARCH", composed)
+    assert offered and set(offered) <= composed and "research_evidence.add" not in offered
+    text = objective_text({"kind": "RESEARCH", "role": "research"}, offered)
+    assert "research_evidence.add" not in text and "`research_plan.update`" in text
+    assert proposal_kinds_for("research", "RESEARCH", frozenset()) == []

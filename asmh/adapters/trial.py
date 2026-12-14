@@ -235,6 +235,10 @@ class PiTrial:
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
                                    telemetry=telemetry, pipeline=pipeline, loop_monitor=loop_monitor)
         self.adapter.endpoints = self.b2
+        # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing
+        committers = getattr(pipeline, "committers", None)
+        composed = frozenset(committers or ()) if pipeline is not None else frozenset()
+        self.adapter.composed_kinds = lambda: composed
         self.adapter.sandbox_plan = lambda run_id: sandbox_plan(cp.engine, run_id)
         self._workspace = workspace or self._project_workspace
         self._repo_of = repo_of          # project id -> the project's (bare) repository; the workspace is its clone
@@ -261,7 +265,7 @@ class PiTrial:
         elif self.evaluation:
             raise PolicyDenied("an evaluation trial scans contexts with the plane's own protected inventory (C4)")
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
-                                   gateway_allows=gateway_allows, proposal_kinds_of=kinds_for,
+                                   gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
                                    scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan))
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
