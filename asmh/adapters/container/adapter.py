@@ -42,6 +42,7 @@ class ContainerAdapter(AdapterBase):
         # launcher with the same interface that boots a Firecracker microVM (B's asmh.security agent-VM, KIND
         # "microvm"). The docker-style flags (compat.sandbox_flags) are the same either way.
         self.rt = runtime if runtime is not None else compat
+        self.runtime = self.rt                     # B's MicrovmSandboxBackend reads adapter.runtime.KIND
         self.isolation = str(getattr(self.rt, "KIND", ""))
         if self.isolation not in ("container", "microvm"):
             raise LaunchRefused(f"sandbox runtime of unknown kind {self.isolation!r}")
@@ -52,7 +53,9 @@ class ContainerAdapter(AdapterBase):
         # Default declaration is honest about what the configuration enforces; tests may declare more on purpose.
         self._caps = list(capabilities) if capabilities is not None else (
             list(SANDBOX_CAPS) + ["cancel"] if network == "none" else ["cancel"])
-        self._version = (self.rt.engine_version() if hasattr(self.rt, "engine_version") else compat.engine_version())
+        # the launcher's own engine version; a launcher without one (B's MicrovmRuntime pins its Firecracker and
+        # kernel itself and refuses to boot without them) is named by its kind
+        self._version = (self.rt.engine_version() if hasattr(self.rt, "engine_version") else self.isolation)
         if hasattr(self.rt, "version_supported") and not self.rt.version_supported(self._version):
             raise LaunchRefused(f"container engine {self._version} outside the supported range")
         self._bundles = Path(tempfile.mkdtemp(prefix="asmh-bundles-"))

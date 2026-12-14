@@ -550,3 +550,17 @@ Base: main 753c38b (PR 50). Frozen ref phase1/ws-c-cp14q. The exact-candidate CI
   test_task_context.py (21); the Pi, sandbox and K1 suites (175, real Docker: test_pi_*, test_scripted_agent,
   test_cr0014_workdir, test_run_mediation, test_k1_conformance, test_sandbox_*, test_role_sandbox).
 - lint-imports: kept. check_phase_plan: PASS.
+
+### cp14r: CP15-01 with B's real microVM classes (merges phase1/ws-b-policy a658bbd)
+- `asmh/adapters/container/adapter.py`: `adapter.runtime` names the launcher, because B's MicrovmSandboxBackend checks
+  `adapter.runtime.KIND`. A launcher without engine_version (MicrovmRuntime, which pins Firecracker and the kernel
+  itself) no longer asks Docker for a version.
+- Test: tests/dev/test_runtime_boundary.py `test_an_evaluation_trial_composes_with_bs_real_microvm_runtime_and_backend`.
+  - PiTrial(runtime=MicrovmRuntime, sandbox_backend=MicrovmSandboxBackend, evaluation=True) composes.
+  - B's backend description (kind microvm, isolation_class MICROVM) passes the adapter's own plan-kind check, and a
+    container adapter refuses it.
+  - B's backend refuses a container adapter.
+- Locally passing: test_runtime_boundary, test_container_sandbox, test_pi_trial and test_k1_conformance (45); the Pi,
+  sandbox, context and runflow suites (255). lint-imports kept, plan check PASS.
+- Limitation: the Firecracker boot of the Pi image is B's KVM exercise (tools/agent_vm_exercise.py). A real
+  evaluation agent run in a microVM on the candidate still needs A's KVM dispatch.
