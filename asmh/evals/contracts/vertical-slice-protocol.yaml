@@ -74,6 +74,16 @@ human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C
   reporting: every report lists the operator's decisions by kind (grants, denials, failed checks, rule digest) and
     states that arm F's human steps were decided by the frozen rule, so results do not measure human review value
 
+qualification_producers:     # checkpoint 16 review CP16-02: each item's own producer, job and success predicate;
+                             # evidence resolves only from that producer's report of that item (asmh-qualification-
+                             # report/2), its verdict derived by the predicate, never from a workflow's conclusion
+  benchmark-environment: {producer: .github/workflows/qualify-slice.yml, job: qualify,
+                          predicate: environment_equivalence}
+  hidden-variants-frozen: {producer: .github/workflows/qualify-slice.yml, job: qualify,
+                           predicate: frozen_hidden_variants}
+  ablation-control-equivalence: {producer: .github/workflows/qualify-slice.yml, job: qualify,
+                                 predicate: ablation_control_equivalence}
+
 budget:
   matched_to: F                      # every arm is allocated F's pre-declared total budget
   tolerance: 0.05                    # allocated budgets within 5% of F's (SRS FR-EV-15, LLD C17.6 SR-23 rule)
@@ -150,6 +160,8 @@ slices:
     exit_evidence: [event log, artifacts and evidence store of one complete arm F run, per-arm endpoint table,
                     validation-pipeline detection and false-alarm rates]
     qa_manifest: {status: AWAITING_QA_ATTESTATION, template_digest: null, obligation_digests: []}
+    hidden_variants: {status: TO_FREEZE, digest: null}   # the evaluator freezes the variants and registers their
+                                                         # digest here (a protocol change, owner-approved) before trials
     qualification_required:   # runtime evidence that must pass before any arm runs on this slice
       - benchmark-environment: S0.3.7 environment digest recorded for every arm
       - hidden-variants-frozen: seeded-defect and false-alarm variants frozen and evaluator-controlled

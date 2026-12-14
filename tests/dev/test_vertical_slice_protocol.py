@@ -19,8 +19,29 @@ def attested(p: dict) -> dict:
     return p
 
 
+VARIANT_DIGEST = "sha256:" + "5a" * 32          # each evaluator-held variant, digested by the producer
+
+
+def variants_of(s: dict) -> dict:
+    return {v: VARIANT_DIGEST for v in sorted(set(s["seeded_defects"]) | set(s["false_alarm_controls"]))}
+
+
+def qualifiable(p: dict) -> dict:
+    """Test data only: the evaluator froze each slice's hidden variants (their digest is registered), and the later-
+    phase slices' items without a phase 1 producer are given one here so a whole batch can be exercised. The shipped
+    protocol registers producers for SLICE-1's items only: SLICE-2/3 cannot qualify in phase 1."""
+    from asmh.core.api import record_digest
+    reg = p["qualification_producers"]
+    for s in p["slices"]:
+        s["hidden_variants"] = {"status": "FROZEN", "digest": record_digest(variants_of(s))}
+        for item in qualification_items(s):
+            reg.setdefault(item, {"producer": ".github/workflows/qualify-slice.yml", "job": "qualify",
+                                  "predicate": "environment_equivalence"})
+    return p
+
+
 def proto() -> dict:
-    return attested(copy.deepcopy(thaw(load_protocol())))
+    return qualifiable(attested(copy.deepcopy(thaw(load_protocol()))))
 
 
 # ---- the owner's signed records (E07), with synthetic HMAC credentials only
@@ -71,30 +92,86 @@ QENV = "sha256:" + "e" * 64                             # the benchmark environm
 REPO = "pmgarg/asmh"
 
 
-def ci_run(run_id: int = 1, conclusion: str = "success", path: str = ".github/workflows/ci.yml",
+def ci_run(run_id: int = 1, conclusion: str = "success", path: str = ".github/workflows/qualify-slice.yml",
            commit: str = HARNESS["commit"], **over) -> dict:
     """A workflow run as GET repos/{repo}/actions/runs/{id} reports it."""
     return {"id": run_id, "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}", "status": "completed",
             "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": REPO}, **over}
 
 
-def evidence_record(p: dict, sid: str, item: str, result: str = "PASS", *, signer="asmh-evaluation-runner",
-                    role=R.EVALUATION_SERVICE, edit=None, run=None) -> str:
-    """Generate one qualification evidence record from a (synthetic) workflow run, sign it, keep it in EVIDENCE and
-    return its digest (the evidence ref). The result is derived from the run's conclusion (CP15-03)."""
+def artifact(run_id: int = 1, art_id: int = 7, **over) -> dict:
+    """The report's artifact as GET repos/{repo}/actions/artifacts/{id} reports it."""
+    return {"id": art_id, "digest": "sha256:" + "a7" * 32, "workflow_run": {"id": run_id}, **over}
+
+
+def configurations(p: dict, s: dict) -> dict:
+    """The arm configurations the producer reads from the harness candidate: F and each ablation of the slice."""
     from asmh.core.api import record_digest
-    from asmh.evals.protocol import qualification_evidence_from_run
-    body = qualification_evidence_from_run(p, sid, item, run=run or ci_run(conclusion="success" if result == "PASS"
-                                                                           else "failure"),
-                                           repository=REPO, candidate=HARNESS, environment_digest=QENV,
-                                           observed_at="2026-12-13T17:00:00Z")
-    if edit:
-        edit(body)
+    from asmh.evals.results import MANDATORY_CONTROLS, REQUIRED_ISOLATION, REQUIRED_MODEL
+    base = {"planning": "adaptive", "context_strategy": "adaptive", "research_depth_thresholds": "adaptive"}
+
+    def conf(settings):
+        return {"settings": settings, "config_digest": record_digest(settings), "controls": list(MANDATORY_CONTROLS),
+                "model": REQUIRED_MODEL, "isolation": REQUIRED_ISOLATION, "model_id": "claude-haiku-5-5"}
+    out = {p["analysis"]["candidate"]: conf(dict(base))}
+    for ab in s["ablations"]:
+        out[ab["id"]] = conf({**base, **ab["configuration_difference"]})
+    return out
+
+
+def observations(p: dict, s: dict, item: str, environment: str = QENV) -> dict:
+    """What the item's producer observes when the property holds (synthetic development fixture)."""
+    from asmh.core.api import record_digest
+    from asmh.evals.protocol import _slice_arms
+    pred = p["qualification_producers"][item]["predicate"]
+    if pred == "environment_equivalence":
+        return {"recomputed_environment_digest": environment,
+                "arm_environments": {a: environment for a in _slice_arms(p, s)}}
+    if pred == "frozen_hidden_variants":
+        v = variants_of(s)
+        return {"variants": v, "frozen_digest": record_digest(v), "evaluator_controlled": True,
+                "builder_readable": False}
+    return {"configurations": configurations(p, s)}
+
+
+def producer_report(p: dict, sid: str, item: str, *, run_id: int = 1, candidate=None, environment: str = QENV,
+                    obs=None, **over) -> dict:
+    from asmh.evals.protocol import QUALIFICATION_REPORT_FORMAT
+    s = next(x for x in p["slices"] if x["id"] == sid)
+    reg = p["qualification_producers"][item]
+    rep = {"format": QUALIFICATION_REPORT_FORMAT, "protocol_digest": protocol_digest(p), "slice_id": sid,
+           "item": item, "candidate": dict(candidate or HARNESS), "environment_digest": environment,
+           "producer": {"workflow": reg["producer"], "job": reg["job"], "run_id": run_id, "run_attempt": 1},
+           "observations": observations(p, s, item, environment) if obs is None else obs}
+    rep.update(over)
+    return rep
+
+
+def sign_evidence(body: dict, signer="asmh-evaluation-runner", role=R.EVALUATION_SERVICE) -> str:
+    from asmh.core.api import record_digest
     entry, cred = _cred(signer, role)
     ref = record_digest(body)
     EVIDENCE[ref] = {"format": "asmh-qualification-evidence/1", "body": body,
                      "signer": {"identity": signer, "key_id": entry["key_id"]}, "signature": cred.sign(body)}
     return ref
+
+
+def evidence_record(p: dict, sid: str, item: str, result: str = "PASS", *, signer="asmh-evaluation-runner",
+                    role=R.EVALUATION_SERVICE, edit=None, report=None, run=None, art=None) -> str:
+    """Generate one qualification evidence record from the item's own (synthetic) producer report and run, store the
+    report and the signed record in EVIDENCE and return the record's digest (the evidence ref). The result is the
+    item's predicate over the report (CP16-02): a FAIL record comes from a report whose observation is absent."""
+    from asmh.core.api import record_digest
+    from asmh.evals.protocol import qualification_evidence_from_report
+    rep = report or producer_report(p, sid, item, obs=None if result == "PASS" else {"absent": True})
+    EVIDENCE[record_digest(rep)] = rep
+    body = qualification_evidence_from_report(p, sid, item, report=rep, run=run or ci_run(rep["producer"]["run_id"]),
+                                              artifact=art or artifact(rep["producer"]["run_id"]), repository=REPO,
+                                              observed_at="2026-12-13T17:00:00Z")
+    assert body["result"] == result, body["source"]["reason"]
+    if edit:
+        edit(body)
+    return sign_evidence(body, signer, role)
 
 
 def qualified(p: dict, sid: str, evidence_of="store", candidate=None, environment=QENV, **over) -> SliceQualification:
@@ -106,7 +183,8 @@ def qualified(p: dict, sid: str, evidence_of="store", candidate=None, environmen
     entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
     rec = {"format": "asmh-slice-qualification/1", "body": body,
            "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
-    return verify_slice_qualification(rec, trust(), EVIDENCE.get if evidence_of == "store" else evidence_of)
+    return verify_slice_qualification(rec, trust(), EVIDENCE.get if evidence_of == "store" else evidence_of,
+                                      protocol=p)
 
 
 def test_slice_qualification_evidence_must_resolve_to_a_signed_record_for_that_item():
@@ -180,68 +258,163 @@ def test_verified_authority_objects_changed_after_verification_authorise_nothing
     assert not c.verified
 
 
-def test_qualification_evidence_is_generated_from_the_observed_run_for_the_exact_candidate():
-    """Re-review CP15-03: qualification evidence is generated from the actual workflow run (as the GitHub API reports
-    it) or a stored qualification report, never from a stated result. The run must be completed, of this repository,
-    on the harness candidate's exact commit; the result is PASS exactly when its conclusion is success; KVM_RUN means
-    a kvm-* workflow. Resolution re-checks that the signed source justifies the signed result for the qualification's
-    own candidate and environment."""
-    from asmh.core.api import record_digest
-    from asmh.evals.protocol import (QUALIFICATION_REPORT_FORMAT, qualification_evidence_from_report,
-                                     qualification_evidence_from_run)
+def test_qualification_evidence_comes_only_from_the_items_own_producer_report():
+    """Checkpoint 16 review CP16-02: an item's evidence is generated from its registered producer's report of that
+    item, slice and protocol (asmh-qualification-report/2), the producer run that the report names (completed, of
+    this repository, on the report's candidate commit, of the registered workflow) and the report's artifact. The
+    result is the item's predicate over the observations; candidate and environment come from the report."""
+    from asmh.evals.protocol import qualification_evidence_from_report
     p = _ready(proto())
-    item = qualification_items(p["slices"][0])[0]
-    kw = dict(repository=REPO, candidate=HARNESS, environment_digest=QENV, observed_at="2026-12-13T17:00:00Z")
-    body = qualification_evidence_from_run(p, "SLICE-1", item, run=ci_run(path=".github/workflows/kvm-role-sandbox.yml"),
-                                           **kw)
-    assert body["result"] == "PASS" and body["source"]["kind"] == "KVM_RUN" and body["candidate"] == HARNESS
-    assert qualification_evidence_from_run(p, "SLICE-1", item, run=ci_run(conclusion="failure"), **kw)["result"] == "FAIL"
+    item = "benchmark-environment"
+    kw = dict(repository=REPO, observed_at="2026-12-13T17:00:00Z")
+    rep = producer_report(p, "SLICE-1", item)
+    body = qualification_evidence_from_report(p, "SLICE-1", item, report=rep, run=ci_run(), artifact=artifact(), **kw)
+    assert body["result"] == "PASS" and body["candidate"] == HARNESS and body["environment_digest"] == QENV
+    assert body["source"]["kind"] == "PRODUCER_REPORT" and body["source"]["predicate"] == "environment_equivalence"
+    # the verdict is derived, whatever the run's conclusion says
+    absent = producer_report(p, "SLICE-1", item, obs={"tests": "passed"})
+    assert qualification_evidence_from_report(p, "SLICE-1", item, report=absent, run=ci_run(), artifact=artifact(),
+                                              **kw)["result"] == "FAIL"
+    one_arm = producer_report(p, "SLICE-1", item)
+    one_arm["observations"]["arm_environments"]["F"] = "sha256:" + "9" * 64
+    assert qualification_evidence_from_report(p, "SLICE-1", item, report=one_arm, run=ci_run(), artifact=artifact(),
+                                              **kw)["result"] == "FAIL"
     refused = {
-        "another commit": ci_run(commit="c3" * 20),
-        "not completed": ci_run(status="in_progress"),
-        "another repository": ci_run(repository={"full_name": "someone/else"}),
-        "foreign url": ci_run(html_url="https://example.com/runs/1"),
-        "no conclusion": ci_run(conclusion=None),
+        "unrelated workflow": dict(run=ci_run(path=".github/workflows/ci.yml")),
+        "KVM workflow": dict(run=ci_run(path=".github/workflows/kvm-eval-trial.yml")),
+        "another commit": dict(run=ci_run(commit="c3" * 20)),
+        "not completed": dict(run=ci_run(status="in_progress")),
+        "another repository": dict(run=ci_run(repository={"full_name": "someone/else"})),
+        "another run than the report names": dict(run=ci_run(run_id=2)),
+        "artifact of another run": dict(artifact=artifact(run_id=2)),
+        "artifact without digest": dict(artifact=artifact(digest=None)),
+        "report of another producer": dict(report=producer_report(p, "SLICE-1", item, producer={
+            "workflow": ".github/workflows/ci.yml", "job": "python", "run_id": 1})),
+        "report of another job": dict(report=producer_report(p, "SLICE-1", item, producer={
+            "workflow": ".github/workflows/qualify-slice.yml", "job": "other", "run_id": 1})),
+        "report of another item": dict(report=producer_report(p, "SLICE-1", "hidden-variants-frozen")),
+        "report of another slice": dict(report=producer_report(p, "SLICE-2", item)),
+        "report of another protocol": dict(report=producer_report(p, "SLICE-1", item,
+                                                                  protocol_digest="sha256:" + "1" * 64)),
+        "v1 report with a stated verdict": dict(report={**producer_report(p, "SLICE-1", item),
+                                                        "format": "asmh-qualification-report/1", "verdict": "PASS"}),
+        "no observations": dict(report={k: v for k, v in producer_report(p, "SLICE-1", item).items()
+                                        if k != "observations"}),
     }
-    for why, run in refused.items():
+    for why, over in refused.items():
+        args = {"report": rep, "run": ci_run(), "artifact": artifact(), **over}
         with pytest.raises(PolicyDenied):
-            qualification_evidence_from_run(p, "SLICE-1", item, run=run, **kw)
-    with pytest.raises(PolicyDenied, match="harness candidate"):
-        qualification_evidence_from_run(p, "SLICE-1", item, run=ci_run(), **{**kw, "candidate": {"commit": "x"}})
-    # resolution: the signed source must justify the signed result for this qualification's candidate and environment
+            qualification_evidence_from_report(p, "SLICE-1", item, **args, **kw)
+            pytest.fail(why)
+
+
+@pytest.mark.parametrize("item, breaks", [
+    ("benchmark-environment", lambda o: o["arm_environments"].pop("E")),
+    ("benchmark-environment", lambda o: o.update(recomputed_environment_digest="sha256:" + "8" * 64)),
+    ("hidden-variants-frozen", lambda o: o["variants"].pop(sorted(o["variants"])[0])),
+    ("hidden-variants-frozen", lambda o: o.update(frozen_digest="sha256:" + "8" * 64)),
+    ("hidden-variants-frozen", lambda o: o.update(builder_readable=True)),
+    ("hidden-variants-frozen", lambda o: o.update(evaluator_controlled=False)),
+    ("ablation-control-equivalence", lambda o: o["configurations"]["F-minus-planning"]["settings"].update(
+        context_strategy="basic")),
+    ("ablation-control-equivalence", lambda o: o["configurations"]["F-minus-planning"].update(
+        controls=["sandbox"])),
+    ("ablation-control-equivalence", lambda o: o["configurations"].pop("F-minus-planning")),
+])
+def test_each_items_predicate_fails_when_its_property_was_not_observed(item, breaks):
+    """CP16-02: each SLICE-1 item has its own success predicate over its own observations: the environment
+    equivalence of every arm, the exact frozen evaluator-controlled variant set (only digests), and the registered
+    ablation difference with identical mandatory controls."""
+    from asmh.evals.protocol import qualification_report_verdict
+    p = _ready(proto())
+    rep = producer_report(p, "SLICE-1", item)
+    assert qualification_report_verdict(p, "SLICE-1", item, rep) == ("PASS", "")
+    breaks(rep["observations"])
+    assert qualification_report_verdict(p, "SLICE-1", item, rep)[0] == "FAIL"
+
+
+def test_hidden_variants_cannot_qualify_until_their_frozen_digest_is_registered():
+    """CP16-02: the shipped protocol registers no hidden-variant digest yet (the evaluator freezes the variants and
+    the owner approves the protocol change): no report can pass hidden-variants-frozen; and SLICE-2/3 items have no
+    phase 1 producer, so those slices cannot qualify at all."""
+    from asmh.evals.protocol import qualification_report_verdict
+    shipped = attested(copy.deepcopy(thaw(load_protocol())))
+    assert check_protocol(shipped) == []
+    s1 = shipped["slices"][0]
+    assert s1["hidden_variants"] == {"status": "TO_FREEZE", "digest": None}
+    rep = producer_report(proto(), "SLICE-1", "hidden-variants-frozen")
+    rep["protocol_digest"] = protocol_digest(shipped)
+    assert qualification_report_verdict(shipped, "SLICE-1", "hidden-variants-frozen", rep)[0] == "FAIL"
+    assert set(shipped["qualification_producers"]) == {"benchmark-environment", "hidden-variants-frozen",
+                                                       "ablation-control-equivalence"}
+    with pytest.raises(PolicyDenied, match="no registered producer"):
+        qualification_report_verdict(shipped, "SLICE-2", "pinned-offline-build", {})
+    broken = copy.deepcopy(shipped)
+    broken["qualification_producers"]["benchmark-environment"]["predicate"] = "workflow_succeeded"
+    assert any("known predicate" in x for x in check_protocol(broken))
+    del broken["qualification_producers"]["benchmark-environment"]
+    assert any("no registered producer" in x for x in check_protocol(broken))
+
+
+def test_resolution_reruns_the_predicate_on_the_stored_report():
+    """CP16-02 at resolution: the signed evidence resolves only when its stored report still yields the signed result
+    under the item's predicate, for the qualification's candidate and environment, with the registered producer, and
+    the signer's key is current. A modified report, a result edited after signing, CI-run-only evidence (the
+    checkpoint 16 kind), a revoked evaluation-service key, or no protocol to evaluate against: not resolved."""
+    from asmh.core.api import record_digest
+    p = _ready(proto())
+    item = "ablation-control-equivalence"
+    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1")) == []
+    good = evidence_record(p, "SLICE-1", item)
+    rep = EVIDENCE[EVIDENCE[good]["body"]["source"]["report_digest"]]
+
+    def tampered_report():
+        ref = evidence_record(p, "SLICE-1", item, report=producer_report(p, "SLICE-1", item, run_id=5),
+                              run=ci_run(run_id=5), art=artifact(run_id=5))
+        d = EVIDENCE[ref]["body"]["source"]["report_digest"]
+        EVIDENCE[d] = {**EVIDENCE[d], "observations": {"configurations": {}}}       # replaced under the same key
+        return ref
     bad = {
-        "result edited over a failed run": evidence_record(p, "SLICE-1", item, run=ci_run(conclusion="failure"),
-                                                           edit=lambda b: b.update(result="PASS")),
-        "KVM claimed for a CI workflow": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(kind="KVM_RUN")),
-        "run of another commit": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(head_sha="d4" * 20)),
-        "url of another run": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(run_id=2)),
-        "another candidate": evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(
-            candidate={"commit": HARNESS["commit"], "tree": "f" * 40})),
+        "modified report": tampered_report(),
+        "result edited after signing": evidence_record(p, "SLICE-1", item, "FAIL", edit=lambda b: b.update(
+            result="PASS")),
+        "checkpoint 16 CI-run evidence": sign_evidence({**EVIDENCE[good]["body"], "source": {
+            "kind": "CI_RUN", "repository": REPO, "run_id": 1, "ref": ci_run()["html_url"],
+            "workflow": ".github/workflows/ci.yml", "head_sha": HARNESS["commit"], "conclusion": "success"}}),
+        "another predicate named": evidence_record(p, "SLICE-1", item, edit=lambda b: b["source"].update(
+            predicate="environment_equivalence")),
         "another environment": evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(
             environment_digest="sha256:" + "1" * 64)),
     }
     for why, ref in bad.items():
         probs = qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", ref)}))
         assert len(probs) == 1 and item in probs[0] and "authoritative" in probs[0], (why, probs)
-    # a qualification for another candidate or environment than its evidence: nothing resolves
-    assert len(qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", candidate={"commit": "c3" * 20,
-                                                                                      "tree": HARNESS["tree"]}))) \
-        == len(qualification_items(p["slices"][0]))
-    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", environment="sha256:" + "2" * 64))
-    # a stored qualification report: resolved by re-reading the report itself
-    report = {"format": QUALIFICATION_REPORT_FORMAT, "item": item, "slice_id": "SLICE-1", "candidate": HARNESS,
-              "environment_digest": QENV, "verdict": "PASS", "cells": {"x": "PASS"}}
-    EVIDENCE[record_digest(report)] = report
-    rb = qualification_evidence_from_report(p, "SLICE-1", item, report=report, observed_at="2026-12-13T17:10:00Z")
+    assert record_digest(rep) == EVIDENCE[good]["body"]["source"]["report_digest"]
+    # no protocol to evaluate the predicate against: nothing resolves
+    s = next(x for x in p["slices"] if x["id"] == "SLICE-1")
+    items = {i: ("PASS", evidence_record(p, "SLICE-1", i)) for i in qualification_items(s)}
+    body = slice_qualification_body(p, "SLICE-1", items, qualified_at="2026-12-13T18:00:00Z", candidate=HARNESS,
+                                    environment_digest=QENV)
     entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
-    EVIDENCE[record_digest(rb)] = {"format": "asmh-qualification-evidence/1", "body": rb, "signature": cred.sign(rb),
-                                   "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}}
-    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", record_digest(rb))})) == []
-    forged = {**report, "verdict": "FAIL"}
-    EVIDENCE[record_digest(rb)]["body"] = rb          # unchanged record; now the stored report differs
-    EVIDENCE[record_digest(report)] = forged
-    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", record_digest(rb))}))
-    EVIDENCE[record_digest(report)] = report
+    rec = {"format": "asmh-slice-qualification/1", "body": body,
+           "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
+    assert not verify_slice_qualification(rec, trust(), EVIDENCE.get).resolved
+    assert verify_slice_qualification(rec, trust(), EVIDENCE.get, protocol=p).resolved == set(items)
+    # evidence signed by a second evaluation-service key, which is then revoked: its items no longer resolve
+    other = ("asmh-eval-evidence", R.EVALUATION_SERVICE)
+    items2 = {i: ("PASS", evidence_record(p, "SLICE-1", i, signer=other[0])) for i in qualification_items(s)}
+    body2 = slice_qualification_body(p, "SLICE-1", items2, qualified_at="2026-12-13T18:00:00Z", candidate=HARNESS,
+                                     environment_digest=QENV)
+    rec2 = {"format": "asmh-slice-qualification/1", "body": body2,
+            "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body2)}
+    current = trust(other)
+    assert verify_slice_qualification(rec2, current, EVIDENCE.get, protocol=p).resolved == set(items2)
+    pairs = [("Prateek", R.OWNER_APPROVER), ("asmh-evaluation-runner", R.EVALUATION_SERVICE), other]
+    got = [_cred(i, r) for i, r in pairs]
+    revoked = R.ReviewerTrust(R.ReviewerRegister([e for e, _ in got]).revoke(_cred(*other)[0]["key_id"], "leaked",
+                                                                              now="2026-12-13T19:00:00Z"),
+                              [c for _, c in got])
+    assert not verify_slice_qualification(rec2, revoked, EVIDENCE.get, protocol=p).resolved
 
 
 REGISTER_DIGEST = "sha256:" + "e" * 64
@@ -796,7 +969,7 @@ def test_no_slice_runs_until_its_qa_preattested_manifest_is_bound_by_a_protocol_
     """CR-0012 amendment 3 (OI-6): the packaged version 3 binds the rules, and every slice's qa_manifest is still
     AWAITING_QA_ATTESTATION, so no slice runs under it, whatever else is approved and qualified; binding the digests
     changes the protocol digest, so the owner approves that revision before any trial."""
-    p = copy.deepcopy(thaw(load_protocol()))
+    p = qualifiable(copy.deepcopy(thaw(load_protocol())))        # every other prerequisite met (test data)
     assert check_protocol(p) == []
     assert all(s["qa_manifest"] == {"status": "AWAITING_QA_ATTESTATION", "template_digest": None,
                                     "obligation_digests": []} for s in p["slices"])

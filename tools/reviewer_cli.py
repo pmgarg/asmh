@@ -33,13 +33,14 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         audit minutes filled in; show the batch, its digests and the verdict counts, ask for the confirmation phrase
         and write the signed asmh-audit-completion/1 record (no audit is never signed as a clean audit)
   reviewer_cli.py qualification-evidence --credential-file PATH --protocol YAML --slice S --item I
-        (--run-id N [--repository OWNER/REPO] | --run-json RUN.json | --report REPORT.json)
-        [--candidate-commit SHA --candidate-tree SHA --environment-digest D] --out FILE
-        EVALUATION_SERVICE only (re-review CP15-03): generate the signed asmh-qualification-evidence/1 record from the
-        observed source, never from a typed verdict. --run-id reads the workflow run with `gh api` (the evaluation
-        account's own gh login; no token on the command line); the result is PASS exactly when the run concluded
-        success on the candidate's exact commit, KVM_RUN for a .github/workflows/kvm-* workflow. --report takes an
-        asmh-qualification-report/1 file written by the qualification run itself.
+        (--run-id N --artifact-id M [--repository OWNER/REPO] | --run-json RUN.json --artifact-json ART.json
+         --artifact-zip ART.zip) --out FILE --report-out REPORT.json
+        EVALUATION_SERVICE only (re-review CP15-03, CP16-02): generate the signed asmh-qualification-evidence/1 record
+        from the item's own producer report, never from a typed verdict or a workflow's conclusion. --run-id and
+        --artifact-id read the producer run, the report's artifact and its archive with `gh api` (the evaluation
+        account's own gh login; no token on the command line); the archive's sha256 must be the artifact's digest
+        and hold qualification-report.json. The verdict is the item's registered predicate over the report's
+        observations. The report is written to --report-out for the evaluation service's evidence store.
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -154,38 +155,49 @@ def audit_completion(cred, *, sheet: dict, confirm) -> dict:
                        confirm)
 
 
-def _gh_run(repository: str, run_id: int) -> dict:
-    """The workflow run as GitHub reports it, through the evaluation account's own `gh` login."""
+def _gh(path: str, *, binary: bool = False):
+    """GET repos/... as GitHub reports it, through the evaluation account's own `gh` login."""
     import subprocess
-    out = subprocess.run(["gh", "api", f"repos/{repository}/actions/runs/{int(run_id)}"], capture_output=True,
-                         text=True, timeout=60)
+    out = subprocess.run(["gh", "api", path], capture_output=True, text=not binary, timeout=120)
     if out.returncode != 0:
-        raise ValidationError(f"gh api could not read run {run_id} of {repository}: {out.stderr.strip()[:300]}")
-    return json.loads(out.stdout)
+        err = out.stderr if isinstance(out.stderr, str) else out.stderr.decode("utf-8", "replace")
+        raise ValidationError(f"gh api could not read {path}: {err.strip()[:300]}")
+    return out.stdout if binary else json.loads(out.stdout)
 
 
-def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, run: dict | None = None,
-                           repository: str | None = None, candidate: dict | None = None,
-                           environment_digest: str | None = None, report: dict | None = None,
-                           observed_at: str | None = None) -> dict:
-    """The signed qualification evidence record for one item, generated from the observed run or report (CP15-03).
-    Only an EVALUATION_SERVICE credential signs it; there is no way to give the verdict."""
-    from asmh.evals.protocol import (QUALIFICATION_EVIDENCE_FORMAT, qualification_evidence_from_report,
-                                     qualification_evidence_from_run)
+def _gh_run(repository: str, run_id: int) -> dict:
+    return _gh(f"repos/{repository}/actions/runs/{int(run_id)}")
+
+
+REPORT_NAME = "qualification-report.json"
+
+
+def report_from_archive(archive: bytes, artifact: dict) -> dict:
+    """The producer's report from the artifact archive, whose sha256 must be the artifact's digest (CP16-02)."""
+    import hashlib
+    import io
+    import zipfile
+    if "sha256:" + hashlib.sha256(archive).hexdigest() != (artifact or {}).get("digest"):
+        raise PolicyDenied("qualification evidence: the archive is not the artifact GitHub reports (digest differs)")
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        if z.namelist() != [REPORT_NAME]:
+            raise PolicyDenied(f"qualification evidence: the artifact must hold exactly {REPORT_NAME}")
+        return json.loads(z.read(REPORT_NAME).decode("utf-8"))
+
+
+def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, run: dict, artifact: dict,
+                           archive: bytes, repository: str, observed_at: str | None = None) -> tuple[dict, dict]:
+    """The signed qualification evidence record for one item and the producer report it was generated from
+    (CP15-03, CP16-02). Only an EVALUATION_SERVICE credential signs it; there is no way to give the verdict."""
+    from asmh.evals.protocol import QUALIFICATION_EVIDENCE_FORMAT, qualification_evidence_from_report
     if cred.role != EVALUATION_SERVICE:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {EVALUATION_SERVICE}: qualification evidence is "
                            "signed by the evaluation service")
-    at = observed_at or _now()
-    if (run is None) == (report is None):
-        raise ValidationError("give exactly one source: a workflow run or a qualification report")
-    if report is not None:
-        body = qualification_evidence_from_report(protocol, slice_id, item, report=report, observed_at=at)
-    else:
-        body = qualification_evidence_from_run(protocol, slice_id, item, run=run, repository=repository or "",
-                                               candidate=candidate or {}, environment_digest=environment_digest or "",
-                                               observed_at=at)
-    return {"format": QUALIFICATION_EVIDENCE_FORMAT, "body": body,
-            "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}
+    report = report_from_archive(archive, artifact)
+    body = qualification_evidence_from_report(protocol, slice_id, item, report=report, run=run, artifact=artifact,
+                                              repository=repository, observed_at=observed_at or _now())
+    return ({"format": QUALIFICATION_EVIDENCE_FORMAT, "body": body,
+             "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}, report)
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
@@ -232,15 +244,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("qualification-evidence")
     p.add_argument("--credential-file")
-    for a in ("--protocol", "--slice", "--item", "--out"):
+    for a in ("--protocol", "--slice", "--item", "--out", "--report-out"):
         p.add_argument(a, required=True)
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--run-id", type=int)
-    src.add_argument("--run-json")
-    src.add_argument("--report")
+    p.add_argument("--run-id", type=int)
+    p.add_argument("--artifact-id", type=int)
+    p.add_argument("--run-json")
+    p.add_argument("--artifact-json")
+    p.add_argument("--artifact-zip")
     p.add_argument("--repository", default="pmgarg/asmh")
-    for a in ("--candidate-commit", "--candidate-tree", "--environment-digest"):
-        p.add_argument(a)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "provision":
@@ -289,17 +300,21 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             import yaml
             proto = yaml.safe_load(Path(args.protocol).read_text(encoding="utf-8"))
             cred = load_credential(_cred_path(args))
-            if args.report:
-                rec = qualification_evidence(cred, protocol=proto, slice_id=args.slice, item=args.item,
-                                             report=json.loads(Path(args.report).read_text(encoding="utf-8")))
+            if args.run_id is not None and args.artifact_id is not None:
+                run = _gh_run(args.repository, args.run_id)
+                art = _gh(f"repos/{args.repository}/actions/artifacts/{int(args.artifact_id)}")
+                archive = _gh(f"repos/{args.repository}/actions/artifacts/{int(args.artifact_id)}/zip", binary=True)
+            elif args.run_json and args.artifact_json and args.artifact_zip:
+                run = json.loads(Path(args.run_json).read_text(encoding="utf-8"))
+                art = json.loads(Path(args.artifact_json).read_text(encoding="utf-8"))
+                archive = Path(args.artifact_zip).read_bytes()
             else:
-                run = (_gh_run(args.repository, args.run_id) if args.run_id is not None
-                       else json.loads(Path(args.run_json).read_text(encoding="utf-8")))
-                rec = qualification_evidence(cred, protocol=proto, slice_id=args.slice, item=args.item, run=run,
-                                             repository=args.repository,
-                                             candidate={"commit": args.candidate_commit, "tree": args.candidate_tree},
-                                             environment_digest=args.environment_digest)
+                raise ValidationError("give --run-id and --artifact-id, or --run-json, --artifact-json and "
+                                      "--artifact-zip")
+            rec, report = qualification_evidence(cred, protocol=proto, slice_id=args.slice, item=args.item, run=run,
+                                                 artifact=art, archive=archive, repository=args.repository)
             _write_new(args.out, rec)
+            _write_new(args.report_out, report)
             print(f"signed qualification evidence ({rec['body']['result']}) written to {args.out}")
         elif args.cmd == "revoke":
             path = Path(args.register)

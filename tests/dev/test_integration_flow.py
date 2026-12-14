@@ -2786,16 +2786,20 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
     assert again.rounds == rec.rounds + 1 and p.proj(f"record:{LIMITS_RECORD}", p.prj).data["rounds"] == again.rounds
     # completion is judged on committed time: inside the limit DONE, after it WALL_LIMIT (and that is final)
+    from asmh.evals.conductor import COMPLETION_FACTS
+
+    def completed_at(c, when):                              # the facts hold, observed on an event committed `when`
+        c.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "")
+        real = c.completion_snapshot
+        c.completion_snapshot = lambda: (lambda s: s and {**s, "event": {**s["event"], "ts": when.isoformat()}})(real())
     c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
-    c.verified_increment = lambda: True
     t0 = c.trial_started_at()
-    c.completed_at = lambda: t0 + timedelta(hours=5)
+    completed_at(c, t0 + timedelta(hours=5))
     late = c.run()
     assert late.outcome == "WALL_LIMIT"
     assert p.proj(f"record:{LIMITS_RECORD}", p.prj).data["outcome"] == "WALL_LIMIT"
     c2 = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
-    c2.verified_increment = lambda: True
-    c2.completed_at = lambda: t0 + timedelta(minutes=5)
+    completed_at(c2, t0 + timedelta(minutes=5))
     assert c2.run().outcome == "WALL_LIMIT"                 # a restart never turns a late completion into DONE
     # a registered trial that ran into its round limit stays there after a restart
     q, r, op2, _ = trial(InMemoryStateStore(), registration=reg, rounds=2)
