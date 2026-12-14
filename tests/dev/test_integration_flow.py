@@ -278,9 +278,33 @@ REVIEW = {"rounds": 0, "unambiguity": "PASS", "completeness": "PASS", "consisten
           "findings": []}
 
 
+REQUEST_TEXT: dict[str, str] = {}        # project id -> its request text, where it is not the flow's default
+
+
+def project_request(project_id):
+    """The project's ACCEPTED record:project_request (id, data as stored): C batch 22, K5 request_ref binding. The
+    trial projects carry the trial product's request (TRIAL_REQUEST), which the real-model runs read."""
+    import hashlib
+    h = hashlib.sha256(f"project-request\0{project_id}".encode()).digest()
+    rid = new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+    return rid, {"artifact_type": "PROJECT_REQUEST", "project_id": project_id, "status": "ACCEPTED",
+                 "text": REQUEST_TEXT.get(project_id,
+                                          "An expense-approval HTTP API: submit, manager approve, audit log, CSV export."),
+                 "submitted_by": {"id": "olivia", "kind": "human"}, "accepted_by": {"id": "olivia", "kind": "human"}}
+
+
+def accept_request(eng, project_id):
+    """Records the project's ACCEPTED request; returns its K5 request_ref {artifact_id, digest}."""
+    from asmh.req.api import request_ref_of
+    rid, data = project_request(project_id)
+    return request_ref_of(eng.put_record("project_request", rid, data, project_id=project_id, actor=SVC,
+                                         idempotency_key="request-accepted"))
+
+
 def discovery_report(project_id):
+    from asmh.req.api import request_ref_for
     r = json.loads((ROOT / "asmh/schemas/examples/artifacts/discovery-report/valid-full.json").read_text())
-    r.update(project_id=project_id,
+    r.update(project_id=project_id, request_ref=request_ref_for(*project_request(project_id)),
              users=[{"persona": "manager", "goals": ["approve fast"], "pains": ["email"]}],
              journeys=[{"id": "J1", "persona": "manager", "steps": ["open", "approve"], "success_signal": "approved"}],
              success_metrics=[{"id": "M1", "metric": "approval time", "target": "< 1 day", "measurement": "audit"}],
@@ -303,9 +327,10 @@ def to_requirements(p, evaluation=None):
     `evaluation` the trial runner creates the project as an evaluation project (CR-0012)."""
     from asmh.core.api import TRIAL_RUNNER
     p.prj = new_id("prj")
+    ref = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
+                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -1429,7 +1454,7 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -1484,7 +1509,7 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")                 # request.accepted: the intake act
     p.tick()
     assert adv() == []
@@ -2576,22 +2601,16 @@ TRIAL_REQUEST = {"text": "Build a small HTTP service in Python (standard library
 
 
 def _new_trial_project(p, proto, runtime):
-    """The trial's project with its ACCEPTED request, recorded as the request API records it (record:project_request
-    SUBMITTED then ACCEPTED, the project's request_ref naming it), then P01."""
+    """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
-    rid = "art_" + p.prj[4:]
-    p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                              "submitted_by": TRIAL_RUNNER, "status": "SUBMITTED", **TRIAL_REQUEST},
-                     project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="trial-request")
-    r = p.proj("record:project_request", rid)
-    p.eng.put_record("project_request", rid, {**thaw(r.data), "status": "ACCEPTED", "accepted_by": TRIAL_RUNNER,
-                                              "comment": "trial request"},
-                     project_id=p.prj, actor=TRIAL_RUNNER, expected_version=r.version,
-                     idempotency_key="trial-request:accept")
+    REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "request_ref": {"id": rid, "version": r.version + 1},
+                       "request_ref": accept_request(p.eng, p.prj),
+                       # the trial product starts from an empty repository (one intake commit): GREENFIELD, so the
+                       # discovery report needs no brownfield baseline (real-model run 3: refused as brownfield)
+                       "kind": "GREENFIELD",
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
@@ -2733,6 +2752,17 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
                                                        "trace_report_complete"], p10
 
 
+def test_the_plane_composes_the_consultation_checkpoint_only_with_a_work_tree_port(store, tmp_path):
+    """C batch 22: with `run_work_tree_of` (run id -> its host Git work tree) the plane gives RequirementsService the
+    RUN checkpointer, so a blocking consultation is checkpointed before T07; without it there is no port and T07 stays
+    refused by checkpoint_current (fail closed). The checkpointer itself fails closed for a run with no start bundle."""
+    assert Platform(store, workspace_of=lambda run: tmp_path).cp.requirements.checkpoint is None
+    p = Platform(InMemoryStateStore(), run_work_tree_of=lambda run_id: tmp_path)
+    assert callable(p.cp.requirements.checkpoint)
+    with pytest.raises(Conflict, match="no recorded start context bundle"):
+        p.cp.requirements.checkpoint("run_unknown")
+
+
 def test_the_trial_project_carries_its_accepted_request_into_the_discovery_context(store):
     """Real-model run 2 (2026-12-14): the DISCOVERY agent got a context bundle with only its objective, because the
     trial project had `request_accepted` but no request. The trial now records its request as the request API does,
@@ -2740,15 +2770,19 @@ def test_the_trial_project_carries_its_accepted_request_into_the_discovery_conte
     from asmh.context.bundle import BundleStore
     from asmh.context.task_context import TaskContext
     p, rec, op, agents = trial(store, rounds=3)
+    from asmh.req.api import request_ref_of
     pj = p.proj("project", p.prj)
-    req = p.proj("record:project_request", pj.data["request_ref"]["id"])
+    req = p.proj("record:project_request", pj.data["request_ref"]["artifact_id"])
     assert req.data["status"] == "ACCEPTED" and req.data["text"] == TRIAL_REQUEST["text"]
-    assert req.version == pj.data["request_ref"]["version"]
+    from asmh.req.api import is_brownfield
+    assert not is_brownfield(thaw(pj.data))           # real-model run 3: the empty trial repository is greenfield
+    assert request_ref_of(req) == pj.data["request_ref"]
     ctx = TaskContext(store, bundles=BundleStore(), model_of=lambda t: ("m", {}), gateway_allows=lambda c: True,
                       proposal_kinds_of=lambda r, k: ())
     with store.read() as u:
         (item,) = ctx._request(u, pj.data)
     assert item.ref == f"request/{req.entity_id}" and TRIAL_REQUEST["text"][:40] in item.text
+    assert req.entity_id in item.text and pj.data["request_ref"]["digest"] in item.text      # cite as request_ref
 
 
 @needs_grader
@@ -3438,6 +3472,7 @@ def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
             "budget": PROJECT_BUDGET}
     if evaluation:
         data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
+    data["request_ref"] = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
                  idempotency_key="c", data=data)
     return p, EvaluationOperator(store, rc, record=p.eng.put_record)
