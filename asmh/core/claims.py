@@ -179,4 +179,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
+    "asmh/security/dep_install.py::granted_problem": (
+        "AUTHORITY", "B's dependency install authority (CP15-07): GRANTED, same project, scope exactly (action, target, "
+        "params_digest: dep.add params digest or dep.admit view digest), binds_digest == digest of the bound policy "
+        "bundle, kind ASK with role security_approver or owner, human approver, unexpired; re-checked at every "
+        "install"),
 }

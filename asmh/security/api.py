@@ -78,3 +78,6 @@ __all__ += ["CONTAINER_ISOLATION_CLASS", "FIRECRACKER_SHA256", "ISOLATION_CLASS"
 from asmh.security.dep_controller import DependencyController, DependencyOutcome, PypiRegistry  # noqa: F401,E402
 
 __all__ += ["DependencyController", "DependencyOutcome", "PypiRegistry"]
+from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
+
+__all__ += ["SignerDeployment"]

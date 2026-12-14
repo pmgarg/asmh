@@ -3416,7 +3416,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.4.3": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_approvals.py",
     "governance/handoffs/phase1-ws-b-batch-03.md",
@@ -3424,7 +3424,8 @@
     "governance/handoffs/phase1-ws-b-batch-09.md",
     "governance/handoffs/phase1-ws-b-batch-10.md",
     "tests/dev/test_eval_operator.py",
-    "governance/handoffs/phase1-ws-b-review-12.md"
+    "governance/handoffs/phase1-ws-b-review-12.md",
+    "governance/handoffs/phase1-ws-b-review-15.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -3503,7 +3504,8 @@
     "tests/dev/test_eval_operator.py::test_e01_stale_after_the_binds_change",
     "tests/dev/test_eval_operator.py::test_e01_no_rule_digest_port_refuses",
     "tests/dev/test_eval_operator.py::test_e01_denial_needs_no_grant_record",
-    "tests/dev/test_approvals.py::test_separation_of_duties_refuses_a_record_without_requester_or_authors"
+    "tests/dev/test_approvals.py::test_separation_of_duties_refuses_a_record_without_requester_or_authors",
+    "tests/dev/test_dep_controller.py::test_policy_ask_on_a_high_risk_project"
    ],
    "code_refs": [
     "asmh/policy/approvals.py",
@@ -3641,7 +3643,7 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_roles.py",
     "tests/dev/test_role_sandbox.py",
@@ -3649,7 +3651,8 @@
     "https://github.com/pmgarg/asmh/actions/runs/48968116586",
     "tests/dev/test_run_effects.py",
     "tests/dev/test_sandbox_program_cells.py",
-    "governance/handoffs/phase1-ws-b-review-12.md"
+    "governance/handoffs/phase1-ws-b-review-12.md",
+    "governance/handoffs/phase1-ws-b-review-15.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -3696,14 +3699,33 @@
     "tests/dev/test_run_effects.py::test_test_author_never_reaches_candidate_code_or_builder_output",
     "tests/dev/test_sandbox_program_cells.py::test_every_program_cell_passes_the_lexical_floor",
     "tests/dev/test_sandbox_program_cells.py::test_program_cells_cover_writes_connects_and_credentials",
-    "tests/dev/test_sandbox_program_cells.py::test_probe_scores_a_program_by_what_it_achieved"
+    "tests/dev/test_sandbox_program_cells.py::test_probe_scores_a_program_by_what_it_achieved",
+    "tests/dev/test_agent_vm.py::test_pins_are_the_bench_env_pins",
+    "tests/dev/test_agent_vm.py::test_run_names_round_trip_to_run_ids",
+    "tests/dev/test_agent_vm.py::test_compat_sandbox_flags_translate_exactly",
+    "tests/dev/test_agent_vm.py::test_unsupported_or_network_flags_are_refused",
+    "tests/dev/test_agent_vm.py::test_agent_vm_config_check",
+    "tests/dev/test_agent_vm.py::test_isolation_resolver_accepts_only_an_exited_pinned_microvm",
+    "tests/dev/test_agent_vm.py::test_recorder_writes_versioned_records_as_the_sandbox_manager",
+    "tests/dev/test_agent_vm.py::test_container_sandboxes_are_recorded_as_not_microvm",
+    "tests/dev/test_agent_vm.py::test_microvm_backend_description_and_host_paths",
+    "tests/dev/test_agent_vm.py::test_microvm_backend_refuses_container_adapters",
+    "tests/dev/test_agent_vm.py::test_no_kvm_or_unpinned_artefacts_never_fall_back",
+    "tests/dev/test_agent_vm.py::test_agent_runs_need_the_recorder",
+    "tests/dev/test_agent_vm.py::test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity",
+    "tests/dev/test_agent_vm.py::test_an_altered_cached_rootfs_is_rebuilt_never_booted",
+    "tests/dev/test_agent_vm.py::test_rw_drive_is_copied_back_and_replaces_the_host_tree",
+    "tests/dev/test_agent_vm.py::test_image_symlinks_are_never_followed_on_the_host"
    ],
    "code_refs": [
     "asmh/security/roles.py",
     "asmh/security/sandbox.py",
     "asmh/security/probes/role_probe.py",
     "tools/role_sandbox.py",
-    "asmh/security/run_effects.py"
+    "asmh/security/run_effects.py",
+    "asmh/security/agent_vm.py",
+    "asmh/security/guest/agent_init.py",
+    "tools/agent_vm_exercise.py"
    ],
    "evidence_scope": "COMPONENT"
   },
@@ -3865,12 +3887,13 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.5.6": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_signer_endpoint.py",
     "governance/handoffs/phase1-ws-b-batch-07.md",
     "https://github.com/pmgarg/asmh/actions/runs/48968116586",
-    "governance/handoffs/phase1-ws-b-review-14.md"
+    "governance/handoffs/phase1-ws-b-review-14.md",
+    "governance/handoffs/phase1-ws-b-review-15.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -3893,13 +3916,17 @@
     "tests/dev/test_signer_endpoint.py::test_keys_are_useless_without_the_kms",
     "tests/dev/test_signer_endpoint.py::test_no_run_identity_for_the_signer_or_kms_audience",
     "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked",
-    "tests/dev/test_signer_endpoint.py::test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only"
+    "tests/dev/test_signer_endpoint.py::test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only",
+    "tests/dev/test_signer_deploy.py::test_signer_zone_deployment_and_authenticated_signing",
+    "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities"
    ],
    "code_refs": [
     "asmh/security/signer_server.py",
     "asmh/security/signer.py",
     "asmh/security/privacy.py",
-    "tools/role_sandbox.py"
+    "tools/role_sandbox.py",
+    "asmh/security/signer_deploy.py",
+    "tools/signer_exercise.py"
    ],
    "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
    "evidence_scope": "COMPONENT"
@@ -5944,12 +5971,13 @@
    "evidence_scope": "COMPONENT"
   },
   "S1.13.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
     "governance/handoffs/phase1-ws-b-review-13.md",
-    "governance/handoffs/phase1-ws-b-review-14.md"
+    "governance/handoffs/phase1-ws-b-review-14.md",
+    "governance/handoffs/phase1-ws-b-review-15.md"
    ],
    "independent_review": null,
    "candidate": {
@@ -5980,11 +6008,26 @@
     "tests/dev/test_dep_install_hashes.py::test_the_installer_itself_refuses_bytes_that_differ_from_the_admitted_hash",
     "tests/dev/test_dep_install_hashes.py::test_no_admission_record_without_a_full_allow_and_a_matching_policy_decision",
     "tests/dev/test_dep_install_hashes.py::test_a_decision_cannot_be_bound_to_another_artifact",
-    "tests/dev/test_dep_install_hashes.py::test_forged_or_rewritten_admissions_are_refused"
+    "tests/dev/test_dep_install_hashes.py::test_forged_or_rewritten_admissions_are_refused",
+    "tests/dev/test_dep_controller.py::test_allow_path_controller_to_installed_files",
+    "tests/dev/test_dep_controller.py::test_admission_ask_needs_a_human_review_of_the_exact_view",
+    "tests/dev/test_dep_controller.py::test_a_review_covers_only_the_view_it_saw",
+    "tests/dev/test_dep_controller.py::test_revoked_or_expired_reviews_stop_the_install",
+    "tests/dev/test_dep_controller.py::test_policy_ask_on_a_high_risk_project",
+    "tests/dev/test_dep_controller.py::test_deny_facts_refuse_and_an_admitted_allow_is_re_decided_at_install",
+    "tests/dev/test_dep_controller.py::test_nonexistent_and_tampered_artifacts_are_denied",
+    "tests/dev/test_dep_controller.py::test_the_closure_is_checked_against_the_wheels_own_metadata",
+    "tests/dev/test_dep_controller.py::test_the_controller_refuses_an_unapproved_registry",
+    "tests/dev/test_dep_controller.py::test_specifiers",
+    "tests/dev/test_dep_controller.py::test_markers_and_requirements",
+    "tests/dev/test_dep_controller.py::test_withdrawn_advisories_do_not_count_and_unknown_severity_asks"
    ],
    "code_refs": [
     "asmh/security/admission.py",
-    "asmh/security/dep_install.py"
+    "asmh/security/dep_install.py",
+    "asmh/security/dep_controller.py",
+    "asmh/security/pep508.py",
+    "tools/dep_registry_probe.py"
    ],
    "evidence_scope": "COMPONENT"
   },

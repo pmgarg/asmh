@@ -42,14 +42,13 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
-from asmh.security.admission import OrgContext, admit_closure
+from asmh.security.admission import NA, OrgContext, admit_closure
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
                                        _EXACT, _norm, bind_closure, install_admitted)
 from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, satisfies,  # noqa: F401
                                   version_key)
 
 CONTROLLER_ACTOR = {"id": "asmh-dependency-controller", "kind": "service"}
-NA = "NOT_APPLICABLE"
 _SHA_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
