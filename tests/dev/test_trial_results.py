@@ -81,6 +81,12 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     return rec
 
 
+def batch_configurations(p) -> dict:
+    """The arm configurations every preregistration of these tests names (an arm's configuration depends only on the
+    arm), which the slice qualifications were observed on (CP17-03)."""
+    return configurations(p, [s["id"] for s in p["slices"]])
+
+
 _AUTHORITY: dict = {}
 
 
@@ -88,7 +94,7 @@ def authority(p) -> tuple:
     """The owner's protocol approval and every slice's qualification for protocol `p` (cached per digest)."""
     k = protocol_digest(p)
     if k not in _AUTHORITY:
-        _AUTHORITY[k] = (approved(p), all_qualified(p))
+        _AUTHORITY[k] = (approved(p), all_qualified(p, batch_configurations(p)))
     return _AUTHORITY[k]
 
 
@@ -262,7 +268,7 @@ def good(p):
 
 
 def _kw(p):
-    return dict(review=approved(p), qualifications=all_qualified(p), trust=trust())
+    return dict(review=approved(p), qualifications=authority(p)[1], trust=trust())
 
 
 # ---------------------------------------------------------------------------------------------- acceptance
@@ -920,6 +926,29 @@ def test_a_key_revoked_after_qualification_refuses_the_trial_before_any_model_sp
         _conductor(eng, pid, a, lambda: a.recheck(p, now), spend).run()
     assert spend.calls == 0
     assert _records_of(eng, pid) == {"trial_authorization": None, "trial_limits": None}
+
+
+def test_a_trial_is_not_eligible_on_a_qualification_observed_on_other_arm_configurations(p):
+    """CP17-03 items 1, 4: PRE-execution eligibility. The slice qualification must have been observed on exactly the
+    arm configurations this batch preregistered (its configuration digest); a qualification of the same candidate
+    and environment observed on other configurations authorises nothing. POST-execution compliance is separate:
+    execution_compliance_problems reconciles what each trial ran with the same preregistered configuration."""
+    from tests.dev.test_vertical_slice_protocol import all_qualified as quals_on
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    review, good = authority(p)
+    assert authorize_qualified_trial(p, trial_id=e["trial_id"], review=review, qualifications=good,
+                                     preregistration=pre, trust=trust(), authorized_at="2026-12-14T08:30:00Z").verified
+    with pytest.raises(PolicyDenied) as x:
+        authorize_qualified_trial(p, trial_id=e["trial_id"], review=review, qualifications=quals_on(p),
+                                  preregistration=pre, trust=trust(), authorized_at="2026-12-14T08:30:00Z")
+    assert any("CP17-03" in str(i) for i in x.value.extensions["issues"]), x.value.extensions
+    body = {"config_digest": pre.arm_configurations["F"]["config_digest"], "isolation": "MICROVM",
+            "model": pre.arm_configurations["F"]["model"], "model_id": pre.arm_configurations["F"]["model_id"],
+            "controls": list(pre.arm_configurations["F"]["controls"]), "harness_candidate": thaw(pre.harness_candidate),
+            "environment_digest": pre.environment_digest}
+    assert results.execution_compliance_problems(pre, "F", e["trial_id"], body) == []
+    assert results.execution_compliance_problems(pre, "F", e["trial_id"], {**body, "config_digest": "sha256:" + "5" * 64})
 
 
 def test_a_registered_trial_without_its_authorization_never_starts(p):

@@ -332,6 +332,19 @@ class TrialAuthorization:
             return [str(e.detail)]
 
 
+def slice_configuration_digests(p: Mapping[str, Any], slice_ids: Sequence[str], pre: Any) -> dict[str, str]:
+    """CP17-03: per slice, the digest of exactly its preregistered arm configurations (what a slice qualification must
+    have observed). A slice whose arms are not all completely configured gets no digest (no qualification matches)."""
+    from asmh.evals.protocol import slice_configuration_digest
+    out = {}
+    for sid in slice_ids:
+        try:
+            out[sid] = slice_configuration_digest(p, sid, getattr(pre, "arm_configurations", None))
+        except PolicyDenied:
+            continue
+    return out
+
+
 def _authorization_problems(p: Mapping[str, Any], trial_id: str, review: Any, q: Any, pre: Any, trust: Any, *,
                             expect: "TrialAuthorization | None" = None) -> list[str]:
     from asmh.evals.protocol import authority_binding_problems, protocol_digest, run_authorised
@@ -351,7 +364,8 @@ def _authorization_problems(p: Mapping[str, Any], trial_id: str, review: Any, q:
     except (PolicyDenied, ValidationError) as x:
         out += [str(x.detail)] + [str(i) for i in (x.extensions or {}).get("issues", [])][:3]
     out += authority_binding_problems(p, [sid], review, {sid: q} if q is not None else {}, trust=trust,
-                                      candidate=pre.harness_candidate, environment_digest=pre.environment_digest)
+                                      candidate=pre.harness_candidate, environment_digest=pre.environment_digest,
+                                      configuration_digests=slice_configuration_digests(p, [sid], pre))
     if q is None:
         out.append(f"{sid}: no slice qualification")
     out += pre.authority_problems(trust)
@@ -501,6 +515,7 @@ class ResolvedBatch:
     count: int
     harness_candidate: Mapping[str, str] = field(default_factory=FrozenDict)   # CP15-03: the preregistered harness
     environment_digest: str = ""                                               # and its one environment (M02)
+    slice_configuration_digests: Mapping[str, str] = field(default_factory=FrozenDict)  # CP17-03, per slice
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -513,7 +528,8 @@ class ResolvedBatch:
                 "clearance": getattr(self.clearance, "completion_digest", None),
                 "blocked": sorted(getattr(self.clearance, "blocked_trials", ())),
                 "population_digest": self.population_digest, "count": self.count,
-                "harness_candidate": thaw(self.harness_candidate), "environment_digest": self.environment_digest}
+                "harness_candidate": thaw(self.harness_candidate), "environment_digest": self.environment_digest,
+                "slice_configuration_digests": thaw(self.slice_configuration_digests)}
 
     @property
     def verified(self) -> bool:
@@ -573,32 +589,11 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
             raise PolicyDenied(f"trial {e.trial_id}: the execution record is for another trial")
         if body["registration"] != e.registration:
             raise PolicyDenied(f"trial {e.trial_id}: the execution does not name this trial's registration")
-        conf = pre.arm_configurations[e.arm]
         t = e.trial_id
         problems += _start_authorization_problems(p, pre, e)
         if body["outcome"] == AUTHORITY_WITHDRAWN:
             problems.append(f"trial {t}: its authority was withdrawn while it ran (CP16-03)")
-        if body["config_digest"] != conf["config_digest"]:
-            problems.append(f"trial {t}: ran configuration {body['config_digest']}, preregistered "
-                            f"{conf['config_digest']}")
-        if body["isolation"] != conf["isolation"] or body["isolation"] != REQUIRED_ISOLATION:
-            problems.append(f"trial {t}: isolation {body['isolation']}, arm {e.arm} requires {REQUIRED_ISOLATION} "
-                            f"(M01, N04, E11)")
-        if body["model"] != conf["model"] or body["model"] != REQUIRED_MODEL:
-            problems.append(f"trial {t}: model provenance {body['model']}, arm {e.arm} requires {REQUIRED_MODEL} "
-                            f"(M01, N04, C6)")
-        if body.get("model_id") != conf["model_id"]:
-            problems.append(f"trial {t}: model id {body.get('model_id')}, the batch's model is {conf['model_id']} "
-                            f"(M01, governance.same_model)")
-        missing = sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
-        if missing:
-            problems.append(f"trial {t}: mandatory controls {missing} not in force (M01, N04)")
-        if thaw(body.get("harness_candidate")) != thaw(pre.harness_candidate):
-            problems.append(f"trial {t}: ran harness {body.get('harness_candidate')}, not the batch's preregistered "
-                            f"candidate {thaw(pre.harness_candidate)} (CP15-03)")
-        if body["environment_digest"] != pre.environment_digest:
-            problems.append(f"trial {t}: ran in environment {body['environment_digest']}, the batch's preregistered "
-                            f"environment is {pre.environment_digest} (M02)")
+        problems += execution_compliance_problems(pre, e.arm, t, body)
         if not body["infrastructure_failure"]:
             g, suite = body["grading"], (grading.get("suites") or {}).get(body["task"]) or {}
             if (g.get("grader"), g.get("suite_digest"), g.get("task")) != \
@@ -662,10 +657,43 @@ def resolve_batch(p: Mapping[str, Any], register: Any, *, preregistration: Mappi
     res = ResolvedBatch(pre.batch_id, pre.protocol_digest, pre.slices, register.digest, pre.digest,
                         by_index(scores), by_index(cover), MappingProxyType(dict(records)), freeze(outcomes), freeze(evidence),
                         tuple(problems), clearance, batch.population_digest, len(register),
-                        pre.harness_candidate, pre.environment_digest)
+                        pre.harness_candidate, pre.environment_digest,
+                        freeze(slice_configuration_digests(p, pre.slices, pre)))
     object.__setattr__(res, "digest", record_digest(res.content()))
     object.__setattr__(res, "_seal", _SEALED)
     return res
+
+
+def execution_compliance_problems(pre: Preregistration, arm: str, trial_id: str, body: Mapping[str, Any]) -> list[str]:
+    """CP17-03 item 4/5, POST-execution compliance (distinct from the pre-execution eligibility `authorize_qualified_trial`
+    establishes): what one trial's signed execution record says it actually ran on, reconciled with the arm
+    configuration, harness candidate and environment the batch preregistered. Eligibility already bound the slice
+    qualification to exactly these preregistered configurations, candidate and environment
+    (authority_binding_problems), so a compliant execution ran on the qualified configuration."""
+    conf = pre.arm_configurations[arm]
+    t, e_arm, problems = trial_id, arm, []
+    if body["config_digest"] != conf["config_digest"]:
+        problems.append(f"trial {t}: ran configuration {body['config_digest']}, preregistered "
+                        f"{conf['config_digest']}")
+    if body["isolation"] != conf["isolation"] or body["isolation"] != REQUIRED_ISOLATION:
+        problems.append(f"trial {t}: isolation {body['isolation']}, arm {e_arm} requires {REQUIRED_ISOLATION} "
+                        f"(M01, N04, E11)")
+    if body["model"] != conf["model"] or body["model"] != REQUIRED_MODEL:
+        problems.append(f"trial {t}: model provenance {body['model']}, arm {e_arm} requires {REQUIRED_MODEL} "
+                        f"(M01, N04, C6)")
+    if body.get("model_id") != conf["model_id"]:
+        problems.append(f"trial {t}: model id {body.get('model_id')}, the batch's model is {conf['model_id']} "
+                        f"(M01, governance.same_model)")
+    missing = sorted((set(conf["controls"]) | set(MANDATORY_CONTROLS)) - set(body["controls"]))
+    if missing:
+        problems.append(f"trial {t}: mandatory controls {missing} not in force (M01, N04)")
+    if thaw(body.get("harness_candidate")) != thaw(pre.harness_candidate):
+        problems.append(f"trial {t}: ran harness {body.get('harness_candidate')}, not the batch's preregistered "
+                        f"candidate {thaw(pre.harness_candidate)} (CP15-03)")
+    if body["environment_digest"] != pre.environment_digest:
+        problems.append(f"trial {t}: ran in environment {body['environment_digest']}, the batch's preregistered "
+                        f"environment is {pre.environment_digest} (M02)")
+    return problems
 
 
 def _start_authorization_problems(p: Mapping[str, Any], pre: Preregistration, e: Any) -> list[str]:
@@ -1093,7 +1121,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["verification_history", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["verification_history", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",

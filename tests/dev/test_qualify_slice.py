@@ -1,6 +1,8 @@
-"""Checkpoint 16 review CP16-02: the registered qualification producer (tools/qualify_slice.py) observes each SLICE-1
-item and writes a report the item's predicate judges; nothing in it states a verdict. Synthetic development fixtures
-only (fake artefact files, a synthetic variant store): never the evaluator's real held-out variants."""
+"""Checkpoint 16 review CP16-02 and checkpoint 17 CP17-03: the registered qualification producer
+(tools/qualify_slice.py) observes each SLICE-1 item on the arm configurations of the owner's SIGNED batch
+preregistration (authenticated against the reviewer register, made for this checkout; nothing defaulted) and writes a
+report the item's predicate judges; nothing in it states a verdict. Synthetic development fixtures only (fake artefact
+files, synthetic keys, a synthetic variant store): never the evaluator's real held-out variants."""
 from __future__ import annotations
 
 import os
@@ -11,12 +13,17 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import record_digest
-from asmh.evals.protocol import qualification_report_verdict
-from tests.dev.test_vertical_slice_protocol import _ready, configurations, proto
+from asmh.evals.protocol import qualification_report_verdict, slice_configuration_digest
+from tests.dev.test_vertical_slice_protocol import _ready, proto, trust
+from tests.dev import test_trial_results as TR
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import qualify_slice as Q  # noqa: E402
+
+
+def _git(*a):
+    return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
@@ -29,7 +36,8 @@ def world(tmp_path, monkeypatch):
     rootfs.write_bytes(b"synthetic rootfs")
     pins = (Q.file_sha256(str(art / "firecracker")), Q.file_sha256(str(art / "vmlinux")))
     monkeypatch.setattr(Q, "_pins", lambda: pins)                   # the synthetic artefacts stand for the pins
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(Q, "_trust", lambda register: trust())      # the synthetic owner key stands for the register
+    head = _git("rev-parse", "HEAD")
     for k, v in {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "qualify", "GITHUB_SHA": head}.items():
         monkeypatch.setenv(k, v)
     p = _ready(proto())
@@ -37,30 +45,71 @@ def world(tmp_path, monkeypatch):
     return p, s, art, rootfs, tmp_path
 
 
-def _report(world, item, **kw):
+def prereg(world, edit=None, **kw):
+    """The owner's signed SLICE-1 batch preregistration, for this checkout and the synthetic environment."""
     p, s, art, rootfs, _ = world
-    args = dict(artefacts=art, rootfs=rootfs, configurations=configurations(p, s), variants_dir=None,
-                builder_roots=[])
+    env = Q.environment(art, rootfs).digest()
+
+    def bind(b):
+        b.update(harness_candidate={"commit": _git("rev-parse", "HEAD"), "tree": _git("rev-parse", "HEAD^{tree}")},
+                 environment_digest=env)
+        if edit:
+            edit(b)
+    return TR.prereg(p, ("SLICE-1",), edit=bind, **kw)
+
+
+def _report(world, item, pre=None, **kw):
+    p, s, art, rootfs, _ = world
+    args = dict(artefacts=art, rootfs=rootfs, variants_dir=None, builder_roots=[])
     args.update(kw)
-    return Q.report(p, s["id"], item, **args)
+    return Q.report(p, s["id"], item, preregistration=pre or prereg(world), **args)
 
 
-def test_benchmark_environment_is_recomputed_for_every_arm_from_the_artefacts(world):
+def _reconfigure(arm, **settings):
+    from asmh.evals.results import arm_configuration
+
+    def edit(b):
+        c = b["arm_configurations"][arm]
+        b["arm_configurations"][arm] = arm_configuration({**c["settings"], **settings}, model_id=c["model_id"])
+    return edit
+
+
+def test_benchmark_environment_is_recomputed_for_every_preregistered_arm_from_the_artefacts(world):
     p, s, art, rootfs, _ = world
-    confs = {a: {} for a in Q._slice_arms(p, s)}
-    rep = _report(world, "benchmark-environment", configurations=confs)
+    rep = _report(world, "benchmark-environment")
     assert rep["producer"]["run_id"] == 4242 and rep["candidate"]["commit"] == os.environ["GITHUB_SHA"]
     assert rep["environment_digest"] == rep["observations"]["recomputed_environment_digest"]
+    assert rep["configuration_digest"] == slice_configuration_digest(p, s["id"], rep["observations"]["configurations"])
     assert qualification_report_verdict(p, s["id"], "benchmark-environment", rep) == ("PASS", "")
-    confs["E"] = {"environment": {"mem_mib": 4096}}                       # one arm boots a bigger VM
-    rep = _report(world, "benchmark-environment", configurations=confs)
+    big = prereg(world, _reconfigure("E", environment={"mem_mib": 4096}))      # one arm boots a bigger VM
+    rep = _report(world, "benchmark-environment", big)
     assert qualification_report_verdict(p, s["id"], "benchmark-environment", rep)[0] == "FAIL"
-    confs.pop("E")                                                       # an arm the producer never observed
-    rep = _report(world, "benchmark-environment", configurations=confs)
+    other_env = prereg(world, lambda b: b.update(environment_digest="sha256:" + "6" * 64))
+    rep = _report(world, "benchmark-environment", other_env)       # not the environment the owner preregistered
     assert qualification_report_verdict(p, s["id"], "benchmark-environment", rep)[0] == "FAIL"
     (art / "vmlinux").write_bytes(b"another kernel")                     # not the pinned artefact
     with pytest.raises(SystemExit, match="pinned"):
-        _report(world, "benchmark-environment", configurations=confs)
+        _report(world, "benchmark-environment")
+
+
+@pytest.mark.parametrize("why, kw, match", [
+    ("an arm without a preregistered configuration", dict(edit=lambda b: b["arm_configurations"].pop("E")),
+     "preregistration refused"),
+    ("a preregistration for another harness candidate",
+     dict(edit=lambda b: b.update(harness_candidate={"commit": "c3" * 20, "tree": "d4" * 20})), "not this checkout"),
+    ("an ablation below the mandatory minimum",
+     dict(edit=lambda b: b["arm_configurations"]["F-minus-planning"].update(controls=["sandbox"])),
+     "preregistration refused"),
+    ("signed by someone who is not the owner approver", dict(signer=("Mallory", "EVALUATION_SERVICE")),
+     "preregistration refused"),
+    ("changed after the owner signed it",
+     dict(after_sign=lambda b: b["arm_configurations"]["F"]["settings"].update(planning="basic")),
+     "preregistration refused"),
+])
+def test_configurations_come_only_from_the_authenticated_preregistration_of_this_checkout(world, why, kw, match):
+    """CP17-03 items 1-2: missing, unauthenticated, altered or other-candidate configurations are refused."""
+    with pytest.raises(SystemExit, match=match):
+        _report(world, "ablation-control-equivalence", prereg(world, **kw))
 
 
 def _variants(root: Path, s: dict, mode=0o700) -> Path:
@@ -100,14 +149,12 @@ def test_hidden_variants_are_digested_in_the_evaluator_store_and_must_equal_the_
         world, "hidden-variants-frozen", variants_dir=store, builder_roots=[]))[0] == "FAIL"
 
 
-def test_ablation_equivalence_reads_the_arm_configurations(world):
+def test_ablation_equivalence_reads_the_preregistered_arm_configurations(world):
     p, s, *_ = world
-    confs = configurations(p, s)
-    rep = _report(world, "ablation-control-equivalence", configurations=confs)
+    rep = _report(world, "ablation-control-equivalence")
     assert qualification_report_verdict(p, s["id"], "ablation-control-equivalence", rep) == ("PASS", "")
-    confs["F-minus-planning"]["controls"] = ["sandbox"]                     # a mandatory control dropped
-    rep = _report(world, "ablation-control-equivalence", configurations=confs)
-    assert qualification_report_verdict(p, s["id"], "ablation-control-equivalence", rep)[0] == "FAIL"
+    assert sorted(rep["observations"]["configurations"]) == Q._slice_arms(p, s)
+    assert rep["preregistration_digest"].startswith("sha256:")
 
 
 def test_the_producer_runs_only_as_the_registered_job_on_its_own_checkout(world, monkeypatch):

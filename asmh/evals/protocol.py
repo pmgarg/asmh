@@ -352,6 +352,7 @@ class SliceQualification:
     candidate: Mapping[str, str] = field(default_factory=FrozenDict)    # {commit, tree} of the harness qualified
     environment_digest: str = ""
     signers: tuple[tuple[str, str, str], ...] = ()   # (identity, role, key id) of the record and every evidence
+    configuration_digest: str = ""          # CP17-03: the slice's arm configurations every observation was made on
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -364,8 +365,8 @@ class SliceQualification:
 
 
 PROTOCOL_REVIEW_FORMAT = "asmh-protocol-review/2"
-SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/1"
-QUALIFICATION_EVIDENCE_FORMAT = "asmh-qualification-evidence/1"
+SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/2"      # CP17-03: + configuration_digest
+QUALIFICATION_EVIDENCE_FORMAT = "asmh-qualification-evidence/2"  # CP17-03: + preregistration/configuration
 EVIDENCE_SOURCES = ("CI_RUN", "KVM_RUN", "REPORT")
 REVIEW_DECISIONS = ("APPROVED", "CHANGES_REQUESTED")
 
@@ -411,7 +412,7 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
 
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-QUALIFICATION_REPORT_FORMAT = "asmh-qualification-report/2"
+QUALIFICATION_REPORT_FORMAT = "asmh-qualification-report/3"   # CP17-03: binds the preregistered arm configurations
 PRODUCER_REPORT = "PRODUCER_REPORT"          # the only evidence source kind that resolves (CP16-02)
 
 
@@ -423,16 +424,51 @@ def _slice_arms(p: Mapping[str, Any], s: Mapping[str, Any]) -> list[str]:
     return sorted({str(a["id"]) for a in p.get("arms") or []} | {str(ab["id"]) for ab in s.get("ablations") or []})
 
 
+def slice_configuration_digest(p: Mapping[str, Any], slice_id: str, confs: Mapping[str, Any] | None) -> str:
+    """CP17-03: the digest of exactly the arm configurations of one slice (F, the comparison arms and the slice's
+    ablations), as preregistered by the owner. A missing or malformed configuration of any of those arms is refused
+    (PolicyDenied): a qualification is never computed over default or absent configurations."""
+    s = _slice(p, slice_id)
+    if s is None:
+        raise PolicyDenied(f"unknown slice {slice_id}")
+    arms = _slice_arms(p, s)
+    confs = thaw(confs) if isinstance(confs, Mapping) else {}
+    missing = [a for a in arms if not isinstance(confs.get(a), dict) or not isinstance(confs[a].get("settings"), dict)
+               or not _SHA.match(str(confs[a].get("config_digest")))]
+    if missing:
+        raise PolicyDenied(f"{slice_id}: no complete preregistered configuration for arms {missing} (CP17-03)")
+    return record_digest({a: confs[a] for a in arms})
+
+
+def _configurations_observed(p: Mapping[str, Any], s: Mapping[str, Any], rep: Mapping[str, Any]) -> str | None:
+    """The configurations a configuration item observed are exactly the slice's preregistered ones the report binds."""
+    confs = (rep.get("observations") or {}).get("configurations")
+    try:
+        d = slice_configuration_digest(p, s["id"], confs if isinstance(confs, Mapping) else None)
+    except PolicyDenied as e:
+        return str(e.detail)
+    if set(confs) != set(_slice_arms(p, s)):
+        return f"configurations observed for {sorted(confs)}, not exactly the slice's arms {_slice_arms(p, s)}"
+    return None if d == rep.get("configuration_digest") else \
+        "the observed configurations are not the preregistered configurations the report binds"
+
+
 def _environment_equivalence(p: Mapping[str, Any], s: Mapping[str, Any], rep: Mapping[str, Any]) -> str | None:
-    """benchmark-environment: the producer recomputed the S0.3.7 environment digest itself and observed it for every
-    arm of the slice; all equal the report's (and so the qualification's) environment digest."""
+    """benchmark-environment: the producer read every arm's preregistered configuration, recomputed the S0.3.7
+    environment digest from the pinned artefact files for each arm (with the arm's own environment settings), and all
+    equal the report's environment digest, which is the one the preregistration names (CP17-03: never defaults)."""
     obs, env = rep.get("observations") or {}, rep.get("environment_digest")
+    why = _configurations_observed(p, s, rep)
+    if why:
+        return why
     arms = obs.get("arm_environments")
     if not isinstance(arms, Mapping) or sorted(arms) != _slice_arms(p, s):
         return f"arm environments observed for {sorted(arms) if isinstance(arms, Mapping) else None}, not every arm " \
                f"{_slice_arms(p, s)}"
     if obs.get("recomputed_environment_digest") != env or any(v != env for v in arms.values()):
         return "the recomputed or per-arm environment digests differ from the registered environment"
+    if obs.get("preregistered_environment_digest") != env:
+        return "the observed environment is not the environment the preregistration names"
     return None
 
 
@@ -460,11 +496,10 @@ def _ablation_control_equivalence(p: Mapping[str, Any], s: Mapping[str, Any], re
     controls, isolation, model) for F and each ablation of the slice; each ablation is exactly F with the registered
     configuration_difference, and every mandatory control is the same (results.mandatory_configuration_problems)."""
     from asmh.evals.results import mandatory_configuration_problems
+    why = _configurations_observed(p, s, rep)
+    if why:
+        return why
     confs = (rep.get("observations") or {}).get("configurations")
-    cand = (p.get("analysis") or {}).get("candidate", "F")
-    want = sorted({cand} | {str(ab["id"]) for ab in s.get("ablations") or []})
-    if not isinstance(confs, Mapping) or sorted(confs) != want:
-        return f"configurations observed for {sorted(confs) if isinstance(confs, Mapping) else None}, not {want}"
     probs = mandatory_configuration_problems(p, [s["id"]], thaw(confs))
     return "; ".join(probs[:3]) if probs else None
 
@@ -498,6 +533,9 @@ def qualification_report_verdict(p: Mapping[str, Any], slice_id: str, item: str,
                            f"{prod.get('job')}, not the registered producer {reg['producer']}#{reg['job']}")
     if not isinstance(prod.get("run_id"), int) or prod["run_id"] <= 0 or not _SHA.match(str(rep.get("environment_digest"))):
         raise PolicyDenied("qualification evidence: the report names no producer run or environment digest")
+    if not _SHA.match(str(rep.get("preregistration_digest"))) or not _SHA.match(str(rep.get("configuration_digest"))):
+        raise PolicyDenied("qualification evidence: the report binds no authenticated preregistration and slice "
+                           "configuration digest (CP17-03)")
     _candidate(rep.get("candidate"))
     if not isinstance(rep.get("observations"), Mapping):
         raise PolicyDenied("qualification evidence: the report carries no observations")
@@ -514,29 +552,61 @@ def _candidate(c: Any) -> dict:
 
 def slice_qualification_body(protocol: Mapping[str, Any], slice_id: str,
                              items: Mapping[str, tuple[str, str]], *, qualified_at: str,
-                             candidate: Mapping[str, str], environment_digest: str) -> dict:
+                             candidate: Mapping[str, str], environment_digest: str, configuration_digest: str) -> dict:
     """What the evaluation service signs for one slice: the protocol digest, the exact harness candidate (commit and
-    tree) and benchmark environment it qualified, and each item's result and evidence ref (CP15-03)."""
+    tree), benchmark environment and preregistered slice arm configurations (CP17-03) it qualified, and each item's
+    result and evidence ref (CP15-03)."""
     return {"format_body": SLICE_QUALIFICATION_FORMAT, "protocol_digest": protocol_digest(protocol),
             "slice_id": slice_id, "qualified_at": qualified_at, "candidate": _candidate(candidate),
-            "environment_digest": environment_digest,
+            "environment_digest": environment_digest, "configuration_digest": configuration_digest,
             "items": {k: dict(zip(("result", "evidence"), (tuple(v) + (None, None))[:2]))
                       for k, v in sorted(items.items())}}
 
 
 def qualification_evidence_body(protocol: Mapping[str, Any], slice_id: str, item: str, *, result: str,
                                 source: Mapping[str, Any], candidate: Mapping[str, str], environment_digest: str,
-                                observed_at: str) -> dict:
+                                observed_at: str, preregistration_digest: str = "", configuration_digest: str = "") -> dict:
     """What the evaluation service signs for one observed qualification item. Build it with
     `qualification_evidence_from_report`, which derives the result from the item's own producer report (CP15-03,
     CP16-02); a caller-stated result does not resolve."""
     return {"format_body": QUALIFICATION_EVIDENCE_FORMAT, "protocol_digest": protocol_digest(protocol),
             "slice_id": slice_id, "item": item, "result": result, "source": dict(source),
-            "candidate": _candidate(candidate), "environment_digest": environment_digest, "observed_at": observed_at}
+            "candidate": _candidate(candidate), "environment_digest": environment_digest, "observed_at": observed_at,
+            "preregistration_digest": preregistration_digest, "configuration_digest": configuration_digest}
+
+
+def qualification_artifact_name(slice_id: str, item: str) -> str:
+    """The artifact name the registered producer workflow uploads one item's report under."""
+    return f"qualification-report-{slice_id}-{item}"
+
+
+def report_from_archive(archive: bytes, artifact: Mapping[str, Any]) -> dict:
+    """CP16-02/CP17-03: the producer's report read from the artifact archive itself, whose sha256 must be the digest
+    GitHub reports for the artifact, holding exactly qualification-report.json."""
+    import hashlib
+    import io
+    import json
+    import zipfile
+    if not isinstance(archive, (bytes, bytearray)) or \
+            "sha256:" + hashlib.sha256(bytes(archive)).hexdigest() != (artifact or {}).get("digest"):
+        raise PolicyDenied("qualification evidence: the archive is not the artifact GitHub reports (digest differs)")
+    try:
+        with zipfile.ZipFile(io.BytesIO(bytes(archive))) as z:
+            if z.namelist() != [QUALIFICATION_REPORT_NAME]:
+                raise PolicyDenied(f"qualification evidence: the artifact must hold exactly {QUALIFICATION_REPORT_NAME}")
+            rep = json.loads(z.read(QUALIFICATION_REPORT_NAME).decode("utf-8"))
+    except (zipfile.BadZipFile, ValueError, UnicodeDecodeError) as e:
+        raise PolicyDenied(f"qualification evidence: unreadable artifact archive ({type(e).__name__})") from e
+    if not isinstance(rep, dict):
+        raise PolicyDenied("qualification evidence: the report is not an object")
+    return rep
+
+
+QUALIFICATION_REPORT_NAME = "qualification-report.json"
 
 
 def qualification_evidence_from_report(protocol: Mapping[str, Any], slice_id: str, item: str, *,
-                                       report: Mapping[str, Any], run: Mapping[str, Any],
+                                       archive: bytes, run: Mapping[str, Any],
                                        artifact: Mapping[str, Any], repository: str, observed_at: str) -> dict:
     """Trusted generation (CP15-03, CP16-02): the evidence body for one item, from the item's own producer report
     (format asmh-qualification-report/2) as uploaded by the registered producer workflow run, with that run and the
@@ -545,7 +615,7 @@ def qualification_evidence_from_report(protocol: Mapping[str, Any], slice_id: st
     run must be completed, of this repository, on the report's candidate commit, of the registered workflow, and be
     the run the report names. The result is the item's predicate over the report's observations; the candidate and
     the environment digest come from the report itself."""
-    rep = thaw(report) if isinstance(report, Mapping) else {}
+    rep = report_from_archive(archive, artifact)          # the report is the artifact's, never a caller's copy
     result, why = qualification_report_verdict(protocol, slice_id, item, rep)
     reg = protocol["qualification_producers"][item]
     r, a = (thaw(x) if isinstance(x, Mapping) else {} for x in (run, artifact))
@@ -556,19 +626,25 @@ def qualification_evidence_from_report(protocol: Mapping[str, Any], slice_id: st
     if not isinstance(rid, int) or rid != rep["producer"]["run_id"] \
             or r.get("html_url") != f"https://github.com/{repository}/actions/runs/{rid}":
         raise PolicyDenied("qualification evidence: the run is not the producer run the report names")
-    if r.get("status") != "completed" or r.get("path") != reg["producer"]:
-        raise PolicyDenied(f"qualification evidence: the run is not a completed run of {reg['producer']}")
+    if r.get("status") != "completed" or r.get("conclusion") != "success" or r.get("path") != reg["producer"] \
+            or r.get("event") != "workflow_dispatch":
+        raise PolicyDenied(f"qualification evidence: the run is not a successfully completed dispatch of {reg['producer']}")
+    if r.get("run_attempt") != rep["producer"].get("run_attempt"):
+        raise PolicyDenied("qualification evidence: the report is not from the run attempt the run reports")
     if r.get("head_sha") != cand["commit"]:
         raise PolicyDenied("qualification evidence: the producer run is not on the report's candidate commit")
     if (a.get("workflow_run") or {}).get("id") != rid or not _SHA.match(str(a.get("digest"))) \
-            or not isinstance(a.get("id"), int):
-        raise PolicyDenied("qualification evidence: the report's artifact is not an artifact of that run")
+            or not isinstance(a.get("id"), int) or a.get("name") != qualification_artifact_name(slice_id, item) \
+            or a.get("expired") is True:
+        raise PolicyDenied("qualification evidence: the report's artifact is not this item's artifact of that run")
     source = {"kind": PRODUCER_REPORT, "repository": repository, "run_id": rid, "ref": r["html_url"],
               "workflow": reg["producer"], "job": reg["job"], "head_sha": cand["commit"],
               "artifact": {"id": a["id"], "digest": a["digest"]}, "report_digest": record_digest(rep),
               "predicate": reg["predicate"], "reason": why}
     return qualification_evidence_body(protocol, slice_id, item, result=result, source=source, candidate=cand,
-                                       environment_digest=str(rep["environment_digest"]), observed_at=observed_at)
+                                       environment_digest=str(rep["environment_digest"]), observed_at=observed_at,
+                                       preregistration_digest=str(rep["preregistration_digest"]),
+                                       configuration_digest=str(rep["configuration_digest"]))
 
 
 def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any],
@@ -589,6 +665,8 @@ def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any
     repo, rid = str(src.get("repository")), src.get("run_id")
     return (isinstance(rep, dict) and record_digest(rep) == d and verdict == result
             and thaw(rep.get("candidate")) == thaw(cand) and rep.get("environment_digest") == body.get("environment_digest")
+            and (rep.get("preregistration_digest"), rep.get("configuration_digest"))
+            == (body.get("preregistration_digest"), body.get("configuration_digest"))
             and (src.get("workflow"), src.get("job"), src.get("predicate")) == (reg.get("producer"), reg.get("job"),
                                                                                reg.get("predicate"))
             and bool(_REPO.match(repo)) and rid == (rep.get("producer") or {}).get("run_id")
@@ -597,7 +675,7 @@ def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any
 
 def _resolves(evidence_of: Callable[[str], Any] | None, ref: Any, trust: Any, *, protocol: str, slice_id: str,
               item: str, result: Any, candidate: Mapping[str, str], environment: str,
-              protocol_doc: Mapping[str, Any] | None = None) -> tuple[str, str] | None:
+              protocol_doc: Mapping[str, Any] | None = None, configuration: str = "") -> tuple[str, str] | None:
     """A slice qualification's evidence ref counts only when it is the digest of a trusted evidence record
     (asmh-qualification-evidence/1 signed by an ACTIVE EVALUATION_SERVICE key) that names this item, slice, protocol
     digest, result, harness candidate and environment, and whose observed source (a completed workflow run of the
@@ -617,6 +695,7 @@ def _resolves(evidence_of: Callable[[str], Any] | None, ref: Any, trust: Any, *,
           and (body.get("protocol_digest"), body.get("slice_id"), body.get("item"), body.get("result"))
           == (protocol, slice_id, item, result) and thaw(body.get("candidate")) == thaw(candidate)
           and body.get("environment_digest") == environment and bool(body.get("observed_at"))
+          and bool(_SHA.match(str(configuration))) and body.get("configuration_digest") == configuration
           and protocol_doc is not None and protocol_digest(protocol_doc) == protocol
           and _source_consistent(body, evidence_of, protocol_doc))
     return (str(signer.get("identity")), str(signer.get("key_id"))) if ok else None
@@ -638,6 +717,9 @@ def verify_slice_qualification(record: Mapping[str, Any], trust: Any,
     env = str(body.get("environment_digest"))
     if not _SHA.match(env):
         raise PolicyDenied("slice qualification: the benchmark environment digest is required")
+    conf = str(body.get("configuration_digest"))
+    if not _SHA.match(conf):
+        raise PolicyDenied("slice qualification: the preregistered slice configuration digest is required (CP17-03)")
     items, resolved = {}, set()
     signers = {(str(signer.get("identity")), EVALUATION_SERVICE, str(signer.get("key_id")))}
     for k, v in body["items"].items():
@@ -649,13 +731,14 @@ def verify_slice_qualification(record: Mapping[str, Any], trust: Any,
         items[k] = (v.get("result"), v.get("evidence"))
         by = _resolves(evidence_of, v.get("evidence"), trust, protocol=str(body.get("protocol_digest")),
                        slice_id=str(body.get("slice_id")), item=k, result=v.get("result"), candidate=cand,
-                       environment=env, protocol_doc=protocol)
+                       environment=env, protocol_doc=protocol, configuration=conf)
         if by is not None:
             resolved.add(k)
             signers.add((by[0], EVALUATION_SERVICE, by[1]))
     q = SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), freeze(items),
                            signer_key_id=str(signer.get("key_id")), resolved=frozenset(resolved),
-                           candidate=freeze(cand), environment_digest=env, signers=tuple(sorted(signers)))
+                           candidate=freeze(cand), environment_digest=env, signers=tuple(sorted(signers)),
+                           configuration_digest=conf)
     return seal_snapshot(q, _VERIFIED)
 
 
@@ -682,7 +765,8 @@ def qualification_problems(p: Mapping[str, Any], slice_id: str, q: SliceQualific
 
 def authority_binding_problems(p: Mapping[str, Any], slice_ids: Sequence[str], review: ProtocolReview | None,
                                qualifications: Mapping[str, SliceQualification], *, trust: Any,
-                               candidate: Mapping[str, str] | None, environment_digest: str | None) -> list[str]:
+                               candidate: Mapping[str, str] | None, environment_digest: str | None,
+                               configuration_digests: Mapping[str, str] | None) -> list[str]:
     """CP15-02/03 at the point of use: the review and every slice qualification are still intact sealed snapshots,
     every key that signed them (and their evidence) is still ACTIVE in the register, and each qualification is for
     the exact harness candidate and benchmark environment the batch was preregistered on."""
@@ -704,6 +788,10 @@ def authority_binding_problems(p: Mapping[str, Any], slice_ids: Sequence[str], r
                        f"candidate {thaw(candidate) if candidate is not None else None}")
         if environment_digest is None or q.environment_digest != environment_digest:
             out.append(f"{sid}: qualified in environment {q.environment_digest}, not the batch's {environment_digest}")
+        want = (configuration_digests or {}).get(sid)
+        if not want or q.configuration_digest != want:
+            out.append(f"{sid}: qualified on arm configurations {q.configuration_digest or None}, not the batch's "
+                       f"preregistered ones {want} (CP17-03)")
     return out
 
 
@@ -944,7 +1032,8 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
                                     "asmh.evals.results.resolve_batch)")
     bind = (authority_binding_problems(p, ids, review, quals, trust=trust,
                                        candidate=getattr(resolved, "harness_candidate", None),
-                                       environment_digest=getattr(resolved, "environment_digest", None))
+                                       environment_digest=getattr(resolved, "environment_digest", None),
+                                       configuration_digests=getattr(resolved, "slice_configuration_digests", None))
             if resolved is not None else [])
     if bind and qual == "ACCEPTANCE":
         qual, why = "DESCRIPTIVE", f"authority or qualification binding: {bind[0]}"
