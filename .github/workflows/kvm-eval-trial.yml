@@ -1,0 +1,62 @@
+# EXIT (S1.15.1/S1.15.2, checkpoint 15 re-review CP15-01) on the owner's self-hosted KVM runner: the composed phase 1
+# trial with every agent run booted in B's Firecracker microVM (asmh/security/agent_vm.py) and every verification step
+# on D's microVM executor; the trial resolver must read MICROVM for every agent run and verification job from the
+# authenticated records (tests/dev/kvm_eval_trial.py). Runs ONLY on pushes to phase1/ws-exit-* branches of this
+# repository or a manual dispatch; never on pull_request, so fork code never reaches the owner's machine. No model
+# calls (the scripted model double behind the budgeted gateway), no secrets.
+name: kvm-eval-trial
+on:
+  push:
+    branches: ["phase1/ws-exit-*"]
+    paths: ["asmh/**", "tests/dev/kvm_eval_trial.py", "tests/dev/test_integration_flow.py", "tools/bench_env.py",
+            "tools/build_trial_rootfs.sh", "tools/build_pi_image.sh", ".github/workflows/kvm-eval-trial.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  eval-trial:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: KVM trial present on this commit
+        id: tool
+        run: |
+          if [ -f tests/dev/kvm_eval_trial.py ] && [ -f asmh/security/agent_vm.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "tests/dev/kvm_eval_trial.py or asmh/security/agent_vm.py is not on this commit, nothing to run"; fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: steps.tool.outputs.present == 'true'
+      - run: uv sync --frozen
+        if: steps.tool.outputs.present == 'true'
+      - name: Host prerequisites
+        if: steps.tool.outputs.present == 'true'
+        run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        if: steps.tool.outputs.present == 'true'
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs (D's verification executor)
+        if: steps.tool.outputs.present == 'true'
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: Runner and Pi images
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          bash tools/build_runner_image.sh
+          bash tools/build_pi_image.sh
+      - name: Composed trial, agent runs and verification in microVMs (no model spend)
+        if: steps.tool.outputs.present == 'true'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
+          export ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-eval-trial.json"
+          uv run --frozen python -m pytest -q -p no:cacheprovider tests/dev/kvm_eval_trial.py
+          grep -q '"KVM_EVAL_TRIAL_MICROVM_OK"' "$ASMH_KVM_REPORT"
+      - name: Trial report
+        if: always() && steps.tool.outputs.present == 'true'
+        run: cat "$RUNNER_TEMP/kvm-eval-trial.json" 2>/dev/null || true
