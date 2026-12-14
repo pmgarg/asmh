@@ -324,8 +324,12 @@ class Conductor:
         restart with the same records changes nothing; a different declaration after the trial started is refused."""
         if self.protected_sources is None:
             return
+        # CP17-05: a registered trial's declaration is bound to exactly its verified authorization
+        sources = dict(self.protected_sources)
+        if self.authorization is not None:      # the conductor's own verified authorization, never another one
+            sources["authorization"] = self.authorization
         self.protected = declare_protected_inputs_from_records(self.cp.engine, self.project_id, actor=CONDUCTOR,
-                                                               **self.protected_sources)
+                                                               **sources)
 
     def trial_started_at(self) -> datetime | None:
         """When the trial began, from committed state: the time of the project's first event."""

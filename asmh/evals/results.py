@@ -279,7 +279,8 @@ def verify_preregistration(record: Mapping[str, Any], trust: Any, p: Mapping[str
 # ------------------------------------------------------------------ authority before execution (CP16-03)
 TRIAL_AUTHORIZATION_RECORD = "trial_authorization"
 RUNTIME_ADAPTER = {"id": "asmh-runtime-adapter", "kind": "service"}   # C's writer of record:run_model (runflow)
-PROTECTED_INPUTS_FORMAT = "asmh-protected-inputs/2"     # C's declaration resolved from authenticated records (CP16-06)
+# C's declaration resolved from authenticated records (CP16-06) and bound to the exact trial authorization (CP17-05)
+from asmh.context.api import PROTECTED_INPUTS_FORMAT  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -682,6 +683,18 @@ def _start_authorization_problems(p: Mapping[str, Any], pre: Preregistration, e:
     return []
 
 
+def _authorization_view(a: Mapping[str, Any] | None) -> Any:
+    """The fields of a register start line's authorization {digest, content} that C's declaration binding compares
+    (digest, preregistration digest, batch, task, trial); None when there is no authorization (unregistered run).
+    The content's digest is re-checked by `_start_authorization_problems` before any result counts."""
+    if not a:
+        return None
+    from types import SimpleNamespace
+    c = dict(a.get("content") or {})
+    return SimpleNamespace(digest=a.get("digest"), preregistration_digest=c.get("preregistration_digest"),
+                           batch_id=c.get("batch_id"), task=c.get("task"), trial_id=c.get("trial_id"))
+
+
 def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plane: Any,
                  protocol: str, authorization: Mapping[str, Any] | None = None) -> list[str]:
     """F and F-minus: the signed execution must agree with the control plane's committed state of its project, read
@@ -692,7 +705,7 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
     pid = body.get("project_id")
     if not pid:
         return [f"trial {trial_id}: no project, so no committed-state cross-check (N03)"]
-    st = trial_state(plane, pid)
+    st = trial_state(plane, pid, authorization=authorization)
     out = []
     ar = st.get("authorization") or {}
     if not ar.get("by_writer") or ((ar.get("data") or {}).get("authorization") or {}).get("digest") \
@@ -975,7 +988,7 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
             "digest": record_digest({"project_id": project_id, "attempts": hist})}
 
 
-def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
+def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The control plane's committed state of one F or F-minus trial project, for the cross-check of its signed
     execution record: its fixed evaluation data, the complete completion facts (conductor), the recorded model
     provenance and model id of every run (C's record:run_model), the isolation class of the executor identity behind
@@ -1039,7 +1052,10 @@ def trial_state(cp: Any, project_id: str) -> dict[str, Any]:
             # context scan bound to it (C's context_scan_problems)
             "protected_inputs": {"declaration": thaw(decl.data).get("declaration_digest") if decl is not None else None,
                                  "format": thaw(decl.data).get("format") if decl is not None else None,
-                                 "scan_problems": context_scan_problems(cp.store, project_id)},
+                                 # CP17-05: with the register's authorization {digest, content} the declaration
+                                 # and every scan must be bound to exactly that authorization
+                                 "scan_problems": context_scan_problems(cp.store, project_id,
+                                                                        authorization=_authorization_view(authorization))},
             "verification_history": {"digest": history["digest"], "attempts": history["attempts"]},
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
 

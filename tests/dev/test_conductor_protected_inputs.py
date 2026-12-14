@@ -36,7 +36,7 @@ def test_the_conductor_declares_from_authenticated_records_before_any_work(f):
     c = conductor(f, protected_sources=f.sources())
     c._declare_protected_inputs()
     v, d = declared(f)
-    assert v == 1 and d["format"] == "asmh-protected-inputs/2" and c.protected.digest == d["declaration_digest"]
+    assert v == 1 and d["format"] == "asmh-protected-inputs/3" and c.protected.digest == d["declaration_digest"]
     assert c.protected.grader_material and "assert c.get" not in str(d)        # material bound, never recorded
     conductor(f, protected_sources=f.sources())._declare_protected_inputs()    # a restart: the same, no new version
     assert declared(f)[0] == 1
@@ -63,6 +63,7 @@ def test_the_declaration_is_frozen_once_the_trial_authorization_is_committed(f):
         other[t]["files"]["step-2/test_more.py"] = b"def test_more():\n    assert True\n"
     f.corpus = other
     f.prereg = f.preregistration(other)
+    f.auth = f.authorize(f.prereg)                       # the new preregistration's own authorization (CP17-05)
     with pytest.raises(PolicyDenied, match="frozen once the trial has started"):
         conductor(f, protected_sources=f.sources())._declare_protected_inputs()
     assert declared(f)[0] == 1

@@ -212,7 +212,7 @@ class World:
                                    "completion_event": dict(DONE_EVENT) if done else None,
                                    "authorization": authorization_state(auth, registration),
                                    "verification_history": {"digest": history_digest(pid), "attempts": []},
-                                   "protected_inputs": {"declaration": DECLARATION, "format": "asmh-protected-inputs/2",
+                                   "protected_inputs": {"declaration": DECLARATION, "format": "asmh-protected-inputs/3",
                                                         "scan_problems": []}}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
@@ -246,7 +246,7 @@ class World:
     def resolve(self, completion=None, state_of="default", reg=None, plane="default", resolutions=None):
         so = (lambda pid: self.state[pid]) if state_of == "default" else state_of
         pl = SimpleNamespace(store=self.engine.store) if plane == "default" else plane
-        with mock.patch.object(results, "trial_state", lambda cp, pid: so(pid)):
+        with mock.patch.object(results, "trial_state", lambda cp, pid, **kw: so(pid)):
             return resolve_batch(self.p, reg or self.reg, preregistration=self.record, trust=trust(), plane=pl,
                                  audit_completion=completion or self.completion(), resolutions=resolutions or {})
 
