@@ -169,20 +169,10 @@ def _gh_run(repository: str, run_id: int) -> dict:
     return _gh(f"repos/{repository}/actions/runs/{int(run_id)}")
 
 
-REPORT_NAME = "qualification-report.json"
-
-
 def report_from_archive(archive: bytes, artifact: dict) -> dict:
-    """The producer's report from the artifact archive, whose sha256 must be the artifact's digest (CP16-02)."""
-    import hashlib
-    import io
-    import zipfile
-    if "sha256:" + hashlib.sha256(archive).hexdigest() != (artifact or {}).get("digest"):
-        raise PolicyDenied("qualification evidence: the archive is not the artifact GitHub reports (digest differs)")
-    with zipfile.ZipFile(io.BytesIO(archive)) as z:
-        if z.namelist() != [REPORT_NAME]:
-            raise PolicyDenied(f"qualification evidence: the artifact must hold exactly {REPORT_NAME}")
-        return json.loads(z.read(REPORT_NAME).decode("utf-8"))
+    """The producer's report from the artifact archive (asmh.evals.protocol.report_from_archive, CP16-02/CP17-03)."""
+    from asmh.evals.protocol import report_from_archive as read
+    return read(archive, artifact)
 
 
 def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, run: dict, artifact: dict,
@@ -193,9 +183,9 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
     if cred.role != EVALUATION_SERVICE:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {EVALUATION_SERVICE}: qualification evidence is "
                            "signed by the evaluation service")
-    report = report_from_archive(archive, artifact)
-    body = qualification_evidence_from_report(protocol, slice_id, item, report=report, run=run, artifact=artifact,
+    body = qualification_evidence_from_report(protocol, slice_id, item, archive=archive, run=run, artifact=artifact,
                                               repository=repository, observed_at=observed_at or _now())
+    report = report_from_archive(archive, artifact)       # the same report the body was derived from
     return ({"format": QUALIFICATION_EVIDENCE_FORMAT, "body": body,
              "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}, report)
 

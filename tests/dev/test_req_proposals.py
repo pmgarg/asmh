@@ -17,7 +17,7 @@ from asmh.core.api import (
     new_id,
     thaw,
 )
-from asmh.req.api import is_brownfield, proposal_committers
+from asmh.req.api import is_brownfield, proposal_committers, request_ref_of
 from asmh.req.service import ACTOR as SVC_ACTOR
 from tests.dev.test_integration_flow import (
     OWNER,
@@ -148,14 +148,19 @@ def test_discovery_is_judged_brownfield_from_committed_project_data(p):
     assert not is_brownfield({"kind": "GREENFIELD"})
     for kind, ok in (("BROWNFIELD", False), ("GREENFIELD", True)):
         p.prj = new_id("prj")
+        ref = request_ref_of(p.eng.put_record("project_request", new_id("art"), {
+            "artifact_type": "PROJECT_REQUEST", "project_id": p.prj, "status": "ACCEPTED", "text": "Expenses."},
+            project_id=p.prj, actor=SVC, idempotency_key="req"))
         p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                      data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                           "kind": kind, "budget": {"tokens": 10**7, "cost_usd": 100.0, "wall_seconds": 10**6}})
+                           "kind": kind, "budget": {"tokens": 10**7, "cost_usd": 100.0, "wall_seconds": 10**6},
+                           "request_ref": ref})
         fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
         p.tick()
         disc = [t for t in p.tasks("DISCOVERY") if t.data.get("project_id") == p.prj][0]
         rep = discovery_report(p.prj)
         rep["report"].pop("brownfield_baseline", None)          # the agent may not decide it is greenfield
+        rep["report"]["request_ref"] = ref
         c = ctx(p, disc.entity_id, "discovery_report.submit", rep)
         if not ok:
             with pytest.raises(ValidationError, match="repository baseline index"):

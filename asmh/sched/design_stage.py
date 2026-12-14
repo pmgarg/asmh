@@ -526,6 +526,18 @@ def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, proje
                              actor=actor, idempotency_key=idempotency_key, expected_version=expected_version)
 
 
+REWORK_RECORD = "stage_rework"
+MAX_REWORK = 2          # CR-0016 (PROPOSED): rework tasks per stage kind before the stage escalates to the owner
+
+
+def rework_id(project_id: str, record_id: str, digest: str) -> str:
+    """One rework record per (project, record, denied digest): a stable art_ id."""
+    import hashlib
+    from asmh.core.api import new_id as _nid
+    h = hashlib.sha256(f"stage-rework\0{project_id}\0{record_id}\0{digest}".encode()).digest()
+    return _nid("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
 class DesignStageController:
     """The controller's own steps of the design stage between agent proposals and human review (phase 1 fallbacks
     EXPERT_REVIEW_ROUTE and MANUAL_DESIGN_RECORD; C09.10, C10). `step(project_id)` is idempotent and runs after every
@@ -565,6 +577,28 @@ class DesignStageController:
             adrs = [p.entity_id for p in _records(view, ADR, project_id)
                     if p.data.get("status") == "PROPOSED" and p.entity_id not in accepted
                     and not adr_problems(view, project_id, p, now)]
+            # CR-0016 (PROPOSED; recommended option implemented pending the owner's decision): a current research
+            # plan or design record whose REVIEW of exactly this digest was DENIED gets ONE rework task of its stage
+            # kind carrying the denial and the independent check's findings, bounded by MAX_REWORK per stage kind;
+            # once exhausted the stage is ESCALATED to the owner (no task). No check, reviewer or guard is changed.
+            denied = self._denied(view, project_id)
+            rework = []
+            for kind, rec, dig in ([("RESEARCH", p, content_digest(p.data)) for p in _records(view, RESEARCH_PLAN, project_id)]
+                                   + ([("DESIGN", design, design_digest)] if design is not None else [])):
+                apr = denied.get((rec.entity_id, dig))
+                if apr is None or self._live_task(view, project_id, kind):
+                    continue
+                if view.projection(f"record:{REWORK_RECORD}", rework_id(project_id, rec.entity_id, dig)) is not None:
+                    continue
+                n = sum(1 for p in view.projections(f"record:{REWORK_RECORD}")
+                        if p.data.get("project_id") == project_id and p.data.get("kind") == kind)
+                findings = {}
+                if kind == "DESIGN":
+                    comp, why = compilation_of(rec)
+                    crit = approved_criteria(view, project_id)
+                    cov = derive_coverage(comp, crit) if comp is not None and crit else {"verdict": why or "NO_CRITERIA"}
+                    findings = {k: v for k, v in cov.items() if v}
+                rework.append((kind, rec.entity_id, dig, apr, findings, n))
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
                 prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
@@ -580,6 +614,8 @@ class DesignStageController:
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
             done.append(f"adr accepted {adr_id}")
+        for kind, rid, dig, apr, findings, n in rework:
+            done.append(self._rework(project_id, kind, rid, dig, apr, findings, n))
         if checks_due:
             register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
             done.append(f"architecture checks registered {design.entity_id}")
@@ -587,18 +623,59 @@ class DesignStageController:
 
     @staticmethod
     def _reviews(view, project_id: str, now: datetime) -> set[tuple[str, str]]:
-        """(artifact, digest) pairs with a live REVIEW: REQUESTED or GRANTED and not yet expired (an expired one
-        gets a new request)."""
+        """(artifact, digest) pairs that need no new REVIEW request: a live review (REQUESTED or GRANTED and not yet
+        expired; an expired one gets a new request) or a DENIED one. A denial of a digest stands: requesting a review of
+        the same content again only repeats it (real-model run 4: 31 requests and denials of one design until the
+        round limit); a new version of the record gets its own review."""
         out = set()
         for a in view.projections("approval"):
             d = thaw(a.data)
-            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id or a.state not in ("REQUESTED", "GRANTED"):
+            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id \
+                    or a.state not in ("REQUESTED", "GRANTED", "DENIED"):
                 continue
-            if not d.get("expires_at") or _parse(d["expires_at"]) <= now:
+            if a.state != "DENIED" and (not d.get("expires_at") or _parse(d["expires_at"]) <= now):
                 continue
             for dg in (d.get("binds") or {}).get("artifact_digests") or ():
                 out.add(((d.get("subject") or {}).get("id"), dg))
         return out
+
+    @staticmethod
+    def _denied(view, project_id: str) -> dict[tuple[str, str], str]:
+        """(artifact, digest) -> the DENIED REVIEW approval of exactly that digest."""
+        out = {}
+        for a in view.projections("approval"):
+            d = thaw(a.data)
+            if d.get("kind") == "REVIEW" and d.get("project_id") == project_id and a.state == "DENIED":
+                for dg in (d.get("binds") or {}).get("artifact_digests") or ():
+                    out[((d.get("subject") or {}).get("id"), dg)] = a.entity_id
+        return out
+
+    @staticmethod
+    def _live_task(view, project_id: str, kind: str) -> bool:
+        return any(t.data.get("project_id") == project_id and t.data.get("kind") == kind
+                   and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED")
+                   for t in view.projections("task"))
+
+    def _rework(self, project_id: str, kind: str, rid: str, dig: str, approval: str, findings: Mapping,
+                n: int) -> str:
+        from asmh.sched.project import open_planning_task
+        escalate = n >= MAX_REWORK
+        reason = [{"type": "REVIEW_DENIED", "id": approval, "record": rid, "digest": dig,
+                   "findings": dict(findings)}]
+        body = {"project_id": project_id, "kind": kind, "record": rid, "digest": dig, "approval": approval,
+                "findings": dict(findings), "attempt": n + 1,
+                "status": "ESCALATED" if escalate else "REWORK_TASK"}
+
+        def then(ctx) -> None:
+            if not escalate:
+                body_task.append(open_planning_task(ctx, project_id, kind, reason=reason))
+
+        body_task: list = []
+        self.engine.put_record(REWORK_RECORD, rework_id(project_id, rid, dig), body, project_id=project_id,
+                               actor=self.requested_by, idempotency_key=f"rework:{rid}:{dig}", expected_version=0,
+                               then=then)
+        return (f"stage {kind} escalated: review of {rid} denied after {n} rework tasks" if escalate
+                else f"rework {kind} task {body_task[0] if body_task else ''} for denied review of {rid}")
 
     @staticmethod
     def _author(u, rec) -> str | None:
@@ -609,7 +686,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",

@@ -113,41 +113,56 @@ class ContainerAdapter(AdapterBase):
             raise LaunchRefused("WORKSPACE_REFUSED: " + "; ".join(problems[:3]))
         return d
 
-    def _launch(self, request: Mapping[str, Any], bundle: bytes) -> None:
+    def launch_spec(self, request: Mapping[str, Any], *, profile: str | None = None) -> tuple[str, list[str], list[str]]:
+        """(image, argv, flags) a run of this start request boots with: the ONE computation `_launch` uses, with no
+        side effect (nothing is created or served), so a probe can boot exactly these flags (CP17-03: hidden-variant
+        store isolation by actual mount enforcement). `profile` overrides the committed-state profile lookup for a
+        run that has no committed record (qualification probes); the start path never passes it."""
         rid, wsreq = request["run_id"], request["workspace"]
-        problems = workspace_problems(self.profile(request), rid, wsreq)     # CR-0014, before anything is created
+        prof = profile if profile is not None else self.profile(request)
+        problems = workspace_problems(prof, rid, wsreq)     # CR-0014, before anything is created
         if problems:
             raise LaunchRefused("WORKSPACE_REFUSED: " + "; ".join(problems[:3]))
         store = store_of(wsreq["ref"])
         if store is None:
             ws, bf = self.workspace(wsreq["ref"]), self.bundle_path(rid)
             mounts = {"workspace": (str(ws), wsreq["mode"]), "context_bundle": (str(bf), "ro")}
+            flags = compat.sandbox_flags(network=self.network, workspace=ws, workspace_mode=wsreq["mode"], bundle=bf)
         else:
-            ws, bf = None, None
-            mounts = {store: (str(self.store_dir(store, rid)), "ro")}
-        if self.sandbox_plan is not None:           # no container outside the run's recorded C19 plan
+            d = self.store_dir(store, rid)
+            mounts = {store: (str(d), "ro")}
+            flags = compat.sandbox_flags(network=self.network, workspace=None, workspace_mode="ro", bundle=None,
+                                         store=(d, STORE_MOUNT[store]))
+        if self.sandbox_plan is not None and profile is None:   # no container outside the run's recorded C19 plan
             problems = plan_mount_problems(self.sandbox_plan(rid), mounts, network=self.network, kind=self.isolation)
             if problems:
                 raise LaunchRefused("SANDBOX_PLAN_MISMATCH: " + "; ".join(problems[:3]))
+        return self.image, self._run_argv(request), flags + self._run_mount_flags(request)
+
+    def _launch(self, request: Mapping[str, Any], bundle: bytes) -> None:
+        rid, wsreq = request["run_id"], request["workspace"]
+        image, argv, flags = self.launch_spec(request)
+        store = store_of(wsreq["ref"])
         if store is None:
-            ws.mkdir(parents=True, exist_ok=True)
-            bf.write_bytes(bundle)
-            flags = compat.sandbox_flags(network=self.network, workspace=ws, workspace_mode=wsreq["mode"], bundle=bf)
+            self.workspace(wsreq["ref"]).mkdir(parents=True, exist_ok=True)
+            self.bundle_path(rid).write_bytes(bundle)
         else:
-            d = self._fill_store(store, rid, bundle)
-            flags = compat.sandbox_flags(network=self.network, workspace=None, workspace_mode="ro", bundle=None,
-                                         store=(d, STORE_MOUNT[store]))
+            self._fill_store(store, rid, bundle)
         name = self.rt.name_for(rid)
         if self.rt.exists(name):                   # a previous delivery already started it: the ack is the same
             return
-        flags += self._run_flags(request, bundle)
-        ok, err = self.rt.start_detached(name, self.image, self._run_argv(request), flags)
+        self._prepare_run(request, bundle)
+        ok, err = self.rt.start_detached(name, image, argv, flags)
         if not ok:
             raise LaunchRefused(f"{self.isolation} start failed: {err}")
 
-    def _run_flags(self, request: Mapping[str, Any], bundle: bytes) -> list[str]:
-        """Extra container flags for one run (mounts, environment); none for the plain container adapter."""
+    def _run_mount_flags(self, request: Mapping[str, Any]) -> list[str]:
+        """Extra container flags for one run (mounts, environment), computed without side effects; none for the plain
+        container adapter."""
         return []
+
+    def _prepare_run(self, request: Mapping[str, Any], bundle: bytes) -> None:
+        """Per-run side effects the flags refer to (sockets, config files); none for the plain container adapter."""
 
     def _run_argv(self, request: Mapping[str, Any]) -> list[str]:
         return list(self.argv)

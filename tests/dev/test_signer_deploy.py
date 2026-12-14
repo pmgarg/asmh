@@ -44,7 +44,9 @@ def test_signer_zone_deployment_and_authenticated_signing(tmp_path):
         "key_revocation_rejects_its_signatures", "retired_project_cannot_sign",
         "retired_project_evidence_still_verifies", "private_files_0600_dirs_0700",
         "every_signing_decision_logged_with_project", "restart_keeps_kms_held_keys", "signs_after_restart",
-        "copied_key_without_kms_cannot_sign"}
+        "copied_key_without_kms_cannot_sign", "revoked_latest_key_cannot_sign",
+        "restart_never_restores_signing_after_revocation", "restarted_signer_refuses_without_explicit_rotation",
+        "revoked_latest_key_evidence_rejected_by_deployed_path", "explicit_rotation_restores_signing"}
 
 
 def test_client_certificates_only_for_signing_identities_with_projects(tmp_path):
@@ -220,3 +222,42 @@ def test_production_composition_refuses_unscoped_keys(tmp_path, keyring, identit
     svc = ProjectSigningService(keyring, trust_policy=TRUST)
     store.append_evidence(_producer(svc, Principal(CTRL, frozenset({PA})), PA).produce(_record(PA, 2)))
     store.close()
+
+
+def test_ensure_never_reprovisions_after_revocation_or_retirement(keyring):
+    """Re-review CP17-04: v1 rotated (RETIRED), v2 ACTIVE then REVOKED, restart -> ensure() must not make v3.
+    Only a (project, identity) without any key history is provisioned automatically; an explicit rotate recovers.
+    On 944355a ensure() created v3 here (a historical non-REVOKED version existed)."""
+    keyring.ensure(PA, CTRL)
+    v2 = keyring.rotate(PA, CTRL)
+    keyring.revoke(PA, CTRL, v2["version"], reason="compromise")
+    restarted = ProjectKeyring(keyring.dir, keyring.kms)                     # a restart: same keyring, same KMS
+    with pytest.raises(Unavailable, match="explicit rotation"):
+        restarted.ensure(PA, CTRL)
+    assert [r["status"] for r in restarted.records()] == ["RETIRED", "REVOKED"]
+    with pytest.raises(Unavailable):
+        restarted.active(PA, CTRL)
+    v3 = restarted.rotate(PA, CTRL)
+    assert v3["version"] == 3 and restarted.ensure(PA, CTRL)["keyid"] == v3["keyid"]
+    keyring.ensure(PA, "asmh-lifecycle-manager")                             # no history: provisioned on first use
+    keyring.revoke(PA, "asmh-lifecycle-manager", 1, reason="compromise")     # only version revoked: not remade
+    with pytest.raises(Unavailable):
+        ProjectKeyring(keyring.dir, keyring.kms).ensure(PA, "asmh-lifecycle-manager")
+
+
+def test_deployment_entry_point_reads_the_issued_client_config(tmp_path):
+    from asmh.thread.api import evidence_path_from_client
+    d = tmp_path / "client"
+    d.mkdir()
+    (d / "client.json").write_text(json.dumps({"format": "asmh-signer-client/1", "identity": CTRL, "projects": [PA],
+                                               "address": ["127.0.0.1", 9], "server_name": "s",
+                                               "key_register": str(tmp_path / "reg.json")}))
+    (tmp_path / "reg.json").write_text("[]")
+    with pytest.raises(ValidationError, match="not issued for project"):
+        evidence_path_from_client(PB, d, store_path=tmp_path / "b.sqlite", trust_policy=TRUST)
+    prod, store = evidence_path_from_client(PA, d, store_path=tmp_path / "a.sqlite", trust_policy=TRUST)
+    assert prod.signer.project_id == PA and store.project_id == PA
+    store.close()
+    (d / "client.json").write_text(json.dumps({"format": "other"}))
+    with pytest.raises(ValidationError, match="signer client config"):
+        evidence_path_from_client(PA, d, store_path=tmp_path / "c.sqlite", trust_policy=TRUST)

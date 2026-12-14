@@ -5,22 +5,24 @@ from asmh.context.bundle import (BUILDER_ROLES, KIND_ORDER, Bundle, BundleStore,
 from asmh.context.strategy import (STRATEGIES, Compaction, ContextGuard, Message, compact, estimate_tokens,
                                    handoff_summary, select_strategy)
 from asmh.context.loop import LoopDetector, LoopVerdict, RunLoopMonitor, fingerprint
-from asmh.context.task_context import (CONSUMES, DELIVERABLES, PROTECTED_SOURCES, TaskContext, objective_text,
+from asmh.context.task_context import (CONSUMES, DELIVERABLES, PROTECTED_SOURCES, REWORK_RECORDS, TaskContext, objective_text,
                                        PROTECTED_DECLARATION, PROTECTED_INPUTS, ProtectedSources,
                                        declare_protected_inputs,
                                        plane_protected_of, protected_leaks)
-from asmh.context.protected_inputs import (ResolvedProtectedInputs, context_scan_problems,
+from asmh.context.protected_inputs import (FORMAT as PROTECTED_INPUTS_FORMAT, SCAN_WRITER, ResolvedProtectedInputs,
+                                           context_scan_problems, declaration_problems,
                                            declare_protected_inputs_from_records, hidden_criteria_digest,
                                            hidden_suite_digest, resolve_protected_inputs)
 from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, checkout_baseline,
                                    start_increment, verify_baseline_evidence)
 
-__all__ = ["BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
+__all__ = ["REWORK_RECORDS", "BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
            "SECRET_PATTERNS", "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
            "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "RunLoopMonitor", "fingerprint", "IncrementStart",
            "VerifiedBaseline", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS",
            "CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks",
            "plane_protected_of", "PROTECTED_INPUTS", "ProtectedSources", "PROTECTED_DECLARATION",
            "declare_protected_inputs",
+           "PROTECTED_INPUTS_FORMAT", "SCAN_WRITER", "declaration_problems",
            "ResolvedProtectedInputs", "context_scan_problems", "declare_protected_inputs_from_records",
            "hidden_criteria_digest", "hidden_suite_digest", "resolve_protected_inputs"]

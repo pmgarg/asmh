@@ -11,7 +11,7 @@ import pytest
 from asmh.adapters.api import PiTrial
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, new_id, thaw
-from asmh.req.api import proposal_committers
+from asmh.req.api import proposal_committers, request_ref_of
 from asmh.sched.proposals import ProposalPipeline, planner_committers
 from asmh.security.api import RunRequirements
 from tests.dev.greenfield import AllowStandIn
@@ -63,16 +63,17 @@ def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(t
     t, cp, model = trial
     caps = {r.capability: r.passed for r in t.probes.records()}
     pid, rid = new_id("prj"), new_id("art")
-    cp.engine.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": pid,
-                                                  "status": "ACCEPTED", "text": REQUEST},
-                         project_id=pid, actor=SVC, idempotency_key="req")
+    ref = request_ref_of(cp.engine.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST",
+                                                                       "project_id": pid, "status": "ACCEPTED",
+                                                                       "text": REQUEST},
+                                              project_id=pid, actor=SVC, idempotency_key="req"))
     cp.engine.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
                      data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                           "budget": BUDGET, "kind": "GREENFIELD", "request_ref": {"id": rid, "version": 1}})
+                           "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref})
     fire_project(cp.engine, pid, "P01", actor=SVC, key="p01")
     cp.scheduler(pid).tick()
     r = discovery_report(pid)
-    r["report"]["request_ref"] = {"artifact_id": rid, "digest": r["report"]["request_ref"]["digest"]}
+    r["report"]["request_ref"] = ref                                            # cites the accepted request
     model.script += [{"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": r}}]},
                      {"text": "done"}]
     assert t.launch_all(new_id("prj")) == []                                    # another project: nothing

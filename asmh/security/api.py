@@ -87,3 +87,6 @@ from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms,
 from asmh.security.dep_sources import PYPI_ORG, GuardedFetcher, RegistrySource  # noqa: F401,E402
 __all__ += ["LiveKeyRegister", "Principal", "ProjectKeyring", "ProjectKms", "ProjectSigningService", "RemoteSigner",
             "retire_project_keys", "PYPI_ORG", "GuardedFetcher", "RegistrySource"]
+from asmh.security.agent_vm import (exposed_host_paths, exposure_problems, probe_store_unreachable,  # noqa: F401,E402
+                                    run_exposure)
+__all__ += ["exposed_host_paths", "exposure_problems", "probe_store_unreachable", "run_exposure"]

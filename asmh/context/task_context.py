@@ -24,7 +24,7 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
-from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT
+from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declaration_problems
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import thaw
 
@@ -51,9 +51,10 @@ DELIVERABLES: dict[str, str] = {
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
                 "capability, signals) as `proposal_schema` shows. Do not write code.",
-    "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Keep "
-                "`research_plan.update` current, add evidence with `research_evidence.add`, and `adr.draft` for a "
-                "decision the research settles. Do not write code.",
+    "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
+                "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
+                "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
+                "below. Do not write code.",
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
                       "changes when you stop.",
@@ -65,7 +66,7 @@ DELIVERABLES: dict[str, str] = {
 
 # Which prior artifacts each task kind consumes.
 CONSUMES: dict[str, tuple[str, ...]] = {
-    "DISCOVERY": (),
+    "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
     "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
@@ -75,6 +76,13 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "VERIFICATION_JOB": ("assurance_inputs",),
 }
 DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_decision")
+# CR-0016 (PROPOSED; A's design-stage controller): after a DENIED REVIEW of a research plan or design record, the
+# controller opens one rework task of the stage kind whose `reason` carries {type REVIEW_DENIED, id (approval), record,
+# digest, findings}. Its context states the denial and points at the denied record's content, so the model revises it.
+REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type, item ref prefix, proposal kind)
+    "DESIGN": ("design_compilation", "design_compilation/{id}@{version}", "design_compilation.submit"),
+    "RESEARCH": ("research_plan", "research-plan/{id}", "research_plan.update"),
+}
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
@@ -177,6 +185,11 @@ class ProtectedSources:
         if decl is not None and self.require_declaration and decl["data"].get("format") != DECLARATION_FORMAT:
             raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration was not resolved from "
                                "authenticated records (asmh.context declare_protected_inputs_from_records, CP16-06)")
+        if decl is not None and self.require_declaration:
+            probs = declaration_problems(self.store, pid)      # CP17-05: authoritative writer, written once
+            if probs:
+                raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration is not authoritative "
+                                   "(CP17-05)", issues=probs)
         for name, fn in (("qa_reference_criteria", self.qa_reference_of), ("grader_material", self.grader_material_of)):
             got = fn(pid)
             if got is None:
@@ -190,7 +203,8 @@ class ProtectedSources:
         self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
                              "declaration": None if decl is None else {
                                  "id": pid, "version": decl["version"],
-                                 "digest": decl["data"].get("declaration_digest")}}
+                                 "digest": decl["data"].get("declaration_digest"),
+                                 "authorization": (decl["data"].get("authorization") or {}).get("digest")}}
         return out
 
     def _manifest(self, ps: Any, pid: str) -> dict[str, Any]:
@@ -225,9 +239,15 @@ def declare_protected_inputs(engine: Any, project_id: str, *, qa_reference: Sequ
                              idempotency_key: str) -> Any:
     """The evaluation composition's durable declaration of a project's QA reference criteria and grader material
     (count and digest per source, never the material). Every later context scan of the project must read exactly
-    this material (ProtectedSources); a new declaration is a new version of the same record."""
+    this material (ProtectedSources); a new declaration is a new version of the same record. CP17-05: never for an
+    evaluation project, whose declaration is resolved from authenticated records and written once
+    (declare_protected_inputs_from_records)."""
     with engine.store.read() as u:
         p = u.projections.get(f"record:{PROTECTED_DECLARATION}", project_id)
+        prj = u.projections.get("project", project_id)
+    if prj is not None and thaw(prj.data).get("evaluation"):
+        raise PolicyDenied(f"evaluation project {project_id}: protected inputs are declared only from authenticated "
+                           "records (declare_protected_inputs_from_records), never from a caller's collection (CP17-05)")
     data = {name: {"count": len(list(v)), "digest": _digest(list(v))}
             for name, v in (("qa_reference_criteria", qa_reference), ("grader_material", grader_material))}
     return engine.put_record(PROTECTED_DECLARATION, project_id, data, project_id=project_id, actor=dict(actor),
@@ -315,6 +335,7 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
+            items += self._rework(u, pid, kind, task)
         if kind != "VERIFICATION_JOB":     # C4: a worker other than the assurance job never sees protected material
             self._refuse_leaks(pid, items)
             if self.scan_evidence is not None:
@@ -363,13 +384,39 @@ class TaskContext:
                       key=lambda p: p.entity_id)
 
     def _request(self, u, pdata) -> list[CandidateItem]:
+        """The project's accepted request, with the K5 artifactRef to cite it by (request_ref {artifact_id, digest}).
+        A ref that does not name the project's current ACCEPTED request is not shown (a worker never cites it)."""
+        from asmh.req.api import accepted_request_problem, request_ref_of
         ref = pdata.get("request_ref") or {}
-        p = u.projections.get("record:project_request", ref.get("id", "")) if ref.get("id") else None
-        if p is None:
+        p = u.projections.get("record:project_request", str(ref.get("artifact_id", ""))) if ref.get("artifact_id") \
+            else None
+        if p is None or accepted_request_problem(str(pdata.get("project_id")), pdata, p):
             return []
+        cite = request_ref_of(p)
         d = {k: v for k, v in dict(p.data).items() if k not in ("project_id", "submitted_by", "accepted_by")}
-        return [self._item("REQUIREMENT", f"request/{p.entity_id}", "Accepted project request",
-                           str(d.get("status", p.state)), d)]
+        item = self._item("REQUIREMENT", f"request/{p.entity_id}",
+                          f"Accepted project request (cite as request_ref {{\"artifact_id\": \"{cite['artifact_id']}\", "
+                          f"\"digest\": \"{cite['digest']}\"}})", str(d.get("status", p.state)), d)
+        return [item]
+
+    def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery
+        report. The kind is judged exactly as the discovery check judges it (asmh.req.proposals.is_brownfield), so
+        the agent is never told GREENFIELD for a project the check treats as brownfield."""
+        from asmh.req.api import is_brownfield
+        repo = pdata.get("repository")
+        if not is_brownfield(pdata):
+            text = ("Project kind: GREENFIELD (a new product, no existing repository). Omit `brownfield_baseline` "
+                    "from the discovery report entirely: do not send it, not even as null.")
+            return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
+        where = f"repository {repo}" if repo else "an existing product (no repository recorded on the project)"
+        text = (f"Project kind: BROWNFIELD ({where}; declared kind {pdata.get('kind') or 'none'}). The discovery "
+                "report MUST carry `brownfield_baseline` {\"repo_commit\": <the commit your workspace is on, git "
+                "rev-parse HEAD>, \"index_ref\": <the {artifact_id, digest} of the repository baseline index>, "
+                "\"existing_capabilities\": [...]}. A report without it is refused.")
+        text += (" Phase 1 records no repository baseline index for a project: if your context names none, ask with "
+                 "`consultation.request` (blocking) before you submit; never invent an index_ref.")
+        return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
 
     def _discovery(self, u, pid, pdata, task) -> list[CandidateItem]:
         rep = pdata.get("discovery_report")
@@ -444,6 +491,42 @@ class TaskContext:
         return out
 
 
+    def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016: the denial a rework task answers, verified against committed state (the DENIED REVIEW approval of
+        exactly that digest of a record of this project), with the coverage findings and the ref of the item that
+        holds the denied record's content (CONSUMES already carries it once). A reason that does not verify is not
+        shown: a worker never revises against a denial that is not on record."""
+        from asmh.core.interfaces import record_digest
+        if kind not in REWORK_RECORDS:
+            return []
+        rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
+                continue
+            apr = u.projections.get("approval", str(r.get("id")))
+            rec = u.projections.get(f"record:{rtype}", str(r.get("record")))
+            if apr is None or rec is None or apr.state != "DENIED" or rec.data.get("project_id") != pid:
+                continue
+            ad = thaw(apr.data)
+            if (ad.get("kind") != "REVIEW" or ad.get("project_id") != pid
+                    or (ad.get("subject") or {}).get("id") != rec.entity_id
+                    or r.get("digest") not in ((ad.get("binds") or {}).get("artifact_digests") or ())):
+                continue
+            current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
+            ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
+            text = "\n".join([
+                f"Rework after a DENIED review (CR-0016). The independent review {apr.entity_id} DENIED {rtype} "
+                f"{rec.entity_id} at digest {r.get('digest')}.",
+                (f"Its content is the context item {ref}; it is still the denied version." if current == r.get("digest")
+                 else f"Its current content (item {ref}) has changed since the denial (now {current})."),
+                "Findings of the independent check (each must be resolved):", _json(r.get("findings") or {}),
+                f"Revise that {rtype.replace('_', ' ')} to resolve every finding and resubmit it with `{proposal}`. "
+                "Do not start over, and do not resubmit the denied content unchanged: a denial of a digest stands."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap(text, self.max_chars), "SPEC",
+                                     pinned=True))
+        return out
+
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
         """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
@@ -465,4 +548,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
