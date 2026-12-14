@@ -24,7 +24,7 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
-from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT
+from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declaration_problems
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import thaw
 
@@ -65,7 +65,7 @@ DELIVERABLES: dict[str, str] = {
 
 # Which prior artifacts each task kind consumes.
 CONSUMES: dict[str, tuple[str, ...]] = {
-    "DISCOVERY": (),
+    "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
     "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
@@ -177,6 +177,11 @@ class ProtectedSources:
         if decl is not None and self.require_declaration and decl["data"].get("format") != DECLARATION_FORMAT:
             raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration was not resolved from "
                                "authenticated records (asmh.context declare_protected_inputs_from_records, CP16-06)")
+        if decl is not None and self.require_declaration:
+            probs = declaration_problems(self.store, pid)      # CP17-05: authoritative writer, written once
+            if probs:
+                raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration is not authoritative "
+                                   "(CP17-05)", issues=probs)
         for name, fn in (("qa_reference_criteria", self.qa_reference_of), ("grader_material", self.grader_material_of)):
             got = fn(pid)
             if got is None:
@@ -190,7 +195,8 @@ class ProtectedSources:
         self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
                              "declaration": None if decl is None else {
                                  "id": pid, "version": decl["version"],
-                                 "digest": decl["data"].get("declaration_digest")}}
+                                 "digest": decl["data"].get("declaration_digest"),
+                                 "authorization": (decl["data"].get("authorization") or {}).get("digest")}}
         return out
 
     def _manifest(self, ps: Any, pid: str) -> dict[str, Any]:
@@ -225,9 +231,15 @@ def declare_protected_inputs(engine: Any, project_id: str, *, qa_reference: Sequ
                              idempotency_key: str) -> Any:
     """The evaluation composition's durable declaration of a project's QA reference criteria and grader material
     (count and digest per source, never the material). Every later context scan of the project must read exactly
-    this material (ProtectedSources); a new declaration is a new version of the same record."""
+    this material (ProtectedSources); a new declaration is a new version of the same record. CP17-05: never for an
+    evaluation project, whose declaration is resolved from authenticated records and written once
+    (declare_protected_inputs_from_records)."""
     with engine.store.read() as u:
         p = u.projections.get(f"record:{PROTECTED_DECLARATION}", project_id)
+        prj = u.projections.get("project", project_id)
+    if prj is not None and thaw(prj.data).get("evaluation"):
+        raise PolicyDenied(f"evaluation project {project_id}: protected inputs are declared only from authenticated "
+                           "records (declare_protected_inputs_from_records), never from a caller's collection (CP17-05)")
     data = {name: {"count": len(list(v)), "digest": _digest(list(v))}
             for name, v in (("qa_reference_criteria", qa_reference), ("grader_material", grader_material))}
     return engine.put_record(PROTECTED_DECLARATION, project_id, data, project_id=project_id, actor=dict(actor),
@@ -377,6 +389,25 @@ class TaskContext:
                           f"Accepted project request (cite as request_ref {{\"artifact_id\": \"{cite['artifact_id']}\", "
                           f"\"digest\": \"{cite['digest']}\"}})", str(d.get("status", p.state)), d)
         return [item]
+
+    def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery
+        report. The kind is judged exactly as the discovery check judges it (asmh.req.proposals.is_brownfield), so
+        the agent is never told GREENFIELD for a project the check treats as brownfield."""
+        from asmh.req.api import is_brownfield
+        repo = pdata.get("repository")
+        if not is_brownfield(pdata):
+            text = ("Project kind: GREENFIELD (a new product, no existing repository). Omit `brownfield_baseline` "
+                    "from the discovery report entirely: do not send it, not even as null.")
+            return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
+        where = f"repository {repo}" if repo else "an existing product (no repository recorded on the project)"
+        text = (f"Project kind: BROWNFIELD ({where}; declared kind {pdata.get('kind') or 'none'}). The discovery "
+                "report MUST carry `brownfield_baseline` {\"repo_commit\": <the commit your workspace is on, git "
+                "rev-parse HEAD>, \"index_ref\": <the {artifact_id, digest} of the repository baseline index>, "
+                "\"existing_capabilities\": [...]}. A report without it is refused.")
+        text += (" Phase 1 records no repository baseline index for a project: if your context names none, ask with "
+                 "`consultation.request` (blocking) before you submit; never invent an index_ref.")
+        return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
 
     def _discovery(self, u, pid, pdata, task) -> list[CandidateItem]:
         rep = pdata.get("discovery_report")

@@ -66,7 +66,7 @@ def mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: s
         raise PolicyDenied(f"{assurance_type} sandbox plan refused (FR-VR-22)", issues=list(problems))
 
 
-SCAN_ACTOR = {"id": "asmh-context-builder", "kind": "service"}
+from asmh.context.api import SCAN_WRITER as SCAN_ACTOR      # the only writer of record:context_scan (CP17-05)
 
 
 def record_context_scan(engine: Any, run: Mapping[str, Any], scan: Mapping[str, Any]) -> Any:

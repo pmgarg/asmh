@@ -431,7 +431,7 @@ def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_re
     p.ctx.build(run, task)                                                  # the declared material: built
     rec = thaw(p.proj("record:context_scan", run["id"]).data)
     assert rec["binding"] == {"suite_digest": ps.suite_digest(), "manifest_tests": 1,
-                              "declaration": {"id": p.prj, "version": 1, "digest": None}}
+                              "declaration": {"id": p.prj, "version": 1, "digest": None, "authorization": None}}
     assert rec["inventory"]["protected_tests"]["count"] == 1 and rec["inventory"]["grader_material"]["count"] == 1
     p.ctx.build(run, task)                                                  # same scan again: no new version
     assert p.proj("record:context_scan", run["id"]).version == 1
@@ -452,3 +452,34 @@ def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_re
     p.ctx.scan_evidence = failing                  # no durable scan record, no context
     with pytest.raises(PolicyDenied, match="evidence store down"):
         p.ctx(run, task)
+
+
+@pytest.mark.parametrize("data, kind", [({"kind": "GREENFIELD"}, "GREENFIELD"),
+                                        ({"kind": "BROWNFIELD", "repository": "https://example.invalid/r.git"},
+                                         "BROWNFIELD"),
+                                        ({"kind": "GREENFIELD", "repository": "https://example.invalid/r.git"},
+                                         "BROWNFIELD"),
+                                        ({}, "BROWNFIELD")])
+def test_the_discovery_context_states_the_project_kind_as_the_discovery_check_judges_it(p, data, kind):
+    """Batch 23 (A's Haiku run 3): the agent sent brownfield_baseline null because nothing told it the kind. The
+    DISCOVERY context names the kind exactly as is_brownfield judges it, and what the report must carry."""
+    from asmh.req.proposals import is_brownfield
+    to_requirements(p)
+    proj = p.proj("project", p.prj)
+    full = {**thaw(proj.data), "kind": None, "repository": None}
+    full = {k: v for k, v in {**full, **data}.items() if v is not None}
+    p.eng.record_data("project", p.prj, {"kind": full.get("kind"), "repository": full.get("repository")},
+                      expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: project kind")
+    assert is_brownfield(thaw(p.proj("project", p.prj).data)) == (kind == "BROWNFIELD")
+    task = {"id": new_id("tsk"), "project_id": p.prj, "kind": "DISCOVERY", "role": "planner", "objective": "discover"}
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, task)["ref"]))
+    assert "project/kind" in blob["contents"], (list(blob["contents"]), blob["manifest"].get("excluded"))
+    text = blob["contents"]["project/kind"]
+    assert f"Project kind: {kind}" in text
+    if kind == "GREENFIELD":
+        assert "Omit `brownfield_baseline`" in text and "not even as null" in text
+    else:
+        assert "MUST carry `brownfield_baseline`" in text and "never invent an index_ref" in text
+        if data.get("repository"):
+            assert data["repository"] in text
+    assert "project" in CONSUMES["DISCOVERY"] and "project" not in CONSUMES["IMPLEMENTATION"]
