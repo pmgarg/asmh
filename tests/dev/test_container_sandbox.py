@@ -65,7 +65,7 @@ def test_start_before_the_plan_is_retried_not_refused(tmp_path):
     (lambda r, m: m.update(workspace=("/elsewhere", "rw")), "another host path"),
     (lambda r, m: m.pop("context_bundle"), "would not be mounted"),
     (lambda r, m: m.update(evidence_store=("/x", "ro")), "not a store of profile"),
-    (lambda r, m: r["backend"].update(kind="microvm"), "container backend"),
+    (lambda r, m: r["backend"].update(kind="microvm"), "not 'container'"),
     (lambda r, m: r["backend"].update(network_enforced="bridge"), "would use 'none'"),
 ])
 def test_any_difference_from_the_plan_refuses_the_start(tmp_path, change, needle):

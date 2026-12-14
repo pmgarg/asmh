@@ -259,39 +259,6 @@ def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_chec
         p.ctx.protected_of("prj_01J00000000000000000000077")
     assert {(r.action, r.purpose, r.allowed) for r in ps.access_log()[1:]} >= {
         ("criterion_subset", "CONTEXT_LEAK_SCAN", True), ("blackbox_subset", "CONTEXT_LEAK_SCAN", True)}
-    for kind, role in APPLICABLE:
-        with pytest.raises(PolicyDenied, match="no protected-source port"):
-            p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
-    p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": "VERIFICATION_JOB", "role": "verifier"})
-
-
-def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against(p):
-    """C4 (checkpoint 13): plane_protected_of reads D's REAL protected test store (as the verification controller,
-    purpose CONTEXT_LEAK_SCAN, every read in the store's access log) for every criterion of the project's
-    requirements. A clean context is built; a protected body line planted in a consumed record refuses the context
-    of every applicable kind that consumes it, and the request (consumed by every worker kind) refuses them all."""
-    from asmh.context.api import plane_protected_of
-    from asmh.core.api import PolicyDenied
-    from asmh.verify.api import CONTROLLER
-    from asmh.verify.protected_store import ProtectedTestStore
-    from tests.dev.test_verify_protected_store import obligation, ptest
-    elic = to_requirements(p)
-    with_request(p)
-    rid, apr = approved_requirement(p, elic)
-    p.grant(apr)
-    p.fire("requirement", rid, "Q02")
-    crit = thaw(p.proj("requirement", rid).data)["criteria"][0]
-    body = HIDDEN.encode()
-    ps = ProtectedTestStore(p.prj, lambda: "2026-12-13T10:00:00Z")
-    ps.admit(CONTROLLER, ptest(criterion=crit, body=body, project_id=p.prj, requirement={"id": rid, "version": 1}),
-             body, obligation=obligation(criteria=[crit]), approved_criteria=[crit], critical=False)
-    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER,
-                                            qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
-    assert p.ctx.protected_of(p.prj) == [body]
-    with pytest.raises(PolicyDenied, match="no protected test store"):      # a project without its store: refused
-        p.ctx.protected_of("prj_01J00000000000000000000077")
-    assert {(r.action, r.purpose, r.allowed) for r in ps.access_log()[1:]} >= {
-        ("criterion_subset", "CONTEXT_LEAK_SCAN", True), ("blackbox_subset", "CONTEXT_LEAK_SCAN", True)}
     task = {"id": new_id("tsk"), "project_id": p.prj, "objective": "build", "requirement_refs": [{"id": rid, "version": 1}]}
     for kind, role in APPLICABLE:                                     # clean: built
         p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
@@ -359,3 +326,73 @@ def test_an_incomplete_protected_input_inventory_refuses_every_worker_context(p)
         for kind, role in APPLICABLE:
             with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
                 p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
+
+
+def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_recorded_per_run(p):
+    """C4 (checkpoint 15): the inventory is the project's ACTUAL protected material, not a caller's list.
+    * protected tests: every live test of D's store (its controller manifest, each body checked against its file
+      digest), also one admitted under a criterion no current requirement names;
+    * QA reference / grader material: must be exactly what the project declared (record:protected_inputs, written by
+      the evaluation composition); other material, or none declared in an evaluation trial, refuses the context;
+    * each run's scan is durable run evidence (record:context_scan <run>: per-source digests, the store's suite
+      digest, the declaration version)."""
+    from asmh.adapters.trial import record_context_scan
+    from asmh.context.api import declare_protected_inputs, plane_protected_of
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.api import CONTROLLER
+    from asmh.verify.protected_store import ProtectedTestStore
+    from tests.dev.test_verify_protected_store import obligation, ptest
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    orphan = f"{rid}.AC99"                       # a criterion no current requirement names
+    body = HIDDEN.encode()
+    ps = ProtectedTestStore(p.prj, lambda: "2026-12-14T10:00:00Z")
+    ps.admit(CONTROLLER, ptest(criterion=orphan, body=body, project_id=p.prj, requirement={"id": rid, "version": 1}),
+             body, obligation=obligation(criteria=[orphan]), approved_criteria=[orphan], critical=False)
+    ref = "QA reference RC-12: a second approval by the same manager is refused with 409 Conflict."
+    grader = "def test_hidden_grader_case(client): assert client.get('/audit?since=-1').status_code == 400"
+    held = {"qa": [ref], "grader": [grader]}
+    task = {"id": new_id("tsk"), "project_id": p.prj, "objective": "build", "requirement_refs": [{"id": rid, "version": 1}],
+            "kind": "IMPLEMENTATION", "role": "builder"}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV", "project_id": p.prj}
+
+    def src(require=False):
+        return plane_protected_of(p.store, lambda pid: ps if pid == p.prj else None, CONTROLLER,
+                                  qa_reference_of=lambda pid: held["qa"], grader_material_of=lambda pid: held["grader"],
+                                  require_declaration=require)
+    p.ctx.protected_of = src()
+    assert body in p.ctx.protected_of(p.prj)                               # the orphan test is scanned too
+    assert ("read_body", "CONTEXT_LEAK_SCAN", True) in {(r.action, r.purpose, r.allowed) for r in ps.access_log()}
+    p.ctx.protected_of = src(require=True)                                 # evaluation: no declaration, no context
+    with pytest.raises(PolicyDenied, match="no protected-input declaration"):
+        p.ctx.build(run, task)
+    declare_protected_inputs(p.eng, p.prj, qa_reference=[ref], grader_material=[grader], actor=SVC,
+                             idempotency_key="decl-1")
+    p.ctx.scan_evidence = lambda r, scan: record_context_scan(p.eng, r, scan)
+    p.ctx.build(run, task)                                                  # the declared material: built
+    rec = thaw(p.proj("record:context_scan", run["id"]).data)
+    assert rec["binding"] == {"suite_digest": ps.suite_digest(), "manifest_tests": 1,
+                              "declaration": {"id": p.prj, "version": 1}}
+    assert rec["inventory"]["protected_tests"]["count"] == 1 and rec["inventory"]["grader_material"]["count"] == 1
+    p.ctx.build(run, task)                                                  # same scan again: no new version
+    assert p.proj("record:context_scan", run["id"]).version == 1
+    for swap in ({"qa": []}, {"grader": [grader + " # changed"]}, {"qa": [ref, "extra"]}):
+        saved = dict(held)
+        held.update(swap)
+        with pytest.raises(PolicyDenied, match="not the material the project declared"):
+            p.ctx.build(run, task)
+        held.update(saved)
+    p.ctx.protected_of = src()                     # a declaration binds even where it is not required
+    held["grader"] = []
+    with pytest.raises(PolicyDenied, match="not the material the project declared"):
+        p.ctx.build(run, task)
+    held["grader"] = [grader]
+
+    def failing(r, scan):
+        raise PolicyDenied("evidence store down")
+    p.ctx.scan_evidence = failing                  # no durable scan record, no context
+    with pytest.raises(PolicyDenied, match="evidence store down"):
+        p.ctx(run, task)

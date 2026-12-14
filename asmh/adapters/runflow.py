@@ -103,7 +103,12 @@ class Selection:
 
 class RuntimeCatalogue:
     def __init__(self, adapters: Iterable[AdapterBase], probes: ProbeLedger, *,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None,
+                 qualification_of: Callable[[Mapping[str, Any]], str | None] | None = None):
+        """`qualification_of(declaration)` -> why the runtime is not currently qualified in this composition, or None
+        (checkpoint 15 C1). When given, `select` never offers a runtime with a problem, so T03 (runtime_negotiable)
+        and R01 (RunLauncher) refuse it at the plane's own execution boundary, whoever drives the run."""
+        self.qualification_of = qualification_of
         self._decl: dict[str, Mapping[str, Any]] = {}
         self.adapters: dict[str, AdapterBase] = {}
         for a in adapters:
@@ -121,6 +126,11 @@ class RuntimeCatalogue:
     def declaration(self, adapter_digest: str) -> Mapping[str, Any] | None:
         return self._decl.get(adapter_digest)
 
+    def qualification_problem(self, decl: Mapping[str, Any] | None) -> str | None:
+        if decl is None:
+            return "runtime not registered in this catalogue"
+        return self.qualification_of(decl) if self.qualification_of is not None else None
+
     def select(self, task_data: Mapping[str, Any]) -> Selection:
         d = thaw(task_data)
         rejected = set(d.get("rejected_runtimes") or ())
@@ -135,6 +145,10 @@ class RuntimeCatalogue:
         reasons = []
         for decl in sorted(self._decl.values(), key=lambda x: (x["runtime"]["name"], x["adapter"]["digest"])):
             name = decl["runtime"]["name"]
+            why = self.qualification_problem(decl)
+            if why:
+                reasons.append(f"{name}: not qualified ({why})")
+                continue
             if name in rejected:
                 reasons.append(f"{name}: rejected for this task")
                 continue
@@ -235,7 +249,12 @@ class RunLauncher:
             return
         token = run.data.get("fencing_token")
         pid = run.data.get("project_id")
-        if not run.data.get("runtime"):
+        chosen = run.data.get("runtime")
+        if chosen:                    # selected before (e.g. by an earlier process): still qualified now? (C1)
+            why = self.catalogue.qualification_problem(self.catalogue.declaration(chosen.get("adapter_digest", "")))
+            if why:
+                raise PolicyDenied(f"R01 {run_id}: runtime {chosen.get('name')} not qualified: {why}")
+        if not chosen:
             sel = self.catalogue.select(task.data)
             if sel.runtime is None:
                 raise PreconditionFailed(f"R01: {sel.reason}")

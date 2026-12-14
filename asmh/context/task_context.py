@@ -129,9 +129,17 @@ class ProtectedSources:
 
     def __init__(self, store: Any, protected_store_of: Callable[[str], Any] | None, principal: Mapping[str, str], *,
                  qa_reference_of: Callable[[str], Sequence[str | bytes]] | None,
-                 grader_material_of: Callable[[str], Sequence[str | bytes]] | None):
+                 grader_material_of: Callable[[str], Sequence[str | bytes]] | None,
+                 require_declaration: bool = False):
+        """Checkpoint 15: protected tests are EVERY live test of the project's store (D's controller manifest, each
+        body read and checked against its manifest file digest) plus every test of the current criteria; QA reference
+        criteria and grader material must match the project's durable declaration (record:protected_inputs, written
+        by the evaluation composition with `declare_protected_inputs`) whenever one exists, and
+        `require_declaration` (an evaluation trial) refuses a project without one."""
         self.store, self.store_of, self.principal = store, protected_store_of, dict(principal)
         self.qa_reference_of, self.grader_material_of = qa_reference_of, grader_material_of
+        self.require_declaration = require_declaration
+        self.binding: dict[str, dict[str, Any]] = {}       # project -> what the last read was bound to
 
     def missing(self) -> list[str]:
         """Inventory sources the composition did not supply."""
@@ -149,24 +157,79 @@ class ProtectedSources:
         with self.store.read() as u:
             crits = sorted({c if isinstance(c, str) else c.get("id") for p in u.projections.list("requirement")
                             if p.data.get("project_id") == pid for c in thaw(p.data).get("criteria") or ()} - {None})
-        tests: list[str | bytes] = []
+        bodies: dict[str, bytes] = {}
         for c in crits:
-            tests += list(ps.criterion_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN").values())
-            tests += list(ps.blackbox_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN").values())
-        out = {"protected_tests": tests}
+            bodies.update(ps.criterion_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN"))
+            bodies.update(ps.blackbox_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN"))
+        manifest = self._manifest(ps, pid)
+        for t in manifest.get("tests", ()):       # every live test, whatever criterion it was admitted under
+            h = t["handle"]
+            if h not in bodies:
+                bodies[h] = ps.read_body(self.principal, h, purpose="CONTEXT_LEAK_SCAN")
+            if _one(bodies[h]) != t["file_digest"]:
+                raise PolicyDenied(f"protected test {h} of project {pid} does not match its manifest digest (C4)")
+        out: dict[str, list[str | bytes]] = {"protected_tests": [bodies[h] for h in sorted(bodies)]}
+        decl = self.declaration(pid)
+        if decl is None and self.require_declaration:
+            raise PolicyDenied(f"evaluation project {pid} has no protected-input declaration (record:protected_inputs):"
+                               " its QA reference and grader material are unbound (C4)")
         for name, fn in (("qa_reference_criteria", self.qa_reference_of), ("grader_material", self.grader_material_of)):
             got = fn(pid)
             if got is None:
                 raise PolicyDenied(f"protected-input source {name} answered nothing for project {pid} (C4): a "
                                    "source holding no material answers an empty list")
-            out[name] = list(got)
+            got = list(got)
+            if decl is not None and dict(decl["data"].get(name) or {}) != {"count": len(got), "digest": _digest(got)}:
+                raise PolicyDenied(f"protected-input source {name} of project {pid} is not the material the project "
+                                   f"declared (record:protected_inputs v{decl['version']}) (C4)")
+            out[name] = got
+        self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
+                             "declaration": None if decl is None else {"id": pid, "version": decl["version"]}}
         return out
+
+    def _manifest(self, ps: Any, pid: str) -> dict[str, Any]:
+        """Every protected test of the store: D's stale-inclusive `inventory` read where the store has it (ws-d-cp23b),
+        else the controller manifest (current tests; stale ones are still reached through the criterion reads)."""
+        inv = getattr(ps, "inventory", None)
+        if callable(inv):
+            return {"tests": list(inv(self.principal, purpose="CONTEXT_LEAK_SCAN"))}
+        try:
+            return ps.manifest(self.principal, suite_id=f"context-leak-scan:{pid}", version=1,
+                               created_at=ps.clock(), purpose="CONTEXT_LEAK_SCAN")
+        except NotFound:                                     # the store holds no current test
+            return {"tests": []}
+
+    def declaration(self, pid: str) -> dict[str, Any] | None:
+        with self.store.read() as u:
+            p = u.projections.get(f"record:{PROTECTED_DECLARATION}", pid)
+        return None if p is None else {"version": p.version, "data": thaw(p.data)}
 
     def inventory(self, pid: str) -> dict[str, dict[str, Any]]:
         return {k: {"count": len(v), "digest": _digest(v)} for k, v in self.sources(pid).items()}
 
     def __call__(self, pid: str) -> list[str | bytes]:
         return [x for v in self.sources(pid).values() for x in v]
+
+
+PROTECTED_DECLARATION = "protected_inputs"
+
+
+def declare_protected_inputs(engine: Any, project_id: str, *, qa_reference: Sequence[str | bytes],
+                             grader_material: Sequence[str | bytes], actor: Mapping[str, Any],
+                             idempotency_key: str) -> Any:
+    """The evaluation composition's durable declaration of a project's QA reference criteria and grader material
+    (count and digest per source, never the material). Every later context scan of the project must read exactly
+    this material (ProtectedSources); a new declaration is a new version of the same record."""
+    with engine.store.read() as u:
+        p = u.projections.get(f"record:{PROTECTED_DECLARATION}", project_id)
+    data = {name: {"count": len(list(v)), "digest": _digest(list(v))}
+            for name, v in (("qa_reference_criteria", qa_reference), ("grader_material", grader_material))}
+    return engine.put_record(PROTECTED_DECLARATION, project_id, data, project_id=project_id, actor=dict(actor),
+                             idempotency_key=idempotency_key, expected_version=0 if p is None else p.version)
+
+
+def _one(b: str | bytes) -> str:
+    return "sha256:" + hashlib.sha256(b if isinstance(b, (bytes, bytearray)) else str(b).encode()).hexdigest()
 
 
 def _digest(items: Sequence[str | bytes]) -> str:
@@ -179,10 +242,11 @@ def _digest(items: Sequence[str | bytes]) -> str:
 
 def plane_protected_of(store: Any, protected_store_of: Callable[[str], Any] | None, principal: Mapping[str, str], *,
                        qa_reference_of: Callable[[str], Sequence[str | bytes]] | None,
-                       grader_material_of: Callable[[str], Sequence[str | bytes]] | None) -> ProtectedSources:
+                       grader_material_of: Callable[[str], Sequence[str | bytes]] | None,
+                       require_declaration: bool = False) -> ProtectedSources:
     """The plane's protected-input inventory (ProtectedSources); every source is a required argument."""
     return ProtectedSources(store, protected_store_of, principal, qa_reference_of=qa_reference_of,
-                            grader_material_of=grader_material_of)
+                            grader_material_of=grader_material_of, require_declaration=require_declaration)
 
 
 def _cap(text: str, limit: int) -> str:
@@ -214,10 +278,14 @@ class TaskContext:
     def __init__(self, store: Any, *, bundles: BundleStore, model_of: Callable[[Mapping[str, Any]], tuple],
                  gateway_allows: Callable[[str], bool], proposal_kinds_of: Callable[[str, str], Sequence[str]],
                  canaries: Sequence[str] = (), max_item_chars: int = 12000,
-                 protected_of: Callable[[str], Sequence[str | bytes]] | None = None):
+                 protected_of: Callable[[str], Sequence[str | bytes]] | None = None,
+                 scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
+        # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
+        # the declaration version) as durable run evidence; a failure to record it refuses the context
+        self.scan_evidence = scan_evidence
         self.gateway_allows, self.kinds_of = gateway_allows, proposal_kinds_of
         self.canaries, self.max_chars = list(canaries), int(max_item_chars)
 
@@ -243,6 +311,8 @@ class TaskContext:
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
         if kind != "VERIFICATION_JOB":     # C4: a worker other than the assurance job never sees protected material
             self._refuse_leaks(pid, items)
+            if self.scan_evidence is not None:
+                self.scan_evidence(run, dict(self.last_scan or {}))
         model, profile = self.model_of(task)
         h = hashlib.sha256(str(run.get("id") or run.get("run_id") or "").encode() + b"\0" + pid.encode()).digest()
         return build_bundle(role=role, task_kind=kind, model=model, model_profile=profile, items=items,
@@ -261,7 +331,8 @@ class TaskContext:
         if srcs is not None:                     # the plane's inventory: one read, and a record of what was checked
             got = srcs(pid)
             self.last_scan = {"project_id": pid, "inventory": {k: {"count": len(v), "digest": _digest(v)}
-                                                               for k, v in got.items()}}
+                                                               for k, v in got.items()},
+                              "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
             protected = [x for v in got.values() for x in v]
         else:
             self.last_scan = {"project_id": pid, "inventory": None}

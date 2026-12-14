@@ -471,3 +471,82 @@ test_run_permissions, test_container_sandbox: 572 passed. Exact-commit CI: recor
   input) action.
 - Limitation: C's dev harness decides proposals with a stand-in. The production pipeline is
   `proposal_pipeline(decide=engine.decide)` (B).
+
+## cp14q: checkpoint 15 corrections (C side of CP15-01, runtime qualification boundary, protected inventory)
+Base: main 753c38b (PR 50). Frozen ref phase1/ws-c-cp14q. The exact-candidate CI is recorded below once it has run.
+
+### CP15-01 agent runs of an evaluation trial in a microVM (C side; with B)
+- Root cause: the adapter always started its sandbox with the container CLI (compat), and PiTrial always composed
+  ContainerSandboxBackend. Nothing let an evaluation trial require microVM isolation, or refuse a container.
+- Change:
+  - `asmh/adapters/container/adapter.py:44`: the sandbox launcher is a seam, `runtime=`, with the interface agreed
+    with B (name_for, start_detached, exists, running, stop, remove, run_once, KIND). The default is compat
+    (KIND "container"); B's asmh.security.agent_vm.MicrovmRuntime has KIND "microvm". Any other kind is refused.
+  - The kind is part of the adapter digest (`:66`, and Pi `asmh/adapters/pi/adapter.py:133`), so a container
+    qualification never qualifies a microVM, and the reverse. sandbox_types is declared from the kind.
+  - `asmh/adapters/container/sandbox.py:88`: the start refuses a C19 plan made for the other backend kind.
+    `:41`: ContainerSandboxBackend refuses a microVM adapter. `:71`: its description carries isolation_class
+    CONTAINER_NOT_MICROVM, which B's manager records.
+  - `asmh/adapters/trial.py:99`: PiTrial(runtime=, sandbox_backend=, evaluation=). With evaluation=True, these are
+    refused (PolicyDenied): a container runtime, a missing backend, ContainerSandboxBackend (also checked again in
+    bind, `:248`), require_qualification=False, and a caller-supplied protected_of.
+- Tests: tests/dev/test_runtime_boundary.py
+  - `test_the_compat_launcher_is_a_container_and_a_microvm_launcher_declares_a_microvm`
+  - `test_a_plan_made_for_the_other_kind_of_backend_never_starts`
+  - `test_an_evaluation_trial_refuses_container_isolation`
+- Limitation: B's MicrovmRuntime and MicrovmSandboxBackend are not on a pushed ref yet. Wiring them into PiTrial is
+  a constructor argument, and the end-to-end microVM agent run needs the KVM runner (A dispatches). Until then, no
+  evaluation trial can be composed at all: it is refused, not degraded.
+
+### Current runtime qualification at the production execution boundary (C1, FR-RT-02)
+- Root cause: qualification was enforced only by PiTrial's wrapper around launcher.launch and launch_all. T03, a
+  RunLauncher used directly, recovery, or a runtime.start fired after R01 did not check it.
+- Change:
+  - `asmh/adapters/runflow.py:111`: RuntimeCatalogue(qualification_of=). `select` (`:134`) never offers a runtime
+    with a problem, so T03 (runtime_negotiable) does not lease the task and R01 cannot select it.
+  - `:254`: R01 re-checks a runtime the run chose earlier, and raises PolicyDenied.
+  - `asmh/adapters/manager.py:90`: the adapter manager's runtime.start and runtime.resume (the only effects that
+    make a runtime run) refuse an unqualified runtime. They record runtime.error (class POLICY, so R13 sets FAILED)
+    and never call the adapter, whoever fired R01 or R07.
+  - PiTrial sets both ports (`asmh/adapters/trial.py:191`, `:275`).
+- Tests: tests/dev/test_runtime_boundary.py on the composed plane, in memory and SQLite:
+  - `test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task`: the task stays READY with no run, and is
+    leased once qualified.
+  - `test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified`: recovery leaves the run REQUESTED, with
+    0 launches.
+  - `test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01`: 0 launches, run FAILED, and
+    the reason is in the event log.
+- For A: cp.runtime_path builds the AdapterManager. Pass `qualification_of` there (or keep PiTrial setting it), so
+  that a composition without PiTrial also holds the boundary.
+
+### Protected-input inventory bound to the project's actual material and to durable run evidence (C4)
+- Root cause: protected tests were read only for criteria named by current requirements. QA reference and grader
+  material were whatever lists the caller passed, and the scan left no durable record per run.
+- Change in `asmh/context/task_context.py`:
+  - `:190`: every protected test of D's store is read. Where the store has D's stale-inclusive
+    `inventory(CONTROLLER, purpose)` read (ws-d-cp23b) that is used, else the controller manifest. Each body is
+    read with read_body and must match its file_digest.
+  - `:217`: declare_protected_inputs(engine, project, qa_reference=, grader_material=) writes
+    record:protected_inputs, the project's durable declaration (count and digest per source, never the material).
+  - `:183`: the material a scan reads must equal that declaration, and an evaluation trial (require_declaration)
+    refuses a project without one.
+  - `:315` with `asmh/adapters/trial.py:72`: each run's scan is kept as record:context_scan <run>, holding the
+    per-source digests, the store's suite digest, the manifest test count and the declaration version. If that
+    record fails, the context is refused.
+- Tests: tests/dev/test_task_context.py
+  `test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_recorded_per_run`. It covers:
+  - a test under a criterion no requirement names is still scanned (read_body logged);
+  - no declaration in an evaluation trial is refused;
+  - the declared material builds and is recorded once;
+  - three kinds of swapped material are refused;
+  - a recorded declaration binds even when not required;
+  - a failing evidence write refuses the context.
+  It passes against both the current store and D's ws-d-cp23b store.
+- Limitation: the QA reference and grader material are held outside the repository (held-out). The evaluation
+  composition (A/EXIT) must call declare_protected_inputs from the slice's material. C never sees that material.
+
+### Checks
+- Locally passing: tests/dev/test_runtime_boundary.py, test_runflow.py and test_container_sandbox.py (102);
+  test_task_context.py (21); the Pi, sandbox and K1 suites (175, real Docker: test_pi_*, test_scripted_agent,
+  test_cr0014_workdir, test_run_mediation, test_k1_conformance, test_sandbox_*, test_role_sandbox).
+- lint-imports: kept. check_phase_plan: PASS.
