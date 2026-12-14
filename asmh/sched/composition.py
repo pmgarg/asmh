@@ -69,8 +69,8 @@ from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.security.api import (EngineRunLeases, RoutedGateway, RunCredentials, SandboxManager, WorkloadIdentityIssuer,
-                               api_token_verifier, broker_effects, sandbox_effects)
+from asmh.security.api import (EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials, SandboxManager,
+                               WorkloadIdentityIssuer, api_token_verifier, broker_effects, sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -543,6 +543,15 @@ class ControlPlane:
             workspace_of = k1_workspace_of(self.store)
         if mount_plan_check is None:      # D's FR-VR-22 check for the verification profiles
             mount_plan_check = _mount_plan_check
+        # CP15-01: an agent runtime that boots microVMs (B's MicrovmRuntime) records what each run actually booted
+        # (record:run_isolation) in THIS plane, as the sandbox manager; a recorder bound to another engine is refused
+        rt = getattr(getattr(backend, "adapter", None), "runtime", None)
+        if getattr(rt, "KIND", None) == "microvm":
+            rec = getattr(rt, "recorder", None)
+            if rec is None:
+                rt.recorder = IsolationRecorder(self.engine)
+            elif getattr(rec, "engine", None) is not self.engine:
+                raise PolicyDenied("the microVM runtime records its isolation in another control plane (CP15-01)")
         manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
                                  workspace_of=workspace_of, candidate_roots=tuple(candidate_roots))
         for effect, (owner, handler) in sandbox_effects(manager).items():

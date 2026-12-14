@@ -2342,17 +2342,24 @@ class PiRuntime:
     TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
-    def __init__(self, work, clock):
+    def __init__(self, work, clock, microvm=None):
         from asmh.adapters.api import PiTrial
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
         (self.work / "model").chmod(0o777)
         self.sock = self.work / "model" / "model.sock"
-        # not a conformance test: C's composed qualification (C1, checkpoint 14) is exercised on the real image by
-        # tests/dev/test_pi_composed_qualification.py; a production trial calls PiTrial.qualify before launch_all
+        # `microvm` {"artefacts": the pinned firecracker + kernel dir}: every agent run boots in B's Firecracker
+        # microVM (KVM runner only; CP15-01), the plane records what booted. Not a conformance test: C's composed
+        # qualification (C1) is exercised on the real image by tests/dev/test_pi_composed_qualification.py; a
+        # production trial calls PiTrial.qualify before launch_all
+        kw = {}
+        if microvm:
+            from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
+            kw = {"runtime": MicrovmRuntime(microvm["artefacts"], self.work / "vms"),
+                  "sandbox_backend": MicrovmSandboxBackend}
         self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
-                             require_qualification=False)
+                             require_qualification=False, **kw)
         self.agent, self.p, self.plans = None, None, {}
 
     def bind(self, p, ids, pipeline, script):
@@ -2458,7 +2465,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None):
+          host_factory=None, world=None, registration=None, microvm=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2473,6 +2480,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     The C02.7 recovery runs before the conductor's first round.
     `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
     (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state.
+    `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
+    every agent run boots in B's Firecracker microVM and every verification step runs on D's microVM executor.
     `registration`: the trial's register start-line digest in its evaluation data (a registered trial: the conductor
     keeps its limits and counts in committed state, re-review M08)."""
     from asmh.evals.operator import RuleCheck
@@ -2485,7 +2494,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
-    runtime = PiRuntime(work, clock) if pi else None
+    runtime = PiRuntime(work, clock, microvm=microvm) if pi else None
     p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
@@ -2516,6 +2525,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
     p.product_repo = (work / "product.git") if resume else _product_repo(p.work)
     p.host_factory, p.world = host_factory, world
+    p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume)
 
@@ -2561,7 +2571,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         from asmh.verify.api import EvidencePublisher, build_jobs
         from asmh.verify.service import DockerExecutor, VerifierService
         (p.work / "verify").mkdir(parents=True, exist_ok=True)
-        verifier = VerifierService(DockerExecutor(), p.protected_store(p.prj), p.work / "verify")
+        executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
+                                                require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
+        verifier = VerifierService(executor, p.protected_store(p.prj), p.work / "verify")
         pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
                                 {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
         vc = p.cp.verification(verifier, pub)
@@ -3169,6 +3181,24 @@ def test_the_plane_composes_the_verification_executor_and_never_downgrades_a_mic
         p.cp.verification_executor(artefacts=tmp_path)
     with pytest.raises(ExecutorUnavailable):
         p.cp.verification_executor(artefacts=tmp_path, rootfs=tmp_path / "rootfs.ext4")
+
+
+def test_the_plane_records_what_every_microvm_agent_run_booted_in_its_own_engine(store, tmp_path):
+    """CP15-01: composing the sandbox manager over a backend whose agent runtime boots microVMs (B's MicrovmRuntime)
+    binds the runtime's isolation recorder to THIS plane's engine, so record:run_isolation (written by the sandbox
+    manager at boot and exit) lands where the trial resolver reads it. A runtime already recording into another
+    plane is refused. The boot itself runs on the KVM runner (tests/dev/kvm_eval_trial.py)."""
+    from types import SimpleNamespace
+    from asmh.core.api import PolicyDenied
+    from asmh.security.api import IsolationRecorder, MicrovmRuntime
+    p = Platform(store, Clock())
+    rt = MicrovmRuntime(tmp_path / "artefacts", tmp_path / "vms")
+    assert rt.recorder is None
+    p.cp.sandboxes(SimpleNamespace(adapter=SimpleNamespace(runtime=rt)), state_dirs=(str(tmp_path / "state"),))
+    assert isinstance(rt.recorder, IsolationRecorder) and rt.recorder.engine is p.eng
+    other = Platform(InMemoryStateStore(), Clock())
+    with pytest.raises(PolicyDenied, match="another control plane"):
+        other.cp.sandboxes(SimpleNamespace(adapter=SimpleNamespace(runtime=rt)), state_dirs=(str(tmp_path / "s2"),))
 
 
 def test_a_restart_never_extends_the_trial_deadline(evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811

@@ -1,0 +1,66 @@
+"""Re-review CP15-01 on the owner's KVM runner only (named kvm_*.py so the CI suite never collects it; the
+kvm-eval-trial workflow runs it by path): the phase 1 trial of tests/dev/test_trial_runtime.py, with every agent run
+booted in B's Firecracker microVM (MicrovmRuntime + MicrovmSandboxBackend on C's adapter seam) and every verification
+step on D's microVM executor. The resolver then reads only authenticated records: each agent run's
+record:run_isolation written by the sandbox manager (EXITED, pinned firecracker and kernel, identity digest, no
+network) and each verification job's signed evidence bound to its environment digest. No model calls (C's
+ScriptedAgent behind the budgeted gateway is the only double), no secrets.
+
+  ASMH_BENCH_ARTEFACTS=<bench_env fetch dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> \\
+    python -m pytest -q -p no:cacheprovider tests/dev/kvm_eval_trial.py
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from asmh.core.api import InMemoryStateStore, thaw
+from tests.dev import test_integration_flow as F
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
+from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
+
+
+def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, base_registry,  # noqa: F811
+                                                                                  tmp_path, pi_image):  # noqa: F811
+    artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
+    report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+    try:
+        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w",
+                                 merges=True, policy_registry=base_registry, pi=True,
+                                 microvm={"artefacts": artefacts, "rootfs": rootfs})
+        report.update(outcome=rec.outcome, final_state=rec.final_state, errors=list(rec.errors),
+                      blockers=list(rec.blockers))
+        assert not rec.errors, rec.errors
+        assert rec.outcome == "DONE" and rec.final_state == "VERIFICATION", (rec.outcome, rec.final_state, rec.blockers)
+        with p.store.read() as u:
+            runs = {r.entity_id: r for r in u.projections.list("execution_run")
+                    if r.data.get("project_id") == p.prj}
+            iso = {r.entity_id: thaw(r.data) for r in u.projections.list("record:run_isolation")}
+            boxes = {b.entity_id: thaw(b.data) for b in u.projections.list("record:sandbox")}
+        report["runs"] = {r: {"state": runs[r].state, "profile": (boxes.get(r) or {}).get("profile"),
+                              "backend": ((boxes.get(r) or {}).get("backend") or {}).get("kind"),
+                              "isolation": {k: iso.get(r, {}).get(k) for k in
+                                            ("status", "isolation_class", "executor", "firecracker", "kernel", "rootfs",
+                                             "identity_digest", "booted_at", "exited_at", "exit_code")}}
+                          for r in sorted(runs)}
+        from asmh.evals.api import trial_state
+        st = trial_state(p.cp, p.prj)
+        report.update(isolation=st["isolation"], isolation_detail=st["isolation_detail"],
+                      model_provenance=st["model_provenance"], facts=st["facts"])
+        # every agent run of the project booted in a microVM the plane recorded, and resolves as MICROVM
+        assert runs and all(r.state == "COMPLETED" for r in runs.values()), {k: r.state for k, r in runs.items()}
+        assert all((boxes[r].get("backend") or {}).get("kind") == "microvm" for r in runs), boxes
+        det = st["isolation_detail"]
+        assert {k for k in det if k.startswith("run:")} == {f"run:{r}" for r in runs}, det
+        assert set(det.values()) == {"MICROVM"}, det
+        assert any(k.startswith("verification:") for k in det), det
+        assert st["isolation"] == ["MICROVM"], st["isolation"]
+        assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
+        assert st["facts"] and not any(st["facts"].values()), st["facts"]
+        report["verdict"] = "KVM_EVAL_TRIAL_MICROVM_OK"
+    finally:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
