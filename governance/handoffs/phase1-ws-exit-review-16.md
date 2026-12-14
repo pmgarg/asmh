@@ -7,7 +7,7 @@ tests are synthetic. Phase 1 is not claimed complete.
 - Reviewed candidate: main `af97e7a` (checkpoint 16, PR 51). Verdict CHANGES REQUIRED, 8.7/10.
 - Correction candidate: `phase1/ws-exit-integration` at the checkpoint 17 PR head (commit, tree and exact-commit CI and
   KVM runs are in the checkpoint report `candidates/integration/checkpoint-2026-12-14-17.md`).
-- Composed refs (plan rule 7, byte-identical): D `phase1/ws-d-cp24b` cfabbe5 (CP16-01 producer side, CP16-04 merge
+- Composed refs (plan rule 7, byte-identical): D `phase1/ws-d-cp24c` 8503d1a (CP16-01 producer side, CP16-04 merge
   boundary, CP16-05 typed records), C `phase1/ws-c-cp14v` 00763e2 (CP16-06), A core `phase1/ws-a-cp16` 13f0d63,
   governance `governance/phase1-controls` (qualify-slice and real-model-trial workflows, budget, phase plan), B
   `phase1/ws-b-cp32` 092244e (CP16-04, CP16-05; B's handoff `phase1-ws-b-review-16.md`).
@@ -117,6 +117,8 @@ tests are synthetic. Phase 1 is not claimed complete.
 |---|---|---|
 | CP16-04 merge boundary | `ControlPlane.dependency_check_of(pid)` is D's `merge_checks(dependency_check_of=)` port: the merge_check of the project's composed dependency controller, or None (D then refuses the tree, fail closed). The composed dependency path uses the registry's own source-bound `PypiRegistry` (B's `Registry.pypi`). | `test_dependency_composed.py::test_the_planes_merge_boundary_port_rechecks_the_exact_tree_and_fails_closed_without_a_controller` |
 | CP16-05 signing keys (CR-0015) | T12 on the plane with B's `ProjectSigningService` and a project-bound verifier (`require_project_keys`, as `asmh.thread.api.project_evidence_path` composes it). | `test_project_signed_evidence_composed.py` (own project key: T12; per-identity key bound to no project and another project's key: never T12) |
+
+D's verifier build environment (`VerifierService(dependencies=)`, cp24c) takes the project's `dependency_controller(pid).install`; the trial flow composes it without (its candidates declare no dependencies, so nothing changes).
 
 Limitation: the composed trial flow (`test_integration_flow.trial`) composes `merge_checks` without a dependency controller (its product trees declare no dependencies) and signs evidence with per-identity synthetic keys. The production signing path is `project_evidence_path`; a deployment entry point that builds it from the signer zone is not yet in the repository.
 
