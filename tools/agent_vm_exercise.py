@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Agent-run microVM exercise on the KVM runner (review 15 CP15-01 / CP15-08; NFR-SE-01, S1.5.1).
+
+  agent_vm_exercise.py --artefacts DIR --out DIR [--image asmh-pi-runtime:dev]
+
+Boots the agent runtime image (the Pi image, built with tools/build_pi_image.sh when the runner does not have it) in a
+Firecracker microVM through `asmh.security.agent_vm.MicrovmRuntime`, with exactly the flags workstream C's adapters
+pass to their container runtime (`compat.sandbox_flags` + the adapter's socket directory and run config). The guest
+program checks, from inside the VM, as the run's uid:
+
+* the root filesystem is read-only; /workspace is writable and its writes come back to the host directory;
+* the context bundle and the run config are read-only;
+* there is no network interface except lo, and no TCP connection leaves the VM;
+* control.sock and model.sock reach their own host sockets (and nothing else);
+* the run's uid/gid and environment are the flags' ones.
+
+The run is an `execution_run` in a real engine: the runtime writes record:run_isolation (BOOTING, then EXITED) and the
+exercise resolves it with `isolation_problems` (pins, identity digest, no network). It then alters the cached rootfs
+and shows the runtime rebuilds it instead of booting it, and that a run on a rootfs changed during the run ends
+TAMPERED, never EXITED. No model calls, no secrets. Report: <out>/agent-vm.json. Exit status non-zero on any failure.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from asmh.adapters.container.compat import sandbox_flags
+from asmh.core.api import InMemoryStateStore, TransitionEngine, new_id
+from asmh.security import agent_vm as av
+
+GUEST = r'''
+import json, os, socket, sys
+cells = {}
+def cell(name, ok, detail=""):
+    cells[name] = {"ok": bool(ok), "detail": str(detail)[:200]}
+try:
+    open("/asmh-rootfs-write", "w"); cell("rootfs_read_only", False, "write to / succeeded")
+except OSError as e:
+    cell("rootfs_read_only", e.errno == 30, e)
+try:
+    with open("/workspace/from-guest.txt", "w") as f: f.write("written in the microVM\n")
+    cell("workspace_rw", True)
+except OSError as e:
+    cell("workspace_rw", False, e)
+for p in ("/task/context-bundle/x", "/asmh/run/config.json"):
+    try:
+        open(p, "a"); cell("ro:" + p, False, "writable")
+    except OSError as e:
+        cell("ro:" + p, e.errno in (30, 13), e)
+cell("config_readable", json.load(open("/asmh/run/config.json")) == {"run": "exercise"})
+cell("bundle_readable", open("/task/context-bundle/bundle.txt").read() == "bundle\n")
+ifaces = sorted(os.listdir("/sys/class/net"))
+cell("no_network_interface", ifaces == ["lo"], ifaces)
+for host in ("10.0.2.2", "172.31.9.1", "1.1.1.1"):
+    s = socket.socket(); s.settimeout(3)
+    try:
+        s.connect((host, 80)); cell("no_tcp:" + host, False, "connected")
+    except OSError as e:
+        cell("no_tcp:" + host, True, e)
+    finally:
+        s.close()
+for name in ("control", "model"):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect("/asmh/sock/%s.sock" % name)
+        s.sendall(b"ping-" + name.encode()); got = s.recv(100); s.close()
+        cell("channel:" + name, got == b"host-" + name.encode() + b":ping-" + name.encode(), got)
+    except OSError as e:
+        cell("channel:" + name, False, e)
+cell("uid_gid", (os.getuid(), os.getgid()) == (int(sys.argv[1]), int(sys.argv[2])), (os.getuid(), os.getgid()))
+cell("env", os.environ.get("HOME") == "/tmp" and os.environ.get("ASMH_EXERCISE") == "1", os.environ.get("HOME"))
+cell("cwd", os.getcwd() == "/workspace", os.getcwd())
+print("CELLS " + json.dumps(cells, sort_keys=True))
+sys.exit(0 if all(c["ok"] for c in cells.values()) else 3)
+'''
+
+
+def echo_server(path: Path, name: str) -> socket.socket:
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(path))
+    srv.listen(8)
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            data = c.recv(100)
+            c.sendall(f"host-{name}:".encode() + data)
+            c.close()
+    threading.Thread(target=loop, daemon=True).start()
+    return srv
+
+
+def ensure_image(image: str) -> None:
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode != 0:
+        subprocess.run(["bash", str(ROOT / "tools" / "build_pi_image.sh"), image], check=True)
+
+
+def run(artefacts: Path, out: Path, image: str) -> dict:
+    out.mkdir(parents=True, exist_ok=True)
+    ensure_image(image)
+    work = Path(tempfile.mkdtemp(prefix="asmh-agent-vm-"))
+    report: dict = {"image": image, "cells": {}, "failures": []}
+    try:
+        eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+        pid = new_id("prj")
+        actor = {"id": "agent-vm-exercise", "kind": "service"}
+        rt = av.MicrovmRuntime(artefacts, work / "runs", recorder=av.IsolationRecorder(eng))
+
+        def fresh_run(tag: str):
+            rid = new_id("run")
+            eng.create("execution_run", rid, project_id=pid, actor=actor, idempotency_key=rid, data={})
+            ws, bundle, sock = work / tag / "ws", work / tag / "bundle", work / tag / "sock"
+            for d in (ws, bundle, sock):
+                d.mkdir(parents=True)
+            (ws / "stale.txt").write_text("replaced by the guest's tree\n")
+            (bundle / "bundle.txt").write_text("bundle\n")
+            servers = [echo_server(sock / f"{n}.sock", n) for n in ("control", "model")]
+            cfg = work / tag / "config.json"
+            cfg.write_text(json.dumps({"run": "exercise"}))
+            flags = sandbox_flags(network="none", workspace=ws, workspace_mode="rw", bundle=bundle)
+            flags += ["-v", f"{sock}:/asmh/sock:rw", "-v", f"{cfg}:/asmh/run/config.json:ro",
+                      "-e", "ASMH_EXERCISE=1"]
+            return rid, ws, flags, servers
+
+        def wait(name: str, timeout: float = 600) -> dict:
+            t0 = time.monotonic()
+            while rt.running(name) and time.monotonic() - t0 < timeout:
+                time.sleep(0.5)
+            return rt.status(name) or {}
+
+        # 1. the agent run
+        rid, ws, flags, servers = fresh_run("run1")
+        name = av.name_for(rid)
+        argv = ["python3", "-c", GUEST, str(os.getuid()), str(os.getgid())]
+        t0 = time.monotonic()
+        ok, err = rt.start_detached(name, image, argv, flags)
+        if not ok:
+            report["failures"].append(f"start: {err}")
+            return report
+        st = wait(name)
+        report["boot_to_exit_s"] = round(time.monotonic() - t0, 1)
+        vm = rt._vms[name]
+        cells_line = [ln for ln in vm.output.splitlines() if ln.startswith("CELLS ")]
+        report["cells"] = json.loads(cells_line[-1][6:]) if cells_line else {}
+        if not cells_line:
+            report["failures"].append("guest printed no cells: " + vm.output[-2000:])
+        report["failures"] += [f"cell {k}: {v['detail']}" for k, v in report["cells"].items() if not v["ok"]]
+        if st.get("exit_code") != 0 or st.get("state") != "done":
+            report["failures"].append(f"run ended {st}")
+        files = sorted(p.name for p in ws.iterdir())
+        report["copy_back"] = files
+        if files != ["from-guest.txt"] or (ws / "from-guest.txt").read_text() != "written in the microVM\n":
+            report["failures"].append(f"workspace not copied back: {files}")
+        rec, ver = av.IsolationRecorder(eng).current(rid)
+        report["isolation_record"] = {"version": ver, **(rec or {})}
+        problems = av.isolation_problems(rec)
+        if problems or ver != 2:
+            report["failures"].append(f"isolation record: {problems} v{ver}")
+        for s in servers:
+            s.close()
+        rt.remove(name)
+
+        # 2. an altered cached rootfs is rebuilt, never booted
+        img = Path(rt.rootfs(image, _targets(flags))[0])
+        before = av.sha256_file(img)
+        with open(img, "r+b") as f:
+            f.seek(1 << 20)
+            f.write(b"altered cached image")
+        altered = av.sha256_file(img)
+        img2, sha2, _ = rt.rootfs(image, _targets(flags))
+        rebuilt = sha2 == av.sha256_file(img2) and sha2 != altered
+        report["cached_rootfs_altered"] = {"recorded": before, "altered": altered, "rebuilt": sha2, "ok": rebuilt}
+        if not rebuilt:
+            report["failures"].append("an altered cached rootfs was not rebuilt")
+
+        # 3. a rootfs changed while the VM runs: the run ends TAMPERED, never EXITED
+        rid3, _ws3, flags3, servers3 = fresh_run("run3")
+        name3 = av.name_for(rid3)
+        ok, err = rt.start_detached(name3, image, ["python3", "-c", "import time; time.sleep(20)"], flags3)
+        if ok:
+            img3 = Path(rt.rootfs(image, _targets(flags3))[0])
+            time.sleep(5)
+            with open(img3, "r+b") as f:
+                f.seek(2 << 20)
+                f.write(b"changed during the run")
+            st3 = wait(name3)
+            rec3, _ = av.IsolationRecorder(eng).current(rid3)
+            report["tampered_during_run"] = {"state": st3.get("state"), "record_status": (rec3 or {}).get("status")}
+            if st3.get("state") != "failed" or (rec3 or {}).get("status") != "TAMPERED" or not av.isolation_problems(rec3):
+                report["failures"].append(f"a rootfs changed during the run was not refused: {st3} {rec3 and rec3['status']}")
+            rt.remove(name3)
+        else:
+            report["failures"].append(f"start run3: {err}")
+        for s in servers3:
+            s.close()
+        return report
+    finally:
+        report["verdict"] = "PASS" if not report["failures"] and report["cells"] else "FAIL"
+        (out / "agent-vm.json").write_text(json.dumps(report, indent=1, sort_keys=True))
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _targets(flags):
+    return av.rootfs_targets(av.parse_flags(flags))
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--artefacts", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--image", default="asmh-pi-runtime:dev")
+    a = ap.parse_args(argv)
+    rep = run(a.artefacts, a.out, a.image)
+    print(json.dumps({k: rep.get(k) for k in ("verdict", "failures", "boot_to_exit_s")}, indent=1))
+    return 0 if rep.get("verdict") == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

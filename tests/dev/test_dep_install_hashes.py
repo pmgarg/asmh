@@ -147,14 +147,14 @@ def test_no_admission_record_without_a_full_allow_and_a_matching_policy_decision
     ca, _ = admit(world, [("asmhdemo", "1.0.0", h)],
                   facts=lambda d: facts_of(d, downloaded="sha256:" + "0" * 64))   # INTEGRITY_MISMATCH
     assert ca.decision == "DENY"
-    with pytest.raises(InstallRefused, match="only a full ALLOW"):
+    with pytest.raises(InstallRefused, match="never installable"):
         store.record(ca)
     other = decide_dep(pol, "asmhdep", "2.0.0", h2)                      # ALLOW, but for another artifact
     with pytest.raises(InstallRefused, match="not for an artifact of this closure"):
         store.record(admit(world, [("asmhdemo", "1.0.0", h)], decided=other)[0])
     denied = decide_dep(pol, "asmhdemo", "1.*", h)                       # the policy refuses a version range
     assert denied["decision"] == "DENY"
-    with pytest.raises(InstallRefused, match="not an ALLOW"):
+    with pytest.raises(InstallRefused, match="not an ALLOW or ASK"):
         store.record(admit(world, [("asmhdemo", "1.0.0", h)], decided=denied)[0])
     with pytest.raises(InstallRefused, match="no policy decision"):
         store.record(admit(world, [("asmhdemo", "1.0.0", h)], decided={"decision_id": "pol_" + "0" * 26})[0])

@@ -51,6 +51,14 @@ def policy_scope_binds(registry: Any) -> Callable[[Any, str], Mapping[str, Any] 
     return provider
 
 
+def _cite(d: Mapping[str, Any], decided: Callable[[Mapping[str, Any]], None],
+          execute: Callable[[Mapping[str, Any]], T]) -> Callable[[Mapping[str, Any]], T]:
+    def run(action: Mapping[str, Any]) -> T:
+        decided(d)
+        return execute(action)
+    return run
+
+
 class PolicyEnforcementPoint:
     def __init__(self, engine: PolicyEngine, *, approvals: Any = None,
                  rejection_limit: int = DEFAULT_REJECTION_LIMIT):
@@ -58,8 +66,13 @@ class PolicyEnforcementPoint:
             raise ValueError("rejection_limit must be at least 1")
         self.engine, self.approvals, self.rejection_limit = engine, approvals, rejection_limit
 
-    def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T]) -> T:
-        d = self.engine.decide(inp)
+    def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T], *,
+                decided: Callable[[Mapping[str, Any]], None] | None = None) -> T:
+        """`decided(decision)` (optional) receives the logged decision that authorises the execution, just before
+        `execute` runs (callers that must cite the decision, e.g. the dependency controller, bind its id)."""
+        d = dict(self.engine.decide(inp))
+        if decided is not None:
+            execute = _cite(d, decided, execute)
         if d["decision"] == "ALLOW":
             return execute(inp["action"])
         if d["decision"] == "MODIFY":
@@ -96,8 +109,10 @@ class PolicyEnforcementPoint:
             raise ApprovalRequired("the action needs an approval", decision=d)
         a, project = inp["action"], inp["project"]["id"]
         from asmh.policy.approvals import binds_digest
-        if self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"],
-                                     binds_digest(ask_binds(d))):
+        gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], binds_digest(ask_binds(d)))
+        if gid:
+            if isinstance(d, dict):
+                d["approval_id"] = gid                     # the grant that authorises this execution (for `decided`)
             return execute(a)
         prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"])
         if prior and prior[1] in ("DENIED", "EXPIRED"):
