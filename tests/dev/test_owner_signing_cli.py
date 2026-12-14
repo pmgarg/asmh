@@ -141,3 +141,84 @@ def test_the_owner_signs_the_audit_completion_and_an_unaudited_sheet_is_never_si
         assert reviewer_cli.main(["audit-completion", "--credential-file", str(env["tmp"] / f"{cred}.cred"),
                                   "--sheet", str(path), "--out", str(out)], confirm=typed(ok_phrase)) == 2
         assert not out.exists()
+
+
+PROTOCOL_YAML = ROOT / "asmh" / "evals" / "contracts" / "vertical-slice-protocol.yaml"
+CAND = {"commit": "a1" * 20, "tree": "b2" * 20}
+QENV = "sha256:" + "e" * 64
+
+
+def _run(conclusion="success", commit=CAND["commit"], path=".github/workflows/kvm-verify-executor.yml", rid=42):
+    return {"id": rid, "html_url": f"https://github.com/pmgarg/asmh/actions/runs/{rid}", "status": "completed",
+            "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": "pmgarg/asmh"}}
+
+
+def _item():
+    from asmh.evals.protocol import qualification_items
+    p = load_protocol()
+    s = p["slices"][0]
+    return p, s["id"], qualification_items(s)[0]
+
+
+def _cli_evidence(env, run, name="ev.json", cred="svc.cred", **over):
+    p, sid, item = _item()
+    (env["tmp"] / "run.json").write_text(json.dumps(run))
+    out = env["tmp"] / name
+    args = {"--credential-file": str(env["tmp"] / cred), "--protocol": str(PROTOCOL_YAML), "--slice": sid,
+            "--item": item, "--run-json": str(env["tmp"] / "run.json"), "--candidate-commit": CAND["commit"],
+            "--candidate-tree": CAND["tree"], "--environment-digest": QENV, "--out": str(out), **over}
+    rc = reviewer_cli.main(["qualification-evidence"] + [x for kv in args.items() for x in kv])
+    return rc, out, (p, sid, item)
+
+
+@pytest.mark.parametrize("conclusion, result", [("success", "PASS"), ("failure", "FAIL"), ("cancelled", "FAIL")])
+def test_the_evaluation_service_generates_qualification_evidence_from_the_observed_run(env, conclusion, result):
+    """Re-review CP15-03: the CLI derives the result from the workflow run itself (no verdict argument exists),
+    signs it with the EVALUATION_SERVICE key, and exactly that record resolves for the candidate and environment."""
+    from asmh.core.api import record_digest
+    from asmh.evals.protocol import _resolves
+    rc, out, (p, sid, item) = _cli_evidence(env, _run(conclusion))
+    assert rc == 0
+    rec = json.loads(out.read_text())
+    assert rec["body"]["result"] == result and rec["body"]["source"]["kind"] == "KVM_RUN"
+    ref = record_digest(rec["body"])
+    kw = dict(protocol=protocol_digest(p), slice_id=sid, item=item, candidate=CAND, environment=QENV)
+    assert _resolves({ref: rec}.get, ref, env["trust"], result=result, **kw) == \
+        ("asmh-evaluation-runner", rec["signer"]["key_id"])
+    other = "FAIL" if result == "PASS" else "PASS"
+    assert _resolves({ref: rec}.get, ref, env["trust"], result=other, **kw) is None
+    assert _resolves({ref: rec}.get, ref, env["trust"], result=result, **{**kw, "environment": "sha256:" + "f" * 64}) \
+        is None
+
+
+@pytest.mark.parametrize("why, run, over, cred", [
+    ("another commit", _run(commit="c3" * 20), {}, "svc.cred"),
+    ("not completed", {**_run(), "status": "in_progress", "conclusion": None}, {}, "svc.cred"),
+    ("another repository", {**_run(), "repository": {"full_name": "someone/else"}}, {}, "svc.cred"),
+    ("no environment", _run(), {"--environment-digest": "x"}, "svc.cred"),
+    ("owner key", _run(), {}, "owner.cred"),
+])
+def test_qualification_evidence_is_refused_for_anything_but_the_candidates_own_run(env, why, run, over, cred):
+    rc, out, _ = _cli_evidence(env, run, cred=cred, **over)
+    assert rc == 2 and not out.exists(), why
+
+
+def test_qualification_evidence_reads_the_run_through_gh_api(env, monkeypatch):
+    """--run-id reads GET repos/{repo}/actions/runs/{id} with the evaluation account's gh login; no token is passed."""
+    import subprocess
+    calls, real = [], subprocess.run
+
+    def fake(argv, *a, **kw):
+        if argv[:2] != ["gh", "api"]:
+            return real(argv, *a, **kw)                  # ssh-keygen signing
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_run(rid=77)), stderr="")
+    monkeypatch.setattr(subprocess, "run", fake)
+    p, sid, item = _item()
+    out = env["tmp"] / "gh.json"
+    rc = reviewer_cli.main(["qualification-evidence", "--credential-file", str(env["tmp"] / "svc.cred"),
+                            "--protocol", str(PROTOCOL_YAML), "--slice", sid, "--item", item, "--run-id", "77",
+                            "--candidate-commit", CAND["commit"], "--candidate-tree", CAND["tree"],
+                            "--environment-digest", QENV, "--out", str(out)])
+    assert rc == 0 and calls == [["gh", "api", "repos/pmgarg/asmh/actions/runs/77"]]
+    assert json.loads(out.read_text())["body"]["source"]["run_id"] == 77
