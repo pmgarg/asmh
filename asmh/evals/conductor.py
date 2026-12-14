@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, PolicyDenied, evaluation_of, thaw
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
@@ -58,6 +58,8 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 # The phase 1 completion facts (E10), in the order they are reported.
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
+LIMITS_RECORD = "trial_limits"     # re-review M08: a registered trial's limits and cumulative progress, durable
+FINAL_OUTCOMES = frozenset({"DONE", "EXIT_STATE", "ROUND_LIMIT", "WALL_LIMIT"})
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
                 "IMPLEMENTATION": ("P10",)}
@@ -147,16 +149,23 @@ class Conductor:
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
+        lim = self._durable_limits()
+        if lim is not None:                     # M08: a restart continues the trial's counts, never resets them
+            rec.rounds, rec.human_wait_s = int(lim["rounds"]), float(lim["human_wait_used_s"])
+            if lim.get("outcome") in FINAL_OUTCOMES:
+                rec.outcome, rec.final_state = lim["outcome"], self._project_state()
+                return self._end(rec)
         self._tokens = self._read_tokens(rec)
         rec.progress.clear()
         while True:
+            self._save(rec)
             state = self._project_state()
             rec.final_state = state
             if state in self.stop_states:
                 rec.outcome = "EXIT_STATE"
                 return self._end(rec)
             if self.verified_increment():
-                rec.outcome = "DONE"
+                rec.outcome = "DONE" if self.completed_within_limits(rec) else "WALL_LIMIT"
                 return self._end(rec)
             if rec.rounds >= self.max_rounds:
                 rec.outcome = "ROUND_LIMIT"
@@ -203,7 +212,74 @@ class Conductor:
         t0 = self.trial_started_at()
         return t0 is not None and (self.clock() - t0).total_seconds() > self.wall_limit_s
 
+    # ------------------------------------------------------------------ durable limits (re-review M08)
+    def _limits_config(self) -> dict:
+        return {"max_rounds": int(self.max_rounds), "wall_limit_s": float(self.wall_limit_s),
+                "human_wait_s": float(self.human_wait_s)}
+
+    def _registered(self) -> bool:
+        with self.cp.store.read() as u:
+            p = u.projections.get("project", self.project_id)
+        return bool((evaluation_of(p.data if p is not None else None) or {}).get("registration"))
+
+    def _limits_record(self):
+        with self.cp.store.read() as u:
+            return u.projections.get(f"record:{LIMITS_RECORD}", self.project_id)
+
+    def _durable_limits(self) -> dict | None:
+        """A registered trial (its project's evaluation data names its register start line: the only kind whose
+        result can qualify) keeps its limits and cumulative progress in committed state: `record:trial_limits`, keyed
+        by the project, written by the first conductor (limits, started_at = the project's first event) and updated
+        after every round and every human wait. A later conductor (after a restart) continues those counts; one with
+        other limits is refused. None for any other project (process-local limits, DESCRIPTIVE at best)."""
+        if not hasattr(self.cp, "engine") or not self._registered():
+            return None
+        cur = self._limits_record()
+        if cur is None:
+            t0 = self.trial_started_at()
+            self.cp.engine.put_record(LIMITS_RECORD, self.project_id,
+                                      {**self._limits_config(), "rounds": 0, "human_wait_used_s": 0.0,
+                                       "started_at": t0.isoformat() if t0 else None, "outcome": None,
+                                       "completed_at": None}, project_id=self.project_id, actor=dict(TRIAL_RUNNER),
+                                      idempotency_key=f"{LIMITS_RECORD}:{self.project_id}:1")
+            cur = self._limits_record()
+        d = thaw(cur.data)
+        if {k: d.get(k) for k in self._limits_config()} != self._limits_config():
+            raise PolicyDenied(f"trial {self.project_id} runs under its registered limits "
+                               f"{ {k: d.get(k) for k in self._limits_config()} }: a restart cannot change them (M08)")
+        return d
+
+    def _save(self, rec: TrialRecord, **extra: Any) -> None:
+        cur = self._limits_record() if hasattr(self.cp, "engine") else None
+        if cur is None:
+            return
+        d = thaw(cur.data)
+        new = {**d, "rounds": int(rec.rounds), "human_wait_used_s": round(float(rec.human_wait_s), 6), **extra}
+        if new != d:
+            self.cp.engine.put_record(LIMITS_RECORD, self.project_id, new, project_id=self.project_id,
+                                      actor=dict(TRIAL_RUNNER), expected_version=cur.version,
+                                      idempotency_key=f"{LIMITS_RECORD}:{self.project_id}:{cur.version + 1}")
+
+    def completed_at(self) -> datetime | None:
+        """When the increment was verified, from committed state: the time of the project's latest event."""
+        with self.cp.store.read() as u:
+            evs = [e for e in u.events.since(0, project_id=self.project_id)
+                   if not str((e.envelope.get("subject") or {}).get("type", "")).endswith(LIMITS_RECORD)]
+        return datetime.fromisoformat(str(evs[-1].envelope["ts"]).replace("Z", "+00:00")) if evs else None
+
+    def completed_within_limits(self, rec: TrialRecord) -> bool:
+        """M08: completion counts only inside the authorised limits: rounds within max_rounds and the verified
+        increment committed within wall_limit_s of the trial's first event."""
+        t0, t1 = self.trial_started_at(), self.completed_at()
+        return rec.rounds <= self.max_rounds and t0 is not None and t1 is not None \
+            and (t1 - t0).total_seconds() <= self.wall_limit_s
+
     def _end(self, rec: TrialRecord) -> TrialRecord:
+        if rec.outcome in FINAL_OUTCOMES:
+            t1 = self.completed_at() if rec.outcome == "DONE" else None
+            self._save(rec, outcome=rec.outcome, completed_at=t1.isoformat() if t1 else None)
+        else:
+            self._save(rec)
         rec.completion = self.completion()
         rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED",
                       **(dict(self.provenance(self.project_id)) if self.provenance else {})}

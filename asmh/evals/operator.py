@@ -433,14 +433,32 @@ def d_version(p: Any) -> Any:
 
 # --------------------------------------------------------------------------------------------- audit and report
 def decision_population(store: Any, project_ids: Any) -> list[dict]:
-    """E03: the owner's audit population, from the durable record:operator_decision records of the batch's trial
-    projects (every act the operator took: approvals, SPEC_SUBMIT and REGISTER_MANIFEST), never from a process's
-    in-memory log."""
-    pids = set(project_ids)
+    """E03 / re-review M06: the owner's audit population, from the EVENT HISTORY of the record:operator_decision
+    records of the batch's trial projects (F and F-minus): every committed version that records an effective act
+    (approvals, SPEC_SUBMIT, REGISTER_MANIFEST), not only each record's latest projection, so an act later
+    superseded or re-recorded is still audited. A record whose latest version is still PENDING is returned as that
+    PENDING entry, so the sample refuses an unreconciled batch (N06). Never a process's in-memory log."""
+    pids = sorted(set(project_ids))
+    etype = f"record:{DECISION_RECORD}"
+    versions: dict[str, list[dict]] = {}
     with store.read() as u:
-        return sorted((dict(thaw(r.data), record_id=r.entity_id, record_version=r.version)
-                       for r in u.projections.list(f"record:{DECISION_RECORD}") if r.data.get("project_id") in pids),
-                      key=lambda x: (x["record_id"], x["kind"]))
+        for pid in pids:
+            for ev in u.events.since(0, project_id=pid):
+                proj = (ev.payload or {}).get("projection") if isinstance(ev.payload, Mapping) else None
+                if not isinstance(proj, Mapping) or proj.get("entity_type") != etype:
+                    continue
+                d = thaw(proj.get("data") or {})
+                if d.get("project_id") != pid:
+                    continue
+                versions.setdefault(str(proj["entity_id"]), []).append(
+                    dict(d, record_id=str(proj["entity_id"]), record_version=int(proj["version"])))
+    out = []
+    for rid, vs in versions.items():
+        vs.sort(key=lambda x: x["record_version"])
+        out += [v for v in vs if v.get("outcome") != PENDING]
+        if vs[-1].get("outcome") == PENDING:
+            out.append(vs[-1])
+    return sorted(out, key=lambda x: (x["record_id"], x["record_version"], str(x.get("kind"))))
 
 
 def _as_entry(d: Any) -> dict:
@@ -536,26 +554,31 @@ def completion_problems(body: Mapping[str, Any], batch: "AuditBatch", *, protoco
 
 @dataclass(frozen=True)
 class AuditDisagreement:
-    """The owner's audit disagrees with one operator decision. `trials`: the trials whose validity it affects."""
+    """The owner's audit disagrees with one operator decision, at one exact record version (M06). `trials`: the
+    trials of the batch whose validity it affects."""
     batch_id: str
     decision: str                # record id of the operator decision
     trials: tuple[str, ...]
     material: bool
     note: str = ""
+    decision_version: int | None = None
 
     @property
     def digest(self) -> str:
-        return record_digest({"batch_id": self.batch_id, "decision": self.decision, "trials": sorted(self.trials),
+        return record_digest({"batch_id": self.batch_id, "decision": self.decision,
+                              "decision_version": self.decision_version, "trials": sorted(self.trials),
                               "material": self.material, "note": self.note})
 
 
 def resolution_body(dis: AuditDisagreement, *, outcome: str, revalidated_trials: Any, resolver: str,
-                    resolved_at: str) -> dict:
-    """What the resolver signs: the exact disagreement (by digest), the outcome, and, when the operator was
-    overruled, the trials whose evidence was corrected or re-validated since."""
+                    resolved_at: str, affected_evidence: Mapping[str, str]) -> dict:
+    """What the resolver signs: the exact disagreement (by digest) and decision version, the outcome, the evidence
+    digest of every affected trial as the resolver judged it (M06), and, when the operator was overruled, the trials
+    whose evidence was corrected or re-validated since."""
     return {"format_body": RESOLUTION_FORMAT, "disagreement": dis.digest, "batch_id": dis.batch_id,
-            "decision": dis.decision, "outcome": outcome, "revalidated_trials": sorted(revalidated_trials),
-            "resolver": resolver, "resolved_at": resolved_at}
+            "decision": dis.decision, "decision_version": dis.decision_version, "outcome": outcome,
+            "affected_evidence": {str(k): str(v) for k, v in sorted(affected_evidence.items())},
+            "revalidated_trials": sorted(revalidated_trials), "resolver": resolver, "resolved_at": resolved_at}
 
 
 _CLEARED = object()
@@ -582,13 +605,13 @@ class AuditClearance:
 def audit_disagreements(completion_body: Mapping[str, Any]) -> list[AuditDisagreement]:
     """The disagreements the owner's signed audit completion records (never a caller's list)."""
     return [AuditDisagreement(str(completion_body["batch_id"]), str(e["decision"]), tuple(sorted(e.get("trials") or ())),
-                              bool(e.get("material")), str(e.get("note") or ""))
+                              bool(e.get("material")), str(e.get("note") or ""), e.get("record_version"))
             for e in completion_body.get("sampled") or () if e.get("verdict") == "DISAGREE"]
 
 
 def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
                     resolutions: Mapping[str, Mapping[str, Any]], trust: Any, *, protocol_digest: str,
-                    register_digest: str) -> AuditClearance:
+                    register_digest: str, trials: Mapping[str, Mapping[str, Any]]) -> AuditClearance:
     """C3 / E04 / re-review N01-N02. A clearance exists only when the owner has audited the batch: an
     `asmh-audit-completion/1` record signed by an ACTIVE OWNER_APPROVER key whose body covers exactly this batch
     (batch id, protocol digest, final trial-register digest, population digest, seed, the sampled decision
@@ -596,7 +619,13 @@ def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
     without a valid completion this raises. The disagreements come from that signed record only. Every MATERIAL
     disagreement blocks its trials until a resolution record signed by an OWNER_APPROVER names that exact
     disagreement (by digest): OPERATOR_UPHELD clears them; OPERATOR_OVERRULED clears only the trials it names as
-    re-validated. The clearance carries the digests it was made for; the result resolver re-checks them."""
+    re-validated. The clearance carries the digests it was made for; the result resolver re-checks them.
+
+    Scope (re-review M06): `trials` maps every trial id of the batch to {project_id, evidence (digest of its signed
+    execution record)}. A material disagreement must name trials of this batch, including the trial of the project
+    the decision was made in; an empty, unknown or incomplete scope fails closed and blocks EVERY trial of the
+    batch. A resolution binds the disagreement's decision version and the evidence digest of each affected trial;
+    evidence changed since the resolution keeps its trials blocked."""
     from asmh.evals.reviewers import OWNER_APPROVER
     c = thaw(completion) if isinstance(completion, Mapping) else None
     if c is None or c.get("format") != COMPLETION_FORMAT:
@@ -610,10 +639,18 @@ def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
     trust.verify(signer.get("identity"), OWNER_APPROVER, signer.get("key_id"), cbody, sig, "audit completion")
     blocked: set[str] = set()
     reasons = []
+    by_decision = {(_decision_id(x), x.get("record_version")): x.get("project_id") for x in batch.sample}
     for dis in audit_disagreements(cbody):
         if dis.batch_id != batch.batch_id:
             raise ValueError(f"disagreement {dis.decision} belongs to batch {dis.batch_id}, not {batch.batch_id}")
         if not dis.material:
+            continue
+        owner = {t for t, v in trials.items() if v.get("project_id") and v.get("project_id") == by_decision.get(
+            (dis.decision, dis.decision_version))}
+        if not dis.trials or not set(dis.trials) <= set(trials) or not owner & set(dis.trials):
+            reasons.append(f"{dis.decision}: the disagreement's trial scope {list(dis.trials)} is missing, unknown or "
+                           f"leaves out the trial of the decision's own project {sorted(owner)}: every trial blocked")
+            blocked |= set(trials)
             continue
         rec = resolutions.get(dis.digest)
         why = None
@@ -625,8 +662,14 @@ def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
             if r.get("format") != RESOLUTION_FORMAT or body.get("format_body") != RESOLUTION_FORMAT:
                 raise PermissionError("not an audit resolution record")
             if body.get("disagreement") != dis.digest or body.get("batch_id") != dis.batch_id \
-                    or body.get("decision") != dis.decision:
-                raise PermissionError("the resolution names another disagreement")
+                    or body.get("decision") != dis.decision or body.get("decision_version") != dis.decision_version:
+                raise PermissionError("the resolution names another disagreement or decision version")
+            affected = body.get("affected_evidence") if isinstance(body.get("affected_evidence"), Mapping) else {}
+            if sorted(affected) != sorted(dis.trials):
+                raise PermissionError("the resolution does not bind the evidence of exactly the affected trials")
+            changed = sorted(t for t in dis.trials if affected.get(t) != (trials.get(t) or {}).get("evidence"))
+            if changed:
+                raise PermissionError(f"the evidence of trials {changed} changed after the resolution")
             if body.get("outcome") not in RESOLUTION_OUTCOMES or not body.get("resolved_at"):
                 raise PermissionError("malformed resolution")
             if body.get("resolver") != signer.get("identity"):

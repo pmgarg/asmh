@@ -20,8 +20,8 @@ Human cost (EXIT 8): every human minute is accounted by kind (`HUMAN_COST_PARTS`
 * approval_review: minutes a person spent deciding approvals in the trial (measured per trial);
 * fallback_qa: minutes of human QA where exact criterion matching failed (amendment 3; measured per trial);
 * owner_audit: the owner's CR-0012 C3 audit minutes of the batch, charged to the candidate arm (F);
-* qa_preparation: the per-slice human QA pre-attestation minutes, charged to arm F and amortised evenly over the F
-  trials of that slice in the batch (amendment 3 item 5; `QA_PREPARATION_METHOD` is stated in every report).
+* qa_preparation: the per-slice human QA pre-attestation minutes, amortised evenly over the F and F-minus trials of
+  that slice in the batch (protocol v3; amendment 3 item 5; `QA_PREPARATION_METHOD` is stated in every report).
 """
 from __future__ import annotations
 
@@ -36,9 +36,24 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 
 HUMAN_COST_PARTS = ("approval_review", "fallback_qa", "owner_audit", "qa_preparation")
 PER_TRIAL_PARTS = ("approval_review", "fallback_qa")
-QA_PREPARATION_METHOD = ("human QA pre-attestation minutes of each slice are charged to arm F and amortised evenly "
-                         "over the arm F trials of that slice in the run batch (CR-0012 amendment 3 item 5)")
+QA_PREPARATION_METHOD = ("human QA pre-attestation minutes of each slice are amortised evenly over that slice's arm F "
+                         "and F-minus trials of the run batch; each arm carries its trials' share (protocol v3 "
+                         "human_steps.qa_manifest.cost, CR-0012 amendment 3 item 5)")
 GENESIS = "sha256:" + "0" * 64
+CRITERION_VERDICTS = ("PASS", "FAIL")
+
+
+def grading_result(grading: Any) -> tuple[float, float]:
+    """The primary endpoint of one graded trial (re-review M03): complete_product_success is BINARY, 1.0 only when
+    the product passed every hidden acceptance criterion the grader evaluated, else 0.0. The share of criteria passed
+    is returned beside it and is reported only as a DESCRIPTIVE coverage figure, never as the primary score.
+    `grading["criteria"]` maps criterion id -> PASS | FAIL; an empty or malformed set never succeeds (ValidationError)."""
+    crit = grading.get("criteria") if isinstance(grading, Mapping) else None
+    if not isinstance(crit, Mapping) or not crit or any(v not in CRITERION_VERDICTS for v in crit.values()) \
+            or any(not isinstance(k, str) or not k for k in crit):
+        raise ValidationError("criterion-level grading is a non-empty map of criterion id -> PASS | FAIL")
+    passed = sum(1 for v in crit.values() if v == "PASS")
+    return (1.0 if passed == len(crit) else 0.0), passed / len(crit)
 
 
 def _minutes(v: Any, what: str) -> float:
@@ -83,27 +98,103 @@ class TrialRegister:
         self.unsealed_head: str | None = None
         self.head_record: dict | None = None
         self._inventory: dict[str, Mapping[str, Any]] | None = None
+        self._prereg: str | None = None
         if preregistration is not None:
             self._bind(preregistration)
-            body = {"event": "bind", "preregistration": preregistration.digest}
-            self._append(body)
-            self._apply(body)
+            self._write({"event": "bind", "preregistration": preregistration.digest})
 
     def _bind(self, pre: Any) -> None:
         if not getattr(pre, "verified", False):
             raise PolicyDenied("a trial register binds only a verified owner preregistration (N03)")
         if pre.batch_id != self.batch_id:
             raise PolicyDenied(f"preregistration is for batch {pre.batch_id}, not {self.batch_id}")
-        self._inventory = {e["trial_id"]: e for e in pre.inventory}
+        self._inventory = {e["trial_id"]: dict(e) for e in pre.inventory}
+        self._prereg = pre.digest
 
     @property
     def sealed(self) -> bool:
         return self.head_record is not None
 
-    # ------------------------------------------------------------------ persistence
-    def _append(self, body: dict) -> None:
+    # ------------------------------------------------------------------ one rule for writes and replay (M04)
+    def _check(self, body: Mapping[str, Any]) -> None:
+        """Every line, written now or replayed from disk, passes the same checks against the state before it:
+        nothing after the seal; the binding only first and only to the expected preregistration; a start only for an
+        inventory trial, never twice and never a second trial in the same slot; a finish only for a started, open
+        trial, its execution record naming this batch, trial and the start line's hash, with valid minutes and score;
+        the seal only over the current head, with no open trial."""
+        ev = body.get("event")
         if self.head_record is not None:
-            raise PolicyDenied(f"trial register {self.batch_id} is sealed: nothing is appended after its signed head")
+            raise PolicyDenied(f"trial register {self.batch_id} is sealed: nothing follows its signed head")
+        if ev == "bind":
+            if self._lines or self.preregistration_digest is not None:
+                raise PolicyDenied("a register binds its preregistration once, on its first line")
+            if self._prereg is not None and body.get("preregistration") != self._prereg:
+                raise PolicyDenied("the register is bound to another preregistration")
+        elif ev == "start":
+            tid, slot = body.get("trial_id"), (body.get("arm"), body.get("task"), body.get("index"))
+            if self._inventory is not None and self._inventory.get(tid) != \
+                    {"trial_id": tid, "arm": slot[0], "task": slot[1], "index": slot[2]}:
+                raise PolicyDenied(f"trial {tid} {slot} is not in the preregistered inventory (N03)")
+            if self._prereg is not None and self.preregistration_digest != self._prereg:
+                raise PolicyDenied("a bound register starts trials only after its binding line")
+            if tid in self.entries:
+                raise PolicyDenied(f"trial {tid} already registered")
+            if any((e.arm, e.task, e.index) == slot for e in self.entries.values()):
+                raise PolicyDenied(f"arm {slot[0]} task {slot[1]} trial {slot[2]} already started: a rerun would "
+                                   f"discard a result")
+        elif ev == "finish":
+            e = self.entries.get(body.get("trial_id"))
+            if e is None:
+                raise PolicyDenied(f"trial {body.get('trial_id')} was never started")
+            if e.outcome is not None:
+                raise PolicyDenied(f"trial {e.trial_id} already ended ({e.outcome}): results are never replaced")
+            x = body.get("execution")
+            if x is not None:
+                b = (x.get("body") if isinstance(x, Mapping) else None) or {}
+                if b.get("trial_id") != e.trial_id or b.get("registration") != e.registration \
+                        or b.get("batch_id") != self.batch_id:
+                    raise PolicyDenied(f"the execution record is not for trial {e.trial_id} as registered")
+            if not body.get("outcome"):
+                raise ValidationError("a trial ends with an outcome")
+            s = body.get("score")
+            if body.get("infrastructure_failure"):
+                if s is not None:
+                    raise ValidationError("an infrastructure failure carries no score")
+            elif isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 1:
+                raise ValidationError("a trial that is not an infrastructure failure needs a score in [0, 1]")
+            mins = body.get("human_minutes")
+            if not isinstance(mins, Mapping) or set(mins) != set(PER_TRIAL_PARTS):
+                raise ValidationError(f"per-trial human minutes need exactly {list(PER_TRIAL_PARTS)}")
+            for k in PER_TRIAL_PARTS:
+                _minutes(mins[k], f"human_minutes.{k}")
+        elif ev == "seal":
+            if self.open_trials():
+                raise PolicyDenied(f"trials started but never ended: {self.open_trials()}")
+            rb = ((body.get("record") or {}).get("body") if isinstance(body.get("record"), Mapping) else None) or {}
+            if body.get("head") != self.head or rb.get("head") != self.head or rb.get("batch_id") != self.batch_id \
+                    or rb.get("count") != len(self):
+                raise PolicyDenied("the head record does not name this register's current head")
+        else:
+            raise PolicyDenied(f"unknown register event {ev!r}")
+
+    def _apply(self, body: Mapping[str, Any], line_hash: str) -> None:
+        ev = body["event"]
+        if ev == "bind":
+            self.preregistration_digest = body["preregistration"]
+        elif ev == "seal":
+            self.unsealed_head, self.head_record = body["head"], thaw(body["record"])
+        elif ev == "start":
+            self.entries[body["trial_id"]] = TrialEntry(body["trial_id"], body["arm"], body["task"], body["index"],
+                                                        registration=line_hash)
+        else:
+            e = self.entries[body["trial_id"]]
+            e.outcome, e.score = body["outcome"], body["score"]
+            e.infrastructure_failure, e.human_minutes = body["infrastructure_failure"], dict(body["human_minutes"])
+            e.labels = dict(body.get("labels") or {})
+            e.execution = thaw(body["execution"]) if body.get("execution") else None
+
+    def _write(self, body: dict) -> str:
+        self._check(body)
         line = {"prev": self.head, "batch_id": self.batch_id, **body}
         line["hash"] = record_digest(line)
         if self.path is not None:
@@ -113,9 +204,14 @@ class TrialRegister:
                 os.fsync(f.fileno())
         self._lines.append(line)
         self.head = line["hash"]
+        self._apply(body, line["hash"])
+        return line["hash"]
 
     @classmethod
     def load(cls, batch_id: str, path: str | os.PathLike, *, preregistration: Any = None) -> "TrialRegister":
+        """Rebuild a register from disk by replaying every line through the same checks as a write (M04): the chain,
+        then `_check` against the state before the line, then the same `_apply` (the registration digest is the
+        start line's hash). A duplicate, a line out of rule, or anything after the seal is refused."""
         reg = cls(batch_id)
         if preregistration is not None:
             reg._bind(preregistration)
@@ -125,47 +221,25 @@ class TrialRegister:
             h = line.pop("hash", None)
             if line.get("prev") != reg.head or record_digest(line) != h or line.get("batch_id") != batch_id:
                 raise PolicyDenied(f"trial register line {n} altered, removed or out of order (no silent discards)")
-            reg._apply({k: v for k, v in line.items() if k not in ("prev", "batch_id")})
+            body = {k: v for k, v in line.items() if k not in ("prev", "batch_id")}
+            try:
+                reg._check(body)
+            except (PolicyDenied, ValidationError) as e:
+                raise PolicyDenied(f"trial register line {n} breaks the register's rules: {e.detail}") from None
             reg._lines.append({**line, "hash": h})
             reg.head = h
+            reg._apply(body, h)
         if preregistration is not None and reg.preregistration_digest != preregistration.digest:
             raise PolicyDenied("the register on disk is not bound to this preregistration")
         reg.path = p
         return reg
-
-    def _apply(self, body: Mapping[str, Any]) -> None:
-        if body["event"] == "bind":
-            if self.entries or self.preregistration_digest is not None:
-                raise PolicyDenied("a register binds its preregistration once, on its first line")
-            self.preregistration_digest = body["preregistration"]
-        elif body["event"] == "seal":
-            self.unsealed_head, self.head_record = body["head"], dict(body["record"])
-        elif body["event"] == "start":
-            self.entries[body["trial_id"]] = TrialEntry(body["trial_id"], body["arm"], body["task"], body["index"],
-                                                        registration=body.get("registration", ""))
-        else:
-            e = self.entries[body["trial_id"]]
-            e.outcome, e.score = body["outcome"], body["score"]
-            e.infrastructure_failure, e.human_minutes = body["infrastructure_failure"], dict(body["human_minutes"])
-            e.labels = dict(body.get("labels") or {})
-            e.execution = dict(body["execution"]) if body.get("execution") else None
 
     # ------------------------------------------------------------------ writes
     def start(self, trial_id: str, *, arm: str, task: str, index: int) -> str:
         """Enter a trial BEFORE it runs. A second trial for the same (arm, task, index) is refused (no reruns); on a
         bound register, so is any trial that is not exactly in the preregistered inventory. Returns the start line's
         hash (the trial's registration digest)."""
-        if self._inventory is not None and self._inventory.get(trial_id) != \
-                {"trial_id": trial_id, "arm": arm, "task": task, "index": int(index)}:
-            raise PolicyDenied(f"trial {trial_id} ({arm}, {task}, {index}) is not in the preregistered inventory (N03)")
-        if trial_id in self.entries:
-            raise PolicyDenied(f"trial {trial_id} already registered")
-        if any((e.arm, e.task, e.index) == (arm, task, index) for e in self.entries.values()):
-            raise PolicyDenied(f"arm {arm} task {task} trial {index} already started: a rerun would discard a result")
-        body = {"event": "start", "trial_id": trial_id, "arm": arm, "task": task, "index": int(index)}
-        self._append(body)
-        self._apply({**body, "registration": self.head})
-        return self.head
+        return self._write({"event": "start", "trial_id": trial_id, "arm": arm, "task": task, "index": int(index)})
 
     def finish(self, trial_id: str, *, outcome: str | None = None, score: float | None = None,
                human_minutes: Mapping[str, Any] | None = None, infrastructure_failure: bool = False,
@@ -174,55 +248,36 @@ class TrialRegister:
         record) every value comes from that record and none may be given beside it; its signature is checked by the
         resolver. Without it the caller's outcome, score, minutes and labels are kept, and the trial can only ever
         reach a DESCRIPTIVE result (re-review N03)."""
-        e = self.entries.get(trial_id)
-        if e is None:
-            raise PolicyDenied(f"trial {trial_id} was never started")
-        if e.outcome is not None:
-            raise PolicyDenied(f"trial {trial_id} already ended ({e.outcome}): results are never replaced")
         if execution is not None:
             if outcome is not None or score is not None or human_minutes is not None or labels or infrastructure_failure:
                 raise ValidationError("a trial ends with its signed execution record alone: no caller values beside it")
             b = (execution.get("body") if isinstance(execution, Mapping) else None) or {}
-            if b.get("trial_id") != trial_id or b.get("registration") != e.registration \
-                    or b.get("batch_id") != self.batch_id:
-                raise PolicyDenied(f"the execution record is not for trial {trial_id} as registered")
-            outcome, score = b.get("outcome"), b.get("score")
-            infrastructure_failure, human_minutes = bool(b.get("infrastructure_failure")), b.get("human_minutes") or {}
+            outcome = b.get("outcome")
+            score = None if b.get("infrastructure_failure") else grading_result(b.get("grading"))[0]
+            infrastructure_failure, human_minutes = bool(b.get("infrastructure_failure")), b.get("human_minutes")
             labels = {"isolation": str(b.get("isolation")), "model": str(b.get("model"))}
-        if human_minutes is None:
-            raise ValidationError("a trial ends with its per-trial human minutes")
-        if not outcome:
-            raise ValidationError("a trial ends with an outcome")
-        if infrastructure_failure:
-            score = None
-        elif isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 1:
-            raise ValidationError("a trial that is not an infrastructure failure needs a score in [0, 1]")
+        human_minutes = human_minutes or {}
         missing = [k for k in PER_TRIAL_PARTS if k not in human_minutes]
         extra = sorted(set(human_minutes) - set(PER_TRIAL_PARTS))
         if missing or extra:
             raise ValidationError(f"per-trial human minutes need exactly {list(PER_TRIAL_PARTS)} "
                                   f"(missing {missing}, unknown {extra})")
         mins = {k: _minutes(human_minutes[k], f"human_minutes.{k}") for k in PER_TRIAL_PARTS}
+        if infrastructure_failure:
+            score = None
         body = {"event": "finish", "trial_id": trial_id, "outcome": outcome,
-                "score": None if score is None else float(score), "infrastructure_failure": bool(infrastructure_failure),
+                "score": score if score is None or isinstance(score, bool) or not isinstance(score, (int, float))
+                else float(score), "infrastructure_failure": bool(infrastructure_failure),
                 "human_minutes": mins, "labels": {str(k): str(v) for k, v in (labels or {}).items()}}
         if execution is not None:
             body["execution"] = thaw(execution)
-        self._append(body)
-        self._apply(body)
+        self._write(body)
 
     def seal(self, head_record: Mapping[str, Any]) -> None:
         """Close the register with the evaluation service's signed head record (asmh.evals.results
         register_head_body over `head`). Refused while a trial is open or when the record names another head; the
         resolver checks its signature. Nothing is appended afterwards."""
-        if self.open_trials():
-            raise PolicyDenied(f"trials started but never ended: {self.open_trials()}")
-        b = (head_record.get("body") if isinstance(head_record, Mapping) else None) or {}
-        if b.get("head") != self.head or b.get("batch_id") != self.batch_id or b.get("count") != len(self):
-            raise PolicyDenied("the head record does not name this register's current head")
-        body = {"event": "seal", "head": self.head, "record": thaw(head_record)}
-        self._append(body)
-        self._apply(body)
+        self._write({"event": "seal", "head": self.head, "record": thaw(head_record)})
 
     # ------------------------------------------------------------------ reads
     def open_trials(self) -> list[str]:
@@ -247,29 +302,23 @@ class TrialRegister:
     def human_minutes(self, arm: str, *, candidate: str = "F", audit_minutes: float = 0.0,
                       qa_preparation_by_slice: Mapping[str, float] | None = None,
                       slice_of_task: Mapping[str, str] | None = None) -> dict[str, float]:
-        """The arm's human minutes by kind (HUMAN_COST_PARTS). Audit and QA preparation go to the candidate arm only;
-        QA preparation of a slice is charged once, amortised over the candidate's trials of that slice."""
+        """The arm's human minutes by kind (HUMAN_COST_PARTS). Owner audit goes to the candidate arm only. QA
+        preparation of a slice is amortised evenly over that slice's candidate AND F-minus trials (the arms with human
+        steps; protocol v3 human_steps.qa_manifest.cost), so each of those arms carries its trials' share."""
         mine = [e for e in self.entries.values() if e.arm == arm]
         out = {k: sum(float(e.human_minutes.get(k, 0.0)) for e in mine) for k in PER_TRIAL_PARTS}
         out["owner_audit"] = _minutes(audit_minutes, "audit_minutes") if arm == candidate else 0.0
-        prep = 0.0
-        if arm == candidate:
-            slices = {(slice_of_task or {}).get(e.task) for e in mine}
-            for sid, m in (qa_preparation_by_slice or {}).items():
-                if sid in slices:
-                    prep += _minutes(m, f"qa_preparation_by_slice.{sid}")
-        out["qa_preparation"] = prep
+        per = self.per_trial_qa_preparation(candidate=candidate, qa_preparation_by_slice=qa_preparation_by_slice or {},
+                                            slice_of_task=slice_of_task or {})
+        out["qa_preparation"] = sum(per.get(e.trial_id, 0.0) for e in mine)
         return out
 
     def per_trial_qa_preparation(self, *, candidate: str = "F", qa_preparation_by_slice: Mapping[str, float],
                                  slice_of_task: Mapping[str, str]) -> dict[str, float]:
-        """The amortised QA preparation minutes per candidate trial (reported with QA_PREPARATION_METHOD)."""
-        by_slice: dict[str, list[str]] = {}
-        for e in self.entries.values():
-            if e.arm == candidate and slice_of_task.get(e.task) is not None:
-                by_slice.setdefault(slice_of_task[e.task], []).append(e.trial_id)
-        return {t: _minutes(qa_preparation_by_slice.get(s, 0.0), "qa_preparation") / len(ts)
-                for s, ts in by_slice.items() for t in ts}
+        """The amortised QA preparation minutes per trial of the candidate and its F-minus ablations (reported with
+        QA_PREPARATION_METHOD)."""
+        return qa_preparation_shares([(e.trial_id, e.arm, e.task) for e in self.entries.values()],
+                                     qa_preparation_by_slice, slice_of_task, candidate=candidate)
 
     def label_problems(self, arm: str, required: Mapping[str, str]) -> list[str]:
         """Trials of `arm` whose evidence labels are not the required ones (e.g. isolation MICROVM, model PROVIDER):
@@ -291,6 +340,25 @@ class TrialRegister:
         return len(self.entries)
 
 
+def human_step_arm(arm: str, candidate: str = "F") -> bool:
+    """The arms whose loop has human steps (protocol v3 human_steps.arms: F and F-minus)."""
+    return arm == candidate or arm.startswith(candidate + "-")
+
+
+def qa_preparation_shares(trials: Any, qa_preparation_by_slice: Mapping[str, float],
+                          slice_of_task: Mapping[str, str], *, candidate: str = "F") -> dict[str, float]:
+    """trial id -> its share of its slice's QA pre-attestation minutes: each slice's minutes divided evenly over that
+    slice's trials of the candidate and of every F-minus arm in the batch (protocol v3: "amortised evenly over that
+    slice's arm F and F-minus trials of the run batch"). `trials`: (trial_id, arm, task) tuples."""
+    by_slice: dict[str, list[str]] = {}
+    for tid, arm, task in trials:
+        sid = slice_of_task.get(task)
+        if human_step_arm(arm, candidate) and sid is not None:
+            by_slice.setdefault(sid, []).append(tid)
+    return {t: _minutes(qa_preparation_by_slice.get(s, 0.0), "qa_preparation") / len(ts)
+            for s, ts in by_slice.items() for t in ts}
+
+
 def require_parts(minutes: Mapping[str, Any] | None, what: str) -> list[str]:
     """Problems with a human cost breakdown: every HUMAN_COST_PARTS kind present, finite and >= 0."""
     if not isinstance(minutes, Mapping):
@@ -306,5 +374,5 @@ def require_parts(minutes: Mapping[str, Any] | None, what: str) -> list[str]:
 
 REQUIRED_LABELS = {"isolation": "MICROVM", "model": "PROVIDER"}       # what a qualified arm F trial ran under
 
-__all__ = ["REQUIRED_LABELS", "HUMAN_COST_PARTS", "PER_TRIAL_PARTS", "QA_PREPARATION_METHOD", "TrialEntry", "TrialRegister",
+__all__ = ["human_step_arm", "qa_preparation_shares", "CRITERION_VERDICTS", "grading_result", "REQUIRED_LABELS", "HUMAN_COST_PARTS", "PER_TRIAL_PARTS", "QA_PREPARATION_METHOD", "TrialEntry", "TrialRegister",
            "require_parts"]

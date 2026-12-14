@@ -488,7 +488,8 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     res_problems: list[str] = []
     if resolved is not None:
         if not getattr(resolved, "verified", False):
-            raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch")
+            raise PolicyDenied("analysis refused: the resolved batch was not built by asmh.evals.results.resolve_batch "
+                               "or changed after it was (M05)")
         if scores is not None and thaw(scores) != thaw(resolved.scores):
             raise PolicyDenied("analysis refused: the scores differ from the resolved trial executions (N03)")
         check_records_match(resolved, records)
@@ -542,6 +543,11 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
                                     mmi=a["mmi"], qualification=q)
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
+            # M03: the primary endpoint is binary per trial; the share of criteria passed is reported apart, DESCRIPTIVE
+            "criterion_coverage": ({x: {"analysis": "DESCRIPTIVE",
+                                        "mean": fmean(_task_means(p, x, thaw(resolved.coverage[x]), tasks if x in arms
+                                                                  else list(abl[x]["tasks"])).values())}
+                                    for x in [*arms, *abl]} if resolved is not None else None),
             "review_rate_sensitivity": rate_sensitivity(p, records, [*arms, *abl]),
             "trials": ({"register_digest": resolved.register_digest, "batch_id": resolved.batch_id,
                         "count": resolved.count, "by_outcome": thaw(resolved.outcomes), "label_problems": labels,

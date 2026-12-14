@@ -79,10 +79,16 @@ def qualified(p: dict, sid: str, **over) -> SliceQualification:
 REGISTER_DIGEST = "sha256:" + "e" * 64
 
 
-def audit_log(n: int = 12) -> list:
-    """An operator decision population of `n` approvals (ids apr_0 .. apr_<n-1>)."""
+# the trials of the audited test batch: trial id -> its project and the digest of its signed execution record (M06)
+TRIALS = {t: {"project_id": f"prj_{t}", "evidence": "sha256:" + f"{i + 1:x}" * 64}
+          for i, t in enumerate(("t1", "t2", "t3", "trial-1"))}
+
+
+def audit_log(n: int = 12, project: str = "prj_t1") -> list:
+    """An operator decision population of `n` approvals (ids apr_0 .. apr_<n-1>), all in the project of trial t1."""
     from asmh.evals.operator import OperatorDecision
-    return [OperatorDecision(f"apr_{i}", "SPEC", "GRANT", {}, "sha256:x") for i in range(n)]
+    return [{**OperatorDecision(f"apr_{i}", "SPEC", "GRANT", {}, "sha256:x").as_dict(), "project_id": project}
+            for i in range(n)]
 
 
 def signed_completion(batch, verdicts=None, *, protocol_digest_=None, register=REGISTER_DIGEST, auditor="Prateek",
@@ -109,12 +115,12 @@ def cleared(blocking: bool = False, p=None, register=REGISTER_DIGEST):
     """The owner audit clearance of a batch (CR-0012 C3, N01): the owner audited the sample and agreed, or
     disagreed materially with one decision and nothing resolved it."""
     from asmh.evals.operator import audit_clearance, audit_sample
-    batch = audit_sample(audit_log(), batch_id="batch-1")
+    batch = audit_sample(audit_log(project="prj_trial-1"), batch_id="batch-1")
     first = batch.sample[0]["approval_id"]
     v = {first: {"verdict": "DISAGREE", "material": True, "trials": ["trial-1"]}} if blocking else {}
     pd = protocol_digest(p or load_protocol())
     return audit_clearance(batch, signed_completion(batch, v, protocol_digest_=pd, register=register), {}, trust(),
-                           protocol_digest=pd, register_digest=register)
+                           protocol_digest=pd, register_digest=register, trials=TRIALS)
 
 
 def all_qualified(p: dict) -> dict:
@@ -397,7 +403,7 @@ def test_acceptance_only_with_review_bound_to_this_digest():
     assert analyse(p, sc, _records(p), review=stale,
                    qualifications=all_qualified(p))["qualification"] == "DESCRIPTIVE"
     from tests.dev.test_trial_results import World
-    close = World(p, score=lambda e: 0.52 if e["arm"] == "F" else 0.5).seal().resolve()
+    close = World(p, grade=lambda e: 4).seal().resolve()      # every arm completes every trial: no difference
     r = analyse(p, None, None, resolved=close, review=good, qualifications=all_qualified(p))
     assert r["qualification"] == "ACCEPTANCE" and all(c.verdict == "NO_DIFFERENCE" for c in r["comparisons"])
 
