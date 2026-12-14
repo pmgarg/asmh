@@ -18,6 +18,7 @@ from asmh.schemas.models_index import model_for
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "asmh" / "schemas" / "examples"
+SKELETON_MARK = "SKELETON: every operation refuses"
 
 
 def _public_functions(mod) -> set[str]:
@@ -65,16 +66,18 @@ def check_records(module_name: str) -> None:
 
 
 def check_not_wired(skeleton_modules: list[str]) -> None:
-    """No module under asmh/ other than the skeletons themselves imports a skeleton module."""
+    """No module under asmh/ other than skeleton modules (of any phase; marked SKELETON_MARK in their docstring)
+    imports one of `skeleton_modules`."""
     skel = set(skeleton_modules)
     offenders = []
     for f in sorted((ROOT / "asmh").rglob("*.py")):
         rel = f.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
         if rel.endswith(".__init__"):
             rel = rel[: -len(".__init__")]
-        if rel in skel:
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        if rel in skel or SKELETON_MARK in (ast.get_docstring(tree) or ""):
             continue
-        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+        for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
