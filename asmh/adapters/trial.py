@@ -36,8 +36,8 @@ from asmh.adapters import middleware
 from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
 from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
-from asmh.adapters.container.stores import expected_workspace
-from asmh.adapters.runflow import record_model_provenance
+from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
+from asmh.adapters.runflow import record_model_provenance, record_run_context, run_checkpointer
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
@@ -268,8 +268,13 @@ class PiTrial:
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
                                  workspace=self._workspace, clock=self.clock,
-                                 checkpoint_context=self.bundles.find)
+                                 checkpoint_context=self.bundles.find, started=record_run_context(cp.engine))
         self.request_builder = builder
+        # batch 22: a control-plane suspension (consultation T07) first checkpoints the run (checkpoint_current)
+        self.checkpoint = run_checkpointer(cp.engine, cp.checkpoints.write, workspace_path_of=self.run_workspace_path)
+        reqs = getattr(cp, "requirements", None)
+        if reqs is not None and getattr(reqs, "checkpoint", None) is None:     # until A composes the port
+            reqs.checkpoint = self.checkpoint
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
                                        request_builder=builder)
         # C1: start/resume refuse an unqualified runtime at the manager (set here until A's runtime_path takes it)
@@ -403,6 +408,19 @@ class PiTrial:
         has no network and no mount of the project repository, so a run never pushes: the integration side fetches a
         candidate commit from here (`git fetch <this path> <commit>`)."""
         return self.root / "projects" / project_id
+
+    def run_workspace_path(self, run_id: str) -> Path | None:
+        """Host path of a run's work tree (the adapter mounts <root>/<ref>), or None when the run has none to
+        checkpoint: a store-profile run (CR-0014: its working directory is a read-only input store, not a Git tree)
+        or a ref that is not a Git work tree under this trial's root."""
+        ws = self.workspace_of(run_id)
+        ref = ws.get("ref") or ""
+        if ref in set(PRIMARY_STORE.values()):
+            return None
+        path = (self.root / ref).resolve()
+        if not path.is_relative_to(self.root.resolve()) or not (path / ".git").exists():
+            return None
+        return path
 
     def _ref_of_run(self, run_id: str) -> str:
         return self.workspace_of(run_id)["ref"]

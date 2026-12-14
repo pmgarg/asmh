@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Protocol
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Unavailable, ValidationError,
                            new_id, refusal, thaw)
 from asmh.policy.api import ApiAuthorizer, Authorized, HumanToken, Operation, RunToken, operations
+from asmh.req.api import request_ref_of
 
 PROBLEM_JSON = "application/problem+json"
 CANCEL_RUNNING = ("LEASED", "RUNNING", "VERIFYING")        # K2 T19; any other cancellable state is T18
@@ -305,7 +306,7 @@ class ApiApp:
         tid = {"INTAKE": "P01", "OPERATIONS": "P15"}.get(proj.state)
         if tid is None:
             raise ValidationError(f"a request can be accepted only in INTAKE or OPERATIONS, not {proj.state}")
-        self.engine.put_record("project_request", r.entity_id, {**thaw(r.data), "status": "ACCEPTED",
+        accepted = self.engine.put_record("project_request", r.entity_id, {**thaw(r.data), "status": "ACCEPTED",
                                                                 "accepted_by": req.actor,
                                                                 "comment": req.body.get("comment", "")},
                                project_id=req.project_id, actor=req.actor, expected_version=r.version,
@@ -314,7 +315,7 @@ class ApiApp:
         first = owners[0] if owners else None
         owner = (first.get("id") if isinstance(first, Mapping) else first) or req.actor["id"]
         self.engine.record_data("project", proj.entity_id,
-                                {"request_ref": {"id": r.entity_id, "version": r.version + 1},
+                                {"request_ref": request_ref_of(accepted),        # K5 artifactRef
                                  "request_accepted": True, "owner": proj.data.get("owner") or owner},
                                 expected_version=proj.version, project_id=req.project_id, actor=req.actor,
                                 note="accepted request recorded (P01/P15 guard request_accepted reads it)")
