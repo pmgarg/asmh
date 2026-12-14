@@ -4835,7 +4835,9 @@
     "tests/dev/test_verify_build_jobs.py",
     "tests/dev/test_verify_system.py",
     "governance/handoffs/phase1-ws-d-batch-44.md",
-    "tests/dev/test_verify_product_deps.py"
+    "tests/dev/test_verify_product_deps.py",
+    "governance/handoffs/phase1-ws-d-batch-46.md",
+    "tests/dev/test_evidence_obligation_id.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4884,11 +4886,12 @@
     "tests/dev/test_verify_system.py::test_a_failing_integrated_candidate_is_a_failed_system_verification",
     "tests/dev/test_verify_product_deps.py::test_admitted_dependencies_are_installed_by_the_controller_and_used_by_every_step",
     "tests/dev/test_verify_product_deps.py::test_dependencies_that_are_not_admitted_fail_the_build_and_nothing_passes",
-    "tests/dev/test_verify_product_deps.py::test_a_candidate_without_a_declaration_never_calls_the_installer"
+    "tests/dev/test_verify_product_deps.py::test_a_candidate_without_a_declaration_never_calls_the_installer",
+    "tests/dev/test_evidence_obligation_id.py::test_the_obligation_id_is_signed_and_matches_the_returned_map"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-44",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-44.md"
+    "branch": "phase1/ws-d-batch-46",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-46.md"
    },
    "note": "batch 44 (review CP16-04): the candidate's asmh.deps.json is installed only by B's dependency controller outside the candidate; no installer/refused/malformed/shipped .asmh-deps -> build FAIL INSTALL_FAILED; IMPLEMENTED until exact-commit CI",
    "integration_pending": [
