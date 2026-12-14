@@ -24,6 +24,7 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
+from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import thaw
 
@@ -173,6 +174,9 @@ class ProtectedSources:
         if decl is None and self.require_declaration:
             raise PolicyDenied(f"evaluation project {pid} has no protected-input declaration (record:protected_inputs):"
                                " its QA reference and grader material are unbound (C4)")
+        if decl is not None and self.require_declaration and decl["data"].get("format") != DECLARATION_FORMAT:
+            raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration was not resolved from "
+                               "authenticated records (asmh.context declare_protected_inputs_from_records, CP16-06)")
         for name, fn in (("qa_reference_criteria", self.qa_reference_of), ("grader_material", self.grader_material_of)):
             got = fn(pid)
             if got is None:
@@ -184,7 +188,9 @@ class ProtectedSources:
                                    f"declared (record:protected_inputs v{decl['version']}) (C4)")
             out[name] = got
         self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
-                             "declaration": None if decl is None else {"id": pid, "version": decl["version"]}}
+                             "declaration": None if decl is None else {
+                                 "id": pid, "version": decl["version"],
+                                 "digest": decl["data"].get("declaration_digest")}}
         return out
 
     def _manifest(self, ps: Any, pid: str) -> dict[str, Any]:
