@@ -42,11 +42,13 @@ are graded only on admitted hidden tests by the trial runner (runner.py) and exi
 evidence (exit_report.py)."""
 from __future__ import annotations
 
+import hashlib
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs
 from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, PolicyDenied, evaluation_of, thaw
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
@@ -147,7 +149,8 @@ class Conductor:
                  human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
                  human_wait_s: float | None = None,
                  provenance: Callable[[str], Mapping[str, str]] | None = None,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None,
+                 protected_inputs: Callable[[str], tuple[Sequence[Any], Sequence[Any]]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -164,11 +167,17 @@ class Conductor:
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
         self._tokens: dict[str, Any] = {}
+        # re-review CP15 (C4): project -> (QA reference criteria, grader material) of the slice's held-out inputs,
+        # read on the evaluation side. Only counts and digests are declared (record:protected_inputs); every context
+        # scan of the project must then read exactly this material, and an evaluation trial refuses a project
+        # without the declaration.
+        self.protected_inputs = protected_inputs
 
     # ------------------------------------------------------------------------------------------------ the loop
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
+        self._declare_protected_inputs()
         lim = self._durable_limits()
         if lim is not None:                     # M08: a restart continues the trial's counts, never resets them
             rec.rounds, rec.human_wait_s = int(lim["rounds"]), float(lim["human_wait_used_s"])
@@ -227,6 +236,29 @@ class Conductor:
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
             return self._end(rec)
+
+    def _declare_protected_inputs(self) -> None:
+        """Declare the project's held-out protected inputs before any work (C4). A restart with the material already
+        declared changes nothing; other material is a new version of the declaration."""
+        if self.protected_inputs is None:
+            return
+        qa, grader = self.protected_inputs(self.project_id)
+        qa, grader = list(qa), list(grader)
+
+        def digest(items: list[Any]) -> dict[str, Any]:       # C's declaration format: count + digest per source
+            h = hashlib.sha256()
+            for x in items:
+                h.update(hashlib.sha256(x if isinstance(x, (bytes, bytearray)) else str(x).encode()).digest())
+            return {"count": len(items), "digest": "sha256:" + h.hexdigest()}
+
+        want = {"qa_reference_criteria": digest(qa), "grader_material": digest(grader)}
+        with self.cp.engine.store.read() as u:
+            cur = u.projections.get(f"record:{PROTECTED_DECLARATION}", self.project_id)
+        if cur is not None and all(thaw(cur.data).get(k) == v for k, v in want.items()):
+            return
+        nxt = 1 if cur is None else cur.version + 1
+        declare_protected_inputs(self.cp.engine, self.project_id, qa_reference=qa, grader_material=grader,
+                                 actor=CONDUCTOR, idempotency_key=f"protected-inputs:{self.project_id}:v{nxt}")
 
     def trial_started_at(self) -> datetime | None:
         """When the trial began, from committed state: the time of the project's first event."""

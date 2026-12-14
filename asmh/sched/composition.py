@@ -812,12 +812,14 @@ class ControlPlane:
         vc.register(self.dispatcher)
         return vc
 
-    def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any
-                     ) -> AdapterManager:
-        """C's runtime path: the adapter manager over committed runs, owning the runtime outbox effects."""
+    def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any,
+                     qualification_of: Callable[[Any], str | None] | None = None) -> AdapterManager:
+        """C's runtime path: the adapter manager over committed runs, owning the runtime outbox effects.
+        `qualification_of(adapter)` -> why the runtime is not qualified in this composition, or None (re-review
+        CP15 / C1: start and resume refuse an unqualified runtime at the execution boundary itself)."""
         manager = AdapterManager(adapters=adapters, runs=EngineRuns(store=self.store, engine=self.engine,
                                                                     request_builder=request_builder),
-                                 sandbox=sandbox, probes=probes)
+                                 sandbox=sandbox, probes=probes, qualification_of=qualification_of)
         register_runtime_effects(self.dispatcher, manager, self.store)
         return manager
 

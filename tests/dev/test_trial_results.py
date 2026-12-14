@@ -784,3 +784,31 @@ def test_a_microvm_verification_never_qualifies_agent_runs_that_were_not(p, deta
     res = w.resolve()
     assert any("execution isolation" in x and why in x for x in res.problems), res.problems[:3]
     assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
+
+
+def test_the_conductor_declares_the_held_out_protected_inputs_before_any_work():
+    """Re-review CP15 (C4): the evaluation side declares the slice's QA reference criteria and grader material
+    (counts and digests only) for the project before the trial's first round; a restart with the same material adds
+    no version, other material is a new version that later context scans must match."""
+    from asmh.context.api import PROTECTED_DECLARATION
+    from asmh.evals.conductor import Conductor
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    pid = _pid("protected-inputs")
+    material = {"qa": ["criterion one", "criterion two"], "grader": [b"hidden test body"]}
+    c = Conductor(SimpleNamespace(engine=eng), pid, human=None,
+                  protected_inputs=lambda p: (material["qa"], material["grader"]))
+
+    def declared():
+        with eng.store.read() as u:
+            return u.projections.get(f"record:{PROTECTED_DECLARATION}", pid)
+
+    c._declare_protected_inputs()
+    first = declared()
+    assert first is not None and first.version == 1
+    assert first.data["qa_reference_criteria"]["count"] == 2 and first.data["grader_material"]["count"] == 1
+    assert "criterion one" not in json.dumps(thaw(first.data))          # digests only, never the material
+    c._declare_protected_inputs()                                       # restart, same material
+    assert declared().version == 1
+    material["grader"] = [b"hidden test body", b"another"]
+    c._declare_protected_inputs()
+    assert declared().version == 2 and declared().data["grader_material"]["count"] == 2
