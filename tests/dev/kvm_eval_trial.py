@@ -83,10 +83,14 @@ def _diagnostics(p, work: Path) -> dict:
             out["isolation"] = {r.entity_id: {k: thaw(r.data).get(k) for k in ("status", "error", "exit_code",
                                                                               "firecracker_exit")}
                                 for r in u.projections.list("record:run_isolation")}
-            out["events"] = [{"type": e.type, "subject": thaw(e.envelope.get("subject")),
-                              "payload": json.dumps(thaw(e.payload), default=str)[:600]}
-                             for e in u.events.since(0) if e.type.startswith(("runtime.", "sandbox.", "outbox."))
-                             or "error" in e.type or "fail" in e.type][-60:]
+            runs = {r.entity_id for r in u.projections.list("execution_run")}
+            out["run_events"] = {r: [{"type": e.type, "payload": json.dumps(thaw(e.payload), default=str)[:1500]}
+                                     for e in u.events.since(0)
+                                     if (thaw(e.envelope.get("subject")) or {}).get("id") == r][-12:]
+                                 for r in sorted(runs)}
+            out["outbox"] = [{"effect": i.effect, "state": i.state, "attempts": i.attempts,
+                              "last_error": (i.last_error or "")[:1500]}
+                             for i in u.outbox.items() if i.last_error or i.state != "DONE"][-20:]
     except Exception as e:                       # diagnostics never hide the original failure
         out["store_error"] = repr(e)
     out["consoles"] = {str(c.relative_to(work)): c.read_bytes()[-3000:].decode(errors="replace")
