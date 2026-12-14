@@ -3,8 +3,10 @@
  "phase": 1,
  "authorised_phases": [
   0,
-  1
+  1,
+  2
  ],
+ "authorised_phases_note": "Phase 2 authorised by the owner on 2026-12-14 16:21 UTC ('go phase 2', workstream A thread): phase 2 work runs on phase2/ws-w1..w4-* branches in parallel with phase 1 and merges to main only after phase 1 is accepted. Phases 3-8 are not authorised: skeleton/phase<N>-* branches carry plans and fail-closed skeletons only and change no ledger entry.",
  "plan_doc": "https://claude.ai/artifact/BoRZJQCtT23amsHrMLMWmJ",
  "workstreams": {
   "A": {
