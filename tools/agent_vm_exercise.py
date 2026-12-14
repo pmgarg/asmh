@@ -50,6 +50,7 @@ except OSError as e:
     cell("rootfs_read_only", e.errno == 30, e)
 try:
     with open("/workspace/from-guest.txt", "w") as f: f.write("written in the microVM\n")
+    os.remove("/workspace/stale.txt")
     cell("workspace_rw", True)
 except OSError as e:
     cell("workspace_rw", False, e)
@@ -125,7 +126,7 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
             ws, bundle, sock = work / tag / "ws", work / tag / "bundle", work / tag / "sock"
             for d in (ws, bundle, sock):
                 d.mkdir(parents=True)
-            (ws / "stale.txt").write_text("replaced by the guest's tree\n")
+            (ws / "stale.txt").write_text("deleted by the guest: the deletion must come back too\n")
             (bundle / "bundle.txt").write_text("bundle\n")
             servers = [echo_server(sock / f"{n}.sock", n) for n in ("control", "model")]
             cfg = work / tag / "config.json"
