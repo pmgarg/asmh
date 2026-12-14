@@ -10,7 +10,7 @@ tests are synthetic. Phase 1 is not claimed complete.
 - Composed refs (plan rule 7, byte-identical): D `phase1/ws-d-cp24c` 8503d1a (CP16-01 producer side, CP16-04 merge
   boundary, CP16-05 typed records), C `phase1/ws-c-cp14v` 00763e2 (CP16-06), A core `phase1/ws-a-cp16` 13f0d63,
   governance `governance/phase1-controls` (qualify-slice and real-model-trial workflows, budget, phase plan), B
-  `phase1/ws-b-cp32` 092244e (CP16-04, CP16-05; B's handoff `phase1-ws-b-review-16.md`).
+  `phase1/ws-b-cp33` 265f818 (CP16-04, CP16-05; B's handoff `phase1-ws-b-review-16.md`).
 - Owner-, B-, C- and D-owned registers: `phase1-ws-b-review-16.md`, `phase1-ws-c-batch-21.md`,
   `phase1-ws-d-batch-42.md`, `phase1-ws-d-batch-43.md`.
 
