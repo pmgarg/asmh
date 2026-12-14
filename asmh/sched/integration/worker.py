@@ -43,8 +43,8 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, new_id, thaw
-from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, IntegrationController, MergeChecks,
-                                               is_dependency_manifest)
+from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
+                                               IntegrationController, MergeChecks, is_dependency_manifest)
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
@@ -52,6 +52,8 @@ from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolve
 from asmh.verify.api import design_compilation as _compilation
 
 INTENT_DONE = ("CONFIRMED", "RECONCILED")
+# K6 subject of the merge-boundary dependency re-check (B's policy fixtures use the same shape for this controller)
+MERGE_SUBJECT = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "role": "integration_controller"}
 INTENT_FAILED = ("ABORTED", "MISMATCH")
 
 
@@ -73,7 +75,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  undeclared_dependencies_of: Callable[[str, str], list] | None = None,
                  constraint_graph_of: Callable[[str, str], str | None] | None = None,
                  host_of: Callable[[str], Any] | None = None, target_branch: str = "main",
-                 dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None) -> MergeChecks:
+                 dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
+                 dependency_subject: Mapping | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -201,14 +204,16 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                            "(fail closed)"), None
         return True, "the current design declares no product interface: nothing runnable to validate", None
 
-    def dependencies(task_id: str, tree: str) -> list:
+    def dependencies(task_id: str, tree: Any) -> list:
         """Review CP16-04: B's dependency controller on the EXACT merge tree (``dependency_check_of(pid)`` ->
-        ``merge_check(tree, subject=...)``); [] = every declared dependency is admitted."""
+        ``merge_check(tree_dir, subject=...)``; the controller exports the tree); [] = every declared dependency is
+        admitted. The K6 subject is the integration controller's (``dependency_subject`` overrides it)."""
         pid = (data(task_id) or {}).get("project_id")
         check = dependency_check_of(pid) if pid else None
         if check is None:
             return [f"no dependency controller for project {pid!r}: the merge tree cannot be checked (fail closed)"]
-        return list(check(tree, subject={"kind": "task", "id": task_id, "project_id": pid}))
+        subject = dict(dependency_subject or MERGE_SUBJECT, task_id=task_id)
+        return list(check(tree, subject=subject))
 
     return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,

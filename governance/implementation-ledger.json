@@ -4833,7 +4833,9 @@
     "governance/handoffs/phase1-ws-d-batch-27.md",
     "tests/dev/test_verify_worker.py",
     "tests/dev/test_verify_build_jobs.py",
-    "tests/dev/test_verify_system.py"
+    "tests/dev/test_verify_system.py",
+    "governance/handoffs/phase1-ws-d-batch-44.md",
+    "tests/dev/test_verify_product_deps.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4846,7 +4848,8 @@
    "code_refs": [
     "asmh/verify/service.py",
     "asmh/verify/build_jobs.py",
-    "asmh/verify/system.py"
+    "asmh/verify/system.py",
+    "asmh/verify/product_deps.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_service.py::test_freeze_is_exact_commit_read_only_and_tamper_evident",
@@ -4878,13 +4881,16 @@
     "tests/dev/test_verify_build_jobs.py::test_an_unsupported_claim_is_a_gap_and_t12_is_refused",
     "tests/dev/test_verify_build_jobs.py::test_missing_inputs_leave_the_request_waiting_with_nothing_recorded",
     "tests/dev/test_verify_system.py::test_system_run_signs_current_pass_evidence_for_every_in_scope_criterion",
-    "tests/dev/test_verify_system.py::test_a_failing_integrated_candidate_is_a_failed_system_verification"
+    "tests/dev/test_verify_system.py::test_a_failing_integrated_candidate_is_a_failed_system_verification",
+    "tests/dev/test_verify_product_deps.py::test_admitted_dependencies_are_installed_by_the_controller_and_used_by_every_step",
+    "tests/dev/test_verify_product_deps.py::test_dependencies_that_are_not_admitted_fail_the_build_and_nothing_passes",
+    "tests/dev/test_verify_product_deps.py::test_a_candidate_without_a_declaration_never_calls_the_installer"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-27",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
+    "branch": "phase1/ws-d-batch-44",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-44.md"
    },
-   "note": "batch 20: ControlPlane.verification() is the T12 producer end to end (real Docker verifier, black-box CONTROLLER_OBSERVED evidence signed into B's store, composed T12/T13/T19 guards); candidate commit + CI to be recorded | batch 27: VerificationController.work(project_id) worker turn; settle_non_build records the empty C13.2 set of non-build kinds; verification_outcome follows the reference kernel for an empty non-build set",
+   "note": "batch 44 (review CP16-04): the candidate's asmh.deps.json is installed only by B's dependency controller outside the candidate; no installer/refused/malformed/shipped .asmh-deps -> build FAIL INSTALL_FAILED; IMPLEMENTED until exact-commit CI",
    "integration_pending": [
     {
      "with": "B",
@@ -4989,6 +4995,21 @@
      "with": "A+B",
      "item": "compose SystemVerification(engine, verifier, publisher, clock).work(pid, system_job=system_jobs(...)) as a conductor worker; system_evidence(...) into system_evidence_current (P12), system_failed into system_verification_failed (P11); P10 needs B's verifies trace links (trace_report_complete)",
      "exercise": "checkpoint trial: project reaches VERIFICATION and P12's system_evidence_current holds"
+    },
+    {
+     "with": "A+B",
+     "item": "CP16-04 build environment: compose VerifierService(..., dependencies=cp.dependency_controller(pid).install) per project once B's controller is on main",
+     "exercise": "a candidate with an admitted asmh.deps.json verified on the composed control plane before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-44",
+      "code": [
+       "asmh/verify/product_deps.py:install_declared",
+       "asmh/verify/service.py:VerifierService.verify"
+      ],
+      "tests": [
+       "tests/dev/test_verify_product_deps.py"
+      ]
+     }
     }
    ],
    "evidence_scope": "COMPONENT",
@@ -6751,7 +6772,8 @@
     "governance/handoffs/phase1-ws-d-batch-28.md",
     "governance/handoffs/phase1-ws-d-batch-31.md",
     "governance/handoffs/phase1-ws-d-batch-43.md",
-    "tests/dev/test_merge_dependency_admission.py"
+    "tests/dev/test_merge_dependency_admission.py",
+    "governance/handoffs/phase1-ws-d-batch-44.md"
    ],
    "independent_review": null,
    "requirements": [
@@ -6802,11 +6824,13 @@
     "tests/dev/test_merge_dependency_admission.py::test_without_a_dependency_controller_any_declaration_in_the_merge_tree_is_refused",
     "tests/dev/test_merge_dependency_admission.py::test_the_composed_dependency_controller_sees_the_exact_merge_tree_and_its_problems_refuse",
     "tests/dev/test_merge_dependency_admission.py::test_merge_with_admitted_dependencies_then_a_revoked_admission_stops_the_call_at_i01",
-    "tests/dev/test_merge_dependency_admission.py::test_unadmitted_dependencies_are_never_authorised"
+    "tests/dev/test_merge_dependency_admission.py::test_unadmitted_dependencies_are_never_authorised",
+    "tests/dev/test_merge_dependency_admission.py::test_export_tree_writes_exactly_the_tree_into_an_empty_directory",
+    "tests/dev/test_merge_dependency_admission.py::test_a_dependency_check_that_raises_refuses_the_merge"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-43",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-43.md"
+    "branch": "phase1/ws-d-batch-44",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-44.md"
    },
    "integration_pending": [
     {

@@ -7,6 +7,7 @@ stand-in for B's (its own tests are B's); the repository host, merge tree, engin
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -26,15 +27,17 @@ class DependencyController:
         self.problems, self.calls = list(problems), []
 
     def merge_check(self, tree, *, subject):
-        self.calls.append((tree, dict(subject)))
+        files = sorted(str(p.relative_to(tree)) for p in Path(tree).rglob("*") if p.is_file()) \
+            if isinstance(tree, Path) else tree
+        self.calls.append((files, dict(subject)))
         return list(self.problems)
 
 
 def compose(w: World, dep: DependencyController | None) -> None:
     checks = w.facts.checks()
     if dep is not None:
-        checks = replace(checks, dependencies=lambda t, tree: dep.merge_check(tree, subject={"kind": "task", "id": t,
-                                                                                             "project_id": PRJ}))
+        checks = replace(checks, dependencies=lambda t, tree: dep.merge_check(tree, subject=dict(W.MERGE_SUBJECT,
+                                                                                                  task_id=t)))
     w.ctl.checks = checks
 
 
@@ -84,9 +87,9 @@ def test_the_composed_dependency_controller_sees_the_exact_merge_tree_and_its_pr
     E, now = w.ctl.merge_decision(mr)
     assert dep_problems(E) == ["C19.5/FR-RL-01: dependencies of the merge tree are not admitted: "
                                "['left-pad 1.0.0: no current product admission']"]
-    assert now["tree"] and {c[0] for c in dep.calls} == {now["tree"]}
-    assert DEPS_FILE in w.repo.host.tree_paths(now["tree"])
-    assert dep.calls[-1][1] == {"kind": "task", "id": t, "project_id": PRJ}
+    want = w.repo.host.tree_paths(now["tree"])                # the controller exported exactly the merge tree
+    assert DEPS_FILE in want and all(c[0] == want for c in dep.calls)
+    assert dep.calls[-1][1]["task_id"] == t
     dep.problems = []
     E, _ = w.ctl.merge_decision(mr)
     assert dep_problems(E) == []                      # admitted: the declaration no longer blocks
@@ -102,8 +105,8 @@ def test_merge_with_admitted_dependencies_then_a_revoked_admission_stops_the_cal
     w.facts.ok(t, ca)
     w.integrate(mr)
     iid = w.ctl.authorise(mr)
-    tree = w.ctl.requests[mr].binding["tree"]
-    assert dep.calls and all(c[0] == tree for c in dep.calls)        # the exact merge tree, every time
+    want = w.repo.host.tree_paths(w.ctl.requests[mr].binding["tree"])
+    assert dep.calls and all(c[0] == want for c in dep.calls)        # the exact merge tree, every time
     dep.problems = ["left-pad 1.0.0: admission revoked"]             # revoked between authorisation and execution
     w.d.drain()
     assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == w.repo.main
@@ -137,7 +140,9 @@ def test_merge_checks_call_the_projects_dependency_controller_with_tree_and_subj
     c = _merge_checks(monkeypatch, PRJ, dependency_check_of=lambda pid: seen.append(pid) or dep.merge_check)
     t = task()
     assert c.dependencies(t, "a" * 40) == ["x"] and seen == [PRJ]
-    assert dep.calls == [("a" * 40, {"kind": "task", "id": t, "project_id": PRJ})]
+    assert dep.calls == [("a" * 40, dict(W.MERGE_SUBJECT, task_id=t))]
+    assert W.MERGE_SUBJECT == {"principal": "asmh-integration-controller", "kind": "service",
+                               "role": "integration_controller"}
 
 
 def test_merge_checks_fail_closed_without_a_controller_for_the_project(monkeypatch):
@@ -145,3 +150,28 @@ def test_merge_checks_fail_closed_without_a_controller_for_the_project(monkeypat
     assert "fail closed" in c.dependencies(task(), "a" * 40)[0]
     # not composed at all: the controller's own fallback applies (only a tree declaring nothing passes)
     assert _merge_checks(monkeypatch, PRJ).dependencies is None
+
+
+def test_export_tree_writes_exactly_the_tree_into_an_empty_directory(tmp_path):
+    repo = Repo(tmp_path)
+    ca = repo.commit("a", {**A, DEPS_FILE: DEPS})
+    tree = repo.host.tree_of(ca)
+    d = repo.host.export_tree(tree, tmp_path / "x")
+    got = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+    assert got == repo.host.tree_paths(tree) and (d / DEPS_FILE).read_text() == DEPS
+    with pytest.raises(Exception, match="not empty"):
+        repo.host.export_tree(tree, d)
+
+
+@needs_grader
+def test_a_dependency_check_that_raises_refuses_the_merge(w):
+    def boom(t, tree):
+        raise PolicyDenied("registry unreachable")
+    w.ctl.checks = replace(w.facts.checks(), dependencies=boom)
+    t = task()
+    ca = w.repo.commit("a", {**A, DEPS_FILE: DEPS})
+    mr = w.request(t, ca, "a")
+    w.facts.ok(t, ca)
+    w.integrate(mr)
+    E, _ = w.ctl.merge_decision(mr)
+    assert any("fail closed" in e and "registry unreachable" in e for e in dep_problems(E))
