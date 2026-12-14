@@ -2643,6 +2643,15 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                        merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa)
 
 
+@pytest.fixture
+def plane_declaration_stand_in(monkeypatch):
+    """The registered plane-level trials here carry a stand-in authorization (trial_authority) and so a stand-in for
+    the protected-input declaration resolved from its sources: the real declaration from authenticated records is C's
+    (asmh.context declare_protected_inputs_from_records), tested in test_conductor_protected_inputs.py."""
+    from asmh.evals.conductor import Conductor
+    monkeypatch.setattr(Conductor, "_declare_protected_inputs", lambda self: None)
+
+
 def trial_authority(proto) -> dict:
     """A registered trial's CP16-03 authorization and authority recheck for these plane-level trials (trial t1, arm
     F, the trial protocol). The authorization is a sealed stand-in here: how it is established from the owner's
@@ -3005,7 +3014,8 @@ def test_a_changing_worker_report_is_not_progress_but_a_durable_token_is(store):
     assert set(p.cp.progress_sources(p.prj)) == {"protected_store"}         # no evidence store composed here
 
 
-def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store, monkeypatch):
+@pytest.mark.usefixtures("plane_declaration_stand_in")
+def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store):
     """Re-review M08: a registered trial's limits and cumulative rounds and human waiting live in committed state
     (record:trial_limits). A restarted conductor continues the counts; one with other limits is refused; a final
     outcome is never re-run; a verified increment committed after the wall limit is WALL_LIMIT, never DONE."""
@@ -3013,7 +3023,6 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     from asmh.core.api import PolicyDenied
     from asmh.evals.conductor import LIMITS_RECORD, Conductor
     reg = "sha256:" + "ab" * 32
-    monkeypatch.setattr(Conductor, "_declare_protected_inputs", lambda self: None)     # C's, tested on its own
     p, rec, op, _ = trial(store, registration=reg)
     lim = p.proj(f"record:{LIMITS_RECORD}", p.prj).data
     assert (lim["max_rounds"], lim["wall_limit_s"], lim["rounds"]) == (40, 4 * 3600.0, rec.rounds), dict(lim)
@@ -3047,7 +3056,8 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
 
 
-def test_round_and_wait_commencement_is_committed_before_the_work(store, monkeypatch):
+@pytest.mark.usefixtures("plane_declaration_stand_in")
+def test_round_and_wait_commencement_is_committed_before_the_work(store):
     """Re-review CP15-05: a registered trial commits a round as used before its work starts, and an open human wait
     (with its start on the plane's clock) before it waits. A crash in either leaves the commitment behind: the
     restarted conductor counts the interrupted round, charges the interrupted wait up to the restart, records the
@@ -3055,7 +3065,6 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store, monkeyp
     completion facts held, read before and after the facts."""
     from asmh.evals.conductor import LIMITS_RECORD, Conductor
     reg = "sha256:" + "cd" * 32
-    monkeypatch.setattr(Conductor, "_declare_protected_inputs", lambda self: None)     # C's, tested on its own
     p, rec, op, _ = trial(store, registration=reg)
     lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
     before = int(lim()["rounds"])
@@ -3124,6 +3133,7 @@ def _completed_trial(store, reg="sha256:" + "ce" * 32, **kw):
     return q, c, holds, commit_event
 
 
+@pytest.mark.usefixtures("plane_declaration_stand_in")
 def test_done_persists_the_one_completion_snapshot_it_validated(store):
     """Checkpoint 16 review CP15-05: the completion snapshot validated against the limits is the one persisted with
     DONE (event identity, time, facts digest), in one transaction that refuses when anything else was committed
@@ -3149,6 +3159,7 @@ def test_done_persists_the_one_completion_snapshot_it_validated(store):
     assert got["completed_at"] == datetime.fromisoformat(seen[1]["ts"].replace("Z", "+00:00")).isoformat()
 
 
+@pytest.mark.usefixtures("plane_declaration_stand_in")
 def test_mandatory_facts_invalidated_after_the_snapshot_never_become_done(store):
     """CP15-05: evidence invalidated concurrently (an event after the snapshot that makes a fact fail) refuses the
     DONE write; the next look sees the failed fact, so the trial does not end DONE and no snapshot is persisted."""
@@ -3169,6 +3180,7 @@ def test_mandatory_facts_invalidated_after_the_snapshot_never_become_done(store)
     assert out.outcome == "STALLED" and got["outcome"] is None and got.get("completion_snapshot") is None
 
 
+@pytest.mark.usefixtures("plane_declaration_stand_in")
 def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_outcome(store):
     """CP15-05: a crash inside the final write rolls it back (no half-written outcome); the restarted conductor
     decides from a new snapshot. Once DONE is persisted, a later restart keeps the original completion identity and
@@ -3206,6 +3218,7 @@ def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_ou
         Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=99, wait=lambda s: None).run()
 
 
+@pytest.mark.usefixtures("plane_declaration_stand_in")
 def test_completion_at_the_deadline_counts_and_one_moment_later_does_not(store):
     """CP15-05 / M08 on the snapshot: an increment committed exactly wall_limit_s after the trial's first event is
     within the limits; one microsecond later it is WALL_LIMIT."""
