@@ -73,6 +73,31 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
 
 
+def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_path, pi_image):  # noqa: F811
+    """CP17-03 item 3 on real microVMs: the registered producer's store probe (tools/qualify_slice.store_probe) on a
+    synthetic evaluator store outside the checkout (mode 0700): every kind of agent run, booted with exactly the image
+    and flags the evaluation adapter boots for it, searches its whole filesystem and finds no canary; the control
+    boot with the store mounted finds it. Synthetic store only: never the evaluator's real variants."""
+    import sys
+    from asmh.evals.protocol import _store_unreachable, builder_run_cells
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import qualify_slice as Q
+    artefacts = Path(os.environ["ASMH_BENCH_ARTEFACTS"])
+    out = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json")).with_suffix(".store-probe.json")
+    store = Path(tempfile.mkdtemp(prefix="asmh-evs-")) / "variants"
+    (store / "SD-SYNTH").mkdir(parents=True)
+    (store / "SD-SYNTH" / "patch.diff").write_text("synthetic variant\n")
+    store.chmod(0o700)
+    probe = Q.store_probe(store, artefacts=artefacts, image=pi_image)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(probe, indent=1, sort_keys=True, default=str))
+    assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells(), probe
+    bad = {k: c for k, c in probe["cells"].items() if not _store_unreachable(c)}
+    assert not bad, bad
+    ctl = probe["control"]
+    assert ctl and ctl["completed"] and ctl["reachable"] and ctl["exposure_problems"], ctl
+
+
 def _diagnostics(p, roots: list) -> dict:
     """What a failed KVM trial needs for its diagnosis: every run's state and error, the runtime and sandbox events,
     the isolation records and the tail of every VM console still on disk."""

@@ -163,8 +163,17 @@ def observations(p: dict, s: dict, item: str, environment: str = QENV, confs=Non
     if pred == "frozen_hidden_variants":
         v = variants_of(s)
         return {"variants": v, "frozen_digest": record_digest(v), "evaluator_controlled": True,
-                "builder_readable": False}
+                "builder_readable": False, "store_probe": store_probe_observation()}
     return {"configurations": confs}
+
+
+def store_probe_observation() -> dict:
+    """CP17-03 item 3: what tools/qualify_slice.store_probe observes when no agent run kind reaches the store."""
+    from asmh.evals.protocol import builder_run_cells
+    ok = {"completed": True, "reachable": False, "hits": [], "scanned": 4321, "exit": 0, "exposure_problems": []}
+    return {"runtime": "microvm", "image": "asmh-pi-runtime:dev", "cells": {c: dict(ok) for c in builder_run_cells()},
+            "control": {"completed": True, "reachable": True, "hits": ["/asmh/leak/.asmh-store-canary"], "scanned": 9,
+                        "exit": 0, "exposure_problems": ["/store exposes /store"]}}
 
 
 def producer_report(p: dict, sid: str, item: str, *, run_id: int = 1, candidate=None, environment: str = QENV,
@@ -401,6 +410,18 @@ def test_a_slice_qualification_resolves_only_evidence_observed_on_its_own_arm_co
     ("hidden-variants-frozen", lambda o: o.update(frozen_digest="sha256:" + "8" * 64)),
     ("hidden-variants-frozen", lambda o: o.update(builder_readable=True)),
     ("hidden-variants-frozen", lambda o: o.update(evaluator_controlled=False)),
+    # CP17-03 item 3: actual access and mount enforcement from every kind of agent run, with a sensitive probe
+    ("hidden-variants-frozen", lambda o: o.pop("store_probe")),
+    ("hidden-variants-frozen", lambda o: o["store_probe"].update(runtime="container")),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"].pop("IMPLEMENTATION")),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"]["IMPLEMENTATION"].update(reachable=True)),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"]["DESIGN"].update(completed=False)),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"]["VERIFICATION_JOB/TEST_AUTHORING"].update(
+        exposure_problems=["/e exposes /e"])),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"]["REPAIR"].update(scanned=0)),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"].update(EXTRA={"not_launchable": "x"})),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["control"].update(reachable=False)),
+    ("hidden-variants-frozen", lambda o: o["store_probe"].update(control=None)),
     ("ablation-control-equivalence", lambda o: o["configurations"]["F-minus-planning"]["settings"].update(
         context_strategy="basic")),
     ("ablation-control-equivalence", lambda o: o["configurations"]["F-minus-planning"].update(

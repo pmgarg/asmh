@@ -112,6 +112,36 @@ def test_configurations_come_only_from_the_authenticated_preregistration_of_this
         _report(world, "ablation-control-equivalence", prereg(world, **kw))
 
 
+class FakeMicrovm:
+    """Stands for B's MicrovmRuntime on a machine without KVM: nothing boots; the probe's verdict comes from the real
+    flags C's agent_run_launch computes on the real evaluation adapter (B's exposure_problems over them)."""
+    KIND = "microvm"
+
+    def __init__(self, artefacts, runs_root):
+        self.runs_root = runs_root
+
+
+def fake_probe(boots):
+    from asmh.security.agent_vm import exposed_host_paths, exposure_problems, parse_flags
+
+    def probe(rt, image, flags, *, canary, timeout=900):
+        assert canary.is_file() and canary.parent.name == "evaluator-store"       # planted in the store
+        probs = exposure_problems(exposed_host_paths(parse_flags(flags)), canary.parent)
+        boots.append((image, list(flags)))
+        return {"completed": True, "reachable": bool(probs), "hits": ["/x"] if probs else [], "scanned": 100,
+                "exit": 0, "exposure_problems": probs}
+    return probe
+
+
+@pytest.fixture
+def no_kvm(monkeypatch):
+    import asmh.security.api as sec
+    boots = []
+    monkeypatch.setattr(sec, "MicrovmRuntime", FakeMicrovm)
+    monkeypatch.setattr(sec, "probe_store_unreachable", fake_probe(boots))
+    return boots
+
+
 def _variants(root: Path, s: dict, mode=0o700) -> Path:
     store = root / "evaluator-store"
     for v in sorted(set(s["seeded_defects"]) | set(s["false_alarm_controls"])):
@@ -124,12 +154,13 @@ def _variants(root: Path, s: dict, mode=0o700) -> Path:
     return store
 
 
-def test_hidden_variants_are_digested_in_the_evaluator_store_and_must_equal_the_registered_digest(world):
+def test_hidden_variants_are_digested_in_the_evaluator_store_and_must_equal_the_registered_digest(world, no_kvm):
     p, s, art, rootfs, tmp = world
     store = _variants(tmp, s)
     rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"])
     obs = rep["observations"]
     assert obs["evaluator_controlled"] is True and obs["builder_readable"] is False
+    assert not [x for x in store.iterdir() if x.name.startswith(".asmh-store-canary")]      # canary removed
     assert all(v.startswith("sha256:") for v in obs["variants"].values())       # digests only, no content
     assert "synthetic variant" not in str(rep)
     assert qualification_report_verdict(p, s["id"], "hidden-variants-frozen", rep)[0] == "FAIL"   # not registered
@@ -170,3 +201,42 @@ def test_the_producer_runs_only_as_the_registered_job_on_its_own_checkout(world,
         _report(world, "pinned-offline-build")
     rep = _report(world, "benchmark-environment")
     assert "verdict" not in rep and record_digest(rep).startswith("sha256:")
+
+
+def test_the_store_probe_boots_every_agent_run_kind_with_the_evaluation_adapters_real_flags(world, no_kvm):
+    """CP17-03 item 3: one boot per kind of agent run (exactly protocol.builder_run_cells), each with the image and
+    flags C's agent_run_launch computes on PiTrial(evaluation=True)'s adapter, plus a control boot that mounts the
+    store and must find it. Here the store is outside every run's mounts, so every cell is unreachable."""
+    from asmh.evals.protocol import builder_run_cells
+    p, s, art, rootfs, tmp = world
+    store = _variants(tmp, s)
+    probe = Q.store_probe(store, artefacts=art, image="asmh-pi-runtime:dev")
+    assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells()
+    booted = [c for c in probe["cells"].values() if "not_launchable" not in c]
+    assert len(booted) >= 8 and all(not c["reachable"] and not c["exposure_problems"] for c in booted)
+    assert probe["control"]["reachable"] and probe["control"]["exposure_problems"]
+    assert len(no_kvm) == len(booted) + 1 and all(img == "asmh-pi-runtime:dev" for img, _ in no_kvm)
+    assert any("/assurance" in " ".join(f) for _, f in no_kvm)                    # the test author's store profile
+    assert not [x for x in store.iterdir() if x.name.startswith(".asmh-store-canary")]
+
+
+def test_a_store_inside_an_agent_runs_mounts_fails_hidden_variants_frozen(world, no_kvm, monkeypatch):
+    """A store placed where an agent run's flags mount it (here: under the runs' workspace root) is found reachable
+    and mounted, whatever its permissions say, and the item FAILs."""
+    import asmh.adapters.api as adapters
+    from asmh.evals.protocol import qualification_report_verdict as verdict
+    p, s, art, rootfs, tmp = world
+    store = _variants(tmp, s)
+    real = adapters.agent_run_launch
+
+    def leaky(kind, **kw):                       # an adapter whose builder runs also mount the evaluator's store
+        image, flags = real(kind, **kw)
+        return image, flags + (["-v", f"{store}:/opt/x:ro"] if kind == "IMPLEMENTATION" else [])
+    monkeypatch.setattr(adapters, "agent_run_launch", leaky)
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"])
+    s["hidden_variants"] = {"status": "FROZEN", "digest": rep["observations"]["frozen_digest"]}
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"])
+    cell = rep["observations"]["store_probe"]["cells"]["IMPLEMENTATION"]
+    assert cell["reachable"] and cell["exposure_problems"]
+    ok, why = verdict(p, s["id"], "hidden-variants-frozen", rep)
+    assert ok == "FAIL" and "IMPLEMENTATION" in why

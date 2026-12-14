@@ -4,7 +4,7 @@ qualification item of a vertical slice on the harness candidate and write its re
 qualification-report.json.
 
   qualify_slice.py --protocol YAML --slice S --item I --artefacts DIR --rootfs FILE --out DIR
-                   --preregistration FILE [--register FILE] [--variants-dir DIR --builder-root DIR ...]
+                   --preregistration FILE [--register FILE] [--variants-dir DIR --builder-root DIR ... --image IMG]
 
 CP17-03: the arm configurations are read ONLY from the owner's signed batch preregistration (--preregistration,
 verified against the reviewer register: OWNER_APPROVER signature, the protocol's inventory, the M01 minimum), whose
@@ -25,7 +25,11 @@ artefact files themselves. Items:
   only differ by the `environment` overrides in its settings); it must be the environment the preregistration names;
 * hidden-variants-frozen: the digest of every evaluator-held variant under --variants-dir (one directory per variant
   id); whether that store lies outside the checkout and every --builder-root and is unreadable by others. Only digests
-  are written: no variant content leaves the evaluator;
+  are written: no variant content leaves the evaluator. CP17-03 item 3, actual enforcement: a random canary is planted
+  in the store and, for every kind of agent run (protocol.builder_run_cells), one Firecracker microVM is booted with
+  exactly the image and flags the evaluation adapter (PiTrial(evaluation=True) over B's MicrovmRuntime) boots for that
+  kind (C's agent_run_launch) and searches its whole filesystem for the canary (B's probe_store_unreachable); a
+  control boot with the store mounted must find it. The canary is removed afterwards;
 * ablation-control-equivalence: the preregistered arm configurations of every arm of the slice.
 """
 from __future__ import annotations
@@ -41,8 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from asmh.core.api import PolicyDenied, record_digest, thaw  # noqa: E402
-from asmh.evals.protocol import (QUALIFICATION_REPORT_FORMAT, _slice, _slice_arms, load_protocol,  # noqa: E402
-                                 protocol_digest, qualification_items, slice_configuration_digest)
+from asmh.evals.protocol import (QUALIFICATION_REPORT_FORMAT, _slice, _slice_arms, builder_run_cells,  # noqa: E402
+                                 load_protocol, protocol_digest, qualification_items, slice_configuration_digest)
 from asmh.security.sandbox import BenchmarkEnvironment, file_sha256  # noqa: E402
 
 REPORT_NAME = "qualification-report.json"
@@ -110,8 +114,62 @@ def preregistered(record: dict, p: dict, slice_id: str, register: Path) -> tuple
     return pre, confs
 
 
+def _materialise(flags: list[str]) -> None:
+    """The host paths a run's flags mount exist before its first boot (the adapter's _prepare_run makes the run's
+    socket directory and config file, the workspace layer its workspace): create the missing ones, empty, so the
+    probe boots on exactly the flags. Creating them exposes nothing new: the paths are the flags' own."""
+    for i, f in enumerate(flags):
+        if i and flags[i - 1] == "-v":
+            host = Path(f.split(":", 1)[0])
+            if not host.exists():
+                if host.suffix:
+                    host.parent.mkdir(parents=True, exist_ok=True)
+                    host.write_text("{}")
+                else:
+                    host.mkdir(parents=True, exist_ok=True)
+
+
+def store_probe(store: Path, *, artefacts: Path, image: str) -> dict:
+    """CP17-03 item 3: boot one agent microVM per kind of agent run with the evaluation adapter's real (image, flags)
+    and search it for a canary planted in `store`; plus a control boot with the store mounted (must find it)."""
+    import shutil
+    import tempfile
+    from asmh.adapters.api import PiTrial, agent_run_launch
+    from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend, probe_store_unreachable
+    work = Path(tempfile.mkdtemp(prefix="asmh-qp-"))       # short: the VMs' AF_UNIX relay paths are <= 107 bytes
+    canary = store / f".asmh-store-canary-{os.urandom(8).hex()}"
+    trial = None
+    try:
+        rt = MicrovmRuntime(artefacts, work / "vms")
+        trial = PiTrial(root=work / "pi", model_profiles=["art_01QPRBQPRBQPRBQPRBQPRBQPRB"], image=image, probe=False,
+                        runtime=rt, sandbox_backend=MicrovmSandboxBackend, evaluation=True)
+        canary.write_bytes(os.urandom(64).hex().encode())
+        canary.chmod(0o600)
+        cells, last = {}, None
+        for cell in builder_run_cells():
+            kind, _, assurance = cell.partition("/")
+            try:
+                img, flags = agent_run_launch(kind, adapter=trial.adapter, assurance_type=assurance or None)
+            except PolicyDenied as e:                   # the start path refuses this kind the same way: no run boots
+                cells[cell] = {"not_launchable": e.detail}
+                continue
+            _materialise(flags)
+            cells[cell] = probe_store_unreachable(rt, img, flags, canary=canary)
+            last = (img, flags)
+        control = None
+        if last is not None:
+            control = probe_store_unreachable(rt, last[0], last[1] + ["-v", f"{store}:/asmh/leak:ro"], canary=canary)
+        return {"runtime": getattr(rt, "KIND", None), "image": image, "cells": cells, "control": control}
+    finally:
+        canary.unlink(missing_ok=True)
+        for d in [work] + ([getattr(trial.adapter, a, None) for a in ("_bundles", "_runs_root", "_stores")]
+                           if trial is not None else []):
+            if d is not None:
+                shutil.rmtree(d, ignore_errors=True)
+
+
 def observe(p: dict, s: dict, item: str, *, artefacts: Path, rootfs: Path, configurations: dict, pre_env: str,
-            variants_dir: Path | None, builder_roots: list[Path]) -> dict:
+            variants_dir: Path | None, builder_roots: list[Path], image: str = "asmh-pi-runtime:dev") -> dict:
     pred = p["qualification_producers"][item]["predicate"]
     if pred == "environment_equivalence":
         return {"recomputed_environment_digest": environment(artefacts, rootfs).digest(),
@@ -125,7 +183,8 @@ def observe(p: dict, s: dict, item: str, *, artefacts: Path, rootfs: Path, confi
         v = {d.name: tree_digest(d) for d in sorted(variants_dir.iterdir()) if d.is_dir()}
         return {"variants": v, "frozen_digest": record_digest(v),
                 "evaluator_controlled": not _inside(variants_dir, [ROOT, *builder_roots]),
-                "builder_readable": _others_can_read(variants_dir) or _inside(variants_dir, builder_roots)}
+                "builder_readable": _others_can_read(variants_dir) or _inside(variants_dir, builder_roots),
+                "store_probe": store_probe(variants_dir, artefacts=artefacts, image=image)}
     if pred == "ablation_control_equivalence":
         return {"configurations": configurations}
     raise SystemExit(f"no producer for predicate {pred}")
@@ -174,6 +233,7 @@ def main(argv=None) -> int:
     ap.add_argument("--register", type=Path, default=DEFAULT_REGISTER, help="the reviewer register (public keys)")
     ap.add_argument("--variants-dir", type=Path)
     ap.add_argument("--builder-root", action="append", type=Path, default=[])
+    ap.add_argument("--image", default="asmh-pi-runtime:dev", help="the agent runtime image evaluation runs boot")
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
     import yaml
@@ -181,7 +241,7 @@ def main(argv=None) -> int:
              else load_protocol())
     rep = report(p, a.slice, a.item, artefacts=a.artefacts, rootfs=a.rootfs,
                  preregistration=json.loads(a.preregistration.read_text(encoding="utf-8")), register=a.register,
-                 variants_dir=a.variants_dir, builder_roots=a.builder_root)
+                 variants_dir=a.variants_dir, builder_roots=a.builder_root, image=a.image)
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / REPORT_NAME).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"{a.slice}/{a.item}: report {record_digest(rep)} written to {a.out / REPORT_NAME}")

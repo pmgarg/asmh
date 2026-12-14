@@ -472,10 +472,37 @@ def _environment_equivalence(p: Mapping[str, Any], s: Mapping[str, Any], rep: Ma
     return None
 
 
+def builder_run_cells() -> list[str]:
+    """CP17-03 item 3: every kind of agent run a trial can start (C's AGENT_RUN_KINDS; a VERIFICATION_JOB once per
+    assurance type, since its execution profile comes from that type). The store probe must cover exactly these."""
+    from asmh.adapters.api import AGENT_RUN_KINDS
+    from asmh.verify.api import ASSURANCE
+    return sorted([k for k in AGENT_RUN_KINDS if k != "VERIFICATION_JOB"]
+                  + [f"VERIFICATION_JOB/{a}" for a in ASSURANCE])
+
+
+def _store_unreachable(cell: Any) -> bool:
+    """One probed run kind: either no run of it can start at all (its profile has no working directory: the start
+    path refuses it the same way), or a microVM booted with exactly its real flags completed a whole-filesystem
+    search, found no trace of the store's canary, and none of its host mounts is the store, inside it or above it."""
+    if not isinstance(cell, Mapping):
+        return False
+    if set(cell) == {"not_launchable"}:
+        return isinstance(cell["not_launchable"], str) and bool(cell["not_launchable"])
+    return (cell.get("completed") is True and cell.get("reachable") is False and cell.get("exposure_problems") == []
+            and isinstance(cell.get("scanned"), int) and cell["scanned"] > 0)
+
+
 def _frozen_hidden_variants(p: Mapping[str, Any], s: Mapping[str, Any], rep: Mapping[str, Any]) -> str | None:
     """hidden-variants-frozen: the producer digested every evaluator-controlled variant (exactly the slice's seeded
     defects and false-alarm controls) from the evaluator's store, found them unreadable from the builder side, and
-    their frozen digest is the one the protocol registers. Only digests leave the evaluator."""
+    their frozen digest is the one the protocol registers. Only digests leave the evaluator.
+
+    CP17-03 item 3 (actual access and mount enforcement): filesystem location and permissions are not the builder
+    boundary. The producer also booted, for every kind of agent run (builder_run_cells), one microVM with exactly the
+    image and flags the evaluation adapter boots for that kind (C's agent_run_launch, the computation _launch boots)
+    and searched the whole guest for a canary planted in the store (B's probe_store_unreachable): none may reach it
+    and none may mount it. A control boot with the store mounted must find it, or the probe proves nothing."""
     obs = rep.get("observations") or {}
     v = obs.get("variants")
     want = sorted(set(s.get("seeded_defects") or []) | set(s.get("false_alarm_controls") or []))
@@ -488,6 +515,20 @@ def _frozen_hidden_variants(p: Mapping[str, Any], s: Mapping[str, Any], rep: Map
         return f"the frozen digest is not the protocol's registered hidden_variants digest {registered}"
     if obs.get("evaluator_controlled") is not True or obs.get("builder_readable") is not False:
         return "the variants were not observed evaluator-controlled and unreadable by builders"
+    probe = obs.get("store_probe")
+    if not isinstance(probe, Mapping) or probe.get("runtime") != "microvm":
+        return "no store probe from microVMs booted as the evaluation adapter boots agent runs (CP17-03)"
+    cells = probe.get("cells")
+    want = builder_run_cells()
+    if not isinstance(cells, Mapping) or sorted(cells) != want:
+        return f"the store probe does not cover exactly the agent run kinds {want} (CP17-03)"
+    bad = sorted(k for k, c in cells.items() if not _store_unreachable(c))
+    if bad:
+        return f"the protected store is reachable, mounted or not shown unreachable from agent runs {bad} (CP17-03)"
+    ctl = probe.get("control")
+    if not isinstance(ctl, Mapping) or ctl.get("completed") is not True or ctl.get("reachable") is not True \
+            or not ctl.get("exposure_problems"):
+        return "the store probe's control boot (store mounted) did not find the canary: the probe is insensitive"
     return None
 
 
