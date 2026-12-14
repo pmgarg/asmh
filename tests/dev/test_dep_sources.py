@@ -225,6 +225,29 @@ def test_a_revoked_admission_never_installs_or_merges_again(env, tmp_path):
         assert u.projections.get("record:dependency_admission", aid).version == 1          # never rewritten
 
 
+def test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester(env, tmp_path, monkeypatch):
+    """The callers (D's verifier and integration controller) pass their own service subjects; dep.add is
+    re-enforced for the requester recorded at admission, never for the caller, and an admission without a recorded
+    requester cannot be re-checked (fail closed)."""
+    ctl, reg, w, _ = env
+    publish(reg)
+    aid = ctl.request(LOCK, root="asmhdemo", subject=AGENT).admission_id
+    seen = []
+    real = ctl._policy
+    monkeypatch.setattr(ctl, "_policy", lambda subj, entry: (seen.append(dict(subj)), real(subj, entry))[1])
+    caller = {"principal": "asmh-verification-controller", "kind": "service", "role": "verification_controller"}
+    ctl.install(aid, tmp_path / "b", subject=caller)
+    assert ctl.merge_check(_tree(tmp_path / "tree", ctl, aid), subject=caller) == []
+    assert seen and all(s == dict(AGENT) for s in seen)
+    with w.engine.store.read() as u:
+        assert dict(u.projections.get("record:dependency_admission", aid).data["requester"]) == dict(AGENT)
+    import dataclasses
+    other = dataclasses.replace(ctl.admissions.load(aid), scope="scratch_experiment")
+    bare = ctl.admissions.record(other)                       # an admission recorded without its requester
+    with pytest.raises(InstallRefused, match="records no requester"):
+        ctl.current(bare, subject=caller)
+
+
 # ------------------------------------------------------------------------------------------------ merge boundary
 def _tree(root: Path, ctl, aid: str, extra=()) -> Path:
     ca = ctl.admissions.load(aid)

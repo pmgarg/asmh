@@ -248,7 +248,9 @@ class EngineDependencyAdmissions:
         return record_digest({"policy_bundle_digest": bundle})
 
     def record(self, ca: ClosureAdmission, *, view: Mapping[str, Any] | None = None,
-               evidence: Mapping[str, Any] | None = None) -> str:
+               evidence: Mapping[str, Any] | None = None, requester: Mapping[str, Any] | None = None) -> str:
+        """`requester`: the K6 subject whose dep.add was decided at admission; install and the merge boundary
+        re-enforce dep.add for this recorded subject, never for whoever calls them."""
         if ca.project_id != self.project_id:
             raise InstallRefused("admission for another project")
         if ca.decision not in ("ALLOW", "ASK"):
@@ -265,10 +267,20 @@ class EngineDependencyAdmissions:
         aid = new_id("dep")
         self.engine.put_record(ADMISSION_RECORD, aid, {**ca.body(), "digest": ca.digest,
                                                        **({"view": dict(view)} if view is not None else {}),
-                                                       **({"evidence": dict(evidence)} if evidence else {})},
+                                                       **({"evidence": dict(evidence)} if evidence else {}),
+                                                       **({"requester": dict(requester)} if requester else {})},
                                project_id=self.project_id, actor=dict(ADMISSION_ACTOR),
                                idempotency_key=f"admit:{ca.digest}")
         return aid
+
+    def requester(self, admission_id: str) -> dict[str, Any]:
+        """The subject recorded at admission (after `load` established the record's authority)."""
+        self.load(admission_id)
+        with self.engine.store.read() as u:
+            req = u.projections.get(f"record:{ADMISSION_RECORD}", admission_id).data.get("requester")
+        if not req:
+            raise InstallRefused(f"admission {admission_id} records no requester: its dep.add cannot be re-checked")
+        return thaw(req)
 
     def load(self, admission_id: str) -> ClosureAdmission:
         with self.engine.store.read() as u:

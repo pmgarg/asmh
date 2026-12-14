@@ -353,7 +353,7 @@ class DependencyController:
         ca = bind_closure(resolved, admissions, project_id=self.project_id, admission_policy=self.doc,
                           policy_decision_id=decision["decision_id"], view_digest=vd, approvals=approvals,
                           scope=scope)
-        aid = self.admissions.record(ca, view=view, evidence={"fetches": self._trail()})
+        aid = self.admissions.record(ca, view=view, evidence={"fetches": self._trail()}, requester=subject)
         return DependencyOutcome("ADMITTED", aid, dict(approvals).get("admission"), worst, vd, rules)
 
     def _trail(self) -> list[dict[str, Any]]:
@@ -366,7 +366,8 @@ class DependencyController:
         the record (written by the admission service, not rewritten, not revoked, approvals still granted and
         unexpired), the registry facts re-fetched now from the approved endpoints and re-decided (same artifacts, no
         new DENY, an ALLOW closure still ALLOW, an ASK closure still the reviewed view), and `dep.add` re-enforced under
-        the active bundle. Returns the ClosureAdmission; raises InstallRefused otherwise."""
+        the active bundle for the requester recorded at admission (`subject` is the caller, used for nothing that
+        grants authority). Returns the ClosureAdmission; raises InstallRefused otherwise."""
         ca = self.admissions.load(admission_id)
         with self.engine.store.read() as u:
             view = thaw(u.projections.get("record:dependency_admission", admission_id).data.get("view") or {})
@@ -383,7 +384,9 @@ class DependencyController:
         if ca.decision == "ASK" and record_digest(now_view) != ca.view_digest:
             raise InstallRefused("the dependency view changed since it was reviewed: a new review is needed")
         root_entry = next(r for r in resolved if r["name"] == _norm(root))
-        decision, pending = self._policy(subject, root_entry)
+        # dep.add is re-enforced for the subject recorded at admission (the requester), not for the caller: the
+        # caller (D's verifier or integration controller) only asks whether that authority still holds
+        decision, pending = self._policy(self.admissions.requester(admission_id), root_entry)
         if decision is None:
             raise InstallRefused(f"dep.add is not currently authorised (approval {pending} pending)")
         return ca
