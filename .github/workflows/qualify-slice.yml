@@ -1,7 +1,7 @@
-# EXIT (FR-EV-17, checkpoint 16 review CP16-02): the registered qualification producer of the vertical-slice protocol
+# EXIT (FR-EV-17, checkpoint 16 review CP16-02, checkpoint 17 CP17-03): the registered qualification producer of the vertical-slice protocol
 # (asmh/evals/contracts/vertical-slice-protocol.yaml, qualification_producers: workflow qualify-slice.yml, job
 # `qualify`). One dispatch observes ONE item of one slice on the dispatched commit (the harness candidate) on the
-# owner's self-hosted KVM runner and uploads exactly qualification-report.json (asmh-qualification-report/2) as the
+# owner's self-hosted KVM runner and uploads exactly qualification-report.json (asmh-qualification-report/3) as the
 # run's artifact. The report states no verdict: the evaluation service derives it with the item's predicate
 # (tools/reviewer_cli.py qualification-evidence --run-id --artifact-id). Manual dispatch only; never on pull_request.
 # The evaluator's variant store stays on the runner ($HOME/.asmh-evaluator/<slice>/variants, mode 0700): only digests
@@ -12,8 +12,8 @@ on:
     inputs:
       slice: {description: "slice id, e.g. SLICE-1", required: true}
       item: {description: "qualification item id", required: true}
-      configurations: {description: "repository path of the batch's arm configurations (JSON), if the item needs it",
-                       required: false, default: ""}
+      preregistration: {description: "repository path of the owner's signed batch preregistration (JSON); the arm
+                        configurations come only from it (CP17-03)", required: true}
 permissions:
   contents: read
 concurrency:
@@ -38,13 +38,12 @@ jobs:
         env:
           SLICE: ${{ inputs.slice }}
           ITEM: ${{ inputs.item }}
-          CONFS: ${{ inputs.configurations }}
+          PREREG: ${{ inputs.preregistration }}
         run: |
           args=(--slice "$SLICE" --item "$ITEM" --artefacts "$HOME/.cache/asmh-bench"
                 --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/qualification"
                 --variants-dir "$HOME/.asmh-evaluator/$SLICE/variants" --builder-root "$RUNNER_TEMP"
-                --builder-root "$GITHUB_WORKSPACE")
-          if [ -n "$CONFS" ]; then args+=(--configurations "$CONFS"); fi
+                --builder-root "$GITHUB_WORKSPACE" --preregistration "$PREREG")
           uv run --frozen python tools/qualify_slice.py "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
