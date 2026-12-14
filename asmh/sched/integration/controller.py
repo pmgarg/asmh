@@ -34,6 +34,20 @@ REQUIRED_CHECKS = ("task", "obligations", "evidence", "trajectory_open", "undecl
                    "constraint_graph", "product_validation", "policy_allows", "policy_version")
 
 
+DEPS_FILE = "asmh.deps.json"           # B's product dependency declaration (asmh-deps/1)
+# review CP16-04: any of these in a merge tree declares product dependencies that need admission
+DEPENDENCY_MANIFESTS = (DEPS_FILE, "requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "poetry.lock",
+                        "uv.lock",
+                        "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "go.sum",
+                        "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "pom.xml", "build.gradle")
+
+
+def is_dependency_manifest(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return any(name == m or (m == "requirements" and name.startswith("requirements") and name.endswith(".txt"))
+               for m in DEPENDENCY_MANIFESTS)
+
+
 @dataclass
 class MergeChecks:
     task: Callable[[str], Mapping]                        # -> {"state", "candidate"}
@@ -47,6 +61,11 @@ class MergeChecks:
     policy_version: Callable[[], str]
     # the isolation class the task's verification ran under (review D7; recorded, not yet a requirement): optional
     isolation: Callable[[str], str] | None = None
+    # review CP16-04 (with B): problems of the product dependencies declared in the EXACT merge tree (asmh.deps.json
+    # covered by current product-scope admissions; foreign manifests refused); [] = OK. None = no dependency controller
+    # composed: then only a merge tree that declares no dependency at all (no asmh.deps.json, no package manifest)
+    # may merge, since it has nothing to admit; any declaration is refused (fail closed)
+    dependencies: Callable[[str, str], list] | None = None
 
     def missing(self) -> list[str]:
         return [n for n in REQUIRED_CHECKS if not callable(getattr(self, n, None))]
@@ -220,6 +239,10 @@ class IntegrationController:
         self._put(mr, "integration")
 
     # ------------------------------------------------------------------ the decision (authorise and I01)
+    def _declarations(self, tree: str) -> list[str]:
+        """Dependency declarations (asmh.deps.json, package manifests) anywhere in the exact merge tree."""
+        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p)]
+
     def merge_decision(self, mr_id: str) -> tuple[list[str], dict]:
         mr = self._get(mr_id)
         if mr is None:
@@ -251,6 +274,13 @@ class IntegrationController:
         und = c.undeclared_dependencies(mr.task)
         if und:
             E.append(f"C19.5/P17: the candidate imports packages never admitted as product dependencies: {und}")
+        if tree and c.dependencies is not None:
+            dep = list(c.dependencies(mr.task, tree))
+            if dep:
+                E.append(f"C19.5/FR-RL-01: dependencies of the merge tree are not admitted: {dep}")
+        elif tree:
+            E += [f"C19.5/FR-RL-01: {p} declares dependencies but no dependency controller is composed (fail closed)"
+                  for p in self._declarations(tree)]
         cg = c.constraint_graph(mr.task, tree) if tree else None
         if cg is not None and cg != "PASS":
             E.append(f"P13/FR-RQ-09: constraint graph over the merge tree is {cg}")

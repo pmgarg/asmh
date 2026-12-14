@@ -135,6 +135,11 @@ class GitHost:
         out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
         return sorted(x for x in out.split("\0") if x)
 
+    def tree_paths(self, tree: str) -> list[str]:
+        """Every file path in ``tree`` (the exact merge tree), recursively."""
+        out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
+        return sorted(x for x in out.split("\0") if x)
+
     def is_ancestor(self, a: str, b: str) -> bool:
         return self._git("merge-base", "--is-ancestor", a, b, ok=(0, 1)).returncode == 0
 

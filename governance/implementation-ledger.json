@@ -5390,7 +5390,9 @@
     "governance/handoffs/phase1-ws-d-batch-10.md",
     "tests/dev/test_verifier_validation.py",
     "governance/handoffs/phase1-ws-d-batch-30.md",
-    "governance/handoffs/phase1-ws-d-batch-35.md"
+    "governance/handoffs/phase1-ws-d-batch-35.md",
+    "governance/handoffs/phase1-ws-d-batch-43.md",
+    "tests/dev/test_typed_record_project.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5415,7 +5417,10 @@
     "tests/dev/test_verifier_validation.py::test_missing_mandatory_level_or_malformed_counts_fail_closed",
     "tests/dev/test_verifier_validation.py::test_tally_counts_detection_at_the_seeded_level_and_unverifiable_known_good_as_false_alarm",
     "tests/dev/test_verifier_validation.py::test_thresholds_from_data_never_loosen",
-    "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite"
+    "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite",
+    "tests/dev/test_typed_record_project.py::test_a_project_scoped_key_signs_only_records_of_its_project",
+    "tests/dev/test_typed_record_project.py::test_the_bound_project_must_agree_with_the_records_project",
+    "tests/dev/test_typed_record_project.py::test_a_record_without_a_project_never_passes_a_project_scoped_key"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-35",
@@ -6733,7 +6738,7 @@
    }
   },
   "S1.17.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-06.md",
     "tests/dev/test_integration_controller.py",
@@ -6744,7 +6749,9 @@
     "governance/handoffs/phase1-ws-d-batch-26.md",
     "governance/handoffs/phase1-ws-d-batch-27.md",
     "governance/handoffs/phase1-ws-d-batch-28.md",
-    "governance/handoffs/phase1-ws-d-batch-31.md"
+    "governance/handoffs/phase1-ws-d-batch-31.md",
+    "governance/handoffs/phase1-ws-d-batch-43.md",
+    "tests/dev/test_merge_dependency_admission.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -6791,13 +6798,15 @@
     "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
     "tests/dev/test_product_loop.py::test_a_merge_tree_that_regresses_is_refused_with_its_session",
     "tests/dev/test_product_loop.py::test_the_worker_waits_for_the_manifest_then_validates_the_merge_tree_and_merges",
-    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller"
+    "tests/dev/test_verify_proposals.py::test_merge_request_records_awaiting_verification_through_the_integration_controller",
+    "tests/dev/test_merge_dependency_admission.py::test_without_a_dependency_controller_any_declaration_in_the_merge_tree_is_refused",
+    "tests/dev/test_merge_dependency_admission.py::test_the_composed_dependency_controller_sees_the_exact_merge_tree_and_its_problems_refuse",
+    "tests/dev/test_merge_dependency_admission.py::test_merge_with_admitted_dependencies_then_a_revoked_admission_stops_the_call_at_i01",
+    "tests/dev/test_merge_dependency_admission.py::test_unadmitted_dependencies_are_never_authorised"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-28",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-28.md",
-    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
+    "branch": "phase1/ws-d-batch-43",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-43.md"
    },
    "integration_pending": [
     {
@@ -6844,10 +6853,25 @@
      "with": "A+B",
      "item": "compose merge_checks(engine, evidence_store_of, evidence_status, current_versions_of=verification_versions, policy_allows, policy_version, product_validation_of=ProductValidationService.merge_check, host_of) into IntegrationController per project; B's ApprovalGuards(merge_binding_current=controller.intent_authorization_guard()); run IntegrationWorker(controller_of, verifier, job_of=build_jobs, clock).work(pid) each scheduler round",
      "exercise": "checkpoint 12 trial: builder merge.request -> worker AUTHORISED -> SideEffectExecutor CONFIRMED -> worker MERGED + verified baseline"
+    },
+    {
+     "with": "A+B",
+     "item": "CP16-04: compose merge_checks(dependency_check_of=lambda pid: cp.dependency_controller(pid).merge_check) once B's dependency controller is on main",
+     "exercise": "admitted and unadmitted asmh.deps.json merges on the composed control plane before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-43",
+      "code": [
+       "asmh/sched/integration/worker.py:merge_checks(dependency_check_of=)",
+       "asmh/sched/integration/controller.py:IntegrationController.merge_decision"
+      ],
+      "tests": [
+       "tests/dev/test_merge_dependency_admission.py"
+      ]
+     }
     }
    ],
    "evidence_scope": "COMPONENT",
-   "note": "batch 28: checkpoint 12 review D6 (reconciliation on exact parents + re-read signed evidence; integrated merge path on the composed plane) and D7 isolation label; candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green"
+   "note": "batch 43 (review CP16-04 merge boundary): the exact merge tree's dependencies are checked by B's dependency controller before authorisation and at I01; not composed -> any dependency declaration refused; IMPLEMENTED until exact-commit CI"
   },
   "S1.17.2": {
    "status": "CANDIDATE_READY",
