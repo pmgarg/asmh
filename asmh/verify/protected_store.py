@@ -367,6 +367,17 @@ class ProtectedTestStore:
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
 
+    def inventory(self, principal: Mapping, *, purpose: str) -> list[dict]:
+        """Every protected test the store holds, current AND stale, with its body digest (checkpoint 15: the
+        protected-input inventory and C's context leak scan cover superseded tests too). Unlike ``manifest`` (the
+        current suite, K5 ProtectedSuiteManifest) this is a read for scans and inventories, never a suite."""
+        self._gate(principal, "inventory", purpose, self.project_id, {"controller", "reviewer"})
+        return [{"handle": h, "criterion": e.record["criterion"], "mode": e.record["mode"],
+                 "interface": e.record["interface"], "requirement": dict(e.record["requirement"]),
+                 "obligation_id": e.record["obligation_id"], "file_digest": bytes_digest(e.body),
+                 "status": "STALE" if e.stale else e.record["status"], "stale": e.stale,
+                 "critical_reviewed": e.reviewed_by is not None} for h, e in sorted(self._tests.items())]
+
     def manifest(self, principal: Mapping, *, suite_id: str, version: int, created_at: str, purpose: str) -> dict:
         self._gate(principal, "manifest", purpose, suite_id, {"controller", "reviewer"})
         live = {h: e for h, e in sorted(self._tests.items()) if not e.stale}

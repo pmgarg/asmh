@@ -167,6 +167,14 @@ class BundleStore:
             self._blobs[bundle.ref] = bundle.blob
         return bundle.ref
 
+    def find(self, digest: str) -> str | None:
+        """The ref of a stored bundle with these bytes (a RESTART run starts from its checkpoint's bundle), or None."""
+        with self._lock:
+            for ref, blob in self._blobs.items():
+                if bytes_digest(blob) == digest:
+                    return ref
+        return None
+
     def resolve(self, ref: str) -> bytes:
         with self._lock:
             blob = self._blobs.get(ref)

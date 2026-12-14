@@ -76,8 +76,14 @@ def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+# fixed inode times for debugfs writes, so the derived rootfs is byte-for-byte reproducible from (trial rootfs, guest
+# files): its digest, recorded in the executor identity, is the digest of exactly what every VM boots (review CP15-08)
+FAKE_TIME = "1765411200"
+
+
 def _debugfs(image: Path, req: str, write: bool = False) -> subprocess.CompletedProcess:
-    return _run(["debugfs", *(["-w"] if write else []), "-R", req, str(image)], timeout=120)
+    return _run(["debugfs", *(["-w"] if write else []), "-R", req, str(image)], timeout=120,
+                env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "E2FSPROGS_FAKE_TIME": FAKE_TIME})
 
 
 def debugfs_cat(image: Path, path: str) -> str | None:
@@ -107,6 +113,8 @@ def debugfs_stat(image: Path, path: str) -> dict | None:
 def make_verify_rootfs(trial_rootfs: Path, dest: Path) -> Path:
     """Copy of the trial rootfs with the verification guest files and mount points (root-owned), written by debugfs
     without root. Every guest file is read back and compared."""
+    if dest.exists() or dest.with_suffix(".part").exists():
+        raise ExecutorUnavailable(f"verification rootfs {dest} already exists: never reused, always derived anew")
     tmp = dest.with_suffix(".part")
     shutil.copyfile(trial_rootfs, tmp)
     reqs = []
@@ -366,36 +374,51 @@ class FirecrackerExecutor:
                 raise ExecutorUnavailable(f"microVM executor: {tool} (e2fsprogs) missing on the host")
 
     def identity(self) -> dict:
+        """The executor identity, checked against what is on disk NOW: the pinned firecracker binary and kernel and the
+        derived rootfs this executor generated (never one found by name) hash to the recorded digests, else
+        ExecutorUnavailable (review CP15-08)."""
         with self._lock:
-            if self._ident is not None:
-                return dict(self._ident)
-            self._check_host()
-            fc, kernel = Path(self.artefacts) / "firecracker", Path(self.artefacts) / "vmlinux"
-            for p, want in ((fc, FIRECRACKER_SHA256), (kernel, KERNEL_SHA256)):
-                if not p.is_file() or sha256_file(p) != want:
-                    raise ExecutorUnavailable(f"microVM executor: {p} is not the pinned artefact")
-            if not Path(self.trial_rootfs).is_file():
-                raise ExecutorUnavailable(f"microVM executor: trial rootfs {self.trial_rootfs} missing")
-            trial = sha256_file(Path(self.trial_rootfs))
-            guest = guest_file_digests()
-            key = hashlib.sha256(json.dumps([trial, guest], sort_keys=True).encode()).hexdigest()[:16]
-            self.work.mkdir(parents=True, exist_ok=True)
-            os.chmod(self.work, 0o700)
-            rootfs = self.work / f"verify-rootfs-{key}.ext4"
-            if not rootfs.exists():
-                make_verify_rootfs(Path(self.trial_rootfs), rootfs)
-            os.chmod(rootfs, 0o400)
-            self._rootfs = rootfs
-            self._ident = {"executor": "firecracker", "firecracker": FIRECRACKER_SHA256, "kernel": KERNEL_SHA256,
-                           "trial_rootfs": trial, "guest_files": guest, "boot": BOOT_ARGS,
-                           "machine": dict(VM), "network": "none; black-box test interface over vsock only",
-                           "isolation": ISOLATION_CLASS}
+            if self._ident is None:
+                self._check_host()
+                if not Path(self.trial_rootfs).is_file():
+                    raise ExecutorUnavailable(f"microVM executor: trial rootfs {self.trial_rootfs} missing")
+                self._check_pins()
+                trial = sha256_file(Path(self.trial_rootfs))
+                guest = guest_file_digests()
+                self.work.mkdir(parents=True, exist_ok=True)
+                os.chmod(self.work, 0o700)
+                own = Path(tempfile.mkdtemp(prefix="rootfs-", dir=self.work))      # private to this executor
+                rootfs = make_verify_rootfs(Path(self.trial_rootfs), own / "verify-rootfs.ext4")
+                os.chmod(rootfs, 0o400)
+                self._rootfs = rootfs
+                self._ident = {"executor": "firecracker", "firecracker": FIRECRACKER_SHA256, "kernel": KERNEL_SHA256,
+                               "rootfs": sha256_file(rootfs), "trial_rootfs": trial, "guest_files": guest,
+                               "boot": BOOT_ARGS, "machine": dict(VM),
+                               "network": "none; black-box test interface over vsock only",
+                               "isolation": ISOLATION_CLASS}
+            else:
+                self._check_booted()
             return dict(self._ident)
+
+    def _check_pins(self) -> None:
+        for p, want in ((Path(self.artefacts) / "firecracker", FIRECRACKER_SHA256),
+                        (Path(self.artefacts) / "vmlinux", KERNEL_SHA256)):
+            if not p.is_file() or sha256_file(p) != want:
+                raise ExecutorUnavailable(f"microVM executor: {p} is not the pinned artefact")
+
+    def _check_booted(self) -> None:
+        """Everything a VM boots (firecracker, kernel, derived rootfs) hashes to the recorded identity; called before
+        every boot and again after the VM exits (a changed artefact discards the result: never FAIL, never PASS)."""
+        self._check_pins()
+        if self._rootfs is None or not self._rootfs.is_file() or self._ident is None \
+                or sha256_file(self._rootfs) != self._ident["rootfs"]:
+            raise ExecutorUnavailable("microVM executor: the derived rootfs is not the one recorded in the identity "
+                                      "(altered or replaced)")
 
     # ---------------------------------------------------------------- one VM
     def _boot(self, mode: str, job: dict, candidate: Path, protected: Path | None, timeout_s: int,
               vsock: bool = False, d: Path | None = None) -> _Vm:
-        self.identity()
+        self.identity()                 # re-checks every booted artefact against the recorded digests
         _profile_check(mode, candidate, protected)
         d = d or Path(tempfile.mkdtemp(prefix=f"vm-{mode}-", dir=self.work))
         seed = d / "jobseed"
@@ -464,7 +487,10 @@ class FirecrackerExecutor:
         try:
             to = self._wait(vm, timeout_s + BOOT_MARGIN_S)
             self._end(vm)
-            return self._result(vm, to, junit_path, trusted)
+            res = self._result(vm, to, junit_path, trusted)
+            with self._lock:
+                self._check_booted()
+            return res
         finally:
             self._end(vm)
             self._cleanup(vm)
@@ -518,6 +544,8 @@ class FirecrackerExecutor:
             self._end(drv)
             res = self._result(drv, to, "/.asmh/out/io/junit.xml", False)
             self._end(cand)
+            with self._lock:
+                self._check_booted()
             clog = (debugfs_cat(cand.job, "/.asmh/out/log") or "")[-600:]
             tail = (res.log_tail + "\n" + clog)[-2000:]
             if res.exit_code == 3 and res.junit is None:

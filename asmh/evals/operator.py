@@ -269,7 +269,8 @@ class EvaluationOperator:
             else "the requirements changed since this project's manifest was registered: a fresh human QA review",
             "registered_by_d": "",
             "decision_recorded": "" if self.record is not None else "no durable decision record composed (fail closed)"}
-        extra = {"requirements_digest": req.digest, "slice": slice_id, "protocol_digest": ev.get("protocol_digest")}
+        extra = {"requirements_digest": req.digest, "slice": slice_id, "protocol_digest": ev.get("protocol_digest"),
+                 "template_digest": qa.get("template_digest")}             # CP15-06: the manifest identity intended
         if not any(checks.values()):
             template, pre = given
             self._write_act(project_id, project_id, OperatorDecision(project_id, "REGISTER_MANIFEST", "REGISTER",
@@ -293,34 +294,43 @@ class EvaluationOperator:
         return [f"registered the QA pre-attested {slice_id} manifest"]
 
     def reconcile(self, project_id: str, *, requirements: Any = None, product_validation: Any = None) -> list[str]:
-        """N06: finalise this project's PENDING acts from committed state after a crash between the PENDING record and
-        the final one. SPEC_SUBMIT: the requirement left DRAFT with the operator as `spec_submitted_by` -> SUBMIT.
-        REGISTER_MANIFEST: an ACTIVE manifest registered by the operator under the recorded requirements digest ->
-        REGISTER. An act whose effect is not observed stays PENDING: the act runs again (idempotent on the owner's
-        side) and then finalises it, and until then it blocks the batch's audit sample."""
+        """N06 / CP15-06: finalise this project's PENDING acts from committed state after a crash between the PENDING
+        record and the final one, by matching the EXACT effect the pending act intended, never merely a later success:
+        * SPEC_SUBMIT: the committed transition of this requirement out of DRAFT whose resulting data is the recorded
+          requirement version, carries the recorded review binding (its digest) and names the operator as
+          `spec_submitted_by`;
+        * REGISTER_MANIFEST: a runtime manifest registered by the operator for this project whose record binds the
+          recorded requirements digest and whose attestation is of the recorded protocol-approved template.
+        The final record names the matched effect (the requirement event, or the manifest id and digest). An act whose
+        exact effect is not observed stays PENDING: the act runs again (idempotent on the owner's side) and then
+        finalises it, and until then it blocks the batch's audit sample."""
         if self.record is None:
             return []
         with self.store.read() as u:
             pend = [r for r in u.projections.list(f"record:{DECISION_RECORD}")
                     if r.data.get("project_id") == project_id and r.data.get("outcome") == PENDING]
-            subj = {r.entity_id: u.projections.get("requirement", r.entity_id) for r in pend
-                    if r.data.get("kind") == "SPEC_SUBMIT"}
-            registered = {m.data.get("project_id") for m in u.projections.list("record:runtime_manifest")
-                          if dict(m.data.get("registrar") or {}) == OPERATOR}
+            if not pend:
+                return []
+            spec_effects = _spec_submit_effects(u, project_id)
+            manifests = [thaw(m.data) for m in u.projections.list("record:runtime_manifest")
+                         if (m.data.get("project_id") or ((m.data.get("record") or {}).get("project_id"))) == project_id
+                         and dict(m.data.get("registrar") or {}) == OPERATOR]
         done = []
         for r in pend:
             data = thaw(r.data)
+            effect = None
             if data["kind"] == "SPEC_SUBMIT" and requirements is not None:
-                q = subj.get(r.entity_id)
-                by = (q.data.get("spec_submitted_by") or {}) if q is not None else {}
-                seen = q is not None and q.state != "DRAFT" and dict(by) == OPERATOR
+                effect = next((e for e in spec_effects if e["requirement"] == r.entity_id
+                               and e["version"] == data.get("requirement_version")
+                               and e["review_binding_digest"] == data.get("review_binding_digest")), None)
             elif data["kind"] == "REGISTER_MANIFEST" and product_validation is not None:
-                seen = product_validation.manifest_ready(project_id)[0] and r.entity_id in registered
-            else:
+                m = next((m for m in manifests if (m.get("record") or {}).get("requirements_digest")
+                          == data.get("requirements_digest") and data.get("template_digest")
+                          and (m.get("attestation") or {}).get("template_digest") == data.get("template_digest")), None)
+                effect = None if m is None else {"manifest_id": m.get("id"), "manifest_digest": m.get("digest")}
+            if effect is None:
                 continue
-            if not seen:
-                continue
-            final = {**data, "outcome": data["intended"], "reconciled": True}
+            final = {**data, "outcome": data["intended"], "reconciled": True, "reconciled_effect": effect}
             final.pop("intended", None)
             self.record(DECISION_RECORD, r.entity_id, final, project_id=project_id, actor=dict(OPERATOR),
                         idempotency_key=f"operator-reconcile:{r.entity_id}:{r.version}", expected_version=r.version)
@@ -425,6 +435,23 @@ class EvaluationOperator:
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
         return out
+
+
+def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:
+    """Every committed transition of a requirement of the project out of DRAFT submitted by the operator, from the
+    event history: {requirement, version (requirement data version), review_binding_digest, event}."""
+    out, last = [], {}
+    for ev in u.events.since(0, project_id=project_id):
+        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        if pr.get("entity_type") != "requirement":
+            continue
+        rid, state, data = pr.get("entity_id"), pr.get("state"), thaw(pr.get("data") or {})
+        if last.get(rid) == "DRAFT" and state != "DRAFT" and dict(data.get("spec_submitted_by") or {}) == OPERATOR:
+            out.append({"requirement": rid, "version": data.get("version"),
+                        "review_binding_digest": record_digest(data.get("review_binding")),
+                        "event": ev.envelope.get("id")})
+        last[rid] = state
+    return out
 
 
 def d_version(p: Any) -> Any:
@@ -595,11 +622,13 @@ class AuditClearance:
     population_digest: str = ""
     audit_minutes: float = 0.0
     completion_digest: str = ""
+    digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
     @property
     def verified(self) -> bool:
-        return self._seal is _CLEARED
+        from asmh.evals.protocol import snapshot_intact
+        return snapshot_intact(self, _CLEARED)      # CP15-02: sealed snapshot, re-checked where used
 
 
 def audit_disagreements(completion_body: Mapping[str, Any]) -> list[AuditDisagreement]:
@@ -688,10 +717,12 @@ def audit_clearance(batch: AuditBatch, completion: Mapping[str, Any] | None,
             if why:
                 reasons.append(f"{dis.decision}: {why}")
         blocked |= set(dis.trials)
-    return AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons), protocol_digest=protocol_digest,
-                          register_digest=register_digest, population_digest=batch.population_digest,
-                          audit_minutes=float(cbody["audit_minutes"]), completion_digest=record_digest(cbody),
-                          _seal=_CLEARED)
+    from asmh.evals.protocol import seal_snapshot
+    return seal_snapshot(AuditClearance(batch.batch_id, frozenset(blocked), tuple(reasons),
+                                        protocol_digest=protocol_digest, register_digest=register_digest,
+                                        population_digest=batch.population_digest,
+                                        audit_minutes=float(cbody["audit_minutes"]),
+                                        completion_digest=record_digest(cbody)), _CLEARED)
 
 
 def operator_report(population: Any, *, audit: AuditBatch, clearance: AuditClearance,

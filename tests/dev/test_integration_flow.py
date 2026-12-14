@@ -2342,17 +2342,25 @@ class PiRuntime:
     TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
-    def __init__(self, work, clock):
+    def __init__(self, work, clock, microvm=None):
         from asmh.adapters.api import PiTrial
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
         (self.work / "model").chmod(0o777)
         self.sock = self.work / "model" / "model.sock"
-        # not a conformance test: C's composed qualification (C1, checkpoint 14) is exercised on the real image by
-        # tests/dev/test_pi_composed_qualification.py; a production trial calls PiTrial.qualify before launch_all
+        # `microvm` {"artefacts": the pinned firecracker + kernel dir}: every agent run boots in B's Firecracker
+        # microVM (KVM runner only; CP15-01), the plane records what booted. Not a conformance test: C's composed
+        # qualification (C1) is exercised on the real image by tests/dev/test_pi_composed_qualification.py; a
+        # production trial calls PiTrial.qualify before launch_all
+        kw = {}
+        if microvm:
+            from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
+            # the VMs' vsock relay sockets live under the runs root: keep it short (AF_UNIX paths are <= 107 bytes)
+            vms = microvm.get("runs_root") or tempfile.mkdtemp(prefix="asmh-vms-")
+            kw = {"runtime": MicrovmRuntime(microvm["artefacts"], vms), "sandbox_backend": MicrovmSandboxBackend}
         self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
-                             require_qualification=False)
+                             require_qualification=False, **kw)
         self.agent, self.p, self.plans = None, None, {}
 
     def bind(self, p, ids, pipeline, script):
@@ -2458,7 +2466,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None):
+          host_factory=None, world=None, registration=None, microvm=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2473,6 +2481,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     The C02.7 recovery runs before the conductor's first round.
     `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
     (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state.
+    `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
+    every agent run boots in B's Firecracker microVM and every verification step runs on D's microVM executor.
     `registration`: the trial's register start-line digest in its evaluation data (a registered trial: the conductor
     keeps its limits and counts in committed state, re-review M08)."""
     from asmh.evals.operator import RuleCheck
@@ -2485,7 +2495,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
-    runtime = PiRuntime(work, clock) if pi else None
+    runtime = PiRuntime(work, clock, microvm=microvm) if pi else None
     p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
@@ -2516,6 +2526,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
     p.product_repo = (work / "product.git") if resume else _product_repo(p.work)
     p.host_factory, p.world = host_factory, world
+    p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume)
 
@@ -2561,7 +2572,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         from asmh.verify.api import EvidencePublisher, build_jobs
         from asmh.verify.service import DockerExecutor, VerifierService
         (p.work / "verify").mkdir(parents=True, exist_ok=True)
-        verifier = VerifierService(DockerExecutor(), p.protected_store(p.prj), p.work / "verify")
+        executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
+                                                require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
+        verifier = VerifierService(executor, p.protected_store(p.prj), p.work / "verify")
         pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
                                 {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
         vc = p.cp.verification(verifier, pub)
@@ -2789,6 +2802,63 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     assert r.outcome == "ROUND_LIMIT", r.outcome
     after = Conductor(q.cp, q.prj, human=op2, max_rounds=2, wait=lambda s: None).run()
     assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
+
+
+def test_round_and_wait_commencement_is_committed_before_the_work(store):
+    """Re-review CP15-05: a registered trial commits a round as used before its work starts, and an open human wait
+    (with its start on the plane's clock) before it waits. A crash in either leaves the commitment behind: the
+    restarted conductor counts the interrupted round, charges the interrupted wait up to the restart, records the
+    interruption and clears it. A DONE trial's completion time is the exact committed event at which the
+    completion facts held, read before and after the facts."""
+    from asmh.evals.conductor import LIMITS_RECORD, Conductor
+    reg = "sha256:" + "cd" * 32
+    p, rec, op, _ = trial(store, registration=reg)
+    lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
+    before = int(lim()["rounds"])
+
+    class Crash(Exception):
+        pass
+
+    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+
+    def crashing_round(r):
+        assert lim()["round_open"] == r.rounds and lim()["rounds"] == r.rounds     # committed before the work
+        raise Crash()
+    c.round = crashing_round
+    with pytest.raises(Crash):
+        c.run()
+    assert lim()["round_open"] == before + 1 and lim()["rounds"] == before + 1
+    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    assert lim()["round_open"] is None and lim()["interrupted"] == 1
+    assert again.rounds >= before + 2                                       # the interrupted round stays used
+    # a crash during a human wait: charged up to the restart on the plane's clock
+    w = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    w.no_progress_reason = lambda r: "AWAITING_HUMAN"
+    w.pending_human = lambda: [{"kind": "ESCALATION"}]
+    w.round = lambda r: False
+
+    def crash_wait(s):
+        assert lim()["wait_open_at"] is not None                            # committed before waiting
+        raise Crash()
+    w.wait = crash_wait
+    with pytest.raises(Crash):
+        w.run()
+    used = float(lim()["human_wait_used_s"])
+    p.clock.advance(minutes=10)
+    r = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    assert lim()["wait_open_at"] is None and lim()["interrupted"] == 2
+    assert float(lim()["human_wait_used_s"]) >= used + 600.0 and r.human_wait_s >= used + 600.0
+    # DONE: the completion time is the committed event the facts were observed on
+    q, _, op2, _ = trial(InMemoryStateStore(), registration=reg)
+    d = Conductor(q.cp, q.prj, human=op2, max_rounds=40, wait=lambda s: None)
+    d.verified_increment = lambda: True
+    head = d.completion_event()
+    out = d.run()
+    got = q.proj(f"record:{LIMITS_RECORD}", q.prj).data
+    assert out.outcome == "DONE" and thaw(got["completion_event"]) == head
+    assert got["completed_at"] == datetime.fromisoformat(head["ts"].replace("Z", "+00:00")).isoformat()
+    from asmh.evals.conductor import event_of
+    assert event_of(q.cp.store, q.prj, head["id"]) == head
 
 
 def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):
@@ -3112,6 +3182,24 @@ def test_the_plane_composes_the_verification_executor_and_never_downgrades_a_mic
         p.cp.verification_executor(artefacts=tmp_path)
     with pytest.raises(ExecutorUnavailable):
         p.cp.verification_executor(artefacts=tmp_path, rootfs=tmp_path / "rootfs.ext4")
+
+
+def test_the_plane_records_what_every_microvm_agent_run_booted_in_its_own_engine(store, tmp_path):
+    """CP15-01: composing the sandbox manager over a backend whose agent runtime boots microVMs (B's MicrovmRuntime)
+    binds the runtime's isolation recorder to THIS plane's engine, so record:run_isolation (written by the sandbox
+    manager at boot and exit) lands where the trial resolver reads it. A runtime already recording into another
+    plane is refused. The boot itself runs on the KVM runner (tests/dev/kvm_eval_trial.py)."""
+    from types import SimpleNamespace
+    from asmh.core.api import PolicyDenied
+    from asmh.security.api import IsolationRecorder, MicrovmRuntime
+    p = Platform(store, Clock())
+    rt = MicrovmRuntime(tmp_path / "artefacts", tempfile.mkdtemp(prefix="asmh-vms-"))   # short: AF_UNIX limit
+    assert rt.recorder is None
+    p.cp.sandboxes(SimpleNamespace(adapter=SimpleNamespace(runtime=rt)), state_dirs=(str(tmp_path / "state"),))
+    assert isinstance(rt.recorder, IsolationRecorder) and rt.recorder.engine is p.eng
+    other = Platform(InMemoryStateStore(), Clock())
+    with pytest.raises(PolicyDenied, match="another control plane"):
+        other.cp.sandboxes(SimpleNamespace(adapter=SimpleNamespace(runtime=rt)), state_dirs=(str(tmp_path / "s2"),))
 
 
 def test_a_restart_never_extends_the_trial_deadline(evidence, base_registry, tmp_path, producer, verifier):  # noqa: F811
@@ -3586,6 +3674,64 @@ def test_a_crash_around_the_manifest_registration_never_drops_the_act_from_the_a
     assert b.population == 1 and b.sample[0]["outcome"] == "REGISTER"
 
 
+def _rewrite_pending(p, rid, **change):
+    """Stand in for a PENDING act that intended another effect than the one committed (test only)."""
+    from asmh.evals.operator import DECISION_RECORD, OPERATOR
+    rec = p.proj(f"record:{DECISION_RECORD}", rid)
+    p.eng.put_record(DECISION_RECORD, rid, {**thaw(rec.data), **change}, project_id=rec.data["project_id"],
+                     actor=dict(OPERATOR), idempotency_key=f"test-rewrite:{rid}:{rec.version}",
+                     expected_version=rec.version)
+
+
+@pytest.mark.parametrize("change", [{"requirements_digest": "sha256:" + "1" * 64},
+                                    {"template_digest": "sha256:" + "2" * 64}, {"template_digest": None}])
+def test_a_pending_manifest_act_reconciles_only_against_its_exact_registration(store, change):
+    """Re-review CP15-06: a PENDING REGISTER_MANIFEST act is finalised only by the operator's registration that binds
+    the act's recorded requirements digest and protocol-approved template; any other registration leaves it PENDING
+    (blocking the audit sample). The finalised record names the matched manifest."""
+    from asmh.evals.operator import DECISION_RECORD
+    p, op, pv, _ = _manifest_world(store)
+    with pytest.raises(_Crash):
+        op.register_manifests(p.prj, _CrashingPort(pv, "register_preattested", "after"))
+    _rewrite_pending(p, p.prj, **change)
+    _fresh_operator(op).reconcile(p.prj, product_validation=pv)
+    assert p.proj(f"record:{DECISION_RECORD}", p.prj).data["outcome"] == "PENDING"
+    q, op2, pv2, _ = _manifest_world(InMemoryStateStore())
+    with pytest.raises(_Crash):
+        op2.register_manifests(q.prj, _CrashingPort(pv2, "register_preattested", "after"))
+    _fresh_operator(op2).reconcile(q.prj, product_validation=pv2)
+    done = q.proj(f"record:{DECISION_RECORD}", q.prj).data
+    m = q.listing("record:runtime_manifest")[0]
+    assert done["outcome"] == "REGISTER" and done["reconciled_effect"] == {"manifest_id": m.entity_id,
+                                                                           "manifest_digest": m.data["digest"]}
+
+
+@pytest.mark.parametrize("change", [{"requirement_version": 99}, {"review_binding_digest": "sha256:" + "3" * 64}])
+def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(store, change):
+    """Re-review CP15-06: a PENDING SPEC_SUBMIT is finalised only by the committed DRAFT -> submitted transition of
+    that requirement at the act's recorded version and review binding, by the operator. A submission of another
+    version or review, or by someone else, never finalises it."""
+    from asmh.evals.operator import DECISION_RECORD, EvaluationOperator, RuleCheck
+    from asmh.evals.api import protocol_digest
+    proto, review = _eval_protocol(None)
+    rc = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    elic = to_requirements(p, evaluation={"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"})
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+    with pytest.raises(_Crash):
+        op.submit_specs(p.prj, _CrashingPort(p.cp.requirements, "submit_attached_spec", "after"))
+    _rewrite_pending(p, rid, **change)
+    _fresh_operator(op).reconcile(p.prj, requirements=p.cp.requirements)
+    assert p.proj(f"record:{DECISION_RECORD}", rid).data["outcome"] == "PENDING"
+    assert p.state("requirement", rid) == "PROPOSED"          # the submission happened; it is not this act's effect
+
+
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store, when):
     """N06 for the other act with an external effect (SPEC_SUBMIT, amendment 1): PENDING before Q01, finalised from
@@ -3614,4 +3760,7 @@ def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store
     rec = p.proj(f"record:{DECISION_RECORD}", rid)
     assert rec.data["outcome"] == "SUBMIT" and p.state("requirement", rid) == "PROPOSED"
     assert out == ([] if when == "after" else [f"submitted SPEC of {rid}"])
+    if when == "after":                                       # CP15-06: the final record names the exact transition
+        eff = rec.data["reconciled_effect"]
+        assert eff["requirement"] == rid and eff["version"] == rec.data["requirement_version"]
     assert [e["outcome"] for e in decision_population(store, [p.prj])] == ["SUBMIT"]

@@ -72,7 +72,7 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     assert bl.data["verified_commit"] == mr.data["requested_commit"]
     # re-review N03/N04: the resolver's cross-check reads this project's committed state. Every completion fact holds;
     # every run's recorded model provenance is the scripted double (so an execution record claiming PROVIDER would be
-    # refused); the verification ran under CONTAINER_NOT_MICROVM (D7 open, so MICROVM is never claimed); the model
+    # refused); the verification ran under CONTAINER_NOT_MICROVM and the agent runs in containers (so MICROVM is never claimed); the model
     # spend is the budget ledger's figure.
     from asmh.evals.api import trial_state
     st = trial_state(p.cp, p.prj)
@@ -80,5 +80,12 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     assert st["evaluation"]["arm"] == "F" and st["evaluation"]["trial_id"]
     assert set(st["model_provenance"]) == {r for r in runs if runs[r].data.get("project_id") == p.prj}
     assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
-    assert st["isolation"] == ["CONTAINER_NOT_MICROVM"], st["isolation"]
+    # CP15-01: every agent run and every verification job is resolved on its own; none is MICROVM here (container
+    # runtime and container verification), so a MICROVM execution record would be refused
+    det = st["isolation_detail"]
+    assert {k for k in det if k.startswith("run:")} == {f"run:{r}" for r in runs if runs[r].data.get("project_id") == p.prj}
+    assert {v for k, v in det.items() if k.startswith("verification:")} == {"CONTAINER_NOT_MICROVM"}, det
+    assert {v for k, v in det.items() if k.startswith("run:")} <= {"CONTAINER_NOT_MICROVM",
+                                                                  "UNAUTHENTICATED:no isolation record"}, det
+    assert "MICROVM" not in st["isolation"], st["isolation"]
     assert isinstance(st["model_usd"], float) and st["model_usd"] >= 0

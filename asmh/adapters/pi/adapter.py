@@ -129,7 +129,8 @@ class PiAdapter(ContainerAdapter):
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
-        config = {"image": self.image, "pi": PI_VERSION, "network": self.network, "code": code_digest()}
+        config = {"image": self.image, "pi": PI_VERSION, "network": self.network, "code": code_digest(),
+                  "isolation": self.isolation}          # CP15-01: a container qualification never covers a microVM
         d["runtime"] = {"name": "pi", "version": PI_VERSION}
         d["adapter"] = {"name": "asmh-pi", "version": "0.1.0", "digest": record_digest(config)}
         d["capabilities"] = sorted(set(d["capabilities"]) | {"tool_policy_hook"})
@@ -270,7 +271,7 @@ class PiAdapter(ContainerAdapter):
         flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode=workspace_mode,
                                      bundle=None)
         flags += ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1"]
-        return compat.run_once(self.image, argv, flags, timeout_s)
+        return self.rt.run_once(self.image, argv, flags, timeout_s)
 
     def tool(self, workspace: Path, tool: str, args: Mapping[str, Any], *, timeout_s: float = 60) -> dict[str, Any]:
         """ToolProbeTarget: the same tools module the shim runs, inside a fresh sandbox of this runtime."""

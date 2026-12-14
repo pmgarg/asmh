@@ -49,8 +49,13 @@ class SandboxPort(Protocol):
 class AdapterManager:
     def __init__(self, *, adapters: Mapping[str, AdapterBase], runs: ManagedRuns, sandbox: SandboxPort,
                  probes: ProbeLedger | None = None, log: Any = None,
-                 profiles: Callable[[str], Mapping[str, Any] | None] | None = None):
+                 profiles: Callable[[str], Mapping[str, Any] | None] | None = None,
+                 qualification_of: Callable[[AdapterBase], str | None] | None = None):
         self._adapters = dict(adapters)
+        # C1 (checkpoint 15): the execution boundary itself. `qualification_of(adapter)` -> why the runtime is not
+        # currently qualified in this composition, or None. start and resume are the only effects that make a
+        # runtime run anything; they refuse an unqualified runtime here, whoever fired R01 or R07.
+        self.qualification_of = qualification_of
         self._runs = runs
         self._sandbox = sandbox
         self._probes = probes if probes is not None else ProbeLedger()     # no evidence: every capability absent
@@ -82,7 +87,18 @@ class AdapterManager:
         self._runs.record(run_id, trigger, res, fencing_token=token)
         return trigger
 
+    def _unqualified(self, adapter: AdapterBase, run_id: str, token: int) -> bool:
+        why = self.qualification_of(adapter) if self.qualification_of is not None else None
+        if not why:
+            return False
+        self._runs.record(run_id, "runtime.error", {"failure": {"class": "POLICY",
+                                                                "detail": f"runtime not qualified: {why}"[:1000]}},
+                          fencing_token=token)
+        return True
+
     def _start(self, adapter: AdapterBase, run_id: str, token: int) -> str:
+        if self._unqualified(adapter, run_id, token):        # never reaches the adapter
+            return "runtime.error"
         key = start_idempotency_key(run_id, token)
         req = self._runs.build_request(run_id, "start", idempotency_key=key)
         if req.get("idempotency_key") != key or not same_token(req.get("lease", {}).get("fencing_token"), token):
@@ -99,6 +115,8 @@ class AdapterManager:
         return "runtime.error"
 
     def _resume(self, adapter: AdapterBase, run_id: str, token: int) -> str:
+        if self._unqualified(adapter, run_id, token):
+            return "runtime.error"
         key = resume_idempotency_key(run_id, token)
         req = self._runs.build_request(run_id, "resume", idempotency_key=key)
         if req.get("idempotency_key") != key or not same_token(req.get("new_lease", {}).get("fencing_token"), token):

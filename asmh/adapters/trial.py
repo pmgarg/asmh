@@ -44,6 +44,7 @@ from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
 from asmh.adapters.tools import TOOLS
 from asmh.context.api import BundleStore, TaskContext
+from asmh.core.api import thaw
 from asmh.core.interfaces import Conflict, PolicyDenied, new_id, record_digest
 
 AUDIENCE = "control_plane_run_api"
@@ -65,10 +66,46 @@ def mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: s
         raise PolicyDenied(f"{assurance_type} sandbox plan refused (FR-VR-22)", issues=list(problems))
 
 
+SCAN_ACTOR = {"id": "asmh-context-builder", "kind": "service"}
+
+
+def record_context_scan(engine: Any, run: Mapping[str, Any], scan: Mapping[str, Any]) -> Any:
+    """Checkpoint 15 C4: the protected-input scan a run's context passed, as durable run evidence
+    (record:context_scan <run id>: inventory count + digest per source, the protected store's suite digest, the
+    declaration version it was bound to). A later context of the same run (resume) adds a version."""
+    rid = str(run.get("id") or run.get("run_id") or "")
+    pid = str(scan.get("project_id") or run.get("project_id") or "")
+    if not rid or not pid:
+        raise PolicyDenied("a context scan is recorded only for a run of a project (C4)")
+    data = {"run_id": rid, "inventory": dict(scan.get("inventory") or {}), "binding": dict(scan.get("binding") or {})}
+    with engine.store.read() as u:
+        p = u.projections.get("record:context_scan", rid)
+    if p is not None and {k: v for k, v in thaw(p.data).items() if k != "project_id"} == data:
+        return p
+    return engine.put_record("context_scan", rid, data, project_id=pid, actor=SCAN_ACTOR,
+                             idempotency_key="scan:" + record_digest(data)[7:39],
+                             expected_version=0 if p is None else p.version)
+
+
 class PiTrial:
     def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
                  run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True,
-                 require_qualification: bool = True):
+                 require_qualification: bool = True, runtime: Any = None,
+                 sandbox_backend: Callable[..., Any] | None = None, evaluation: bool = False):
+        """`runtime`: the launcher the adapter starts its sandbox with (compat = local container, or B's
+        asmh.security.agent_vm.MicrovmRuntime). `sandbox_backend(adapter, workspace_ref_of=)`: B's SandboxManager
+        backend (default ContainerSandboxBackend). `evaluation=True` (CP15-01): an evaluation trial's agent runs must
+        run in a microVM, so a container runtime or ContainerSandboxBackend is refused, and qualification is required."""
+        if evaluation:
+            kind = getattr(runtime, "KIND", "container") if runtime is not None else "container"
+            if kind != "microvm":
+                raise PolicyDenied(f"an evaluation trial's agent runs need a microVM runtime, not {kind!r} (CP15-01)")
+            if sandbox_backend is None or sandbox_backend is ContainerSandboxBackend:
+                raise PolicyDenied("an evaluation trial never uses ContainerSandboxBackend (CP15-01)")
+            if not require_qualification:
+                raise PolicyDenied("an evaluation trial always requires a current runtime qualification (C1)")
+        self.evaluation = evaluation
+        self.sandbox_backend = sandbox_backend or ContainerSandboxBackend
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -80,13 +117,18 @@ class PiTrial:
                                  bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
                                  manifest_resolver=self._manifest_of, model_gateway_for=self._gateway,
                                  image=image, canaries=canaries, run_timeout_s=run_timeout_s, clock=self.clock,
-                                 criteria_of=self._criteria_of)
+                                 criteria_of=self._criteria_of, runtime=runtime)
+        if evaluation and self.adapter.isolation != "microvm":
+            raise PolicyDenied("an evaluation trial's adapter is not microVM-isolated (CP15-01)")
         self.adapter.profile_of = self._profile_of_request     # CR-0014: the adapter's own start check
         self.probes = ProbeLedger()
         self.probes.attach(self._persist_probe)          # C1: every probe result is kept on disk, append-only
         if probe:                       # real sandbox probes of the image this trial runs (C11.4), never a fixture
             run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes"), now=self.clock())
-        self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock)
+        # C1 (checkpoint 15): the catalogue itself refuses an unqualified runtime, so T03 (runtime_negotiable), R01
+        # (RunLauncher, any driver) and the adapter manager's start/resume all hold the same boundary.
+        self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock,
+                                          qualification_of=self._qualification_of_decl)
         self.launcher: RunLauncher | None = None
         # C1 (checkpoint 14): no run of the plane starts on this runtime before a complete composed qualification
         self.require_qualification = require_qualification
@@ -146,6 +188,11 @@ class PiTrial:
             return "the composed qualification is older than 7 days"
         return None
 
+    def _qualification_of_decl(self, decl: Mapping[str, Any]) -> str | None:
+        if decl.get("adapter", {}).get("digest") != self.adapter.declare()["adapter"]["digest"]:
+            return "not this trial's qualified adapter"
+        return self.qualification_problem()
+
     def _require_qualified(self) -> None:
         why = self.qualification_problem()
         if why:
@@ -197,7 +244,10 @@ class PiTrial:
         wanted = {"workspace_of": self.workspace_of, "candidate_roots": (str(self.root / "projects"),)}
         params = inspect.signature(cp.sandboxes).parameters
         extra = {k: v for k, v in wanted.items() if k in params}
-        sandbox = cp.sandboxes(ContainerSandboxBackend(self.adapter, workspace_ref_of=self._ref_of_run),
+        backend = self.sandbox_backend(self.adapter, workspace_ref_of=self._ref_of_run)
+        if self.evaluation and isinstance(backend, ContainerSandboxBackend):
+            raise PolicyDenied("an evaluation trial never uses ContainerSandboxBackend (CP15-01)")
+        sandbox = cp.sandboxes(backend,
                                state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check, **extra)
         for k, v in wanted.items():
             if k not in extra and hasattr(sandbox, k):
@@ -206,17 +256,24 @@ class PiTrial:
             from asmh.context.api import plane_protected_of
             from asmh.verify.api import CONTROLLER
             protected_of = plane_protected_of(cp.store, getattr(cp, "protected_store_of", None), CONTROLLER,
-                                              qa_reference_of=qa_reference_of, grader_material_of=grader_material_of)
+                                              qa_reference_of=qa_reference_of, grader_material_of=grader_material_of,
+                                              require_declaration=self.evaluation)
+        elif self.evaluation:
+            raise PolicyDenied("an evaluation trial scans contexts with the plane's own protected inventory (C4)")
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=kinds_for,
-                                   protected_of=protected_of)      # C4: D's protected bodies, reference criteria
+                                   protected_of=protected_of,      # C4: D's protected bodies, reference criteria
+                                   scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan))
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
-                                 workspace=self._workspace, clock=self.clock)
+                                 workspace=self._workspace, clock=self.clock,
+                                 checkpoint_context=self.bundles.find)
         self.request_builder = builder
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
                                        request_builder=builder)
+        # C1: start/resume refuse an unqualified runtime at the manager (set here until A's runtime_path takes it)
+        self.manager.qualification_of = lambda adapter: self._qualification_of_decl(adapter.declare())
         self.launcher = RunLauncher(cp.engine, self.catalogue)
         launch = self.launcher.launch
 

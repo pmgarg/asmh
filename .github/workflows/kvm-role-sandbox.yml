@@ -6,8 +6,8 @@ name: kvm-role-sandbox
 on:
   push:
     branches: ["phase1/ws-b-*"]
-    paths: ["asmh/security/**", "tools/role_sandbox.py", "tools/bench_env.py", "tools/build_trial_rootfs.sh",
-            ".github/workflows/kvm-role-sandbox.yml"]
+    paths: ["asmh/security/**", "tools/role_sandbox.py", "tools/agent_vm_exercise.py", "tools/signer_exercise.py",
+            "tools/bench_env.py", "tools/build_trial_rootfs.sh", ".github/workflows/kvm-role-sandbox.yml"]
   workflow_dispatch:
 permissions:
   contents: read

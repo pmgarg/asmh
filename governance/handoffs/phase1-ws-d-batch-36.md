@@ -92,3 +92,7 @@ Docker executor stays for developer CI and keeps CONTAINER_NOT_MICROVM.
   a build error). Fix: the guest agent reports a signal-killed step as 128+N (`exit_status`), and the host normalises
   any negative code the same way, so 137 = timed out. Test:
   `test_microvm_executor.py::test_a_step_killed_by_its_timeout_is_reported_as_timed_out`.
+- Execution evidence: kvm-verify-executor runs 49205593910 and 49205594014 (job 151373071872) on checkpoint 15 head
+  a7c2d94 (cp22c byte-identical) are green: selftest verdict MICROVM_VERIFICATION_EXECUTOR_OK and the public dev suite
+  qualification under MICROVM (DESCRIPTIVE). Exact-commit CI 49205600192 green. A composes
+  ControlPlane.verification_executor(). S1.9.7 is CANDIDATE_READY (not accepted).
