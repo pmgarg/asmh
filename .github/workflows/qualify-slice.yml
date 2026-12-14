@@ -1,0 +1,53 @@
+# EXIT (FR-EV-17, checkpoint 16 review CP16-02): the registered qualification producer of the vertical-slice protocol
+# (asmh/evals/contracts/vertical-slice-protocol.yaml, qualification_producers: workflow qualify-slice.yml, job
+# `qualify`). One dispatch observes ONE item of one slice on the dispatched commit (the harness candidate) on the
+# owner's self-hosted KVM runner and uploads exactly qualification-report.json (asmh-qualification-report/2) as the
+# run's artifact. The report states no verdict: the evaluation service derives it with the item's predicate
+# (tools/reviewer_cli.py qualification-evidence --run-id --artifact-id). Manual dispatch only; never on pull_request.
+# The evaluator's variant store stays on the runner ($HOME/.asmh-evaluator/<slice>/variants, mode 0700): only digests
+# leave it. No model calls, no secrets.
+name: qualify-slice
+on:
+  workflow_dispatch:
+    inputs:
+      slice: {description: "slice id, e.g. SLICE-1", required: true}
+      item: {description: "qualification item id", required: true}
+      configurations: {description: "repository path of the batch's arm configurations (JSON), if the item needs it",
+                       required: false, default: ""}
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  qualify:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: Observe the item
+        env:
+          SLICE: ${{ inputs.slice }}
+          ITEM: ${{ inputs.item }}
+          CONFS: ${{ inputs.configurations }}
+        run: |
+          args=(--slice "$SLICE" --item "$ITEM" --artefacts "$HOME/.cache/asmh-bench"
+                --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/qualification"
+                --variants-dir "$HOME/.asmh-evaluator/$SLICE/variants" --builder-root "$RUNNER_TEMP"
+                --builder-root "$GITHUB_WORKSPACE")
+          if [ -n "$CONFS" ]; then args+=(--configurations "$CONFS"); fi
+          uv run --frozen python tools/qualify_slice.py "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-report-${{ inputs.slice }}-${{ inputs.item }}
+          path: ${{ runner.temp }}/qualification/qualification-report.json
+          if-no-files-found: error
