@@ -61,6 +61,7 @@ INIT_PATH = "/asmh-agent-init"
 INIT_SRC = Path(__file__).resolve().parent / "guest" / "agent_init.py"
 BOOT_ARGS = f"console=ttyS0 reboot=k panic=1 pci=off ro quiet init={INIT_PATH}"
 DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
+MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
 _RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
 
 
@@ -280,6 +281,10 @@ class MicrovmRuntime:
                  host: str | None = None, vm: Mapping[str, int] | None = None,
                  docker: Sequence[str] = ("docker",)):
         self.artefacts, self.root = Path(artefacts), Path(runs_root)
+        worst = len(os.fsencode(str(self.root.resolve()))) + len(f"/{name_for('run_' + '0' * 26)}-xxxxxxxx/v.sock_65535")
+        if worst > MAX_UNIX_PATH:
+            raise ValidationError(f"runs_root {self.root} is too long: the VM's vsock socket paths would be {worst} "
+                                  f"bytes, over the {MAX_UNIX_PATH}-byte Unix socket limit (use a short root)")
         self.root.mkdir(parents=True, exist_ok=True)
         self.recorder, self.host = recorder, host or socket.gethostname()
         self.vm = {**DEFAULT_VM, **(vm or {})}

@@ -25,6 +25,12 @@ from asmh.security.api import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA256, KE
                                MicrovmRuntime, MicrovmSandboxBackend, SandboxManager, isolation_problems)
 
 PRJ = new_id("prj")
+
+
+def short_root() -> Path:
+    """VM run directories hold vsock Unix socket paths (108-byte limit): keep the runs root short."""
+    import tempfile
+    return Path(tempfile.mkdtemp(prefix="avt-", dir="/tmp"))
 ACT = {"id": "t", "kind": "service"}
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -201,7 +207,7 @@ class FakeAdapter:
 
 def test_microvm_backend_description_and_host_paths(tmp_path):
     eng, rid = world()
-    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", tmp_path / "runs"))
+    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", short_root()))
     be = MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
     assert be.host_paths(rid, "builder") == {"workspace": str(tmp_path / "ws" / "main"),
                                              "context_bundle": str(tmp_path / "bundles" / rid)}
@@ -216,7 +222,7 @@ def test_microvm_backend_description_and_host_paths(tmp_path):
 
 
 def test_microvm_backend_refuses_container_adapters(tmp_path):
-    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", tmp_path / "runs"))
+    ad = FakeAdapter(tmp_path, MicrovmRuntime(tmp_path / "art", short_root()))
     ad.isolation = "container"
     with pytest.raises(PolicyDenied):
         MicrovmSandboxBackend(ad, workspace_ref_of=lambda r: "main")
@@ -231,14 +237,14 @@ def test_no_kvm_or_unpinned_artefacts_never_fall_back(tmp_path):
     art.mkdir()
     (art / "firecracker").write_bytes(b"not firecracker")
     (art / "vmlinux").write_bytes(b"not the kernel")
-    rt = MicrovmRuntime(art, tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(art, short_root(), docker=[str(fake_docker(tmp_path))])
     ok, err = rt.start_detached(av.name_for(new_id("run")), "img", ["true"], ["--network", "none", "--read-only"])
     assert not ok and "pinned" in err
     assert rt.run_once("img", ["true"], ["--network", "none", "--read-only"], 5)[0] == 125
 
 
 def test_agent_runs_need_the_recorder(tmp_path, monkeypatch):
-    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs")
+    rt = MicrovmRuntime(tmp_path / "art", short_root())
     monkeypatch.setattr(rt, "_pinned", lambda: (Path("/fc"), Path("/k")))
     ok, err = rt.start_detached(av.name_for(new_id("run")), "img", ["true"], ["--network", "none", "--read-only"])
     assert not ok and "recorder" in err
@@ -273,7 +279,7 @@ else:
 
 
 def test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity(tmp_path):
-    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(tmp_path / "art", short_root(), docker=[str(fake_docker(tmp_path))])
     targets = [("dir", "/workspace"), ("file", "/asmh/run/config.json"), ("dir", "/asmh/sock")]
     img, sha, image_id = rt.rootfs("img", targets)
     assert image_id == "sha256:" + "1" * 64 and av.sha256_file(img) == sha
@@ -289,7 +295,7 @@ def test_rootfs_is_built_with_the_init_and_mount_points_and_cached_by_identity(t
 
 
 def test_an_altered_cached_rootfs_is_rebuilt_never_booted(tmp_path):
-    rt = MicrovmRuntime(tmp_path / "art", tmp_path / "runs", docker=[str(fake_docker(tmp_path))])
+    rt = MicrovmRuntime(tmp_path / "art", short_root(), docker=[str(fake_docker(tmp_path))])
     img, sha, _ = rt.rootfs("img", [("dir", "/workspace")])
     with open(img, "r+b") as f:
         f.seek(4096 * 3)
@@ -340,3 +346,9 @@ def test_image_symlinks_are_never_followed_on_the_host(tmp_path):
     (tree / "opt" / "venv" / "bin").symlink_to("/usr/bin")
     (tree / "usr" / "bin" / "python3").symlink_to("python3.12")
     assert av.MicrovmRuntime._guest_python(tree, {"Env": ["PATH=/opt/venv/bin:/usr/bin"]}) == "/usr/bin/python3"
+
+
+def test_a_runs_root_too_long_for_unix_socket_paths_is_refused_up_front(tmp_path):
+    with pytest.raises(ValidationError, match="Unix socket limit"):
+        MicrovmRuntime(tmp_path / "art", tmp_path / ("x" * 80))
+    MicrovmRuntime(tmp_path / "art", Path("/tmp") / "asmh-vms-t")
