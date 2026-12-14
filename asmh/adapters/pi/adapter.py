@@ -151,7 +151,12 @@ class PiAdapter(ContainerAdapter):
         r = self.endpoints.handle(parts[3], parts[2], token=token, idempotency_key=key, body=body)
         return r.status, r.body
 
-    def _run_flags(self, request: Mapping[str, Any], bundle: bytes) -> list[str]:
+    def _run_mount_flags(self, request: Mapping[str, Any]) -> list[str]:
+        run_dir = self._runs_root / request["run_id"]
+        return ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                "-v", f"{run_dir / 'sock'}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro"]
+
+    def _prepare_run(self, request: Mapping[str, Any], bundle: bytes) -> None:
         view = self.endpoints.run_view(request["run_id"])
         if view is None or view.task_id != request["task_id"]:
             raise LaunchRefused("the control plane has no run record for this run and task (fail closed)")
@@ -200,8 +205,6 @@ class PiAdapter(ContainerAdapter):
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
             self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
-        return ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1",
-                "-v", f"{sock}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro"]
 
     # ------------------------------------------------------------------------------------------- run outputs
     MAX_OUTPUT_BYTES = 1 << 20
