@@ -41,7 +41,11 @@ def feed(p, kind):
         plan["plan"]["project_id"] = p.prj
         for i, r in enumerate(plan["plan"]["persistent_rubric"]):
             r["id"] = f"R{i + 1}"
-        turns = [{"tools": [{"name": "shell", "input": {"command": "pwd; ls -A"}}]},
+        shell = {"name": "shell", "input": {"command": "pwd; ls -A"}}
+        # K1 s2: a permission the control plane does not answer within 3 x 250 ms is refused (fail closed). On a busy
+        # CI runner the in-process plane once stalled past that window (CI 49234285788 attempt 1); a real model would
+        # retry such a transient refusal, so the scripted one does too (never on a policy DENY)
+        turns = [{"tools": [shell]}, {"retry": shell, "on": "NO_DECISION_FAIL_CLOSED", "max": 2},
                  propose("research_plan.update", plan)]
     elif kind == "DESIGN":
         turns = [propose("design_compilation.submit", design_body(p))]
@@ -80,7 +84,8 @@ def test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_propos
     assert rep["k6_asked"] == ["discovery_report.submit", "requirement.draft", "elicitation_report.submit",
                                "research_plan.update", "design_compilation.submit", "task_graph.update"]
     research = next(s for s in rep["stages"] if s["stage"] == "RESEARCH")
-    assert any("/task" in r and "context-bundle" in r for r in p.model.tool_results()), "research workdir"
+    assert any("/task" in r and "context-bundle" in r for r in p.model.tool_results()), \
+        ("research workdir", p.model.tool_results()[-4:], p.model.retries)
     assert list(rep["requirements"].values()) == ["APPROVED"]
     impl = [t for t in rep["tasks"] if t["kind"] == "IMPLEMENTATION"]
     assert len(impl) == 1 and impl[0]["objective"].startswith("deliver CAP-1"), rep["tasks"]
@@ -93,3 +98,27 @@ def test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_propos
         assert f"for one {kind} task" in text and REQUEST.split(":")[0] in text
     assert "Deliver exactly one `task_graph.update`" in json.dumps(firsts[4])
     assert "deliver CAP-1" in json.dumps(firsts[4])                       # this cycle's objective was in its context
+
+
+def test_a_host_stall_past_the_permission_window_is_refused_then_retried_by_the_model(gp, monkeypatch):
+    """The CI flake (49234285788 attempt 1): the plane answered the research shell permission after the shim's whole
+    3 x 250 ms window, the shim refused it (NO_DECISION_FAIL_CLOSED, K1 s2) and the run went on without the listing.
+    The refusal stays; the scripted model retries the transient refusal as a real model would."""
+    import threading
+    import time
+    from asmh.adapters import endpoints as E
+    orig, n, lock = E.RunEndpoints._handle, [0], threading.Lock()
+
+    def stalled(self, endpoint, run_id, token, idem, body):
+        if endpoint == "permission":
+            with lock:
+                n[0] += 1
+                k = n[0]
+            if k <= 3:                                   # every attempt of the first request
+                time.sleep(1.0)
+        return orig(self, endpoint, run_id, token, idem, body)
+    monkeypatch.setattr(E.RunEndpoints, "_handle", stalled)
+    rep = G.flow(gp, REQUEST, before=feed, timeout=240, stages=G.STAGES[:3])
+    assert "stopped" not in rep, rep
+    assert gp.model.retries and "NO_DECISION_FAIL_CLOSED" in gp.model.retries[0]          # refused, fail closed
+    assert any("/task" in r and "context-bundle" in r for r in gp.model.tool_results())    # then listed on retry

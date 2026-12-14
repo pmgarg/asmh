@@ -2342,8 +2342,16 @@ class PiRuntime:
     TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
-    def __init__(self, work, clock, microvm=None):
+    def __init__(self, work, clock, microvm=None, real_model=None):
         from asmh.adapters.api import PiTrial
+        # `real_model` (KVM runner only, tests/dev/kvm_real_model_trial.py): {"route": a provider ModelRoute whose
+        # key is read from the runner's key file, "ledger": the aggregate model-spend ledger, "ledger_run": its OPEN
+        # reservation}. No ScriptedAgent then: every model call of every agent run goes to the provider through B's
+        # budgeted gateway (PinnedHTTPS), and the trial is development evidence, never a qualified result.
+        self.real_model = real_model
+        if real_model is not None:     # the project's budget account is the hard cap on the run's total model spend
+            self.PROJECT_BUDGET = {**self.PROJECT_BUDGET, "cost_usd": float(real_model["budget_usd"])}
+            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": min(1.0, float(real_model["budget_usd"]))}
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
@@ -2371,14 +2379,23 @@ class PiRuntime:
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
         from tests.dev.test_runflow import MODEL
         self.p, self.script = p, script
-        self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
-        self.trial.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
-                            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                            transports={ROUTE.name: unix_transport(self.sock)},
-                            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
+        rm = self.real_model
+        model_doc = MODEL if rm is None else {**MODEL, "model_id": rm.get("model_id", MODEL["model_id"])}
+        if rm is None:
+            self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
+            gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                                             transports={ROUTE.name: unix_transport(self.sock)},
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+        else:
+            gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
+                                             transports={},
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+            if rm.get("tap"):
+                gateway = rm["tap"](gateway)
+        self.trial.bind(p.cp, model_gateway_for=gateway,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
-                        model=lambda task: (MODEL, PROFILE),
-                        profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
+                        model=lambda task: (model_doc, PROFILE),
+                        profile_document={**model_doc, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
                         repo_of=lambda pid: p.product_repo,
@@ -2388,6 +2405,8 @@ class PiRuntime:
 
     # ---------------------------------------------------------------- the conductor's launcher port
     def launch_all(self, pid):
+        if self.real_model is not None:          # the provider answers: no scripted plans
+            return self.trial.launch_all(pid)
         for t in self.p.tasks():
             run = t.data.get("current_run_id")
             if t.state == "LEASED" and run and t.entity_id not in self.plans \
@@ -2466,7 +2485,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None):
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2495,7 +2514,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
-    runtime = PiRuntime(work, clock, microvm=microvm) if pi else None
+    runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
     p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
@@ -2519,6 +2538,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration
+    p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
         _new_trial_project(p, proto, runtime)
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -2529,6 +2549,22 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume)
+
+
+def trial_authority(proto) -> dict:
+    """A registered trial's CP16-03 authorization and authority recheck for these plane-level trials (trial t1, arm
+    F, the trial protocol). The authorization is a sealed stand-in here: how it is established from the owner's
+    approval, the slice qualification and the current key register, and refused when any of them no longer holds, is
+    tested in tests/dev/test_trial_results.py against real signed records."""
+    from asmh.evals import results
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.protocol import seal_snapshot
+    from asmh.core.api import freeze
+    a = results.TrialAuthorization("t1", "batch-plane", "F", "S1-T1", 0, "SLICE-1", protocol_digest(proto),
+                                   "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64,
+                                   freeze({"commit": "a1" * 20, "tree": "b2" * 20}), "sha256:" + "e" * 64, 100.0,
+                                   freeze({}), freeze({}), "2026-12-14T08:30:00Z")
+    return {"authorization": seal_snapshot(a, results._SEALED), "authority": lambda: []}
 
 
 def _new_trial_project(p, proto, runtime):
@@ -2634,7 +2670,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
                             max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
-                                                  else {"wait": lambda s: None}))
+                                                  else {"wait": lambda s: None}),
+                            **p.authority)
     if p.world is not None:
         p.world.append((p, agents[0]))
     try:
@@ -2754,13 +2791,13 @@ def test_a_changing_worker_report_is_not_progress_but_a_durable_token_is(store):
     p, rec, op, _ = trial(store)
     assert rec.outcome == "STALLED"
     n = iter(range(10 ** 6))
-    chatter = Conductor(p.cp, p.prj, human=op, workers={"chatter": lambda pid: [f"still waiting {next(n)}"]},
+    chatter = Conductor(p.cp, p.prj, **p.authority, human=op, workers={"chatter": lambda pid: [f"still waiting {next(n)}"]},
                         max_rounds=25, wait=lambda s: None)
     r = chatter.run()
     assert r.outcome == "STALLED" and r.rounds == 1 and r.progress == [], (r.outcome, r.rounds)
     assert any(a["actor"] == "chatter" for a in r.actions)                 # recorded, never counted
     m = iter(range(10 ** 6))
-    moving = Conductor(p.cp, p.prj, human=op, progress_sources={"ledger": lambda pid: next(m)}, max_rounds=5,
+    moving = Conductor(p.cp, p.prj, **p.authority, human=op, progress_sources={"ledger": lambda pid: next(m)}, max_rounds=5,
                        wait=lambda s: None)
     r = moving.run()
     assert r.outcome == "ROUND_LIMIT" and [x["source"] for x in r.progress] == ["ledger"] * 5
@@ -2780,27 +2817,31 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     assert (lim["max_rounds"], lim["wall_limit_s"], lim["rounds"]) == (40, 4 * 3600.0, rec.rounds), dict(lim)
     assert lim["started_at"] and lim["outcome"] is None and rec.outcome == "STALLED"
     with pytest.raises(PolicyDenied, match="registered limits"):
-        Conductor(p.cp, p.prj, human=op, max_rounds=400, wait=lambda s: None).run()
+        Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=400, wait=lambda s: None).run()
     with pytest.raises(PolicyDenied, match="registered limits"):
-        Conductor(p.cp, p.prj, human=op, max_rounds=40, human_wait_s=10 ** 6, wait=lambda s: None).run()
-    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+        Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, human_wait_s=10 ** 6, wait=lambda s: None).run()
+    again = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None).run()
     assert again.rounds == rec.rounds + 1 and p.proj(f"record:{LIMITS_RECORD}", p.prj).data["rounds"] == again.rounds
     # completion is judged on committed time: inside the limit DONE, after it WALL_LIMIT (and that is final)
-    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
-    c.verified_increment = lambda: True
+    from asmh.evals.conductor import COMPLETION_FACTS
+
+    def completed_at(c, when):                              # the facts hold, observed on an event committed `when`
+        c.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "")
+        real = c.completion_snapshot
+        c.completion_snapshot = lambda: (lambda s: s and {**s, "event": {**s["event"], "ts": when.isoformat()}})(real())
+    c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
     t0 = c.trial_started_at()
-    c.completed_at = lambda: t0 + timedelta(hours=5)
+    completed_at(c, t0 + timedelta(hours=5))
     late = c.run()
     assert late.outcome == "WALL_LIMIT"
     assert p.proj(f"record:{LIMITS_RECORD}", p.prj).data["outcome"] == "WALL_LIMIT"
-    c2 = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
-    c2.verified_increment = lambda: True
-    c2.completed_at = lambda: t0 + timedelta(minutes=5)
+    c2 = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
+    completed_at(c2, t0 + timedelta(minutes=5))
     assert c2.run().outcome == "WALL_LIMIT"                 # a restart never turns a late completion into DONE
     # a registered trial that ran into its round limit stays there after a restart
     q, r, op2, _ = trial(InMemoryStateStore(), registration=reg, rounds=2)
     assert r.outcome == "ROUND_LIMIT", r.outcome
-    after = Conductor(q.cp, q.prj, human=op2, max_rounds=2, wait=lambda s: None).run()
+    after = Conductor(q.cp, q.prj, **q.authority, human=op2, max_rounds=2, wait=lambda s: None).run()
     assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
 
 
@@ -2819,7 +2860,7 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     class Crash(Exception):
         pass
 
-    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
 
     def crashing_round(r):
         assert lim()["round_open"] == r.rounds and lim()["rounds"] == r.rounds     # committed before the work
@@ -2828,11 +2869,11 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     with pytest.raises(Crash):
         c.run()
     assert lim()["round_open"] == before + 1 and lim()["rounds"] == before + 1
-    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    again = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None).run()
     assert lim()["round_open"] is None and lim()["interrupted"] == 1
     assert again.rounds >= before + 2                                       # the interrupted round stays used
     # a crash during a human wait: charged up to the restart on the plane's clock
-    w = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    w = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
     w.no_progress_reason = lambda r: "AWAITING_HUMAN"
     w.pending_human = lambda: [{"kind": "ESCALATION"}]
     w.round = lambda r: False
@@ -2845,13 +2886,14 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
         w.run()
     used = float(lim()["human_wait_used_s"])
     p.clock.advance(minutes=10)
-    r = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None).run()
     assert lim()["wait_open_at"] is None and lim()["interrupted"] == 2
     assert float(lim()["human_wait_used_s"]) >= used + 600.0 and r.human_wait_s >= used + 600.0
     # DONE: the completion time is the committed event the facts were observed on
     q, _, op2, _ = trial(InMemoryStateStore(), registration=reg)
-    d = Conductor(q.cp, q.prj, human=op2, max_rounds=40, wait=lambda s: None)
-    d.verified_increment = lambda: True
+    d = Conductor(q.cp, q.prj, **q.authority, human=op2, max_rounds=40, wait=lambda s: None)
+    from asmh.evals.conductor import COMPLETION_FACTS
+    d.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "")
     head = d.completion_event()
     out = d.run()
     got = q.proj(f"record:{LIMITS_RECORD}", q.prj).data
@@ -2859,6 +2901,121 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     assert got["completed_at"] == datetime.fromisoformat(head["ts"].replace("Z", "+00:00")).isoformat()
     from asmh.evals.conductor import event_of
     assert event_of(q.cp.store, q.prj, head["id"]) == head
+
+
+def _completed_trial(store, reg="sha256:" + "ce" * 32, **kw):
+    """A registered trial whose completion facts are forced to hold (the conductor's own reading of them is what is
+    under test), and a helper that commits one unrelated event of the project."""
+    from asmh.evals.conductor import COMPLETION_FACTS, Conductor
+    q, _, op, _ = trial(store, registration=reg)
+    holds = {"v": True}
+    c = Conductor(q.cp, q.prj, **q.authority, human=op, max_rounds=40, wait=lambda s: None, **kw)
+    c.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "" if holds["v"] else "invalidated")
+    n = {"i": 0}
+
+    def commit_event():
+        n["i"] += 1
+        from asmh.core.api import new_id
+        q.cp.engine.put_record("trial_probe", new_id("art"), {"n": n["i"]}, project_id=q.prj,
+                               actor=dict(SVC), idempotency_key=f"probe:{n['i']}")
+    return q, c, holds, commit_event
+
+
+def test_done_persists_the_one_completion_snapshot_it_validated(store):
+    """Checkpoint 16 review CP15-05: the completion snapshot validated against the limits is the one persisted with
+    DONE (event identity, time, facts digest), in one transaction that refuses when anything else was committed
+    after it. The checkpoint 16 conductor read the completion event twice (validation, then recording), so an event
+    committed in between moved the recorded completion away from the validated one."""
+    from asmh.core.api import record_digest
+    from asmh.evals.conductor import LIMITS_RECORD
+    q, c, holds, commit_event = _completed_trial(store)
+    seen = []
+    real = c.snapshot_within_limits
+
+    def between(rec, snap):                     # an event commits between validation and final recording
+        seen.append(snap["event"])
+        if len(seen) == 1:
+            commit_event()
+        return real(rec, snap)
+    c.snapshot_within_limits = between
+    out = c.run()
+    got = thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)
+    assert out.outcome == "DONE" and len(seen) == 2 and seen[0] != seen[1]
+    assert got["completion_event"] == seen[1] and got["completion_snapshot"]["event"] == seen[1]
+    assert got["completion_snapshot"]["facts_digest"] == record_digest(got["completion_snapshot"]["facts"])
+    assert got["completed_at"] == datetime.fromisoformat(seen[1]["ts"].replace("Z", "+00:00")).isoformat()
+
+
+def test_mandatory_facts_invalidated_after_the_snapshot_never_become_done(store):
+    """CP15-05: evidence invalidated concurrently (an event after the snapshot that makes a fact fail) refuses the
+    DONE write; the next look sees the failed fact, so the trial does not end DONE and no snapshot is persisted."""
+    from asmh.evals.conductor import LIMITS_RECORD
+    q, c, holds, commit_event = _completed_trial(store)
+
+    def invalidate(rec, snap):
+        holds["v"] = False
+        commit_event()
+        return True
+    c.snapshot_within_limits = invalidate
+    c.round = lambda rec: False
+    c.live_runs = lambda: []
+    c.no_progress_reason = lambda rec: "STALLED"
+    c.blockers = lambda: []
+    out = c.run()
+    got = thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)
+    assert out.outcome == "STALLED" and got["outcome"] is None and got.get("completion_snapshot") is None
+
+
+def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_outcome(store):
+    """CP15-05: a crash inside the final write rolls it back (no half-written outcome); the restarted conductor
+    decides from a new snapshot. Once DONE is persisted, a later restart keeps the original completion identity and
+    time even after the project moved on, and cannot reset the trial's limits."""
+    from asmh.evals.conductor import LIMITS_RECORD, Conductor
+    q, c, holds, commit_event = _completed_trial(store)
+    lim = lambda: thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)      # noqa: E731
+
+    class Crash(Exception):
+        pass
+    real_save = c._save
+
+    def crashing_save(rec, *, then=None, **extra):
+        if extra.get("outcome") == "DONE":
+            def boom(ctx):
+                then(ctx)
+                raise Crash()
+            return real_save(rec, then=boom, **extra)
+        return real_save(rec, then=then, **extra)
+    c._save = crashing_save
+    with pytest.raises(Crash):
+        c.run()
+    assert lim()["outcome"] is None and lim().get("completion_snapshot") is None
+    again = Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=40, wait=lambda s: None)
+    again.completion = c.completion
+    first = again.run()
+    done = lim()
+    assert first.outcome == "DONE" and done["completion_snapshot"]["event"] == done["completion_event"]
+    commit_event()                                           # the project moves on after the trial ended
+    later = Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=40, wait=lambda s: None)
+    later.completion = c.completion
+    assert later.run().outcome == "DONE"
+    assert lim()["completion_event"] == done["completion_event"] and lim()["completed_at"] == done["completed_at"]
+    with pytest.raises(PolicyDenied, match="registered limits"):
+        Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=99, wait=lambda s: None).run()
+
+
+def test_completion_at_the_deadline_counts_and_one_moment_later_does_not(store):
+    """CP15-05 / M08 on the snapshot: an increment committed exactly wall_limit_s after the trial's first event is
+    within the limits; one microsecond later it is WALL_LIMIT."""
+    from datetime import timedelta
+    from asmh.evals.conductor import TrialRecord
+    q, c, holds, commit_event = _completed_trial(store)
+    t0 = c.trial_started_at()
+    at = lambda dt: {"event": {"seq": 1, "id": "e", "ts": (t0 + dt).isoformat()}}     # noqa: E731
+    rec = TrialRecord(q.prj)
+    assert c.snapshot_within_limits(rec, at(timedelta(seconds=c.wall_limit_s)))
+    assert not c.snapshot_within_limits(rec, at(timedelta(seconds=c.wall_limit_s, microseconds=1)))
+    rec.rounds = c.max_rounds + 1
+    assert not c.snapshot_within_limits(rec, at(timedelta(seconds=1)))
 
 
 def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):
@@ -2873,14 +3030,14 @@ def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store)
                               "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
                               subject=("project", p.prj), requested_by=SVC, required_role="owner")
     clock = _Clockwork()
-    r = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
     assert r.outcome == "AWAITING_HUMAN" and r.human_wait_s == 600, (r.outcome, r.human_wait_s)
     assert [x.get("approval") for x in r.pending_human] == [rid] and r.pending_human[0]["kind"] == "ESCALATION"
     assert r.completion["no_open_approvals"] and r.completion["project_in_verification"]
     p.grant(rid, OWNER)                                    # a person answers through B's service, outside the trial
-    r = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
     assert r.outcome == "STALLED" and not r.pending_human and not r.completion["no_open_approvals"]
-    qa = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=120,
+    qa = Conductor(p.cp, p.prj, **p.authority, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=120,
                    human_dependencies={"qa_manifest": lambda pid: [{"kind": "HUMAN_QA_MANIFEST",
                                                                     "reason": "no exact criterion match"}]}).run()
     assert qa.outcome == "AWAITING_HUMAN" and qa.pending_human == [
@@ -2899,7 +3056,7 @@ def test_runtime_unavailable_is_an_infrastructure_failure_and_budget_suspension_
     class Down:
         def launch_all(self, pid):
             raise Unavailable("runtime image not available")
-    r = Conductor(p.cp, p.prj, human=op, launcher=Down(), wait=lambda s: None).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, launcher=Down(), wait=lambda s: None).run()
     assert r.outcome == "INFRASTRUCTURE_FAILURE" and r.errors[0]["actor"] == "launcher"
 
     class View:

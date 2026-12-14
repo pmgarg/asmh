@@ -1,25 +1,33 @@
 """The signer zone as a deployed service (review 15: "demonstrate the actual signer/KMS deployment and authenticated
-signing path"; S1.5.6, FR-RL-05, NFR-SE-08; LLD C19.3; trust-zones.yaml services.signer and services.kms).
+signing path"; re-review CP16-05: project-scoped keys; S1.5.6, FR-RL-05, NFR-SE-08; LLD C19.3; trust-zones.yaml
+services.signer and services.kms).
 
   python -m asmh.security.signer_deploy serve --state DIR --trust-policy FILE [--host 127.0.0.1] [--port 0]
-         [--peer UID=IDENTITY ...] [--client IDENTITY ...]
+         [--peer UID=IDENTITY@PROJECT[,PROJECT] ...] [--client IDENTITY@PROJECT[,PROJECT] ...]
+  python -m asmh.security.signer_deploy rotate --state DIR --project P --identity I
+  python -m asmh.security.signer_deploy revoke-key --state DIR --project P --identity I --version N --reason TEXT
+  python -m asmh.security.signer_deploy retire-project --state DIR --project P
 
 One long-running process is the signer zone:
 
 * **KMS.** It opens the zone's KMS (`asmh.security.privacy.Kms`, a 0600 SQLite file under `--state/kms`, in a 0700
-  directory). It asks for key passwords only as the `signer` identity (`SignerKms`). Each accepted signing identity
-  has a cosign key pair under `--state/keys/<identity>`. The private key is encrypted with a password that only the
-  KMS releases, and the password is fetched per signature, never stored. Keys are made on first start and loaded
-  afterwards. A copied key directory is useless without the KMS.
+  directory). It asks for key passwords only as the `signer` identity.
+* **Project keys (LLD C19.3).** `ProjectKeyring` (asmh/security/project_signer.py) keeps one cosign key per
+  (project, signing identity) under `--state/keys/<project>/<identity>/v<n>`. Each private key is encrypted with a
+  password that only the KMS releases, wrapped under that project's key-encryption key. The keys of every authorised
+  (identity, project) are made at start if missing. `rotate`, `revoke-key` and `retire-project` change the keyring
+  while the server runs, since every signature reads the current ACTIVE key. `keyring.json` is the public register.
+* **Principals.** A caller is one signing identity plus the projects it is authorised for. On mTLS, both come from
+  the client certificate: the CA writes `spiffe://asmh/<identity>` and one `urn:asmh:project:<id>` SAN URI per
+  authorised project. On the Unix socket, they come from the `--peer` uid mapping. A request names only the project
+  it is for, which must be one of the principal's.
 * **mTLS endpoint.** On `--host:--port` (TLS 1.3, client certificate required) it runs a CA that lives only in this
-  process. On every start the CA issues the server certificate and one client certificate per `--client` identity,
+  process. On every start the CA issues the server certificate and one client certificate per `--client` scope,
   into `--state/clients/<identity>/` (0700). The operator installs that directory on the identity's service host.
-  The CA issues certificates only to accepted signing identities.
-* **Unix socket.** `--state/sock/signer.sock`, in a 0700 directory. The caller is the kernel's peer uid, mapped by
-  `--peer`.
-* **Readiness.** Once both endpoints listen, it writes `--state/ready.json`: address, socket path, public keys and
-  their digests, CA certificate digest, pid. It serves until SIGTERM or SIGINT, and every signature is logged to
-  `--state/signature-log.jsonl`.
+* **Unix socket.** `--state/sock/signer.sock`, in a 0700 directory.
+* **Readiness.** Once both endpoints listen, it writes `--state/ready.json`: address, socket path, the key register,
+  the CA certificate digest and the pid. It serves until SIGTERM or SIGINT, and every signature (with its project)
+  is logged to `--state/signature-log.jsonl`.
 
 Never in this process: an owner, security-approver, QA or reviewer key (those are human keys held by people). Only the
 service identities of trust-zones.yaml `services.signer.accepts_identities` have keys here.
@@ -39,9 +47,17 @@ from typing import Any, Mapping, Sequence
 
 from asmh.core.api import ValidationError
 from asmh.security.privacy import Kms
-from asmh.security.signer import SigningService, accepted_identities
-from asmh.security.signer_server import (SignerCa, SignerKms, SignerServer, SignerTlsServer, load_key,
-                                         provision_keys)
+from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, parse_scope,
+                                          project_principal, retire_project_keys)
+from asmh.security.signer import accepted_identities
+from asmh.security.signer_server import SignerCa, SignerServer, SignerTlsServer
+
+
+def keyring(state: Path) -> ProjectKeyring:
+    """The zone's project keyring (KMS opened as the `signer` identity)."""
+    state = _private_dir(Path(state))
+    kms = ProjectKms(Kms(_private_dir(state / "kms") / "kms.sqlite"), "signer")
+    return ProjectKeyring(_private_dir(state / "keys"), kms)
 
 
 def _private_dir(p: Path) -> Path:
@@ -54,22 +70,36 @@ class SignerDeployment:
     def __init__(self, state: Path, trust_policy: Mapping[str, Any], *, host: str = "127.0.0.1", port: int = 0,
                  peers: Mapping[int, str] | None = None, clients: Sequence[str] = ()):
         self.state = _private_dir(Path(state))
-        bad = sorted(set(clients) - accepted_identities())
-        if bad:
-            raise ValidationError(f"client certificates are issued only to signing identities, not {bad}")
-        kms = SignerKms(Kms(_private_dir(self.state / "kms") / "kms.sqlite"), "signer")
-        keys_dir = _private_dir(self.state / "keys")
-        missing = sorted(i for i in accepted_identities() if not (keys_dir / i / "cosign.key").exists())
-        provision_keys(keys_dir, kms, missing)
-        self.keys = {i: load_key(keys_dir / i, i, kms) for i in sorted(accepted_identities())}
+        scopes: dict[str, set[str]] = {}
+        for c in clients:
+            ident, projects = parse_scope(c) if "@" in c else (c, [])
+            if ident not in accepted_identities():
+                raise ValidationError(f"client certificates are issued only to signing identities, not {[ident]}")
+            if not projects:
+                raise ValidationError(f"client {ident}: name the projects it signs for (IDENTITY@PROJECT[,PROJECT])")
+            scopes.setdefault(ident, set()).update(projects)
+        principals: dict[int, Principal] = {}
+        for uid, text in (peers or {}).items():
+            ident, projects = parse_scope(text)
+            principals[int(uid)] = project_principal(ident, projects)
+        self.keyring = keyring(self.state)
+        for ident, projects in sorted(scopes.items()):
+            for pid in sorted(projects):
+                if not self.keyring.retired(pid):     # a retired project keeps no key; its requests are refused
+                    self.keyring.ensure(pid, ident)
+        for pr in principals.values():
+            for pid in sorted(pr.projects):
+                if not self.keyring.retired(pid):
+                    self.keyring.ensure(pid, pr.identity)
         self._log_lock = threading.Lock()
-        self.service = SigningService(self.keys, trust_policy=trust_policy, on_log=self._log)
+        self.service = ProjectSigningService(self.keyring, trust_policy=trust_policy, on_log=self._log)
         ca = SignerCa(_private_dir(self.state / "ca"))
         server_cert, server_key = ca.issue("signer-server", server_host=host)
         self.tls = SignerTlsServer(self.service, host, port, ca_pem=ca.ca_pem, cert=server_cert, key=server_key)
         self.clients = {}
-        for ident in sorted(set(clients)):
-            cert, key = ca.issue(f"client-{ident}", identity=ident)
+        for ident, projects in sorted(scopes.items()):
+            project_principal(ident, projects)
+            cert, key = ca.issue(f"client-{ident}", identity=ident, projects=projects)
             d = _private_dir(self.state / "clients" / ident)
             for src, dst in ((ca.ca_pem, "ca.pem"), (cert, "cert.pem"), (key, "key.pem")):
                 (d / dst).write_bytes(src.read_bytes())
@@ -77,14 +107,13 @@ class SignerDeployment:
                 if src != ca.ca_pem:
                     src.unlink()
             self.clients[ident] = str(d)
-        self.unix = SignerServer(self.service, _private_dir(self.state / "sock") / "signer.sock", dict(peers or {}))
+        self.unix = SignerServer(self.service, _private_dir(self.state / "sock") / "signer.sock", principals)
         self.ready = {
             "pid": os.getpid(), "address": list(self.tls.address), "server_name": host,
             "socket": str(self.state / "sock" / "signer.sock"), "clients": self.clients,
+            "scopes": {i: sorted(p) for i, p in sorted(scopes.items())},
             "ca_sha256": "sha256:" + hashlib.sha256(ca.ca_pem.read_bytes()).hexdigest(),
-            "public_keys": {i: k.public_key_pem for i, k in self.keys.items()},
-            "public_key_sha256": {i: "sha256:" + hashlib.sha256(k.public_key_pem.encode()).hexdigest()
-                                  for i, k in self.keys.items()}}
+            "key_register": str(self.keyring.register_path), "keys": self.keyring.records()}
         tmp = self.state / "ready.json.tmp"
         tmp.write_text(json.dumps(self.ready, indent=1, sort_keys=True))
         tmp.replace(self.state / "ready.json")
@@ -99,20 +128,42 @@ class SignerDeployment:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="ASMH signer zone (KMS-held keys, mTLS and Unix-socket endpoints)")
+    ap = argparse.ArgumentParser(description="ASMH signer zone (project keys in the KMS, mTLS and Unix-socket endpoints)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
     s.add_argument("--state", type=Path, required=True)
     s.add_argument("--trust-policy", type=Path, required=True)
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=0)
-    s.add_argument("--peer", action="append", default=[], help="UID=IDENTITY for the Unix socket")
-    s.add_argument("--client", action="append", default=[], help="identity to issue an mTLS client certificate to")
+    s.add_argument("--peer", action="append", default=[], help="UID=IDENTITY@PROJECT[,PROJECT] for the Unix socket")
+    s.add_argument("--client", action="append", default=[], help="IDENTITY@PROJECT[,PROJECT]: an mTLS client cert")
+    r = sub.add_parser("rotate")
+    r.add_argument("--state", type=Path, required=True)
+    r.add_argument("--project", required=True)
+    r.add_argument("--identity", required=True)
+    v = sub.add_parser("revoke-key")
+    v.add_argument("--state", type=Path, required=True)
+    v.add_argument("--project", required=True)
+    v.add_argument("--identity", required=True)
+    v.add_argument("--version", type=int, required=True)
+    v.add_argument("--reason", required=True)
+    t = sub.add_parser("retire-project")
+    t.add_argument("--state", type=Path, required=True)
+    t.add_argument("--project", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "rotate":
+        print(json.dumps(keyring(a.state).rotate(a.project, a.identity), sort_keys=True))
+        return 0
+    if a.cmd == "revoke-key":
+        print(json.dumps(keyring(a.state).revoke(a.project, a.identity, a.version, reason=a.reason), sort_keys=True))
+        return 0
+    if a.cmd == "retire-project":
+        print(json.dumps({"retired": retire_project_keys(keyring(a.state), a.project)}))
+        return 0
     peers = {}
     for p in a.peer:
-        uid, _, ident = p.partition("=")
-        peers[int(uid)] = ident
+        uid, _, scope = p.partition("=")
+        peers[int(uid)] = scope
     dep = SignerDeployment(a.state, json.loads(a.trust_policy.read_text()), host=a.host, port=a.port, peers=peers,
                            clients=a.client)
     stop = threading.Event()

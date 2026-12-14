@@ -13,6 +13,8 @@ program checks, from inside the VM, as the run's uid:
 * there is no network interface except lo, and no TCP connection leaves the VM;
 * control.sock and model.sock reach their own host sockets (and nothing else), also through a loopback TCP
   forwarder in the guest, the way Pi reaches its model (lo is up; it is the only interface);
+* alternate dependency installation paths fail: no DNS, no route to the registry CDN, pip/npm/uv installs and
+  downloads fail and install nothing, the controller's wheelhouse and build environment are not mounted (CP16-04);
 * the run's uid/gid and environment are the flags' ones.
 
 The run is an `execution_run` in a real engine: the runtime writes record:run_isolation (BOOTING, then EXITED) and the
@@ -92,6 +94,41 @@ try:
     cell("loopback_to_model", got == b"host-model:ping-model", got)
 except OSError as e:
     cell("loopback_to_model", False, e)
+# re-review CP16-04: alternate dependency installation paths fail inside the agent VM (no resolver, no route; the
+# controller's admitted wheelhouse and the product build environment are not mounted). A missing tool is recorded as
+# such: the cell still requires that nothing was installed.
+import shutil, subprocess
+try:
+    socket.getaddrinfo("pypi.org", 443); cell("deps:no_dns", False, "pypi.org resolved")
+except OSError as e:
+    cell("deps:no_dns", True, e)
+s = socket.socket(); s.settimeout(3)
+try:
+    s.connect(("151.101.0.223", 443)); cell("deps:no_route_to_registry_cdn", False, "connected")
+except OSError as e:
+    cell("deps:no_route_to_registry_cdn", True, e)
+finally:
+    s.close()
+for tool, argv, probe in [
+        ("pip", [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--retries", "0", "--timeout", "5",
+                 "--target", "/tmp/dep-pip", "requests"], "/tmp/dep-pip/requests"),
+        ("pip_index", [sys.executable, "-m", "pip", "download", "--no-cache-dir", "--retries", "0", "--timeout", "5",
+                       "--index-url", "https://files.pythonhosted.org/simple", "-d", "/tmp/dep-dl", "requests"],
+         "/tmp/dep-dl"),
+        ("npm", ["npm", "install", "--prefix", "/tmp/dep-npm", "--fetch-retries=0", "--fetch-timeout=5000",
+                 "left-pad"], "/tmp/dep-npm/node_modules/left-pad"),
+        ("uv", ["uv", "pip", "install", "--target", "/tmp/dep-uv", "requests"], "/tmp/dep-uv/requests")]:
+    exe = argv[0] if argv[0] != sys.executable else sys.executable
+    if shutil.which(exe) is None:
+        cell("deps:" + tool, not os.path.exists(probe), "tool absent; nothing installed"); continue
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=120, env={**os.environ, "HOME": "/tmp"})
+        got = os.path.exists(probe) and (not os.path.isdir(probe) or bool(os.listdir(probe)))
+        cell("deps:" + tool, r.returncode != 0 and not got, (r.returncode, r.stderr[-120:]))
+    except subprocess.TimeoutExpired:
+        cell("deps:" + tool, not os.path.exists(probe), "timed out without network")
+cell("deps:no_controller_paths", not any(os.path.exists(p) for p in ("/var/lib/asmh", "/wheelhouse", "/build-env")),
+     "controller wheelhouse / build environment not mounted")
 cell("uid_gid", (os.getuid(), os.getgid()) == (int(sys.argv[1]), int(sys.argv[2])), (os.getuid(), os.getgid()))
 cell("env", os.environ.get("HOME") == "/tmp" and os.environ.get("ASMH_EXERCISE") == "1", os.environ.get("HOME"))
 cell("cwd", os.getcwd() == "/workspace", os.getcwd())

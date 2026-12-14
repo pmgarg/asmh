@@ -63,6 +63,7 @@ INIT_PATH = "/asmh-agent-init"
 INIT_SRC = Path(__file__).resolve().parent / "guest" / "agent_init.py"
 BOOT_ARGS = f"console=ttyS0 reboot=k panic=1 pci=off ro quiet init={INIT_PATH}"
 DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
+REMOVE_GRACE_S = 20.0           # remove(): how long a running guest may take to finish its own exit
 MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
 _RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
 
@@ -296,8 +297,9 @@ class MicrovmRuntime:
 
     def __init__(self, artefacts: Path | str, runs_root: Path | str, *, recorder: IsolationRecorder | None = None,
                  host: str | None = None, vm: Mapping[str, int] | None = None,
-                 docker: Sequence[str] = ("docker",)):
+                 docker: Sequence[str] = ("docker",), remove_grace_s: float = REMOVE_GRACE_S):
         self.artefacts, self.root = Path(artefacts), Path(runs_root)
+        self.remove_grace_s = float(remove_grace_s)
         worst = len(os.fsencode(str(self.root.resolve()))) + len(f"/{name_for('run_' + '0' * 26)}-xxxxxxxx/v.sock_65535")
         if worst > MAX_UNIX_PATH:
             raise ValidationError(f"runs_root {self.root} is too long: the VM's vsock socket paths would be {worst} "
@@ -424,16 +426,23 @@ class MicrovmRuntime:
             vm.done.wait(timeout=60)
 
     def remove(self, name: str) -> None:
-        """Kill the VM if it still runs and forget it. The run directory (drive images, console) is deleted by the
-        harvest thread once the final isolation record is written, never under it: a slow harvest must not lose the
-        record (A's KVM trial 49232019742 left the record at BOOTING)."""
+        """Forget the VM, killing it if it is still running after a bounded grace. The run directory (drive images,
+        console) is deleted by the harvest thread once the final isolation record is written, never under it: a slow
+        harvest must not lose the record (A's KVM trial 49232019742 left the record at BOOTING).
+
+        The grace (`remove_grace_s`) lets a guest that has already delivered its result finish its own exit: write
+        /exit_code to the status drive, sync and power off (A's checkpoint 17 trial 49341128544: destroy arrived right
+        after the result and the kill lost the exit code, so two completed runs were recorded FAILED). A VM still
+        running after the grace is killed and recorded FAILED, as before; nothing is ever recorded EXITED without the
+        guest's own exit code."""
         with self._lock:
             vm = self._vms.pop(name, None)
         if vm is None:
             return
         vm.removed.set()
         if vm.proc is not None and vm.proc.poll() is None:
-            vm.proc.kill()
+            if not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
+                vm.proc.kill()
         if vm.done.is_set():
             vm.cleanup()
 

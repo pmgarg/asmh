@@ -61,9 +61,7 @@ class ScriptedModel:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 with outer._lock:
                     outer.requests.append(body)
-                    n = outer._n
-                    outer._n += 1
-                turn = outer.script[n] if n < len(outer.script) else {"text": "done"}
+                    turn, n = outer._next(body)
                 data = _sse(turn_events(turn, n))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -72,11 +70,28 @@ class ScriptedModel:
                 self.end_headers()
                 self.wfile.write(data)
 
+        self.retries: list[str] = []
         if self.path.exists():
             self.path.unlink()
         self.srv = _Srv(str(self.path), H)
         os.chmod(self.path, 0o666)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def _next(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """The next turn. A `{"retry": tool_call, "on": text, "max": k}` entry re-issues the tool call (as a real model
+        would after a transient refusal) while the last tool result contains `on`, at most k times, then is skipped."""
+        while True:
+            n = self._n
+            turn = self.script[n] if n < len(self.script) else {"text": "done"}
+            if "retry" not in turn:
+                self._n += 1
+                return turn, n
+            last = _last_tool_result(body)
+            if turn["on"] in last and turn.setdefault("_tries", 0) < turn["max"]:
+                turn["_tries"] += 1
+                self.retries.append(last)
+                return {"tools": [turn["retry"]]}, n
+            self._n += 1
 
     def tool_results(self) -> list[str]:
         """Text of every tool_result the runtime sent back to the model, in order."""
@@ -96,3 +111,14 @@ class ScriptedModel:
     def close(self) -> None:
         self.srv.shutdown()
         self.srv.server_close()
+
+
+def _last_tool_result(body: dict[str, Any]) -> str:
+    msgs = body.get("messages") or []
+    for m in reversed(msgs):
+        if m.get("role") == "user" and isinstance(m.get("content"), list):
+            res = [c for c in m["content"] if c.get("type") == "tool_result"]
+            if res:
+                c = res[-1].get("content")
+                return c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [])
+    return ""
