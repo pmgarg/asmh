@@ -586,3 +586,9 @@ Base: main 753c38b (PR 50). Frozen ref phase1/ws-c-cp14q. The exact-candidate CI
     with "'checkpoint' is a required property".
   - `test_a_restart_from_a_recorded_checkpoint_names_it_and_its_bundle_or_refuses`.
 - Checks: 206 tests across the runflow, K1, Pi trial, context and boundary suites pass. lint-imports kept, plan check PASS.
+
+### cp14u: short microVM runs root in the composed test
+- B's cp31 MicrovmRuntime refuses a runs root whose worst-case vsock socket path exceeds 107 bytes. The test
+  `test_an_evaluation_trial_composes_with_bs_real_microvm_runtime_and_backend` now uses tempfile.mkdtemp(prefix=
+  "asmh-vms-") (removed at the end). test_runtime_boundary.py passes 14/14, both on this branch and with B's cp31
+  agent_vm.py.

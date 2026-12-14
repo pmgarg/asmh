@@ -170,7 +170,10 @@ def test_an_evaluation_trial_composes_with_bs_real_microvm_runtime_and_backend(t
     from types import SimpleNamespace
     from asmh.core.api import InMemoryStateStore  # noqa: F401
     from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
-    rt = MicrovmRuntime(tmp_path / "artefacts", tmp_path / "vms")
+    import shutil
+    import tempfile
+    vms = tempfile.mkdtemp(prefix="asmh-vms-")         # short: B's runtime bounds the vsock socket path (107 bytes)
+    rt = MicrovmRuntime(tmp_path / "artefacts", vms)
     t = _trial(tmp_path / "e", evaluation=True, runtime=rt, sandbox_backend=MicrovmSandboxBackend)
     assert t.adapter.isolation == "microvm" and t.adapter.runtime is rt
     be = MicrovmSandboxBackend(t.adapter, workspace_ref_of=lambda r: "wt/1")
@@ -188,6 +191,7 @@ def test_an_evaluation_trial_composes_with_bs_real_microvm_runtime_and_backend(t
     c = _trial(tmp_path / "c", require_qualification=False)
     with pytest.raises(PolicyDenied, match="only an adapter running on MicrovmRuntime"):
         MicrovmSandboxBackend(c.adapter, workspace_ref_of=lambda r: "wt/1")
+    shutil.rmtree(vms, ignore_errors=True)
 
 
 # ------------------------------------------------------------------------------------------------ RESTART runs
