@@ -448,6 +448,8 @@ class FirecrackerExecutor:
         if err or code is None or not code.strip().lstrip("-").isdigit():
             raise ExecutorUnavailable(f"microVM {vm.dir.name} wrote no exit code: {err or ''} {console}")
         rc = int(code.strip())
+        if rc < 0:                  # a signal-killed step (-N) is 128+N, as the guest agent reports it
+            rc = 128 - rc
         junit = None
         if junit_path is not None:
             junit = trusted_report(vm.job) if trusted else debugfs_cat(vm.job, junit_path)

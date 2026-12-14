@@ -260,3 +260,25 @@ def test_the_composition_helper_never_downgrades_a_configured_microvm(tmp_path, 
     monkeypatch.setattr(M.tempfile, "gettempdir", lambda: str(tmp_path))
     ex = verification_executor(artefacts=art, rootfs=trial_rootfs)
     assert isinstance(ex, M.FirecrackerExecutor) and ex.identity()["isolation"] == "MICROVM"
+
+
+# ---------------------------------------------------------------- exit status of a killed step (KVM run 49204674249)
+def test_a_step_killed_by_its_timeout_is_reported_as_timed_out(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("verify_agent", M.GUEST_DIR / "verify_agent.py")
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+    assert agent.exit_status(-9) == 137 and agent.exit_status(-15) == 143
+    assert agent.exit_status(0) == 0 and agent.exit_status(124) == 124
+    r = subprocess.run(["timeout", "-s", "KILL", "1", "sleep", "30"], start_new_session=True)
+    assert agent.exit_status(r.returncode) in (124, 137)
+    ex = M.FirecrackerExecutor(tmp_path, tmp_path)
+    for code, timed_out in (("-9", True), ("137", True), ("124", True), ("1", False), ("0", False)):
+        seed = tmp_path / f"s{code}" / ".asmh" / "out"
+        seed.mkdir(parents=True)
+        (seed / "exit_code").write_text(code + "\n")
+        img = ext4(tmp_path / f"j{code}.ext4", tmp_path / f"s{code}")
+        (tmp_path / "console.log").write_text("")
+        vm = M._Vm(tmp_path, None, img, None)
+        res = ex._result(vm, False, None, False)
+        assert res.timed_out is timed_out and res.exit_code == (137 if code == "-9" else int(code))
