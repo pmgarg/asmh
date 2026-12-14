@@ -9,6 +9,9 @@ from asmh.context.task_context import (CONSUMES, DELIVERABLES, PROTECTED_SOURCES
                                        PROTECTED_DECLARATION, PROTECTED_INPUTS, ProtectedSources,
                                        declare_protected_inputs,
                                        plane_protected_of, protected_leaks)
+from asmh.context.protected_inputs import (ResolvedProtectedInputs, context_scan_problems,
+                                           declare_protected_inputs_from_records, hidden_criteria_digest,
+                                           hidden_suite_digest, resolve_protected_inputs)
 from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, checkout_baseline,
                                    start_increment, verify_baseline_evidence)
 
@@ -18,4 +21,6 @@ __all__ = ["BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateIte
            "VerifiedBaseline", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS",
            "CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks",
            "plane_protected_of", "PROTECTED_INPUTS", "ProtectedSources", "PROTECTED_DECLARATION",
-           "declare_protected_inputs"]
+           "declare_protected_inputs",
+           "ResolvedProtectedInputs", "context_scan_problems", "declare_protected_inputs_from_records",
+           "hidden_criteria_digest", "hidden_suite_digest", "resolve_protected_inputs"]
