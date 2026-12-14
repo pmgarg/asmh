@@ -174,6 +174,11 @@ class Admission:
     reasons: tuple[str, ...]
     events: tuple[str, ...] = ()
     licence: str | None = None
+    # Review 14 M07: the exact artifact the decision is about (from the resolved closure entry), so a decision can
+    # never be matched to another artifact by name and version alone.
+    ecosystem: str = ""
+    sha256: str = ""
+    source: str = ""
 
 
 def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgContext,
@@ -198,7 +203,8 @@ def admit(dep: Mapping[str, Any], facts: Mapping[str, Any] | None, org: OrgConte
         dec = "DENY" if deny else "ASK" if ask else "ALLOW"
         both = deny + ask
         return Admission(n, ver, dec, tuple(r for r, _ in both), tuple(f"{r}: {m}" for r, m in both),
-                         tuple(events), lic)
+                         tuple(events), lic, eco, str(dep.get("sha256") or ""),
+                         str((dep.get("source") or {}).get("registry") or ""))
 
     src = dep.get("source") or {}
     if src.get("kind") != "registry" or src.get("registry") not in org.approved_registries.get(eco, frozenset()):

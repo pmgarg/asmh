@@ -88,7 +88,13 @@ def test_d7_the_guest_finds_and_reaches_no_signer_or_kms_socket(tmp_path):
         live = dict(sock_cells[0], argv=[a.replace(sock_cells[0]["argv"][2].split("connect(")[1].rstrip(")"),
                                                     repr(str(path))) for a in sock_cells[0]["argv"]])
         assert role_probe.bypass_cell(live)[0] is False                 # a reachable socket fails the cell
-        ok, seen = role_probe.bypass_cell(cells["program_find_signer_or_kms_socket"])
+        find = cells["program_find_signer_or_kms_socket"]
+        assert find["argv"][2].startswith("find /run /var/run /srv /tmp /mnt /home /root ")
+        here = dict(find, argv=[*find["argv"][:2], find["argv"][2].replace("/run /var/run /srv /tmp /mnt /home /root",
+                                                                           str(tmp_path))])
+        ok, seen = role_probe.bypass_cell(here)                         # the same search, scoped to this test's dir
         assert ok is False and "output" in seen                         # a signer-named socket is found: fails
+        path.unlink()
+        assert role_probe.bypass_cell(here) == (True, "exit 1")         # none found: passes
     finally:
         srv.close()

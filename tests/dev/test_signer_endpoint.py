@@ -161,3 +161,55 @@ def test_d7_verification_results_are_signed_only_with_their_execution_claims(ser
                     IN_TOTO_PAYLOAD_TYPE)                     # other typed records are not verification results
     sign_via_socket(srv.path, STATEMENT, IN_TOTO_PAYLOAD_TYPE)
     assert [e.result for e in srv.service.log].count("SIGNED") == 4
+
+
+# ---------------------------------------------------------------------------- review 14 D7: the mTLS endpoint
+def test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only(keys, tmp_path):
+    """NFR-SE-08 / FR-RL-05: TLS 1.3 only, a client certificate from the signer CA required, the requester is the
+    certificate's identity; the CA issues certificates only to signing identities."""
+    import ssl
+    from asmh.security.signer_server import SignerCa, SignerTlsServer, sign_via_mtls
+    _, _, signers = keys
+    ca = SignerCa(tmp_path / "ca")
+    scert, skey = ca.issue("signer", server_host="127.0.0.1")
+    ccert, ckey = ca.issue("ctrl", identity=CTRL)
+    lcert, lkey = ca.issue("lifecycle", identity="asmh-lifecycle-manager")
+    for who in ("run-identity", "builder-1", "asmh-integration-controller"):
+        with pytest.raises(PolicyDenied, match="only to signing identities"):
+            ca.issue("x", identity=who)
+    seen = []
+    srv = SignerTlsServer(SigningService(signers, trust_policy=TRUST), "127.0.0.1", 0, ca_pem=ca.ca_pem, cert=scert,
+                          key=skey, on_request=seen.append)
+    kw = {"ca_pem": ca.ca_pem, "server_name": "127.0.0.1"}
+    try:
+        env = sign_via_mtls(srv.address, STATEMENT, IN_TOTO_PAYLOAD_TYPE, cert=ccert, key=ckey, **kw)
+        reg = SignerKeyRegister.from_records(srv.service.public_keys())
+        assert [reg.identity(k) for k in verify_envelope(env, reg.keys()).keyids] == [CTRL]
+        # the lifecycle manager's certificate signs as the lifecycle manager, which may not sign verification evidence
+        with pytest.raises(PolicyDenied, match="does not let it sign"):
+            sign_via_mtls(srv.address, STATEMENT, IN_TOTO_PAYLOAD_TYPE, cert=lcert, key=lkey, **kw)
+        with pytest.raises(ValidationError, match="identity comes from the connection"):
+            sign_via_mtls(srv.address, STATEMENT, IN_TOTO_PAYLOAD_TYPE, cert=lcert, key=lkey,
+                          extra={"requester": CTRL}, **kw)
+        # no client certificate, a certificate from another CA, TLS 1.2: no request is read, nothing is signed
+        other = SignerCa(tmp_path / "other")
+        ocert, okey = other.issue("ctrl", identity=CTRL)
+        n = len(srv.service.log)
+        with pytest.raises((ssl.SSLError, OSError, ValueError)):
+            sign_via_mtls(srv.address, STATEMENT, IN_TOTO_PAYLOAD_TYPE, cert=ocert, key=okey, **kw)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cafile=str(ca.ca_pem))
+        with socket.create_connection(srv.address, 10) as raw, pytest.raises((ssl.SSLError, OSError)):
+            with ctx.wrap_socket(raw, server_hostname="127.0.0.1") as t:     # verified server, no client cert
+                t.sendall(b'{"payload_type": "x", "payload_b64": ""}\n')
+                assert t.recv(10) == b""
+                raise OSError("closed without an answer")
+        ctx12 = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx12.maximum_version = ssl.TLSVersion.TLSv1_2
+        ctx12.load_verify_locations(cafile=str(ca.ca_pem))
+        ctx12.load_cert_chain(str(ccert), str(ckey))
+        with socket.create_connection(srv.address, 10) as raw, pytest.raises((ssl.SSLError, OSError)):
+            ctx12.wrap_socket(raw, server_hostname="127.0.0.1")
+        assert len(srv.service.log) == n and None in seen                  # refused before the signing service
+    finally:
+        srv.close()
