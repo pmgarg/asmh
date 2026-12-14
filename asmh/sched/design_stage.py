@@ -587,14 +587,17 @@ class DesignStageController:
 
     @staticmethod
     def _reviews(view, project_id: str, now: datetime) -> set[tuple[str, str]]:
-        """(artifact, digest) pairs with a live REVIEW: REQUESTED or GRANTED and not yet expired (an expired one
-        gets a new request)."""
+        """(artifact, digest) pairs that need no new REVIEW request: a live review (REQUESTED or GRANTED and not yet
+        expired; an expired one gets a new request) or a DENIED one. A denial of a digest stands: requesting a review of
+        the same content again only repeats it (real-model run 4: 31 requests and denials of one design until the
+        round limit); a new version of the record gets its own review."""
         out = set()
         for a in view.projections("approval"):
             d = thaw(a.data)
-            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id or a.state not in ("REQUESTED", "GRANTED"):
+            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id \
+                    or a.state not in ("REQUESTED", "GRANTED", "DENIED"):
                 continue
-            if not d.get("expires_at") or _parse(d["expires_at"]) <= now:
+            if a.state != "DENIED" and (not d.get("expires_at") or _parse(d["expires_at"]) <= now):
                 continue
             for dg in (d.get("binds") or {}).get("artifact_digests") or ():
                 out.add(((d.get("subject") or {}).get("id"), dg))
