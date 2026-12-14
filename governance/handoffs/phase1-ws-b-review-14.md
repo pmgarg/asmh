@@ -103,3 +103,14 @@ not claimed fit to sign, and no signing or acceptance is claimed.
   - Running the signer as a separate OS user is a deployment step.
   - The protected held-out verifier qualification is D's and the owner's (held-out material never reaches the
     builder).
+
+## Execution evidence and candidate record
+- **CI.** Exact commit 1ca9965ed69c1ae92d869e5833de85f508d8a17f (tree 7b208e4e, ref phase1/ws-b-cp29): run
+  https://github.com/pmgarg/asmh/actions/runs/49199913132. Every job is green, python included (uv installs in
+  test_dep_install_hashes).
+- **KVM (MICROVM).** Run https://github.com/pmgarg/asmh/actions/runs/49199909950 on 1ca9965. All 10 roles PASS
+  with 0 failed cells: builder 3 boots/240 cells, candidate_blackbox 2/154, candidate_build 1/75,
+  candidate_in_process 1/79, planner 3/252, research 3/237, research_experiment 2/193, semantic_judge 2/167,
+  test_author 1/85, trace_discovery 1/90.
+- S1.4.1, S1.5.6 and S1.13.5 are CANDIDATE_READY at 1ca9965. Not claimed: independent closure of M07/D7, or signing
+  fitness of the base bundle.
