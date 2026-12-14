@@ -8,7 +8,7 @@ import pytest
 from asmh.core.api import PolicyDenied, ValidationError, thaw
 from asmh.evals.api import (ArmRecord, ProtocolReview, SliceQualification, analyse, check_protocol, endpoint_table,
                             load_protocol, pipeline_rates, protocol_digest, run_authorised, total_tasks)
-from asmh.evals.protocol import qualification_items
+from asmh.evals.protocol import qualification_items, qualification_problems
 
 
 def attested(p: dict) -> dict:
@@ -65,15 +65,61 @@ def approved(p: dict, reviewer: str = "Prateek", decision: str = "APPROVED", clo
     return verify_protocol_review(signed_review(p, reviewer, decision, closed), trust())
 
 
-def qualified(p: dict, sid: str, **over) -> SliceQualification:
+EVIDENCE: dict = {}          # the evaluation service's evidence store of the tests: digest -> signed evidence record
+
+
+def evidence_record(p: dict, sid: str, item: str, result: str = "PASS", *, signer="asmh-evaluation-runner",
+                    role=R.EVALUATION_SERVICE, edit=None) -> str:
+    """Sign one qualification evidence record, keep it in EVIDENCE and return its digest (the evidence ref)."""
+    from asmh.core.api import record_digest
+    from asmh.evals.protocol import qualification_evidence_body
+    body = qualification_evidence_body(p, sid, item, result=result, observed_at="2026-12-13T17:00:00Z",
+                                       source={"kind": "CI_RUN", "ref": f"https://github.com/pmgarg/asmh/actions/runs/1#{item}",
+                                               "commit": "f" * 40})
+    if edit:
+        edit(body)
+    entry, cred = _cred(signer, role)
+    ref = record_digest(body)
+    EVIDENCE[ref] = {"format": "asmh-qualification-evidence/1", "body": body,
+                     "signer": {"identity": signer, "key_id": entry["key_id"]}, "signature": cred.sign(body)}
+    return ref
+
+
+def qualified(p: dict, sid: str, evidence_of="store", **over) -> SliceQualification:
     s = next(s for s in p["slices"] if s["id"] == sid)
-    items = {i: ("PASS", f"https://github.com/pmgarg/asmh/actions/runs/1#{i}") for i in qualification_items(s)}
+    items = {i: ("PASS", evidence_record(p, sid, i)) for i in qualification_items(s)}
     items.update(over)
     body = slice_qualification_body(p, sid, items, qualified_at="2026-12-13T18:00:00Z")
     entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
     rec = {"format": "asmh-slice-qualification/1", "body": body,
            "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
-    return verify_slice_qualification(rec, trust())
+    return verify_slice_qualification(rec, trust(), EVIDENCE.get if evidence_of == "store" else evidence_of)
+
+
+def test_slice_qualification_evidence_must_resolve_to_a_signed_record_for_that_item():
+    """Re-review 14: a qualification item counts only when its evidence ref is the digest of an evaluation-service
+    signed evidence record naming the same item, slice, protocol digest and result, with its source. A non-empty
+    string, an unresolvable digest, a record for another item or slice, a FAIL record behind a PASS item, a record
+    signed by another role, or no evidence store at all: not qualified."""
+    p = _ready(proto())
+    item = qualification_items(p["slices"][0])[0]
+    assert qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1")) == []
+    bad = {
+        "a url": "https://github.com/pmgarg/asmh/actions/runs/1",
+        "unknown digest": "sha256:" + "0" * 64,
+        "another item": evidence_record(p, "SLICE-1", qualification_items(p["slices"][0])[1]),
+        "another slice": evidence_record(p, "SLICE-2", item),
+        "a FAIL record": evidence_record(p, "SLICE-1", item, "FAIL"),
+        "owner key": evidence_record(p, "SLICE-1", item, signer="Prateek", role=R.OWNER_APPROVER,
+                                     edit=lambda b: b.update(observed_at="2026-12-13T17:30:00Z")),
+        "no source": evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(source={})),
+        "other protocol": evidence_record(p, "SLICE-1", item, edit=lambda b: b.update(protocol_digest="sha256:" + "1" * 64)),
+    }
+    for why, ref in bad.items():
+        probs = qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", **{item: ("PASS", ref)}))
+        assert len(probs) == 1 and item in probs[0] and "authoritative" in probs[0], (why, probs)
+    probs = qualification_problems(p, "SLICE-1", qualified(p, "SLICE-1", evidence_of=None))
+    assert len(probs) == len(qualification_items(p["slices"][0])) and all("authoritative" in x for x in probs)
 
 
 REGISTER_DIGEST = "sha256:" + "e" * 64
