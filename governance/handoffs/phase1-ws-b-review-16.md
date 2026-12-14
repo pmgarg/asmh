@@ -107,3 +107,9 @@ lane). Drift: C19.3 key granularity, settled by CR-0015.
   Section 7 class 1 instance in B's own new code; on 092244e the caller's subject was used (fails closed for
   service subjects, but it was the wrong principal).
 * ws-b-policy merges checkpoint 17 (ws-exit-integration 55e273f) so the exact-commit CI includes A's fix.
+* Teardown race (A's checkpoint 17 KVM trial 49341128544: 2 of 7 completed runs recorded FAILED, exit code null):
+  `MicrovmRuntime.remove()` killed a running VM at once, so a destroy that arrived right after the run's result and
+  before the guest's init wrote /exit_code lost the exit code. remove() now waits a bounded grace
+  (`remove_grace_s`, default 20 s) for the guest's own exit, then kills; a VM that never exits is still recorded
+  FAILED, and nothing is recorded EXITED without the guest's exit code. Regression test (deterministic window):
+  test_agent_vm.py::test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit (fails on 265f818: FAILED).
