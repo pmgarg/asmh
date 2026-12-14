@@ -3920,7 +3920,6 @@
     "tests/dev/test_signer_endpoint.py::test_every_sandbox_role_has_signer_and_kms_blocked",
     "tests/dev/test_signer_endpoint.py::test_d7_mtls_endpoint_takes_the_identity_from_the_client_certificate_only",
     "tests/dev/test_signer_deploy.py::test_signer_zone_deployment_and_authenticated_signing",
-    "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities",
     "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities_with_projects",
     "tests/dev/test_signer_deploy.py::test_one_key_per_project_and_identity_with_project_kek",
     "tests/dev/test_signer_deploy.py::test_service_refuses_cross_project_and_unscoped_signing",
