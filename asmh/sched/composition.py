@@ -45,8 +45,8 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
-from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, compose_binds, dispatch_by_machine,
-                             make_effects, run_permission_decider)
+from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
+                             dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
@@ -69,8 +69,9 @@ from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.security.api import (EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials, SandboxManager,
-                               WorkloadIdentityIssuer, api_token_verifier, broker_effects, sandbox_effects)
+from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
+                               SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
+                               sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -316,6 +317,7 @@ class ControlPlane:
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
         self._integration: dict[str, IntegrationController] = {}
+        self._dependencies: dict[str, DependencyController] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
 
@@ -750,6 +752,38 @@ class ControlPlane:
             raise PolicyDenied(f"run {run.run_id}: no project {run.project_id}")
         return {"role": task.data.get("role"), "task_kind": task.data.get("kind"), **part,
                 "data_classes": list(task.data.get("data_classes") or ())}
+
+    def dependency_controller(self, project_id: str, *, registry: Any, org: Any, admission_policy: Mapping[str, Any],
+                              wheelhouse: Any, environment: Mapping[str, str] | None = None) -> DependencyController:
+        """B's production dependency path of a project (re-review CP15-07, FR-RL-01): registry facts from the approved
+        registry `registry` (B's PypiRegistry on an approved proxy), the closure checked, `dep.add` through B's PEP on
+        this plane's policy engine and approval service (ASK -> a security_approver review bound to the exact view),
+        admission under the verified `admission_policy`, authority re-established at install from `wheelhouse`. The K6
+        input's project, budget and time come from committed state; the subject is the requester's. Once per project;
+        no policy engine: refused (never an allow-all)."""
+        if self.policy_engine is None:
+            raise ValidationError("dependency_controller: no policy engine composed (dependency requests fail closed)")
+        if project_id in self._dependencies:
+            raise Conflict(f"project {project_id} already has a dependency controller")
+
+        def policy_input(subject: Mapping[str, Any], action_type: str, target: str,
+                         params: Mapping[str, Any]) -> dict[str, Any]:
+            with self.store.read() as u:
+                part = self._project_decision_part(ReadView(u), project_id)
+            if part is None:
+                raise PolicyDenied(f"no project {project_id}")
+            prm = thaw(params)
+            return {"action": {"type": action_type, "target": target, "params": prm,
+                               "params_digest": record_digest(prm)},
+                    "subject": thaw(subject), "project": part["project"], "budget": part["budget"],
+                    "data_classes": [], "context": part["context"], "history": {"prior_denials_same_params": 0}}
+        ctl = DependencyController(self.engine, project_id=project_id,
+                                   pep=PolicyEnforcementPoint(self.policy_engine, approvals=self.approvals),
+                                   approvals=self.approvals, registry=registry, org=org,
+                                   admission_policy=admission_policy, wheelhouse=wheelhouse,
+                                   policy_input=policy_input, environment=environment, clock=self.clock.dt)
+        self._dependencies[project_id] = ctl
+        return ctl
 
     def _merge_binding_current(self, ctx: Any):
         """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""
