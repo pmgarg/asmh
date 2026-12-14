@@ -1,7 +1,7 @@
 {
  "_doc": "Aggregate model-spend ledger (owner review 2026-12-12 item 7). One owner-approved cap covers all phase 1 model work across every workstream and runner; per-run limits do not replace it. Every paid run reserves its own budget cap here BEFORE it starts (tools/model_budget.py check, called by the runner workflow), and its actual spend is recorded after the run. Protected path: only governance/* branches, merged by the owner, change this file.",
- "cap_usd": 75.0,
- "cap_decision": "owner card 2026-12-12 09:45 UTC: 'USD 75 total' for all phase 1 work across every workstream and runner",
+ "cap_usd": 97.0,
+ "cap_decision": "owner card 2026-12-12 09:45 UTC: 'USD 75 total' for all phase 1 work across every workstream and runner; raised by owner card 2026-12-14 16:19 UTC 'Raise cap to $97' to use the expiring API credit (expires 2026-12-16 00:00 UTC) on real-model development runs, each still under USD 5",
  "scope": "phase 1",
  "entries": [
   {"run": "reservation:s1.6.2-pi-smoke-1", "purpose": "S1.6.2 real-model Pi smoke (tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)", "workstream": "C", "reserved_usd": 0.05, "usd": 0.005082, "actions_run": "https://github.com/pmgarg/asmh/actions/runs/49082411502", "note": "gateway-settled spend (1 model call, 16,076 tokens); the call returned HTTP 400 and the task ended FAILED_RETRYABLE, calc not fixed: smoke NOT passed, C to diagnose"},
