@@ -84,6 +84,8 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     tol = b.get("tolerance")
     if not isinstance(tol, (int, float)) or not 0 <= tol <= 0.05:
         out.append("budget.tolerance must be a number in [0, 0.05]")
+    if sorted(b.get("matched_spend_kinds") or []) != sorted(MATCHED_SPEND_KINDS):
+        out.append(f"budget.matched_spend_kinds must be {list(MATCHED_SPEND_KINDS)} (owner decision CP15-04)")
     missing = REQUIRED_BUDGET_PARTS - set(b.get("includes") or [])
     if missing:
         out.append(f"budget.includes lacks {sorted(missing)}")
@@ -185,6 +187,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
 
 
 _SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+MATCHED_SPEND_KINDS = ("BEST_OF_N", "REFINEMENT")   # arms whose spend (not only allocation) is matched (CP15-04)
 QA_MANIFEST_STATES = ("AWAITING_QA_ATTESTATION", "QA_ATTESTED")
 
 
@@ -677,6 +680,7 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
     if missing:
         return [f"no accounting record for arms {missing}"]
     ref = records[b["matched_to"]].budget_usd if b["matched_to"] in records else None
+    kinds = {a.get("id"): a.get("kind") for a in p.get("arms") or []}
     envs = {records[x].environment_digest for x in arms}
     if len(envs) != 1:
         out.append(f"arms ran in different environments: {sorted(envs)}")
@@ -694,6 +698,10 @@ def _check_records(p: Mapping[str, Any], arms: Sequence[str], records: Mapping[s
         out += parts
         if ref is None or abs(r.budget_usd - ref) > b["tolerance"] * ref:
             out.append(f"arm {x}: budget {r.budget_usd} not matched to {b['matched_to']} ({ref})")
+        if kinds.get(x) in MATCHED_SPEND_KINDS and ref is not None \
+                and abs(r.spent(rate) - ref) > b["tolerance"] * ref:
+            out.append(f"arm {x}: a compute-scaling arm ({kinds[x]}) spent {r.spent(rate):.2f}, not within "
+                       f"{b['tolerance']:.0%} of {b['matched_to']}'s budget {ref} (matched spend, CP15-04)")
         if r.spent(rate) > r.budget_usd * (1 + b["tolerance"]):
             out.append(f"arm {x}: actual spend {r.spent(rate):.2f} exceeds its matched budget {r.budget_usd}")
     return out

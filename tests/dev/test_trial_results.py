@@ -81,6 +81,16 @@ def prereg(p, slices=("SLICE-1", "SLICE-2", "SLICE-3"), *, edit: Callable[[dict]
     return rec
 
 
+SCALING = ("C", "D")         # the compute-scaling arms (BEST_OF_N, REFINEMENT): their spend matches F's budget (CP15-04)
+
+
+def scaling_usd(pre, arm: str) -> float:
+    """Per-trial model spend that makes a compute-scaling arm spend exactly its matched budget (2 human minutes and
+    0.25 infrastructure per trial at the protocol's rate of 75/hour)."""
+    n = sum(1 for e in pre.inventory if e["arm"] == arm)
+    return pre.budgets[arm] / n - 0.25 - 2.0 / 60.0 * 75.0
+
+
 def _pid(trial_id: str, prefix: str = "prj") -> str:
     return new_id(prefix, ms=1_765_000_000_000, rand=hashlib.sha256(trial_id.encode()).digest()[:10])
 
@@ -126,8 +136,8 @@ class World:
                                   outcome="DONE" if done else ("INFRA" if k is None else "STALLED"),
                                   infrastructure_failure=k is None, grading=g, isolation=conf["isolation"],
                                   model=conf["model"], model_id=conf["model_id"], controls=conf["controls"],
-                                  usage={"model_usd": 0.5, "recovered_usd": 0.0, "infra_usd": 0.25,
-                                         "optimisation_usd": 0.0},
+                                  usage={"model_usd": scaling_usd(self.pre, e["arm"]) if e["arm"] in SCALING
+                                         else 0.5, "recovered_usd": 0.0, "infra_usd": 0.25, "optimisation_usd": 0.0},
                                   human_minutes={"approval_review": 1.0 if human else 2.0, "fallback_qa": 0.0},
                                   project_id=pid, service=SERVICE, completed_at="2026-12-14T09:00:00Z",
                                   harness_candidate=HARNESS)
@@ -500,7 +510,7 @@ def test_costs_are_recomputed_from_the_executions_audit_and_qa_preparation(p, go
     rec = World(p, body_edit=lambda b: b["usage"].update(recovered_usd=0.1) if b["arm"] == "C" else None).seal()
     res = rec.resolve()
     c_trials = sum(1 for e in rec.pre.inventory if e["arm"] == "C")
-    assert res.records["C"].model_and_infra_usd == pytest.approx(0.85 * c_trials)
+    assert res.records["C"].model_and_infra_usd == pytest.approx((scaling_usd(rec.pre, "C") + 0.35) * c_trials)
     assert {v["recovered_usd"] for t, v in res.executions.items() if ":C:" in t} == {0.1}
 
 

@@ -506,7 +506,8 @@ def _ready(p):
 
 def _records(p, arms=None, **over):
     arms = arms or ["F", "A", "B", "C", "D", "E", *[ab["id"] for s in p["slices"] for ab in s["ablations"]]]
-    recs = {x: ArmRecord(100.0, 50.0, 30.0, 0.0, ENV, HB) for x in arms}
+    # the compute-scaling arms C and D spend their matched budget (62.5 + 30 minutes at 75/hour = 100, CP15-04)
+    recs = {x: ArmRecord(100.0, 62.5 if x in ("C", "D") else 50.0, 30.0, 0.0, ENV, HB) for x in arms}
     for k, v in over.items():
         recs[k] = v
     return recs
@@ -590,12 +591,35 @@ def test_infrastructure_failures_count_as_zero():
     ({"C": ArmRecord(150.0, 50.0, 30.0, 0.0, ENV, HB)}, "not matched"),
     ({"D": ArmRecord(100.0, 90.0, 60.0, 0.0, ENV, {**HB, "approval_review": 60.0})}, "exceeds its matched budget"),     # 90 + 60 min * 60/h
     ({"A": ArmRecord(100.0, float("nan"), 0.0, 0.0, ENV, HB)}, "finite"),
+    ({"C": ArmRecord(100.0, 40.0, 30.0, 0.0, ENV, HB)}, "matched spend"),          # best-of-N spent 77.5 of 100
+    ({"D": ArmRecord(100.0, 20.0, 30.0, 0.0, ENV, HB)}, "matched spend"),          # refinement stopped early
 ])
 def test_budget_and_environment_equivalence_enforced(over, why):
     p = _ready(proto())
     with pytest.raises(PolicyDenied) as e:
         analyse(p, _scores(p), _records(p, **over))
     assert any(why in i for i in e.value.extensions["issues"]), e.value.extensions
+
+
+
+def test_matched_spend_applies_to_the_compute_scaling_arms_and_caps_the_others():
+    """Owner decision 2026-12-14 (CP15-04): every arm is allocated F's budget (within 5%); the compute-scaling arms
+    (BEST_OF_N, REFINEMENT) must also spend within 5% of it; every other arm only may not exceed it by more than 5%,
+    so an arm that finishes early is never padded. The rule is part of the protocol (its digest changes)."""
+    p = _ready(proto())
+    recs = _records(p, A=ArmRecord(100.0, 5.0, 10.0, 0.0, ENV, {**HB, "approval_review": 10.0}),     # 17.5 of 100
+                    C=ArmRecord(100.0, 58.0, 30.0, 0.0, ENV, HB),                                    # 95.5: within 5%
+                    D=ArmRecord(100.0, 67.0, 30.0, 0.0, ENV, HB))                                    # 104.5: within 5%
+    analyse(p, _scores(p), recs)
+    for arm, spent in (("C", 60.0), ("D", 110.0)):
+        with pytest.raises(PolicyDenied) as e:
+            analyse(p, _scores(p), {**recs, arm: ArmRecord(100.0, spent - 37.5, 30.0, 0.0, ENV, HB)})
+        assert any("matched spend" in i and f"arm {arm}" in i for i in e.value.extensions["issues"])
+    q = proto()
+    del q["budget"]["matched_spend_kinds"]
+    assert any("matched_spend_kinds" in x for x in check_protocol(q))
+    q["budget"]["matched_spend_kinds"] = ["BEST_OF_N"]
+    assert any("matched_spend_kinds" in x for x in check_protocol(q))
 
 
 def test_unset_review_rate_blocks_accounting_and_runs():

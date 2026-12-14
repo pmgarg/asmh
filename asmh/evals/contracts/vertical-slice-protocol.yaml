@@ -75,8 +75,11 @@ human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C
     states that arm F's human steps were decided by the frozen rule, so results do not measure human review value
 
 budget:
-  matched_to: F                      # every arm gets F's pre-declared total budget
-  tolerance: 0.05                    # spent budgets within 5% (LLD C17.6 SR-23 rule)
+  matched_to: F                      # every arm is allocated F's pre-declared total budget
+  tolerance: 0.05                    # allocated budgets within 5% of F's (SRS FR-EV-15, LLD C17.6 SR-23 rule)
+  matched_spend_kinds: [BEST_OF_N, REFINEMENT]   # owner decision 2026-12-14 (CP15-04): the compute-scaling arms
+                                     # must also SPEND within 5% of F's budget (they sample or refine until it is
+                                     # used); every other arm's spend is capped at its budget plus 5%, never padded
   includes: [model_tokens, infrastructure, human_review_minutes, harness_optimisation_spend]
   human_review_rate: 75              # USD per hour (owner decision 2026-12-11 13:51 UTC, review 03 decision 5)
   currency: USD
