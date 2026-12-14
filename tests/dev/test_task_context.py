@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -564,3 +565,16 @@ def test_only_composed_kinds_are_offered_and_named_in_the_objective():
     text = objective_text({"kind": "RESEARCH", "role": "research"}, offered)
     assert "research_evidence.add" not in text and "`research_plan.update`" in text
     assert proposal_kinds_for("research", "RESEARCH", frozenset()) == []
+
+
+def test_the_discovery_instruction_states_what_the_discovery_approval_checks():
+    """Real-model run 6: a schema-valid report with no journeys or seeds was DENIED by a rule the agent never saw, and
+    an instruction naming "risks" led to a top-level `risks` field. The instruction names only schema fields and the
+    approval's checks (asmh.evals.operator discovery_report_has_journeys_and_seeds; asmh.req intake persona rule)."""
+    text = DELIVERABLES["DISCOVERY"]
+    for must in ("journey", "`persona`", "`users[].persona`", "`requirement_seeds`", "`journey_ids`", "`metric_ids`",
+                 "no other top-level field", "denied"):
+        assert must in text, must
+    props = json.loads((Path(__file__).resolve().parents[2]
+                        / "asmh/schemas/k5/artifacts/discovery-report.schema.json").read_text())["properties"]
+    assert "risks" not in props and "and risks" not in text

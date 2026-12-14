@@ -34,8 +34,13 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
-                 "`discovery_report.submit` proposal: the report states the problem, users, scope, open questions and "
-                 "risks, and binds the request it read (request_ref). Do not write code.",
+                 "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
+                 "scope, success metrics, feasibility (risks go in its notes), assumptions and open questions, and "
+                 "binds the request it read (request_ref). Use only the report fields `proposal_schema` "
+                 "shows (no other top-level field). The discovery approval checks that the report has at least one "
+                 "journey whose `persona` is one of the report's `users[].persona`, and at least one "
+                 "`requirement_seeds` entry whose `journey_ids` and `metric_ids` name the report's own journeys and "
+                 "success metrics; a report without them is denied. Do not write code.",
     "ELICITATION": "Turn the request and the discovery report into requirements. Send one `requirement.draft` per "
                    "requirement, each with testable acceptance criteria, `constraint.add` for every constraint the "
                    "request imposes, `consultation.request` only for a question that blocks you, and finally exactly "
