@@ -914,7 +914,18 @@ def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
     problems = _sandbox_isolation_problems(d)
     if problems:
         return "UNAUTHENTICATED:" + "; ".join(problems)
+    if _run_exposure(d) is None:
+        # CP17-03 item 5: what the run could reach on the host (B's vm.exposed_host_paths, inside the identity digest)
+        return "UNAUTHENTICATED:the isolation record does not list the run's exposed host paths"
     return REQUIRED_ISOLATION
+
+
+def _run_exposure(d: Mapping[str, Any]) -> list[str] | None:
+    from asmh.security.api import run_exposure
+    try:
+        return run_exposure(d)
+    except (ValidationError, PolicyDenied):
+        return None
 
 
 def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[str, Any], obs: Mapping[str, Any],
@@ -1102,7 +1113,8 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
                  | ({"NO_VERIFICATION_JOB"} if not history["jobs"] or not history["executed"] else set()))
     spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
     base = max(bases, key=lambda b: b.get("sequence", -1), default=None)
-    return {"evaluation": evaluation, "facts": completion_facts(cp, project_id),
+    exposure = {r: _run_exposure(run_iso[r]["data"]) for r in sorted(runs) if r in run_iso and run_iso[r]["by_manager"]}
+    return {"evaluation": evaluation, "facts": completion_facts(cp, project_id), "exposure": exposure,
             "model_provenance": {r: str(v.get("model_source") or "UNRECORDED") for r, v in provs.items()},
             "model_ids": {r: str(v["model_id"]) for r, v in provs.items() if v.get("model_id")},
             "isolation": iso, "isolation_detail": detail,

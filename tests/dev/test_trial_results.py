@@ -765,7 +765,8 @@ def _iso_record(run_id: str, pid: str, *, signed: Mapping[str, Any] | None = Non
          "executor": "firecracker", "firecracker": {"version": "1.x", "sha256": FC}, "kernel": {"sha256": KERNEL},
          "rootfs": {"sha256": "sha256:" + "0f" * 32, "source_image": "asmh-pi-runtime:dev"},
          "guest_files": {"/init": "sha256:" + "1a" * 32},
-         "vm": {"vcpu": 2, "mem_mib": 2048, "network": "none", "boot_args": "ro", "drives": [], "vsock_ports": [1]},
+         "vm": {"vcpu": 2, "mem_mib": 2048, "network": "none", "boot_args": "ro", "drives": [], "vsock_ports": [1],
+                "exposed_host_paths": [f"/srv/runs/{run_id}/workspace"]},
          "config_digest": "sha256:" + "c0" * 32}
     d.update(signed or {})
     d["identity_digest"] = results.record_digest({k: d.get(k) for k in results._ISO_IDENTITY_KEYS})
@@ -782,7 +783,7 @@ def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     pid = _pid("iso")
     mgr = dict(results.SANDBOX_MANAGER)
-    R = {n: _pid(n, "run") for n in ("run_ok", "run_ok2", "run_b", "run_c", "run_k", "run_i", "run_n", "run_w")}
+    R = {n: _pid(n, "run") for n in ("run_ok", "run_ok2", "run_b", "run_c", "run_k", "run_i", "run_n", "run_w", "run_x")}
     cases = {
         "ok": (_iso_record(R["run_ok"], pid), mgr, "MICROVM"),
         "booting": (_iso_record(R["run_b"], pid, status="BOOTING"), mgr, "UNAUTHENTICATED:isolation record status BOOTING"),
@@ -795,6 +796,11 @@ def test_every_agent_run_is_isolated_by_its_own_authenticated_record():
                     "UNAUTHENTICATED:agent VM had a network device"),
         "other writer": (_iso_record(R["run_w"], pid), {"id": "builder", "kind": "service"},
                          "UNAUTHENTICATED:isolation record not written"),
+        # CP17-03 item 5: a record that does not list what the run could reach on the host shows no exposure
+        "no exposure": (_iso_record(R["run_x"], pid, signed={"vm": {"vcpu": 2, "mem_mib": 2048, "network": "none",
+                                                                   "boot_args": "ro", "drives": [],
+                                                                   "vsock_ports": [1]}}), mgr,
+                        "UNAUTHENTICATED:the isolation record does not list"),
     }
     for n, (data, actor, _) in enumerate(cases.values()):
         eng.put_record(results.RUN_ISOLATION_RECORD, data["run_id"], data, project_id=pid, actor=actor,

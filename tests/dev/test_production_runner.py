@@ -103,7 +103,8 @@ def conducted(monkeypatch):
     monkeypatch.setattr(P, "trial_state", lambda cp, pid, **kw: {
         "candidate": CANDIDATE, "isolation": ["MICROVM"], "model_provenance": {"run_1": "PROVIDER"},
         "model_ids": {"run_1": MODEL_ID}, "provider_usd": 0.4, "recovered_usd": 0.0,
-        "verification_history": {"digest": "sha256:" + "9" * 64}})
+        "verification_history": {"digest": "sha256:" + "9" * 64},
+        "exposure": {"run_1": ["/srv/runs/run_1/workspace", "/srv/runs/run_1/sock"]}})
     return state
 
 
@@ -197,3 +198,19 @@ def test_the_batch_register_is_sealed_with_the_services_signed_head(p, conducted
         w.runner.run(e["trial_id"])
     head = w.runner.seal()
     assert head["format"] == HEAD_FORMAT and w.reg.sealed
+
+
+def test_a_run_that_reached_a_protected_root_gets_no_signed_execution(p, conducted, monkeypatch):
+    """CP17-03 item 5, post-execution: an agent run whose recorded host exposure reaches the evaluator's protected
+    store (or lacks its exposure record) leaves the trial without a signed execution: never a result."""
+    w = World(p)
+    w.runner.protected_roots = ["/srv/evaluator/variants"]
+    assert verify_execution(w.runner.run(_f(w)["trial_id"]), trust())          # exposure outside the store: signed
+    for exposure in ({"run_1": ["/srv/evaluator"]}, {"run_1": None}):
+        w2 = World(p)
+        w2.runner.protected_roots = ["/srv/evaluator/variants"]
+        st = P.trial_state(None, None)
+        monkeypatch.setattr(P, "trial_state", lambda cp, pid, _st={**st, "exposure": exposure}, **kw: _st)
+        with pytest.raises(PolicyDenied, match="protected root"):
+            w2.runner.run(_f(w2)["trial_id"])
+        assert w2.reg.entries[_f(w2)["trial_id"]].outcome is None

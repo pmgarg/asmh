@@ -27,9 +27,10 @@ import math
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, evaluation_of, thaw
+from asmh.security.api import exposure_problems
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
@@ -101,7 +102,8 @@ class QualifiedTrialRunner:
                  grader: Callable[[str, str | None, Mapping[str, Any]], Mapping[str, Any] | None],
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
-                 human: Any, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
+                 human: Any, protected_roots: Sequence[str | Path] = (), clock: Callable[[], datetime] | None = None,
+                 **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
@@ -113,6 +115,7 @@ class QualifiedTrialRunner:
         self.create_project, self.protected_sources, self.grader = create_project, protected_sources, grader
         self.sign, self.service, self.costs_of, self.human_minutes_of = sign, service, costs_of, human_minutes_of
         self.human = human
+        self.protected_roots = [str(r) for r in protected_roots]
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.conductor_kw = conductor_kw
 
@@ -162,6 +165,13 @@ class QualifiedTrialRunner:
     def _finish(self, a: Any, entry: Mapping[str, Any], registration: str, pid: str, rec: Any,
                 observed: Mapping[str, Any]) -> dict[str, Any]:
         st = trial_state(self.cp, pid, authorization={"digest": a.digest, "content": a.content()})
+        # CP17-03 item 5, post-execution: every agent run's recorded host exposure (B's run isolation record) reaches
+        # none of the evaluator's protected roots (the hidden-variant store the qualification probed); else no signed
+        # execution exists for the trial and it can never be a result
+        leaks = [x for r, paths in sorted((st.get("exposure") or {}).items()) for root in self.protected_roots
+                 for x in (exposure_problems(paths, root) if paths is not None else [f"run {r}: no exposure record"])]
+        if leaks:
+            raise PolicyDenied(f"trial {a.trial_id}: an agent run reached a protected root (CP17-03)", issues=leaks)
         conf = self.pre.arm_configurations[a.arm]
         infra = rec.outcome in INFRASTRUCTURE_OUTCOMES
         grading = None if infra else self._grade(a, st)
