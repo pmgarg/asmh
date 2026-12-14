@@ -24,7 +24,7 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
-from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT
+from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declaration_problems
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import thaw
 
@@ -177,6 +177,11 @@ class ProtectedSources:
         if decl is not None and self.require_declaration and decl["data"].get("format") != DECLARATION_FORMAT:
             raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration was not resolved from "
                                "authenticated records (asmh.context declare_protected_inputs_from_records, CP16-06)")
+        if decl is not None and self.require_declaration:
+            probs = declaration_problems(self.store, pid)      # CP17-05: authoritative writer, written once
+            if probs:
+                raise PolicyDenied(f"evaluation project {pid}: the protected-input declaration is not authoritative "
+                                   "(CP17-05)", issues=probs)
         for name, fn in (("qa_reference_criteria", self.qa_reference_of), ("grader_material", self.grader_material_of)):
             got = fn(pid)
             if got is None:
@@ -190,7 +195,8 @@ class ProtectedSources:
         self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
                              "declaration": None if decl is None else {
                                  "id": pid, "version": decl["version"],
-                                 "digest": decl["data"].get("declaration_digest")}}
+                                 "digest": decl["data"].get("declaration_digest"),
+                                 "authorization": (decl["data"].get("authorization") or {}).get("digest")}}
         return out
 
     def _manifest(self, ps: Any, pid: str) -> dict[str, Any]:
@@ -225,9 +231,15 @@ def declare_protected_inputs(engine: Any, project_id: str, *, qa_reference: Sequ
                              idempotency_key: str) -> Any:
     """The evaluation composition's durable declaration of a project's QA reference criteria and grader material
     (count and digest per source, never the material). Every later context scan of the project must read exactly
-    this material (ProtectedSources); a new declaration is a new version of the same record."""
+    this material (ProtectedSources); a new declaration is a new version of the same record. CP17-05: never for an
+    evaluation project, whose declaration is resolved from authenticated records and written once
+    (declare_protected_inputs_from_records)."""
     with engine.store.read() as u:
         p = u.projections.get(f"record:{PROTECTED_DECLARATION}", project_id)
+        prj = u.projections.get("project", project_id)
+    if prj is not None and thaw(prj.data).get("evaluation"):
+        raise PolicyDenied(f"evaluation project {project_id}: protected inputs are declared only from authenticated "
+                           "records (declare_protected_inputs_from_records), never from a caller's collection (CP17-05)")
     data = {name: {"count": len(list(v)), "digest": _digest(list(v))}
             for name, v in (("qa_reference_criteria", qa_reference), ("grader_material", grader_material))}
     return engine.put_record(PROTECTED_DECLARATION, project_id, data, project_id=project_id, actor=dict(actor),

@@ -431,7 +431,7 @@ def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_re
     p.ctx.build(run, task)                                                  # the declared material: built
     rec = thaw(p.proj("record:context_scan", run["id"]).data)
     assert rec["binding"] == {"suite_digest": ps.suite_digest(), "manifest_tests": 1,
-                              "declaration": {"id": p.prj, "version": 1, "digest": None}}
+                              "declaration": {"id": p.prj, "version": 1, "digest": None, "authorization": None}}
     assert rec["inventory"]["protected_tests"]["count"] == 1 and rec["inventory"]["grader_material"]["count"] == 1
     p.ctx.build(run, task)                                                  # same scan again: no new version
     assert p.proj("record:context_scan", run["id"]).version == 1

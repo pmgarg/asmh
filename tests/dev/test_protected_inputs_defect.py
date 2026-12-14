@@ -18,8 +18,9 @@ def test_an_evaluation_scan_refuses_a_caller_supplied_empty_collection(store):
                        "budget": PROJECT_BUDGET, "evaluation": {"protocol_digest": "sha256:" + "1" * 64,
                                                                 "trial_id": "T-1", "arm": "F", "slice": "SLICE-1"}})
     ps = ProtectedTestStore(p.prj, lambda: "2026-12-14T09:00:00Z")
-    declare_protected_inputs(p.eng, p.prj, qa_reference=[], grader_material=[],
-                             actor={"id": "asmh-trial-conductor", "kind": "service"}, idempotency_key="k")
+    with pytest.raises(PolicyDenied):           # CP17-05: refused for an evaluation project at the declaration
+        declare_protected_inputs(p.eng, p.prj, qa_reference=[], grader_material=[],
+                                 actor={"id": "asmh-trial-conductor", "kind": "service"}, idempotency_key="k")
     ctx = TaskContext(p.store, bundles=BundleStore(), model_of=lambda t: (MODEL, {**MODEL, "data_class_permissions": [
         "SPEC", "SOURCE_CODE"]}), gateway_allows=lambda dc: True, proposal_kinds_of=lambda r, k: [],
         protected_of=plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=lambda pid: [],
