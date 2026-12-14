@@ -1,0 +1,93 @@
+"""Checkpoint 16 review, section 5: ONE real-model composed development run, on the owner's KVM runner only (named
+kvm_*.py so the CI suite never collects it; the real-model-trial workflow runs it by path on a manual dispatch).
+
+The composed phase 1 trial of tests/dev/kvm_eval_trial.py (every agent run in B's Firecracker microVM, every
+verification step on D's microVM executor) with the scripted model replaced by the provider: every model call of every
+agent run goes through B's budgeted gateway (pinned model, the aggregate ledger's OPEN reservation, per-call
+reservation and settlement from the provider's usage). The model key is read from the runner's key file at call time;
+it never enters the repository, the logs or a command line.
+
+This is DEVELOPMENT evidence, never a qualified result: no preregistration, no trial authorization, no held-out
+grading. Whatever stage the trial reaches is reported as is (a stall is a finding, not a failure of the run); the run
+passes when it ran under PROVIDER provenance within its budget with every agent run in a microVM.
+
+  ASMH_BENCH_ARTEFACTS=<dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> ASMH_MODEL_BUDGET_USD=<usd> \\
+  ASMH_LEDGER_RUN=<reservation> [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key] \\
+    python -m pytest -q -p no:cacheprovider tests/dev/kvm_real_model_trial.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from asmh.core.api import InMemoryStateStore, thaw
+from tests.dev import test_integration_flow as F
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
+from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
+
+MODEL_ID = "claude-haiku-5-5"
+PRICE = (0.10, 0.50, 0.50, 2.50, 100_000)      # as tools/pi_smoke.py (USD per million tokens)
+
+
+def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
+    from asmh.security.gateway import GatewayConfig, Price
+    from asmh.security.model_routes import ModelRoute
+    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICE)}, budget,
+                                                  lambda: key_file.read_text().strip()),
+                       frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
+    ledger = json.loads((Path(__file__).resolve().parents[2] / "governance/budget/model-spend.json").read_text())
+
+    def tap(gateway_for):
+        def build(req):
+            g = gateway_for(req)
+            calls.append(g)
+            return g
+        return build
+    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap}
+
+
+def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
+    budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
+    assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
+    key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
+    assert key_file.is_file(), "the model key lives only on the self-hosted runner"
+    artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
+    report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
+                    "budget_usd": budget, "ledger_run": os.environ["ASMH_LEDGER_RUN"],
+                    "evidence_class": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)"}
+    gateways: list = []
+    work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
+    p = None
+    try:
+        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w", merges=True,
+                                 policy_registry=base_registry, pi=True,
+                                 microvm={"artefacts": artefacts, "rootfs": rootfs},
+                                 real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways))
+        report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
+                      blockers=list(rec.blockers)[:20], rounds=rec.rounds)
+    finally:
+        if p is not None:
+            recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
+            with p.store.read() as u:
+                tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
+                         for t in u.projections.list("task") if t.data.get("project_id") == p.prj}
+                runs = [r for r in u.projections.list("execution_run") if r.data.get("project_id") == p.prj]
+            from asmh.evals.api import trial_state
+            st = trial_state(p.cp, p.prj)
+            report.update(tasks=sorted(tasks.values(), key=lambda t: str(t["kind"])), runs=len(runs),
+                          model_provenance=st["model_provenance"], isolation=st["isolation"],
+                          model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
+                          statuses=sorted({str(r.status) for r in recs}),
+                          budget_account_usd=st["model_usd"])
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    assert report["model_calls"] > 0, report
+    assert set(report["model_provenance"].values()) == {"PROVIDER"}, report["model_provenance"]
+    assert report["charged_usd"] <= budget, report["charged_usd"]
+    assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
+                                                         for i in report["isolation"]), report["isolation"]
+    thaw(report)

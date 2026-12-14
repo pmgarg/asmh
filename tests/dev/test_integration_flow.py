@@ -2342,8 +2342,13 @@ class PiRuntime:
     TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
-    def __init__(self, work, clock, microvm=None):
+    def __init__(self, work, clock, microvm=None, real_model=None):
         from asmh.adapters.api import PiTrial
+        # `real_model` (KVM runner only, tests/dev/kvm_real_model_trial.py): {"route": a provider ModelRoute whose
+        # key is read from the runner's key file, "ledger": the aggregate model-spend ledger, "ledger_run": its OPEN
+        # reservation}. No ScriptedAgent then: every model call of every agent run goes to the provider through B's
+        # budgeted gateway (PinnedHTTPS), and the trial is development evidence, never a qualified result.
+        self.real_model = real_model
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
@@ -2371,11 +2376,19 @@ class PiRuntime:
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
         from tests.dev.test_runflow import MODEL
         self.p, self.script = p, script
-        self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
-        self.trial.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
-                            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                            transports={ROUTE.name: unix_transport(self.sock)},
-                            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
+        rm = self.real_model
+        if rm is None:
+            self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
+            gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                                             transports={ROUTE.name: unix_transport(self.sock)},
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+        else:
+            gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
+                                             transports={},
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+            if rm.get("tap"):
+                gateway = rm["tap"](gateway)
+        self.trial.bind(p.cp, model_gateway_for=gateway,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
                         model=lambda task: (MODEL, PROFILE),
                         profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
@@ -2388,6 +2401,8 @@ class PiRuntime:
 
     # ---------------------------------------------------------------- the conductor's launcher port
     def launch_all(self, pid):
+        if self.real_model is not None:          # the provider answers: no scripted plans
+            return self.trial.launch_all(pid)
         for t in self.p.tasks():
             run = t.data.get("current_run_id")
             if t.state == "LEASED" and run and t.entity_id not in self.plans \
@@ -2466,7 +2481,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None):
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2495,7 +2510,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
-    runtime = PiRuntime(work, clock, microvm=microvm) if pi else None
+    runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
     p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
