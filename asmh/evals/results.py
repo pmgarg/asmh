@@ -997,7 +997,9 @@ def _evidence_binding_problem(rec: Mapping[str, Any], *, project_id: str, obliga
         return f"belongs to project {rec.get('project_id')}"
     if rec.get("environment_digest") != env:
         return "binds another environment"
-    if rec.get("obligation_id") is not None and str(rec.get("obligation_id")) != str(obligation_id):
+    if rec.get("obligation_id") is None:      # D cp24e signs it into every record: one without it binds nothing
+        return "names no obligation (CP17-02)"
+    if str(rec.get("obligation_id")) != str(obligation_id):
         return f"is evidence of obligation {rec.get('obligation_id')}, not {obligation_id}"
     commit = (rec.get("subject") or {}).get("source_commit")
     if candidate and commit and commit != candidate:

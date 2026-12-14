@@ -222,3 +222,18 @@ def test_attempt_evidence_of_another_candidate_or_obligation_is_refused(tmp_path
                    evidence_ids={ob: eid})
     det = history(f)["detail"]
     assert "binds candidate" in det[f"attempt:{other}"], det[f"attempt:{other}"]
+
+
+def test_signed_evidence_binds_an_attempt_only_through_its_own_signed_obligation():
+    """CP17-02 (D cp24e signs obligation_id into every evidence record): evidence naming no obligation, or another
+    one, binds no attempt; so does evidence of another project, environment or candidate."""
+    from asmh.evals.results import _evidence_binding_problem as bind
+    rec = {"project_id": "prj_a", "environment_digest": "sha256:" + "e" * 64, "obligation_id": "obl_1",
+           "subject": {"source_commit": "c" * 40}}
+    kw = dict(project_id="prj_a", obligation_id="obl_1", env="sha256:" + "e" * 64, candidate="c" * 40)
+    assert bind(rec, **kw) is None
+    assert "names no obligation" in bind({k: v for k, v in rec.items() if k != "obligation_id"}, **kw)
+    assert "obligation obl_2" in bind({**rec, "obligation_id": "obl_2"}, **kw)
+    assert "project" in bind({**rec, "project_id": "prj_b"}, **kw)
+    assert "environment" in bind({**rec, "environment_digest": "sha256:" + "f" * 64}, **kw)
+    assert "candidate" in bind({**rec, "subject": {"source_commit": "d" * 40}}, **kw)
