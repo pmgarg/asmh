@@ -33,7 +33,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.adapters import middleware
-from asmh.adapters.conformance import ProbeLedger, run_suite
+from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
+from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import expected_workspace
 from asmh.adapters.runflow import record_model_provenance
@@ -43,7 +44,7 @@ from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
 from asmh.adapters.tools import TOOLS
 from asmh.context.api import BundleStore, TaskContext
-from asmh.core.interfaces import Conflict, new_id, record_digest
+from asmh.core.interfaces import Conflict, PolicyDenied, new_id, record_digest
 
 AUDIENCE = "control_plane_run_api"
 TRIAL_PRINCIPAL = {"principal": {"id": "asmh-trial-runtime", "kind": "service"}}
@@ -66,7 +67,8 @@ def mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: s
 
 class PiTrial:
     def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
-                 run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True):
+                 run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True,
+                 require_qualification: bool = True):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -86,16 +88,68 @@ class PiTrial:
             run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes"), now=self.clock())
         self.catalogue = RuntimeCatalogue([self.adapter], self.probes, clock=self.clock)
         self.launcher: RunLauncher | None = None
+        # C1 (checkpoint 14): no run of the plane starts on this runtime before a complete composed qualification
+        self.require_qualification = require_qualification
+        self.qualification: dict[str, Any] | None = None
+        self._qualifying = False
 
-    def qualify(self, *, policy_hook: Callable[[], tuple[bool, str]],
-                cancel_probe: Callable[[], tuple[bool, str]], now: Any = None) -> list[Any]:
-        """C1 (checkpoint 13): qualify this runtime INSIDE the composed control plane. The sandbox probes run on the
-        image as at construction; `policy_hook` and `cancel_probe` exercise the composed path (a real run whose tool
-        call the plane's own decider refuses; a real run cancelled by R09 -> runtime.cancel -> adapter -> R11). The
-        records go to the trial's durable probe ledger, so the plane's negotiation (T03, RuntimeCatalogue) uses
-        them; a capability whose probe fails stays absent."""
-        return run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes-composed"),
-                         now=now or self.clock(), policy_hook=policy_hook, cancel_probe=cancel_probe)
+    def qualify(self, *, policy_hook: Callable[[], tuple[bool, str]], cancel_probe: Callable[[], tuple[bool, str]],
+                offered_tools: Callable[[], Sequence[str]], now: Any = None) -> list[Any]:
+        """C1: qualify this runtime INSIDE the composed control plane (checkpoint 13), completely (checkpoint 14):
+        * every declared capability: the sandbox probes on the image, `policy_hook()` (a real run whose tool call the
+          plane's own decider refuses: asked, not run, the model told) and `cancel_probe()` (a real run cancelled by
+          R09 -> runtime.cancel -> adapter -> R11);
+        * tool behaviour (S1.6.7): the viewer, search and edit guard of the runtime's tools, per language;
+        * FR-RT-13: the runtime declares no subagents, and `offered_tools()` (what the composed run actually offered its
+          model) is the declared tools plus the proposal tools, so nothing can spawn one.
+        The records go to the trial's durable probe ledger (the one T03 negotiates with) and the report to
+        runtime-qualification.json. The probe runs launch during qualification; any other run is refused until the
+        report is complete (`require_qualification`)."""
+        import json as _json
+        from asmh.adapters.conformance import run_tool_probes, subagent_problems
+        decl = self.adapter.declare()
+        at = now or self.clock()
+        self._qualifying = True
+        try:
+            recs = run_suite(self.adapter, self.adapter, self.probes, workdir=self._dir("probes-composed"), now=at,
+                             policy_hook=policy_hook, cancel_probe=cancel_probe)
+            tools = run_tool_probes(self.adapter, self.adapter, self.probes, workdir=self._dir("probes-tools"), now=at)
+            offered = list(offered_tools() or ())
+        finally:
+            self._qualifying = False
+        subs = subagent_problems(decl, offered) if offered else ["no model request of the probe run was observed"]
+        caps = {r.capability: r.passed for r in recs}
+        complete = (set(caps) == set(decl["capabilities"]) and all(caps.values())
+                    and bool(tools) and all(r.passed for r in tools) and not subs)
+        report = {"adapter_digest": decl["adapter"]["digest"], "runtime": dict(decl["runtime"]), "at": rfc3339(at),
+                  "capabilities": {r.capability: {"passed": r.passed, "probe_id": r.probe_id, "detail": r.detail[:500]}
+                                   for r in recs},
+                  "tool_behaviour": {r.capability: {"passed": r.passed, "probe_id": r.probe_id} for r in tools},
+                  "subagents": {"declared": decl.get("subagents"), "offered_tools": offered, "problems": subs},
+                  "complete": complete}
+        (self.root / "runtime-qualification.json").write_text(_json.dumps(report, indent=1, sort_keys=True))
+        self.qualification = report
+        return recs + tools
+
+    def qualification_problem(self) -> str | None:
+        """Why no run may start on this runtime now, or None (C1, checkpoint 14)."""
+        if not self.require_qualification or self._qualifying:
+            return None
+        q, decl = self.qualification, self.adapter.declare()
+        if q is None:
+            return "the runtime has not been qualified in this composition (PiTrial.qualify)"
+        if not q["complete"]:
+            return f"the runtime's composed qualification is incomplete: {q}"[:1000]
+        if (q["adapter_digest"], q["runtime"]) != (decl["adapter"]["digest"], dict(decl["runtime"])):
+            return "the qualification is for another adapter or runtime version"
+        if self.clock() - datetime.fromisoformat(q["at"].replace("Z", "+00:00")) > PROBE_MAX_AGE:
+            return "the composed qualification is older than 7 days"
+        return None
+
+    def _require_qualified(self) -> None:
+        why = self.qualification_problem()
+        if why:
+            raise PolicyDenied(f"no run starts on {self.adapter.declare()['runtime']['name']}: {why} (C1, FR-RT-02)")
 
     def _persist_probe(self, rec: Any) -> None:
         import json as _json
@@ -122,7 +176,9 @@ class PiTrial:
              tools: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
              workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None,
              repo_of: Callable[[str], Any] | None = None,
-             protected_of: Callable[[str], Sequence[Any]] | None = None) -> "PiTrial":
+             protected_of: Callable[[str], Sequence[Any]] | None = None,
+             qa_reference_of: Callable[[str], Sequence[Any]] | None = None,
+             grader_material_of: Callable[[str], Sequence[Any]] | None = None) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
@@ -146,10 +202,11 @@ class PiTrial:
         for k, v in wanted.items():
             if k not in extra and hasattr(sandbox, k):
                 setattr(sandbox, k, v)
-        if protected_of is None:           # C4: the plane's own protected material (D's store), never "nothing"
+        if protected_of is None:           # C4: the plane's protected-input inventory; every source required
             from asmh.context.api import plane_protected_of
             from asmh.verify.api import CONTROLLER
-            protected_of = plane_protected_of(cp.store, getattr(cp, "protected_store_of", None), CONTROLLER)
+            protected_of = plane_protected_of(cp.store, getattr(cp, "protected_store_of", None), CONTROLLER,
+                                              qa_reference_of=qa_reference_of, grader_material_of=grader_material_of)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=kinds_for,
                                    protected_of=protected_of)      # C4: D's protected bodies, reference criteria
@@ -161,6 +218,12 @@ class PiTrial:
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
                                        request_builder=builder)
         self.launcher = RunLauncher(cp.engine, self.catalogue)
+        launch = self.launcher.launch
+
+        def qualified_launch(run_id: str, *a: Any, **kw: Any) -> Any:      # C1: every R01 of this trial
+            self._require_qualified()
+            return launch(run_id, *a, **kw)
+        self.launcher.launch = qualified_launch
         return self
 
     # ------------------------------------------------------------------------------------------------ the driver port
@@ -169,6 +232,7 @@ class PiTrial:
         Returns the launched run ids; the runs then work asynchronously (the driver waits on live runs)."""
         if self.launcher is None:
             raise Conflict("PiTrial.bind(cp, ...) has not been called")
+        self._require_qualified()
         runs = self.launcher.launch_all(project_id)
         if runs:
             self.cp.dispatcher.drain()

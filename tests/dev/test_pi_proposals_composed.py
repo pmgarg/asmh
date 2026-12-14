@@ -133,5 +133,5 @@ def _protected_of(plat, store):
     """C4: the plane's protected material (D's store through the composed control plane, when it has one)."""
     from asmh.context.api import plane_protected_of
     from asmh.verify.api import CONTROLLER
-    cp = getattr(plat, "cp", None)
-    return plane_protected_of(store, getattr(cp, "protected_store_of", None), CONTROLLER)
+    return plane_protected_of(store, lambda pid: plat.cp.protected_store_of(pid), CONTROLLER,   # read when used
+                              qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])   # none held here
