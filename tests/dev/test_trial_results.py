@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, PolicyDenied, TransitionEngine, ValidationError, freeze, new_id, thaw
+from asmh.core.api import InMemoryStateStore, record_digest, PolicyDenied, TransitionEngine, ValidationError, freeze, new_id, thaw
 from asmh.evals import reviewers as R
 from asmh.evals.api import ArmRecord, analyse, protocol_digest
 from asmh.evals.conductor import COMPLETION_FACTS
@@ -159,7 +159,12 @@ class World:
                                    "recovered_usd": 0.0,
                                    "limits": {"outcome": body["outcome"] if done else None,
                                               "completed_at": "2026-12-14T09:00:00+00:00" if done else None,
-                                              "completion_event": dict(DONE_EVENT) if done else None},
+                                              "completion_event": dict(DONE_EVENT) if done else None,
+                                              "completion_snapshot": {
+                                                  "event": dict(DONE_EVENT),
+                                                  "facts": dict.fromkeys(COMPLETION_FACTS, ""),
+                                                  "facts_digest": record_digest(dict.fromkeys(COMPLETION_FACTS, ""))}
+                                              if done else None},
                                    "completion_event": dict(DONE_EVENT) if done else None}
                 if n_dec < decisions:
                     aid = _pid(f"decision-{n_dec}", "apr")
@@ -370,6 +375,13 @@ def test_every_arm_and_ablation_ran_its_preregistered_configuration(p, arm, fiel
     (lambda s: s.update(completion_event={**DONE_EVENT, "id": "evt_other"}), "committed completion event"),
     (lambda s: s.update(completion_event=None), "committed completion event"),
     (lambda s: s["limits"].update(completed_at="2026-12-14T08:00:00+00:00"), "committed completion event"),
+    (lambda s: s["limits"].update(completion_snapshot=None), "one completion snapshot"),
+    (lambda s: s["limits"]["completion_snapshot"].update(event={**DONE_EVENT, "id": "evt_other"}),
+     "one completion snapshot"),
+    (lambda s: s["limits"]["completion_snapshot"]["facts"].update(no_live_runs="live runs [run_x]"),
+     "one completion snapshot"),
+    (lambda s: s["limits"]["completion_snapshot"].update(facts_digest="sha256:" + "4" * 64),
+     "one completion snapshot"),
     (lambda s: s["limits"].update(round_open=3), "interrupted work"),
     (lambda s: s["limits"].update(wait_open_at="2026-12-14T08:30:00+00:00"), "interrupted work"),
     (lambda s: s["evaluation"].update(registration="sha256:" + "2" * 64), "registered project"),

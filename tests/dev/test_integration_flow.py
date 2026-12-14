@@ -2851,7 +2851,8 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     # DONE: the completion time is the committed event the facts were observed on
     q, _, op2, _ = trial(InMemoryStateStore(), registration=reg)
     d = Conductor(q.cp, q.prj, human=op2, max_rounds=40, wait=lambda s: None)
-    d.verified_increment = lambda: True
+    from asmh.evals.conductor import COMPLETION_FACTS
+    d.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "")
     head = d.completion_event()
     out = d.run()
     got = q.proj(f"record:{LIMITS_RECORD}", q.prj).data
@@ -2859,6 +2860,121 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     assert got["completed_at"] == datetime.fromisoformat(head["ts"].replace("Z", "+00:00")).isoformat()
     from asmh.evals.conductor import event_of
     assert event_of(q.cp.store, q.prj, head["id"]) == head
+
+
+def _completed_trial(store, reg="sha256:" + "ce" * 32, **kw):
+    """A registered trial whose completion facts are forced to hold (the conductor's own reading of them is what is
+    under test), and a helper that commits one unrelated event of the project."""
+    from asmh.evals.conductor import COMPLETION_FACTS, Conductor
+    q, _, op, _ = trial(store, registration=reg)
+    holds = {"v": True}
+    c = Conductor(q.cp, q.prj, human=op, max_rounds=40, wait=lambda s: None, **kw)
+    c.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "" if holds["v"] else "invalidated")
+    n = {"i": 0}
+
+    def commit_event():
+        n["i"] += 1
+        from asmh.core.api import new_id
+        q.cp.engine.put_record("trial_probe", new_id("art"), {"n": n["i"]}, project_id=q.prj,
+                               actor=dict(SVC), idempotency_key=f"probe:{n['i']}")
+    return q, c, holds, commit_event
+
+
+def test_done_persists_the_one_completion_snapshot_it_validated(store):
+    """Checkpoint 16 review CP15-05: the completion snapshot validated against the limits is the one persisted with
+    DONE (event identity, time, facts digest), in one transaction that refuses when anything else was committed
+    after it. The checkpoint 16 conductor read the completion event twice (validation, then recording), so an event
+    committed in between moved the recorded completion away from the validated one."""
+    from asmh.core.api import record_digest
+    from asmh.evals.conductor import LIMITS_RECORD
+    q, c, holds, commit_event = _completed_trial(store)
+    seen = []
+    real = c.snapshot_within_limits
+
+    def between(rec, snap):                     # an event commits between validation and final recording
+        seen.append(snap["event"])
+        if len(seen) == 1:
+            commit_event()
+        return real(rec, snap)
+    c.snapshot_within_limits = between
+    out = c.run()
+    got = thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)
+    assert out.outcome == "DONE" and len(seen) == 2 and seen[0] != seen[1]
+    assert got["completion_event"] == seen[1] and got["completion_snapshot"]["event"] == seen[1]
+    assert got["completion_snapshot"]["facts_digest"] == record_digest(got["completion_snapshot"]["facts"])
+    assert got["completed_at"] == datetime.fromisoformat(seen[1]["ts"].replace("Z", "+00:00")).isoformat()
+
+
+def test_mandatory_facts_invalidated_after_the_snapshot_never_become_done(store):
+    """CP15-05: evidence invalidated concurrently (an event after the snapshot that makes a fact fail) refuses the
+    DONE write; the next look sees the failed fact, so the trial does not end DONE and no snapshot is persisted."""
+    from asmh.evals.conductor import LIMITS_RECORD
+    q, c, holds, commit_event = _completed_trial(store)
+
+    def invalidate(rec, snap):
+        holds["v"] = False
+        commit_event()
+        return True
+    c.snapshot_within_limits = invalidate
+    c.round = lambda rec: False
+    c.live_runs = lambda: []
+    c.no_progress_reason = lambda rec: "STALLED"
+    c.blockers = lambda: []
+    out = c.run()
+    got = thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)
+    assert out.outcome == "STALLED" and got["outcome"] is None and got.get("completion_snapshot") is None
+
+
+def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_outcome(store):
+    """CP15-05: a crash inside the final write rolls it back (no half-written outcome); the restarted conductor
+    decides from a new snapshot. Once DONE is persisted, a later restart keeps the original completion identity and
+    time even after the project moved on, and cannot reset the trial's limits."""
+    from asmh.evals.conductor import LIMITS_RECORD, Conductor
+    q, c, holds, commit_event = _completed_trial(store)
+    lim = lambda: thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)      # noqa: E731
+
+    class Crash(Exception):
+        pass
+    real_save = c._save
+
+    def crashing_save(rec, *, then=None, **extra):
+        if extra.get("outcome") == "DONE":
+            def boom(ctx):
+                then(ctx)
+                raise Crash()
+            return real_save(rec, then=boom, **extra)
+        return real_save(rec, then=then, **extra)
+    c._save = crashing_save
+    with pytest.raises(Crash):
+        c.run()
+    assert lim()["outcome"] is None and lim().get("completion_snapshot") is None
+    again = Conductor(q.cp, q.prj, human=c.human, max_rounds=40, wait=lambda s: None)
+    again.completion = c.completion
+    first = again.run()
+    done = lim()
+    assert first.outcome == "DONE" and done["completion_snapshot"]["event"] == done["completion_event"]
+    commit_event()                                           # the project moves on after the trial ended
+    later = Conductor(q.cp, q.prj, human=c.human, max_rounds=40, wait=lambda s: None)
+    later.completion = c.completion
+    assert later.run().outcome == "DONE"
+    assert lim()["completion_event"] == done["completion_event"] and lim()["completed_at"] == done["completed_at"]
+    with pytest.raises(PolicyDenied, match="registered limits"):
+        Conductor(q.cp, q.prj, human=c.human, max_rounds=99, wait=lambda s: None).run()
+
+
+def test_completion_at_the_deadline_counts_and_one_moment_later_does_not(store):
+    """CP15-05 / M08 on the snapshot: an increment committed exactly wall_limit_s after the trial's first event is
+    within the limits; one microsecond later it is WALL_LIMIT."""
+    from datetime import timedelta
+    from asmh.evals.conductor import TrialRecord
+    q, c, holds, commit_event = _completed_trial(store)
+    t0 = c.trial_started_at()
+    at = lambda dt: {"event": {"seq": 1, "id": "e", "ts": (t0 + dt).isoformat()}}     # noqa: E731
+    rec = TrialRecord(q.prj)
+    assert c.snapshot_within_limits(rec, at(timedelta(seconds=c.wall_limit_s)))
+    assert not c.snapshot_within_limits(rec, at(timedelta(seconds=c.wall_limit_s, microseconds=1)))
+    rec.rounds = c.max_rounds + 1
+    assert not c.snapshot_within_limits(rec, at(timedelta(seconds=1)))
 
 
 def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):

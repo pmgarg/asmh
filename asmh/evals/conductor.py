@@ -49,7 +49,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs
-from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, PolicyDenied, evaluation_of, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, evaluation_of, record_digest, thaw
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
@@ -72,6 +72,18 @@ def _head_event(store: Any, project_id: str) -> dict | None:
         return None
     e = evs[-1].envelope
     return {"seq": int(e["seq"]), "id": str(e["id"]), "ts": str(e["ts"])}
+
+
+def _nothing_after(project_id: str, seq: int) -> Callable[[Any], None]:
+    """In the SAME transaction as the final outcome: refuse (Conflict, everything rolled back) when any event of the
+    project other than the trial-limit bookkeeping was committed after the completion snapshot (CP15-05)."""
+    def check(ctx: Any) -> None:
+        later = [e for e in ctx.view.event_subjects_since(seq, project_id=project_id)
+                 if not e["subject_type"].endswith(LIMITS_RECORD)]
+        if later:
+            raise Conflict(f"trial {project_id}: {len(later)} event(s) committed after the completion snapshot "
+                           f"(first {later[0]['subject_type']}): the outcome is decided again (CP15-05)")
+    return check
 
 
 def event_of(store: Any, project_id: str, event_id: str) -> dict | None:
@@ -199,9 +211,16 @@ class Conductor:
             if state in self.stop_states:
                 rec.outcome = "EXIT_STATE"
                 return self._end(rec)
-            if self.verified_increment():
-                rec.outcome = "DONE" if self.completed_within_limits(rec) else "WALL_LIMIT"
-                return self._end(rec)
+            snap = self.completion_snapshot()
+            if snap is not None:
+                # CP15-05 (checkpoint 16 review): ONE snapshot is validated against the limits and persisted with the
+                # outcome; anything committed after it refuses the write and the loop looks again
+                rec.outcome = "DONE" if self.snapshot_within_limits(rec, snap) else "WALL_LIMIT"
+                try:
+                    return self._end(rec, snap)
+                except Conflict:
+                    rec.outcome = None
+                    continue
             if rec.rounds >= self.max_rounds:
                 rec.outcome = "ROUND_LIMIT"
                 return self._end(rec)
@@ -314,7 +333,7 @@ class Conductor:
                                f"{ {k: d.get(k) for k in self._limits_config()} }: a restart cannot change them (M08)")
         return d
 
-    def _save(self, rec: TrialRecord, **extra: Any) -> None:
+    def _save(self, rec: TrialRecord, *, then: Callable[[Any], None] | None = None, **extra: Any) -> None:
         cur = self._limits_record() if hasattr(self.cp, "engine") else None
         if cur is None:
             return
@@ -323,7 +342,8 @@ class Conductor:
         if new != d:
             self.cp.engine.put_record(LIMITS_RECORD, self.project_id, new, project_id=self.project_id,
                                       actor=dict(TRIAL_RUNNER), expected_version=cur.version,
-                                      idempotency_key=f"{LIMITS_RECORD}:{self.project_id}:{cur.version + 1}")
+                                      idempotency_key=f"{LIMITS_RECORD}:{self.project_id}:{cur.version + 1}",
+                                      then=then)
 
     def _now_iso(self) -> str | None:
         return self.clock().isoformat() if self.clock is not None else None
@@ -337,35 +357,49 @@ class Conductor:
         t = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00"))
         return min(max((self.clock() - t).total_seconds(), 0.0), left) if left else 0.0
 
-    def completion_event(self) -> dict | None:
-        """CP15-05: the exact committed event at which the completion facts were observed to hold: the project's
-        head event (trial-limit bookkeeping excluded), read before and after the facts so that no event was committed
-        in between. None while the facts do not hold."""
+    def completion_snapshot(self) -> dict | None:
+        """CP15-05: one consistent completion snapshot: the project's head event (trial-limit bookkeeping excluded)
+        read before and after the completion facts, so the facts are exactly those of that event; with the facts and
+        their digest. None while any fact fails or the project keeps moving."""
         for _ in range(5):
             before = _head_event(self.cp.store, self.project_id)
-            ok = self.verified_increment()
-            if before == _head_event(self.cp.store, self.project_id):
-                return before if ok else None
+            facts = self.completion()
+            if before is not None and before == _head_event(self.cp.store, self.project_id):
+                if any(facts.values()):
+                    return None
+                return {"event": before, "facts": facts, "facts_digest": record_digest(facts)}
         return None
 
-    def completed_at(self) -> datetime | None:
-        ev = self.completion_event()
-        return datetime.fromisoformat(str(ev["ts"]).replace("Z", "+00:00")) if ev else None
+    def completion_event(self) -> dict | None:
+        snap = self.completion_snapshot()
+        return snap["event"] if snap else None
+
+    def snapshot_within_limits(self, rec: TrialRecord, snap: Mapping[str, Any]) -> bool:
+        """M08 on the snapshot itself: rounds within max_rounds and the snapshot's event committed within
+        wall_limit_s of the trial's first event (a completion exactly at the deadline counts)."""
+        t0 = self.trial_started_at()
+        t1 = datetime.fromisoformat(str(snap["event"]["ts"]).replace("Z", "+00:00"))
+        return rec.rounds <= self.max_rounds and t0 is not None and (t1 - t0).total_seconds() <= self.wall_limit_s
 
     def completed_within_limits(self, rec: TrialRecord) -> bool:
-        """M08: completion counts only inside the authorised limits: rounds within max_rounds and the verified
-        increment committed within wall_limit_s of the trial's first event."""
-        t0, t1 = self.trial_started_at(), self.completed_at()
-        return rec.rounds <= self.max_rounds and t0 is not None and t1 is not None \
-            and (t1 - t0).total_seconds() <= self.wall_limit_s
+        snap = self.completion_snapshot()
+        return snap is not None and self.snapshot_within_limits(rec, snap)
 
-    def _end(self, rec: TrialRecord) -> TrialRecord:
-        if rec.outcome in FINAL_OUTCOMES:
-            ev = self.completion_event() if rec.outcome == "DONE" else None
-            if rec.outcome == "DONE" and ev is None:          # the facts stopped holding: never DONE
+    def _end(self, rec: TrialRecord, snap: Mapping[str, Any] | None = None) -> TrialRecord:
+        lim = self._limits_record() if hasattr(self.cp, "engine") else None
+        persisted = thaw(lim.data) if lim is not None else {}
+        if persisted.get("outcome") in FINAL_OUTCOMES:
+            # a restart after the final outcome: the persisted snapshot, identity and time are the result (CP15-05)
+            rec.outcome = persisted["outcome"]
+        elif rec.outcome in FINAL_OUTCOMES:
+            if rec.outcome == "DONE" and snap is None:            # DONE only from a snapshot
                 rec.outcome = "STALLED"
-            t1 = datetime.fromisoformat(str(ev["ts"]).replace("Z", "+00:00")) if ev else None
-            self._save(rec, outcome=rec.outcome, completed_at=t1.isoformat() if t1 else None, completion_event=ev)
+            t1 = str(snap["event"]["ts"]) if snap and rec.outcome in ("DONE", "WALL_LIMIT") else None
+            keep = dict(snap) if snap and rec.outcome in ("DONE", "WALL_LIMIT") else None
+            self._save(rec, outcome=rec.outcome,
+                       completed_at=datetime.fromisoformat(t1.replace("Z", "+00:00")).isoformat() if t1 else None,
+                       completion_event=keep["event"] if keep else None, completion_snapshot=keep,
+                       then=_nothing_after(self.project_id, keep["event"]["seq"]) if keep else None)
         else:
             self._save(rec)
         rec.completion = self.completion()

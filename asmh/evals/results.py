@@ -583,6 +583,9 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
                                                or _ts(lim["completion_event"].get("ts")) != _ts(lim.get("completed_at"))):
         out.append(f"trial {trial_id}: the completion time is not the committed completion event of project {pid} "
                    f"(CP15-05)")
+    elif body["outcome"] == OUTCOMES_DONE and not _snapshot_consistent(lim):
+        out.append(f"trial {trial_id}: DONE without the one completion snapshot it was validated on (its event, all "
+                   f"completion facts holding, their digest) for project {pid} (CP15-05)")
     if lim and (lim.get("round_open") or lim.get("wait_open_at")):
         out.append(f"trial {trial_id}: interrupted work of project {pid} was never reconciled (CP15-05)")
     for k in ("provider_usd", "recovered_usd"):
@@ -590,6 +593,15 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
         if not _usd(st.get(k)) or abs(float(st[k]) - mine) > 1e-6:
             out.append(f"trial {trial_id}: {k} {st.get(k)} in the budget ledger, {mine} in the execution record (M08)")
     return out
+
+
+def _snapshot_consistent(lim: Mapping[str, Any]) -> bool:
+    """The conductor persisted DONE with the exact snapshot it validated (checkpoint 16 review CP15-05)."""
+    snap = lim.get("completion_snapshot") or {}
+    facts = snap.get("facts")
+    return (isinstance(facts, Mapping) and bool(facts) and not any(facts.values())
+            and snap.get("facts_digest") == record_digest(thaw(facts))
+            and snap.get("event") == lim.get("completion_event"))
 
 
 RUN_ISOLATION_RECORD = "run_isolation"          # B's sandbox manager: what each agent run actually booted (CP15-01)
