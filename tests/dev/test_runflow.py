@@ -701,6 +701,42 @@ def test_a_consultation_checkpoint_fails_closed_without_a_start_bundle_or_a_work
         run_checkpointer(p.eng, p.cp.checkpoints.write, workspace_path_of=lambda r: ws)(other)
 
 
+def test_a_read_only_run_without_a_work_tree_gets_a_bundle_only_checkpoint_and_restarts_as_a_plain_start(plat):
+    """C-SW-03 (run 9): a run with no work tree is checkpointed only when its K1 workspace is read-only (nothing to
+    snapshot), through a writer that records a bundle-only checkpoint; a RESTART from such a checkpoint is a plain
+    START on a fresh context (seq-0 semantics). Writable or unknown mode, or a writer without bundle-only: refused."""
+    from types import SimpleNamespace
+
+    from asmh.adapters.runflow import RequestBuilder
+    from asmh.core.api import Conflict
+    p = plat
+    impl, run, _ = started(p)
+    calls = []
+
+    def write(*, run_id, context_bundle_digest, workspace=None, bundle_only=False):
+        calls.append((run_id, context_bundle_digest, workspace, bundle_only))
+        return {"seq": 1}
+    assert run_checkpointer(p.eng, write, workspace_path_of=lambda r: None,
+                            workspace_mode_of=lambda r: "ro")(run) == {"seq": 1}
+    assert calls == [(run, BUNDLE_DIGEST, None, True)]
+    for mode in ("rw", None):
+        with pytest.raises(Conflict, match="not read-only"):
+            run_checkpointer(p.eng, write, workspace_path_of=lambda r: None, workspace_mode_of=lambda r: mode)(run)
+
+    def old_write(*, run_id, context_bundle_digest, workspace=None):
+        raise AssertionError("never called")
+    with pytest.raises(Conflict, match="records no bundle-only checkpoint"):
+        run_checkpointer(p.eng, old_write, workspace_path_of=lambda r: None, workspace_mode_of=lambda r: "ro")(run)
+    # the restart side: a bundle-only RUN checkpoint is a plain START; a record without a commit otherwise refuses
+    for key, extra in (("ok", {"bundle_only": True}), ("bad", {})):
+        p.eng.put_record("checkpoint", new_id("art"), {"scope": "RUN", "key": f"{run}-{key}", "seq": 1,
+                                                       "context_bundle_digest": BUNDLE_DIGEST, **extra},
+                         project_id=p.prj, actor=SVC, idempotency_key=f"chk-{key}")
+    rb = SimpleNamespace(_store=p.store)
+    assert RequestBuilder._restart_checkpoint(rb, {"checkpoint_seq": 1, "restart_of": f"{run}-ok"}) is None
+    with pytest.raises(Conflict, match="no RUN checkpoint 1"):
+        RequestBuilder._restart_checkpoint(rb, {"checkpoint_seq": 1, "restart_of": f"{run}-bad"})
+
 def test_the_trajectory_records_pi_s_registered_tool_requests_as_what_they_do():
     """Equivalent-defect search for CP18-01 (found while composing the builder deliverable): Pi's K6 requests name B's
     registered tools (read_file, write_file, edit_file, search {pattern}, shell {argv bash -c}); the trajectory D's

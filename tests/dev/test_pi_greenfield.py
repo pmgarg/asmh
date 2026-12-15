@@ -18,7 +18,8 @@ REQUEST = "Build an expense approval API: employees submit expenses, their manag
 
 
 def propose(kind, body):
-    return {"tools": [{"name": "propose", "input": {"kind": kind, "body": body}}]}
+    from tests.dev.stage_fixtures import as_this_run
+    return {"tools": [{"name": "propose", "input": {"kind": kind, "body": as_this_run(body)}}]}
 
 
 def design_body(p):

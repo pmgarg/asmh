@@ -102,6 +102,11 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     assert "Deliver exactly one `design_compilation.submit`" in c["contents"]["objective"]
     assert any(k.startswith(f"requirement/{rid}@") and "[state: APPROVED]" in v for k, v in c["contents"].items())
     assert "discovery-report" in c["contents"]
+    ids = c["contents"]["id-references"]                           # run 9: what each id field may hold, pinned
+    crit = p.proj("requirement", rid).data["criteria"]
+    first = crit[0]["id"] if isinstance(crit[0], dict) else crit[0]
+    assert "adr.draft options[].evidence_claims[]" in ids and "There are none in this project now" in ids
+    assert first in ids and f"project_id = {p.prj}" in ids and f"task_id = {design.entity_id}" in ids
     did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
     c = contents(p, p.proj("task", design.entity_id))
     assert any(k.startswith(f"design_compilation/{did}@") for k in c["contents"])

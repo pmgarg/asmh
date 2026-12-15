@@ -55,14 +55,14 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
     StageObligation(
         "DISCOVERY", ("discovery_report.submit",),
         "a discovery_report.submit of this run is ACCEPTED",
-        ("k5_body", "derived_fields", "discovery_intake"), IN_RUN,
+        ("k5_body", "id_refs", "derived_fields", "discovery_intake"), IN_RUN,
         "the DISCOVERY approval of the current report digest is DENIED", BOUND,
         "DISCOVERY approval (owner; CR-0012 operator in evaluation projects)"),
     StageObligation(
         "ELICITATION", ("elicitation_report.submit",),
         "an elicitation_report.submit of this run is ACCEPTED and the project's DRAFT requirement set has no "
         "draft-level specification-review finding",
-        ("k5_body", "derived_fields", "draft_review", "report_review", "constraint_entity"), IN_RUN,
+        ("k5_body", "id_refs", "derived_fields", "draft_review", "report_review", "constraint_entity"), IN_RUN,
         "the automated specification review of the current requirement set fails (SPEC cannot be submitted)", BOUND,
         "SPEC approval of each requirement (Q01/A01, separation of duties)",
         extra_completion="draft_set_clean"),
@@ -70,53 +70,53 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
         "RESEARCH", ("research_plan.update",),
         "a research_plan.update of this run is ACCEPTED (phase 1: P05 reads research plans on the expert-review "
         "route; research_report.submit is the C09 pipeline, composed from phase 2)",
-        ("k5_body", "derived_fields", "research_plan"), IN_RUN,
+        ("k5_body", "id_refs", "derived_fields", "research_plan"), IN_RUN,
         "the REVIEW of the current research plan digest is DENIED", BOUND,
         "REVIEW of the plan (P05 research_resolved)"),
     StageObligation(
         "DESIGN", ("design_compilation.submit",),
         "a design_compilation.submit of this run is ACCEPTED",
-        ("k5_body", "derived_fields", "design_coverage"), IN_RUN,
+        ("k5_body", "id_refs", "derived_fields", "design_coverage"), IN_RUN,
         "the REVIEW of the current design record digest is DENIED", BOUND,
         "REVIEW of the design record, P07 coverage (strict), ADR acceptance (SR-04)"),
     StageObligation(
         "PLANNING", ("task_graph.update",),
         "a task_graph.update of this run is ACCEPTED",
-        ("k5_body", "planner_admission"), IN_RUN,
+        ("k5_body", "id_refs", "planner_admission"), IN_RUN,
         "none (no independent decision on a task graph)", RUN_BOUND,
         "PlannerAdmission (deterministic, SR-24 derived priorities)"),
     StageObligation(
         "IMPLEMENTATION", ("merge.request",),
         "a merge.request of this run is ACCEPTED (the existing builder obligation)",
-        ("k5_body", "merge_request"), IN_RUN,
+        ("k5_body", "id_refs", "merge_request"), IN_RUN,
         "verification failure -> existing recovery (T14-T16, REPAIR)", RUN_BOUND,
         "independent verification (SR-10) and the integration controller"),
     StageObligation(
         "REPAIR", ("merge.request",),
         "a merge.request of this run is ACCEPTED (the existing builder obligation)",
-        ("k5_body", "merge_request"), IN_RUN,
+        ("k5_body", "id_refs", "merge_request"), IN_RUN,
         "verification failure -> existing recovery (T14-T16)", RUN_BOUND,
         "independent verification (SR-10) and the integration controller"),
     StageObligation(
         "VERIFICATION_JOB/TEST_AUTHORING", ("protected_test.submit",),
         "a protected_test.submit of this run is ACCEPTED",
-        ("k5_body", "protected_test"), IN_RUN, JOB_REWORK, RUN_BOUND,
+        ("k5_body", "id_refs", "protected_test"), IN_RUN, JOB_REWORK, RUN_BOUND,
         "SR-15 and a GRANTED TEST_REVIEW for critical requirements"),
     StageObligation(
         "VERIFICATION_JOB/SEMANTIC_JUDGE", ("rubric_score.submit",),
-        "a rubric_score.submit of this run is ACCEPTED", ("k5_body", "rubric_score"), IN_RUN, JOB_REWORK,
+        "a rubric_score.submit of this run is ACCEPTED", ("k5_body", "id_refs", "rubric_score"), IN_RUN, JOB_REWORK,
         RUN_BOUND, "the controller recomputes the verdict (SR-07)"),
     StageObligation(
         "VERIFICATION_JOB/REQUIREMENT_REVIEW", ("rubric_score.submit",),
-        "a rubric_score.submit of this run is ACCEPTED", ("k5_body", "rubric_score"), IN_RUN, JOB_REWORK,
+        "a rubric_score.submit of this run is ACCEPTED", ("k5_body", "id_refs", "rubric_score"), IN_RUN, JOB_REWORK,
         RUN_BOUND, "the controller recomputes the verdict (SR-07)"),
     StageObligation(
         "VERIFICATION_JOB/CLAIM_CHECK", ("claim_verdict.submit",),
-        "a claim_verdict.submit of this run is ACCEPTED", ("k5_body", "claim_verdict"), IN_RUN, JOB_REWORK,
+        "a claim_verdict.submit of this run is ACCEPTED", ("k5_body", "id_refs", "claim_verdict"), IN_RUN, JOB_REWORK,
         RUN_BOUND, "the controller derives each claim status (SR-12)"),
     StageObligation(
         "VERIFICATION_JOB/TRACE_DISCOVERY", ("trace_link.discover",),
-        "a trace_link.discover of this run is ACCEPTED", ("k5_body", "trace_link"), IN_RUN, JOB_REWORK,
+        "a trace_link.discover of this run is ACCEPTED", ("k5_body", "id_refs", "trace_link"), IN_RUN, JOB_REWORK,
         RUN_BOUND, "the controller validates the link (SR-11)"),
     StageObligation(
         "OPERATIONS", (), "refused: operations runs are enabled from phase 6 (R31)", (), "refused", "-", "-", "-",
@@ -365,7 +365,14 @@ def CONSTRAINT_CHECKERS() -> tuple[str, ...]:                            # noqa:
 
 # check name -> (proposal kind it applies to or "*", function(view, task, kind, body) -> findings). Names without an
 # entry here are owners' committer checks (listed in the table for the inventory; they already refuse in-run).
+def _id_refs(view, task, kind, body) -> list[str]:
+    """Real-model run 9: every id-pattern field (body and committed schema), naming the allowed ids."""
+    from asmh.adapters.id_refs import id_findings
+    return id_findings(view, task, task.get("current_run_id"), kind, body)
+
+
 CHECKS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any], str, Any], list[str]]]] = {
+    "id_refs": ("*", _id_refs),
     "derived_fields": ("*", _derived),
     "research_plan": ("research_plan.update", _research_plan),
     "design_coverage": ("design_compilation.submit", _design_coverage),
@@ -388,6 +395,7 @@ OWNER_CHECKS = {
 # What the agent is told about each check (the instruction is generated from the table).
 CHECK_TEXT = {
     "k5_body": "the body is valid against its `proposal_schema`",
+    "id_refs": "every identifier field holds an id of its kind that exists (see the context item `id-references`)",
     "derived_fields": "fields the controller derives hold only the values an agent may set",
     "discovery_intake": "the discovery rules above (the accepted request, personas, seed references)",
     "draft_review": "the specification review rules above for each draft",
@@ -404,13 +412,16 @@ CHECK_TEXT = {
 }
 
 
-def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any) -> list[str]:
+def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any, run_id: str | None = None
+                        ) -> list[str]:
     """Deterministic findings for a proposal of `kind` from a run of `task`, before the pipeline commits it. A task
     with no (enabled) row gets one finding: its proposals are refused."""
     ob = obligation_of(task)
     if ob is None or not ob.enabled:
         return [f"no stage obligation for task kind {stage_key(task)}: its proposals are refused"]
     out: list[str] = []
+    if run_id:
+        task = {**task, "current_run_id": run_id}
     for name in ob.submission_checks:
         applies, fn = CHECKS.get(name, (None, None))
         if fn is not None and applies in ("*", kind):

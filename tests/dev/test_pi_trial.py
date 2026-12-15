@@ -74,6 +74,8 @@ def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(t
     cp.scheduler(pid).tick()
     r = discovery_report(pid)
     r["report"]["request_ref"] = ref                                            # cites the accepted request
+    from tests.dev.stage_fixtures import as_this_run
+    r = as_this_run(r)                                                         # produced_by = this run and task
     model.script += [{"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": r}}]},
                      {"text": "done"}]
     assert t.launch_all(new_id("prj")) == []                                    # another project: nothing

@@ -15,12 +15,13 @@ from asmh.adapters.runflow import (COMPLETION_DELIVERABLES, COMPLETION_GATE, com
                                    EngineRunDirectory, EngineRunSink, LoopCheckedDecider,
                                    ProposalPipeline, RejectAllProposals, RequestBuilder, RunLauncher,
                                    RuntimeCatalogue, RuntimeGuards, Selection)
+from asmh.adapters.id_refs import COMMITTED_SCHEMAS, ID_CLASSES, id_findings, id_paths, id_reference_text
 from asmh.adapters.scripted_agent import ScriptedAgent
 from asmh.adapters.stages import (STAGE_OBLIGATIONS, StageObligation, instruction_lines, obligation_of, stage_key,
                                   submission_findings, table_rows)
 from asmh.adapters.workspaces import AGENT_RUN_KINDS, agent_run_launch, IncrementWorkspaces, container_confinement_of, k1_workspace_of, run_profile, workspace_mode
 
-__all__ = ["STAGE_OBLIGATIONS", "StageObligation", "instruction_lines", "obligation_of", "stage_key", "submission_findings", "table_rows", "AGENT_RUN_KINDS", "agent_run_launch", "COMPLETION_DELIVERABLES", "COMPLETION_GATE", "completion_gate_problem", "CONTEXT_RECORD", "record_run_context", "run_checkpointer", "run_context_of", "subagent_problems", "MODEL_RECORD", "model_provenance_of", "record_model_provenance", "STRATEGY_RECORD", "context_strategy_of", "record_context_strategy", "container_confinement_of", "k1_workspace_of", "run_profile", "ScriptedAgent", "RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
+__all__ = ["COMMITTED_SCHEMAS", "ID_CLASSES", "id_findings", "id_paths", "id_reference_text", "STAGE_OBLIGATIONS", "StageObligation", "instruction_lines", "obligation_of", "stage_key", "submission_findings", "table_rows", "AGENT_RUN_KINDS", "agent_run_launch", "COMPLETION_DELIVERABLES", "COMPLETION_GATE", "completion_gate_problem", "CONTEXT_RECORD", "record_run_context", "run_checkpointer", "run_context_of", "subagent_problems", "MODEL_RECORD", "model_provenance_of", "record_model_provenance", "STRATEGY_RECORD", "context_strategy_of", "record_context_strategy", "container_confinement_of", "k1_workspace_of", "run_profile", "ScriptedAgent", "RESULT_RECORD", "run_result_of", "PiTrial", "proposal_body_schema", "proposal_kinds_for", "K1_OPERATIONS", "OPS", "RUN_ENDPOINTS", "SHIM_HEADER", "AdapterBase", "CancelDeadlineMissed", "K1Op",
            "LaunchRefused", "ResumeImpossible", "message_issues", "resume_idempotency_key", "start_idempotency_key",
            "validate_message", "PermissionDecider", "Reply", "RunDirectory", "RunEndpoints", "RunSink", "RunView",
            "DeliveryFailed", "RunRevoked", "Shim", "ShimConfig", "ToolOutcome", "EFFECTS", "STALE_DROP",

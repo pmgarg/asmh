@@ -169,3 +169,31 @@ once locally against A's real `spec_denial` on ws-a-cp18f (deny, Q03, recompute,
   REJECTED at negotiation).
 * `gateway_pricing` reads B's `Price.cache_read_factor` (0.1 when absent). tools/pi_smoke.py prices Sonnet/Opus 5.5
   (2/10, 4/20 as A's harness) with cache-read factor 0.05, refusing them on a gateway Price without that field.
+
+## Follow-up (cp16h): identifier fields (real-model run 9) and bundle-only checkpoints (C-SW-03)
+
+* Run 9: the DESIGN run's five `adr.draft` proposals put free text in `options[].evidence_claims`. Root cause: the
+  adr.draft BODY schema (what `proposal_schema` shows the run) has no pattern there, the committed ArchitectureDecision
+  has `^CLM-[0-9]+$`, so the rule was never stated and the commit-time K5 refusal named no allowed id. Class fix,
+  `asmh/adapters/id_refs.py`:
+  - `id_paths(kind)`: every patterned string field of the body schema, made as strict as the committed schema
+    (`COMMITTED_SCHEMAS`). Equivalent-defect search over all 28 proposal kinds (test re-derives it from the schemas):
+    adr.draft evidence_claims is the only body field looser than its committed record.
+  - `id_findings` = new stage check `id_refs` on EVERY enabled row (before the pipeline): claims (project claim ledgers)
+    and acceptance criteria (project requirements) must exist; requirement refs (`requirement_ref/id`,
+    `requirement/id`, `parent/id`) must be project requirements; `project_id`/`run_id`/`task_id` must be this
+    project/run/task; definition ids (RN-, IF-, TO-, ST-, ASM-) and other patterns are checked by form. Each refusal
+    names the allowed ids, or says there are none and the field must be omitted or left empty.
+  - `id_reference_text` = pinned context item `id-references` for each run: every id field of its offered kinds, the
+    ids it may cite now (or "none: omit the field"), and the run's own project/run/task ids.
+  - Found by the check: `produced_by` (run/task) was never checked by any committer, so a proposal could record any
+    provenance; and greenfield.design_compilation used the K5 example's placeholder node requirement id (dangling,
+    not caught by coverage). Test fixtures now take produced_by from the context like a model (`as_this_run`).
+  - Tests: tests/dev/test_id_refs.py (9), test_task_context (DESIGN context item).
+* C-SW-03 decision: a bundle-only RUN checkpoint is legitimate ONLY for a run whose K1 workspace is read-only (store
+  profiles, read-only planner runs): it changes no tree, its durable output is its committed proposals and the run
+  outputs bound into them by digest. `run_checkpointer(workspace_mode_of=)` writes `write(..., workspace=None,
+  bundle_only=True)` for such runs; a RESTART from it is a plain START on a freshly built context (cp14t seq-0
+  semantics, so a consultation answer or accepted proposal reaches it). A writable run without a tree, an unknown
+  mode, or a writer without `bundle_only` stays fail closed. Needs A: `Checkpoints.write(bundle_only=True)` for RUN
+  scope records `workspace_commit: None, bundle_only: True` (no snapshot). PiTrial.bind sets `cp.run_checkpoint`.
