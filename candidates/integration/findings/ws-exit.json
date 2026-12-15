@@ -915,23 +915,34 @@
     "tests/dev/test_integration_flow.py::test_the_rework_bound_survives_a_controller_restart",
     "tests/dev/test_integration_flow.py::test_duplicate_or_concurrent_rework_events_create_one_task_per_slot",
     "tests/dev/test_integration_flow.py::test_rework_runs_share_the_project_budget_and_cannot_lease_once_it_is_spent",
-    "tests/dev/test_integration_flow.py::test_a_passing_specification_review_gets_no_rework"
+    "tests/dev/test_integration_flow.py::test_a_passing_specification_review_gets_no_rework",
+    "tests/dev/test_integration_flow.py::test_a_denied_spec_approval_gets_bounded_elicitation_rework_then_escalates",
+    "tests/dev/test_stage_obligations.py::test_a_kind_without_a_row_is_refused_at_completion_and_at_submission",
+    "tests/dev/test_stage_obligations.py::test_a_run_completes_only_with_its_rows_deliverable_accepted_in_that_run"
    ],
    "positive_tests": [
     "tests/dev/test_integration_flow.py::test_a_rework_task_carries_the_exact_deliverable_and_the_recorded_decision_checks",
-    "tests/dev/test_integration_flow.py::test_a_failed_specification_review_gets_bounded_elicitation_rework_then_escalates"
+    "tests/dev/test_integration_flow.py::test_a_failed_specification_review_gets_bounded_elicitation_rework_then_escalates",
+    "tests/dev/test_integration_flow.py::test_a_spec_denial_carries_the_evaluation_operators_recorded_checks",
+    "tests/dev/test_stage_obligations.py::test_every_agent_task_kind_of_k2_and_every_assurance_type_has_a_row"
    ],
    "production_evidence": [
     {
      "kind": "REAL_MODEL",
      "ref": "https://github.com/pmgarg/asmh/actions/runs/49424123662",
      "note": "run 8: DISCOVERY rework and in-run draft findings worked"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp18-equivalent-defect-search.md",
+     "note": "every refusal point of every stage row"
     }
    ],
    "limitations": [
-    "C's every-stage table not yet composed; real-model run to a verified increment outstanding."
+    "DENIED TEST_REVIEW rework (D) and its context row (C) pending.",
+    "A real-model run to a verified increment is still outstanding."
    ],
-   "equivalent_search": "C's stage table covers every agent kind"
+   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: D)"
   },
   {
    "id": "CP18-02",

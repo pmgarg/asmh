@@ -1,0 +1,50 @@
+# Checkpoint 18: equivalent-defect search across agent stages (CR-0016 revision 2)
+
+Owner direction 2026-12-15 01:41 UTC: before the next checkpoint, search every agent stage for the defect class
+behind CP17-01 and CP18-01. The class is an agent's deliverable meeting a "no" (a deterministic check, an independent
+review or an approval) with no path that tells the agent and lets it correct its work within a bound. The result is
+a stall, a loop, or unbounded spend.
+
+Method: for every row of C's stage-obligation table (`asmh/adapters/stages.py` STAGE_OBLIGATIONS, one row per K2
+agent task kind and assurance type), list every point where the deliverable can be refused, and trace what happens
+next in committed state. Builder evidence only. The reviewer decides closure.
+
+## Owner points 1 to 8, per mechanism
+
+| Point | Mechanism (all stages) | Evidence |
+|---|---|---|
+| 1 deliverables and completion conditions | one STAGE_OBLIGATIONS row per kind; completion gate refuses a run without its row's deliverable ACCEPTED in that run; a kind without a row is refused | `tests/dev/test_stage_obligations.py::test_every_agent_task_kind_of_k2_and_every_assurance_type_has_a_row`, `::test_a_kind_without_a_row_is_refused_at_completion_and_at_submission` |
+| 2 deterministic findings in-run | every deliverable's committer returns findings as a REJECTED ack before anything is committed (requirement drafts, research plan C09.2, design compilation coverage, task graph admission) | `test_stage_obligations.py::test_the_research_plan_check_enforces_lld_c09_2_rules_1_to_4_and_derived_outcome`; real-model run 8 (drafts fixed in-run) |
+| 3 independent review and approval unchanged | rework never grants, submits or changes a reviewer, approver or guard; P02-P07 and Q01 unchanged | `test_integration_flow.py::test_a_failed_specification_review_gets_bounded_elicitation_rework_then_escalates` (no SPEC submitted), `::test_a_denied_spec_approval_gets_bounded_elicitation_rework_then_escalates` (denials stand) |
+| 4 durable maximum | record:stage_rework attempt slots (project, kind, slot), counted from committed records; MAX_REWORK 2, then ESCALATED | `::test_the_rework_bound_survives_a_controller_restart` |
+| 5 exact findings and version | reason carries record, digest, version, findings, and the operator's recorded decision checks | `::test_a_rework_task_carries_the_exact_deliverable_and_the_recorded_decision_checks`, `::test_a_spec_denial_carries_the_evaluation_operators_recorded_checks` |
+| 6 no duplicate rework | slot record created with expected_version 0; one record per denied digest | `::test_duplicate_or_concurrent_rework_events_create_one_task_per_slot` |
+| 7 retries plus rework bounded | runtime retries: completion gate N=2, then FAILED OUTPUT_INVALID, then T09/T14 within max_attempts, then T15; rework: MAX_REWORK per stage kind; all runs draw on one project budget | `::test_rework_runs_share_the_project_budget_and_cannot_lease_once_it_is_spent` |
+| 8 synthetic QA development only | QaSignerRegister `use` DEVELOPMENT for synthetic keys; every qualified path requires QUALIFIED | `test_trial_results.py::test_a_trial_on_a_synthetic_or_unsigned_qa_manifest_is_never_qualified`, `test_production_runner.py::test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsigned`, `test_qa_signer_use.py` |
+
+## Every refusal point, per stage
+
+| Stage (row) | Refusal point | Path after the "no" | Status |
+|---|---|---|---|
+| DISCOVERY | report checks at submit | findings in-run | covered |
+| DISCOVERY | DISCOVERY approval DENIED | bounded DISCOVERY rework (amendment 1) | covered |
+| ELICITATION | draft checks at submit | findings in-run; same-title draft revises the DRAFT | covered |
+| ELICITATION | automated spec review fails (FR-RQ-07) | bounded ELICITATION rework (SPEC_REVIEW_FAILED) | covered |
+| ELICITATION | SPEC approval DENIED (Q03 back to DRAFT) | **was none: Q03 has no effect, so nothing asked the agent to revise (stall or resubmit loop)** | **found, fixed by A (ws-a-cp18f, reason SPEC_DENIED); C renders the context** |
+| RESEARCH | plan check C09.2 at submit | findings in-run | covered |
+| RESEARCH | plan REVIEW DENIED | bounded RESEARCH rework | covered |
+| DESIGN | compilation coverage at submit | findings in-run | covered |
+| DESIGN | design REVIEW DENIED | bounded DESIGN rework with derived coverage findings | covered |
+| PLANNING | task graph admission (SR-24 selection) | findings in-run; gate N=2 then retry or T15 | covered |
+| IMPLEMENTATION / REPAIR | merge.request refused at submit | findings in-run; gate N=2 then retry or T15 | covered |
+| IMPLEMENTATION / REPAIR | independent verification FAIL | K2 T13/T14 retry with the defect report, bounded by max_attempts, then T15 | covered (K2) |
+| VERIFICATION_JOB / TEST_AUTHORING | protected_test.submit refused | findings in-run; gate N=2 then retry or T15 | covered |
+| VERIFICATION_JOB / TEST_AUTHORING | TEST_REVIEW DENIED (human, or the operator in evaluation projects) | **was none: reported and never asked again, so the obligation is never READY and P07 stalls** | **found, assigned to D (bounded TEST_AUTHORING rework), C adds the context row** |
+| VERIFICATION_JOB / judges, claim check, trace discovery | output refused at submit | findings in-run; gate N=2 then retry or T15 | covered (their output is itself the independent decision) |
+| OPERATIONS | not enabled in phase 1 | refused | n/a |
+
+## Remaining limitations
+
+* The TEST_REVIEW rework is open until D's reference is composed.
+* A human denial records no reasons (K5 approval has no reason field), so its rework carries the denial and the
+  stage's checks, not free-text findings.
