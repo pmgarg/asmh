@@ -42,14 +42,16 @@ PRICES = {
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
 }
+# cache reads as a fraction of input (provider model pages, read 2026-12-15): 5% on Sonnet/Opus 5.5, else 10%
+CACHE_READ = {"claude-sonnet-5-5": 0.05, "claude-opus-5-5": 0.05}
 MODEL_ID = os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5"
 assert MODEL_ID in PRICES, f"unknown model {MODEL_ID!r}: add its list price to PRICES first"
 
 # C05.2 model profiles of the dispatchable models: limits and features as the provider documents them
 # (platform.claude.com/docs/en/models/<model>/overview, read 2026-12-15), never invented. Pricing is NOT taken from
 # here: the profile is priced exactly as B's gateway charges (gateway_pricing), so usage records reconcile with the
-# ledger. read_price_ratio is the documented cache-read ratio (5% on Sonnet/Opus 5.5; the gateway still charges 10%,
-# which overstates their cache-read spend: reported to B).
+# ledger. read_price_ratio is the documented cache-read ratio (5% on Sonnet/Opus 5.5, as B's gateway charges
+# via Price.cache_read_factor).
 DOCUMENTED = {
     "claude-haiku-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.10},
     "claude-sonnet-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.05},
@@ -84,7 +86,8 @@ def documented_profile(model_id: str, price, data_classes) -> dict:
 def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
-    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID])}, budget,
+    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]}
+                                                                    if MODEL_ID in CACHE_READ else {}))}, budget,
                                                   lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     ledger = json.loads((Path(__file__).resolve().parents[2] / "governance/budget/model-spend.json").read_text())
