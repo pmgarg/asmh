@@ -301,12 +301,21 @@ def interface_contract_problems(view, project_id: str, contract: Mapping[str, An
     """In-run findings for an AGENT's interface_contract.update (real-model run 49555651867 stalled at P07: four
     contracts differed from the design compilation's own definition of their interfaces, so each needed a REVIEW that
     nothing in phase 1 requests). A contract for an interface the current compilation defines must carry exactly that
-    definition; a change to an interface is made by a revised design_compilation.submit, then its contracts."""
+    definition; a change to an interface is made by a revised design_compilation.submit, then its contracts.
+    Real-model run 49580153320: five contracts were accepted while no compilation existed (none was ever accepted), so
+    a contract is also refused before the project has an accepted compilation, and for an interface id the current
+    compilation does not define (a contract is the compilation's interface, never a second source of one)."""
     comp, _ = compilation_of(current_design_record(view, project_id))
-    current = {i.get("id"): i for i in (comp or {}).get("interfaces", [])}
     iface = thaw(contract).get("interface") or {}
+    if comp is None:
+        return [f"interface {iface.get('id')}: no design compilation of this project is accepted yet; submit "
+                f"design_compilation.submit first, then send each contract with its interface copied from it"]
+    current = {i.get("id"): i for i in comp.get("interfaces", [])}
     old = current.get(iface.get("id"))
-    if old is None or record_digest(old) == record_digest(iface):
+    if old is None:
+        return [f"interface {iface.get('id')}: the current design compilation defines no interface with this id "
+                f"(it defines {sorted(str(k) for k in current)}); add it by a revised design_compilation.submit first"]
+    if record_digest(old) == record_digest(iface):
         return []
     old, iface = thaw(old), thaw(iface)
     diff = sorted(k for k in set(old) | set(iface) if old.get(k) != iface.get(k))
