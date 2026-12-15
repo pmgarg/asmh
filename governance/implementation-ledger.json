@@ -4222,15 +4222,31 @@
      ],
      "runtime": [
       "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
+      "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+      "tests/dev/test_runtime_boundary.py::test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task",
+      "tests/dev/test_runtime_boundary.py::test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified",
+      "tests/dev/test_runtime_boundary.py::test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integration_pending": [
     {
-     "item": "subagent probe (FR-RT-13) not implemented: no runtime with subagents yet"
+     "item": "FR-RT-13 for a runtime without subagents: the declaration says none and the tools a real run offered its model are only the declared tools plus the proposal tools (subagent_problems), checked in the composed qualification",
+     "exercised": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
     }
-   ]
+   ],
+   "integrated_tests": [
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+    "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
+    "tests/dev/test_runtime_boundary.py::test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task",
+    "tests/dev/test_runtime_boundary.py::test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified",
+    "tests/dev/test_runtime_boundary.py::test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01"
+   ],
+   "limitations": "The FR-RT-13 subagent-inheritance probe itself is not implemented: no runtime with subagents exists. A runtime that declares subagent support or subagent capabilities fails qualification (subagent_problems) and is never selected, so phase 1 has no subagents. The microVM runtime's qualification runs on A's KVM evaluation path, not in C's branch CI."
   },
   "S1.6.4": {
    "status": "CANDIDATE_READY",
@@ -4332,7 +4348,14 @@
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [],
+   "integration_pending": [
+    {
+     "item": "the composed plane routes model calls through B's RoutedGateway with routes given to cp.model_gateway_for; C's routing table (asmh.router.routing: pinned versions, eval-report reference, change check) is not consulted on that path"
+    }
+   ],
+   "limitations": "Component evidence only. The production route is pinned by the composition (B's gateway), not by C's routing table, so 'a routing change without an eval report is rejected' holds for the table but no production routing change goes through it yet. Wiring the table into the gateway's routes needs A (composition) and B (gateway)."
   },
   "S1.6.6": {
    "status": "CANDIDATE_READY",
@@ -4369,10 +4392,22 @@
       "tests/dev/test_k1_shim.py::test_output_above_the_cap_is_offloaded_with_a_preview",
       "tests/dev/test_k1_shim.py::test_empty_output_gets_an_explicit_message",
       "tests/dev/test_k1_shim.py::test_processes_left_behind_by_a_finished_command_are_killed"
+     ],
+     "runtime": [
+      "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+      "tests/dev/test_runflow.py::test_request_to_running_through_negotiation_and_start"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+    "tests/dev/test_runflow.py::test_request_to_running_through_negotiation_and_start"
+   ],
+   "limitations": "On the composed path every Pi shell call runs through Shim.run_command in the real container, and every K1 message is schema-validated at the B2 endpoints. The kill-on-timeout and output-offload paths are shown with real process groups (test_k1_shim) and in a real Pi container (test_pi_adapter::test_hung_command_is_killed_and_output_capped_and_secrets_redacted), not in a composed run."
   },
   "S1.6.7": {
    "status": "CANDIDATE_READY",
@@ -4413,10 +4448,17 @@
      ],
      "runtime": [
       "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell"
+     ],
+     "composed": [
+      "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+   ],
+   "limitations": "Tool-behaviour probes run in the composed qualification of the real Pi image for Python and shell (PiTrial.qualify, required before every R01). Other languages are not probed."
   },
   "S1.6.8": {
    "status": "CANDIDATE_READY",
@@ -4456,10 +4498,22 @@
       "tests/dev/test_router.py::test_mismatched_feature_routing_is_refused_at_negotiation",
       "tests/dev/test_router.py::test_cost_estimate_uses_profile_pricing",
       "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name"
+     ],
+     "composed": [
+      "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles"
+   ],
+   "integration_pending": [
+    {
+     "item": "ControlPlane.runtime_path builds AdapterManager without profiles=, so K1 negotiation on the production path has no model profile: every required model feature counts as missing (fail closed). Matching features are never accepted until A passes the model-profile store"
+    }
+   ],
+   "limitations": "Profile-aware negotiation (profile_gaps) is shown at component and contract level (test_router, test_k1_conformance). On the composed path the catalogue refuses an unserved profile, but feature matching is fail-closed only because no profile store is composed. Phase 1 tasks require no model features, so runs are not blocked."
   },
   "S1.7.1": {
    "status": "IMPLEMENTED",
@@ -4713,7 +4767,10 @@
     "branch": "phase1/ws-c-context",
     "handoff": "governance/handoffs/phase1-ws-c-batch-03.md",
     "commit": "350bb2044f180a1581ac779ee833bb8a42aec0c7",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956746671"
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956746671",
+    "extra_runs": [
+     "https://github.com/pmgarg/asmh/actions/runs/49144685780"
+    ]
    },
    "requirements": [
     "FR-CX-01"
@@ -4737,10 +4794,23 @@
       "tests/dev/test_context_manager.py::test_property_no_forbidden_material_in_builder_bundles",
       "tests/dev/test_context_manager.py::test_gateway_refusal_and_registered_canary_exclude_items",
       "tests/dev/test_context_manager.py::test_bundle_store_feeds_the_k1_start_digest_check"
+     ],
+     "composed": [
+      "tests/dev/test_pi_greenfield.py::test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_proposals",
+      "tests/dev/test_pi_proposals_composed.py::test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline",
+      "tests/dev/test_task_context.py::test_a_builder_context_carries_no_protected_test_reference_criterion_or_grader_material",
+      "tests/dev/test_task_context.py::test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against"
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [
+    "tests/dev/test_task_context.py::test_a_builder_context_carries_no_protected_test_reference_criterion_or_grader_material",
+    "tests/dev/test_task_context.py::test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against",
+    "tests/dev/test_pi_greenfield.py::test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_proposals",
+    "tests/dev/test_pi_proposals_composed.py::test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline"
+   ],
+   "limitations": "TaskContext (build_bundle + BundleStore) is the RequestBuilder context port of the composed trial. The real-model run listed is the Pi smoke run (PROVIDER provenance); the full real-model SDLC (CP17-01) is still open."
   },
   "S1.8.2": {
    "status": "CANDIDATE_READY",
@@ -4780,7 +4850,14 @@
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [],
+   "integration_pending": [
+    {
+     "item": "the context strategy (select_strategy: continue / compact / reset) is not selected or recorded per run on the production path; Pi keeps its own session (refused completions continue the same session) and no run records a strategy"
+    }
+   ],
+   "limitations": "Component evidence only for strategy selection, compaction and the reset handoff template. Output offloading is on the production path through the shim (offloaded outputs referenced by workspace path; see S1.6.6). C can record the selected strategy on each run (K1 start config + run context) in its own lane."
   },
   "S1.8.3": {
    "status": "CANDIDATE_READY",
@@ -6316,7 +6393,14 @@
      ]
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
-   }
+   },
+   "integrated_tests": [],
+   "integration_pending": [
+    {
+     "item": "no producer on the production path: usage records are not created from the gateway's settled calls or the run telemetry, and the per-component cost report and the ledger reconciliation are not run over a composed run"
+    }
+   ],
+   "limitations": "Component evidence only (asmh/api/usage.py: records, reconciliation within 1% against B's gateway ledger format, cost report). Spend itself is reserved and settled per call by B's RoutedGateway on the composed path; the usage-record producer is C's next item."
   },
   "S1.15.1": {
    "status": "IN_PROGRESS",
