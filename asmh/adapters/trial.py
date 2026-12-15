@@ -239,7 +239,7 @@ class PiTrial:
         # S1.6.8: `profiles` is the model-profile store (C05.2, asmh.router.api.ModelProfiles); negotiation checks the
         # routed model's normalised features against it, and usage records are priced from it by default
         if usage is None and profiles is not None:
-            from asmh.api.usage import RunUsageRecorder
+            from asmh.api.api import RunUsageRecorder
             usage = RunUsageRecorder(cp.engine, profiles)
         if usage is not None:
             self.adapter.on_model_calls = usage
