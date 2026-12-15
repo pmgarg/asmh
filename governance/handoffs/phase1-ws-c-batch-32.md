@@ -321,3 +321,18 @@ C correction (same class as cp15e/cp16k: state the rule before submit): `asmh.co
 the DESIGN text: send each contract only after `design_compilation.submit` is ACCEPTED, `contract.interface` copied
 exactly from the compilation's interface object; change an interface by a revised compilation first.
 Equivalent search: DESIGN is the only kind offered `interface_contract.update` (test pins it).
+
+## Follow-up (cp16o): run 18, proposal refusals invisible outside the sandbox
+
+Finding (A, run 49580153320): DESIGN spent 2.66M tokens / USD 2.26 with no design_compilation ack at all (every
+attempt, if any, NOT_SENT inside the VM), so the reason could not be seen.
+
+Correction: `asmh/adapters/pi/runtime.py` proposal_tool puts on each `propose` span `asmh.tool.proposal_kind`,
+`asmh.tool.proposal_status` (NOT_SENT | REJECTED | ACCEPTED | NOT_DELIVERED | ...) and, unless ACCEPTED,
+`asmh.tool.refusal` = kind + the first 600 chars of the already-redacted tool result (canaries redacted as before).
+Test: test_pi_adapter proposal test reads the spans through the real Collector.
+
+INTERFACE_RULE review: the K5 interface-contract `interface` schema and the design-compilation `interfaces[]` item
+schema are identical, so "copy exactly" is always satisfiable and does not constrain the compilation's shape. Open
+hypotheses for the missing compilation (to confirm from run 19 spans): repeated K5 NOT_SENT on the large compilation
+body, or `body` sent as a JSON string ("body must be a JSON object").

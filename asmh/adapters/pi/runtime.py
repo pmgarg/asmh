@@ -130,6 +130,7 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+REFUSAL_SPAN_CHARS = 600             # run 18: the redacted refusal text kept on a propose span (asmh.tool.refusal)
 OUTPUTS = Path(OUTPUTS_ROOT)        # CR-0014: a read-only run writes its outputs here (tmpfs, in the sandbox)
 OUTPUT_REF = re.compile(r"\{\{output:([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\}\}")
 CLAIM_LINE = re.compile(r"^\s*CLAIM\s+(\S+?)\s*:\s*(.+?)\s*$", re.M)
@@ -335,7 +336,7 @@ class Runtime:
         the control plane's ack. No tool permission request: the proposal pipeline decides K6 `proposal.commit` for
         the proposal itself (C02.9), and nothing runs in the sandbox."""
         kinds = list(self.cfg.get("proposal_kinds") or ())
-        t1, err = time.time(), True
+        t1, err, outcome = time.time(), True, None
         if name == "proposal_schema":
             kind = args.get("kind")
             schema = (self.cfg.get("proposal_schemas") or {}).get(kind) if kind in kinds else None
@@ -353,7 +354,7 @@ class Runtime:
                 problems_out = PT.output_field_problems(kind, body, {o["digest"] for o in self.outputs.values()})
             problems = problems_out or PT.check_call(kinds, kind, body, target)
             if problems:
-                text = json.dumps({"status": "NOT_SENT", "errors": problems})
+                text, outcome = json.dumps({"status": "NOT_SENT", "errors": problems}), "NOT_SENT"
             else:
                 tgt = dict(target) if target is not None else PT.default_target(kind)
                 rationale = args.get("rationale") if isinstance(args.get("rationale"), str) else None
@@ -363,6 +364,7 @@ class Runtime:
                     ack = self.shim.propose(kind, tgt, body, rationale=rationale,
                                             proposal_id=pid, idempotency_key=key)
                     text, err = json.dumps(ack, indent=1), ack.get("status") == "REJECTED"
+                    outcome = str(ack.get("status"))
                 except RunRevoked as e:
                     return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
                 except ValidationError as e:          # the shim's own K5 check: the message never left the sandbox
@@ -370,13 +372,19 @@ class Runtime:
                     text = json.dumps({"status": "NOT_SENT", "errors": [
                         f"{i.get('pointer') or '(root)'}: {i.get('message')}"[:500] for i in list(issues)[:20]]
                         or [str(e)]}, indent=1)
+                    outcome = "NOT_SENT"
                 except Exception as e:                # delivery failure: reported, nothing assumed committed
                     text = f"[asmh: proposal not delivered: {type(e).__name__}: {e}]"
+                    outcome = "NOT_DELIVERED"
         text, hits = redact(text, self.cfg.get("canaries", []))
-        self.span("asmh.tool", t1, time.time(), {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest,
-                                                 "asmh.tool.exit_code": 1 if err else 0,
-                                                 "asmh.tool.output_bytes": len(text.encode()),
-                                                 "asmh.tool.redactions": hits})
+        attrs = {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest, "asmh.tool.exit_code": 1 if err else 0,
+                 "asmh.tool.output_bytes": len(text.encode()), "asmh.tool.redactions": hits}
+        if name != "proposal_schema":
+            attrs["asmh.tool.proposal_kind"] = str(kind)[:100]
+            attrs["asmh.tool.proposal_status"] = outcome
+            if outcome != "ACCEPTED":     # run 18: a refusal seen only inside the VM is now on the span (redacted text)
+                attrs["asmh.tool.refusal"] = f"{str(kind)[:100]}: {text[:REFUSAL_SPAN_CHARS]}"
+        self.span("asmh.tool", t1, time.time(), attrs)
         warn = self.loop.turn_preamble()
         if warn:
             text = "\n".join(warn) + "\n" + text

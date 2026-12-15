@@ -222,7 +222,17 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
     """A-PRN-1: `proposal_schema` returns the kind's self-contained body schema; `propose` gets its envelope from the
     runtime (run, lease, fencing token, task, content-derived id and key), reaches the run's proposals endpoint and
     returns the ack; a kind not offered to the run is never sent; the same proposal twice is one proposal."""
-    env = Env(tmp_path, [], sink=VerdictSink())
+    from asmh.api.telemetry import Collector
+
+    class Sink2(VerdictSink):
+        def __init__(self):
+            super().__init__()
+            self.collector = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25))
+
+        def telemetry(self, uow, run, batch):
+            super().telemetry(uow, run, batch)
+            self.collector.telemetry(uow, run, batch)
+    env = Env(tmp_path, [], sink=Sink2())
     rid = env.view.run_id
     good = {"entry_kind": "LESSON", "text": "calc.add was inverted", "origin_run": rid, "data_class": "PROJECT_MEMORY"}
     env.model.script = [
@@ -255,6 +265,15 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
             Draft202012Validator.check_schema(tools[name]["input_schema"])
         assert "memory.propose" in tools["propose"]["description"]
         assert "discovery_report.submit" not in tools["propose"]["description"]       # builder IMPLEMENTATION kinds
+        # run 18: a refusal seen only inside the sandbox is on the propose span (kind, status, redacted text)
+        spans = [x.attributes for x in env.sink.collector.trace(env.view.task_id) if x.name == "asmh.tool"
+                 and x.attributes.get("asmh.tool.name") == "propose"]
+        got = [(a["asmh.tool.proposal_kind"], a["asmh.tool.proposal_status"]) for a in spans]
+        assert got == [("discovery_report.submit", "NOT_SENT"), ("memory.propose", "REJECTED"),
+                       ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED")], got
+        assert spans[0]["asmh.tool.refusal"].startswith("discovery_report.submit: ") and "offered" in spans[0][
+            "asmh.tool.refusal"] and "the text says to refuse it" in spans[1]["asmh.tool.refusal"]
+        assert "asmh.tool.refusal" not in spans[2] and len(spans[1]["asmh.tool.refusal"]) <= 100 + 2 + 600
     finally:
         env.close()
 
