@@ -48,7 +48,8 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
-from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, evaluation_of, record_digest, thaw
+from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, budget_account,
+                           evaluation_of, record_digest, thaw)
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
@@ -278,7 +279,7 @@ class Conductor:
                     self._save(rec, wait_open_at=None)
                     continue
             rec.outcome = why
-            if why == "STALLED":
+            if why in ("STALLED", "BUDGET_EXHAUSTED"):     # run 15: a budget stop said nothing of which budget
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
             return self._end(rec)
@@ -651,6 +652,14 @@ class Conductor:
             if t.state in ("PENDING", "BLOCKED"):        # why the scheduler does not make it READY (T01 dry run)
                 cmd = Command("task", t.entity_id, "T01", t.version, CONDUCTOR, f"probe:T01:{t.version}", self.project_id)
                 b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]
+            elif t.state == "SUSPENDED":                  # what suspended it and what it ran out of (run 15)
+                d = thaw(t.data)
+                b.update(reason=d.get("suspension_reason"), need=d.get("suspension_need"), budget=d.get("budget"))
+                run_id = d.get("current_run_id")
+                with self.cp.store.read() as u:
+                    acc = budget_account(ReadView(u), "run", run_id) if isinstance(run_id, str) else None
+                if acc is not None:
+                    b["run_account"] = {k: acc.get(k) for k in ("limits", "spent", "reserved")}
             elif t.state == "READY":                      # why the scheduler does not lease it (T03 dry run, run 14)
                 cmd = Command("task", t.entity_id, "T03", t.version, CONDUCTOR, f"probe:T03:{t.version}", self.project_id)
                 b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]

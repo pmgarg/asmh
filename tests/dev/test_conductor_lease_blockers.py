@@ -18,3 +18,19 @@ def test_a_stall_report_names_the_failed_lease_checks_of_a_ready_task(store):  #
     c = Conductor(p.cp, p.prj, human=object(), wait=lambda s: None)
     (b,) = [x for x in c.blockers() if x.get("task") == impl]
     assert b["state"] == "READY" and any(f.startswith("budget_reserved") for f in b["failed"]), b
+
+
+def test_a_budget_stop_reports_which_budget_the_suspended_task_ran_out_of(store, tmp_path):  # noqa: F811
+    """Real-model run 15 ended BUDGET_EXHAUSTED with its IMPLEMENTATION task SUSPENDED and no word of which budget."""
+    from tests.dev.test_budget_suspension_checkpoint import DIGEST, _running
+    import pytest
+    from asmh.core.api import BudgetExhausted
+    p, impl, run, ws = _running(store, tmp_path)
+    p.cp.run_checkpoint = lambda run_id: p.cp.checkpoints.write(run_id=run_id, context_bundle_digest=DIGEST,
+                                                                 workspace=ws)
+    with pytest.raises(BudgetExhausted):
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-2")
+    c = Conductor(p.cp, p.prj, human=object(), wait=lambda s: None)
+    (b,) = [x for x in c.blockers() if x.get("task") == impl]
+    assert b["state"] == "SUSPENDED" and b["reason"] == "BUDGET_EXHAUSTED" and b["need"]["tokens"] == 10**6
+    assert b["budget"]["tokens"] < 10**6 and b["run_account"]["spent"]["tokens"] == 90
