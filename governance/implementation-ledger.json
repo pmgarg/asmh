@@ -3240,7 +3240,7 @@
    }
   },
   "S1.4.1": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3258,10 +3258,10 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
+    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49199909950"
+     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
     ]
    },
    "requirements": [
@@ -3351,7 +3351,7 @@
    ]
   },
   "S1.4.2": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3369,10 +3369,10 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "6dd17785ad049d6d1a65463936309c196a107dc5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49378487355",
+    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49378487343"
+     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
     ]
    },
    "requirements": [
@@ -6154,7 +6154,7 @@
    ]
   },
   "S1.13.5": {
-   "status": "IMPLEMENTED",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -6167,11 +6167,10 @@
    "candidate": {
     "branch": "phase1/ws-b-policy",
     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "5f4efe48407fa826d87fab4735b0736e1e027415",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49349016211",
+    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49346991908",
-     "https://github.com/pmgarg/asmh/actions/runs/49349016214"
+     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
     ]
    },
    "requirements": [

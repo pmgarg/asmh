@@ -132,3 +132,12 @@ green. Nothing is ACCEPTED.
   the owner's ceremony has taken place (Prateek as author, Neha as security_approver).
 * observed_controls is not yet composed in the production runner (A).
 * The components listed above are still not composed in the plane.
+
+## Candidate (recorded 2026-12-15)
+
+* f09a7f530bcc0665a43a83825d7c2b5cec6cd834: push CI https://github.com/pmgarg/asmh/actions/runs/49444243332 (every
+  job green, 4 python shards included) and kvm-role-sandbox https://github.com/pmgarg/asmh/actions/runs/49444243324
+  (green). S1.4.1, S1.4.2 and S1.13.5 are CANDIDATE_READY there; none ACCEPTED. A composed f09a7f5 into
+  phase1/ws-exit-realmodel 6fe0988 (dependency_committers in proposal_pipeline; CI digest step on gov 68b15c0).
+* Consolidated finding register entries for B's 18 earlier findings: candidates/integration/findings/ws-b.json
+  (A's tools/finding_register.py format).
