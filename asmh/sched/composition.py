@@ -52,7 +52,7 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
-from asmh.sched.leases import LeaseManager
+from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria, artifact_binds,
@@ -308,7 +308,10 @@ class ControlPlane:
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
-        self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
+        # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
+        # through the plane's one run-checkpoint port, the same one the consultation suspension uses (run 9)
+        self.run_checkpoint: Callable[[str], Any] | None = None
+        self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt)   # reviews, ADRs, checks
         if self.review_jobs is None and self.review_budget is not None:
@@ -871,6 +874,15 @@ class ControlPlane:
         vc.register(self.dispatcher)
         return vc
 
+    def _checkpoint_run(self, run_id: str) -> Any:
+        """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
+        port the requirements consultation was given (C's run_checkpointer). None composed: Conflict (fail closed,
+        T07's checkpoint_current then refuses the suspension)."""
+        port = self.run_checkpoint or getattr(self.requirements, "checkpoint", None)
+        if port is None:
+            raise Conflict(f"run {run_id}: no run-checkpoint port is composed")
+        return port(run_id)
+
     def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any,
                      qualification_of: Callable[[Any], str | None] | None = None,
                      profiles: Callable[[str], Mapping[str, Any] | None] | None = None) -> AdapterManager:
@@ -916,6 +928,10 @@ class ControlPlane:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts)
+        # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
+        # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
+        # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
+        jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)

@@ -163,12 +163,14 @@ class LeaseManager:
         return lease.token, float(lease.expires)
 
     # ----------------------------------------------------------------------------------------- reaper
-    def reap(self) -> list[str]:
+    def reap(self, project_id: str | None = None) -> list[str]:
         """Expire every lease past its end: R14 on the current run, coupled with T05, T08 or T10 (LLD C03.3).
-        Returns the task ids whose lease was expired."""
+        `project_id` limits it to that project's tasks (the project's periodic maintenance job); None = all (startup
+        recovery). Returns the task ids whose lease was expired."""
         now = self.now()
         with self.engine.store.read() as u:
-            tasks = [t for t in u.projections.list("task") if t.state in ("LEASED", "RUNNING", "VERIFYING")]
+            tasks = [t for t in u.projections.list("task") if t.state in ("LEASED", "RUNNING", "VERIFYING")
+                     and (project_id is None or t.data.get("project_id") == project_id)]
             runs = {t.entity_id: u.projections.get("execution_run", t.data.get("current_run_id") or "")
                     for t in tasks}
         expired = []
