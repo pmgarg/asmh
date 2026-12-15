@@ -863,13 +863,18 @@ class ControlPlane:
         return vc
 
     def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any,
-                     qualification_of: Callable[[Any], str | None] | None = None) -> AdapterManager:
+                     qualification_of: Callable[[Any], str | None] | None = None,
+                     profiles: Callable[[str], Mapping[str, Any] | None] | None = None) -> AdapterManager:
         """C's runtime path: the adapter manager over committed runs, owning the runtime outbox effects.
         `qualification_of(adapter)` -> why the runtime is not qualified in this composition, or None (re-review
-        CP15 / C1: start and resume refuse an unqualified runtime at the execution boundary itself)."""
+        CP15 / C1: start and resume refuse an unqualified runtime at the execution boundary itself).
+        `profiles` is the model-profile store (LLD C05.2, C's asmh.router.api.ModelProfiles): profile ref -> the
+        pinned K5 profile, so negotiation checks the routed model's normalised features (S1.6.8, FR-MR-04). Without
+        it, or for an unknown ref, every required model feature counts as missing (fail closed)."""
         manager = AdapterManager(adapters=adapters, runs=EngineRuns(store=self.store, engine=self.engine,
                                                                     request_builder=request_builder),
-                                 sandbox=sandbox, probes=probes, qualification_of=qualification_of)
+                                 sandbox=sandbox, probes=probes, qualification_of=qualification_of,
+                                 profiles=profiles)
         register_runtime_effects(self.dispatcher, manager, self.store)
         return manager
 
