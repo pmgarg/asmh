@@ -456,7 +456,8 @@ class TaskContext:
                  scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
                  policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None,
                  delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None,
-                 verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
+                 verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
         # task's required_policies are offered from it, never from the static K5 enum
@@ -465,6 +466,8 @@ class TaskContext:
         self.delivered_reports = delivered_reports
         # run 24: (task) -> how independent verification runs the product (the verifier's own product mapping)
         self.verification_environment = verification_environment
+        # run 25: (TEST_AUTHORING task) -> how D's driver runs a black-box test (runner, target env variables)
+        self.test_environment = test_environment
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -648,7 +651,40 @@ class TaskContext:
         allowed = assurance_inputs_bundle(str(task.get("assurance_type")), inputs)
         if isinstance(order, Mapping) and task.get("assurance_type") == "TEST_AUTHORING":
             extra.append(self._test_authoring_howto(u, pid, task, order, reqs, record_digest(allowed)))
+        if task.get("assurance_type") == "TEST_AUTHORING":
+            extra += self._test_environment(task)
         return self._requirement_items(reqs) + extra
+
+    def _test_environment(self, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Real-model run 25 (the mirror of run 24): a black-box test that reaches the service at localhost or a fixed
+        port fails or crashes in D's driver, which runs it in a separate container and names the service only through
+        environment variables. Environment facts from the driver's own mapping (never test content), pinned for every
+        test-authoring job; a mapping without the facts the statement needs is refused rather than shown half."""
+        if self.test_environment is None:
+            return []
+        env = self.test_environment(task)
+        if env is None:
+            return []
+        missing = [k for k in ("runner", "target_env") if not env.get(k)]
+        if missing:
+            raise ValidationError(f"test environment lacks {missing}: the test author would be told half of how "
+                                  "its test is run")
+        target = env["target_env"]
+        parts = [f'os.environ["{target}"] (the base URL, e.g. http://<host>:<port>)']
+        if env.get("host_env") and env.get("port_env"):
+            parts.append(f'os.environ["{env["host_env"]}"] and int(os.environ["{env["port_env"]}"])')
+        lines = [
+            "How a BLACK_BOX protected test is run (environment facts, not test content):",
+            f"- It runs under {env['runner']} in a separate driver container that holds no candidate code, with a "
+            "read-only filesystem (only /tmp is writable) and no network except the service under test.",
+            "- It reaches the service ONLY through " + " or ".join(parts) + ". Never localhost, 127.0.0.1, a fixed "
+            "port or a PORT variable: the service runs on another host.",
+            "- The service is already up when the test starts; do not start it, and do not import candidate code.",
+            f"- Libraries: {env.get('libraries') or 'the Python standard library only'}.",
+            "- Assert a non-2xx response as data, never let it raise: urllib.request raises HTTPError for 4xx/5xx, so "
+            "catch urllib.error.HTTPError and read its .code and .read(). An uncaught exception is a CRASH, not a "
+            "failed assertion."]
+        return [CandidateItem("CONSTRAINTS", "test-environment", "\n".join(lines), "SPEC", pinned=True)]
 
     def _test_order_inputs(self, u, pid: str, order: Mapping[str, Any]) -> tuple[list[CandidateItem], list[dict]]:
         """Run 11: a test author needs the obligation it tests and the interfaces it names (AUTH-4 allow-list kinds

@@ -407,3 +407,17 @@ read-only, non-root, read-only root fs, /tmp writable, no PORT variable, reached
 http://<host>:<port>, so listen on 0.0.0.0 (never only 127.0.0.1/localhost), write nothing under the workspace.
 Environment facts only, never test content. A mapping missing a needed fact refuses the context (no half statement);
 no port -> no item. Other kinds never get it.
+
+## Follow-up (cp16u): run 25, test authors were never told how a black-box test reaches the service
+
+Finding (A, run 49640615635): the service was reachable (cp16t) but verification failed 3x (TEST_FAILED, CRASH) while
+the builder's own checks were correct. Mirror of run 24: D's driver runs the test in a separate container and names
+the service only through ASMH_TARGET (and ASMH_TARGET_HOST/PORT); nothing told the test author.
+
+Correction: `TaskContext(test_environment=)` port (task -> D's driver mapping: runner, target_env, host_env, port_env,
+libraries) passed through `PiTrial.bind(test_environment=)`. Every TEST_AUTHORING job gets a pinned CONSTRAINTS item
+`test-environment`: separate driver container, no candidate code, read-only fs (/tmp writable), no network except the
+service; reach it ONLY via os.environ[target_env] (or host/port vars), never localhost/127.0.0.1/a fixed port/PORT;
+the service is already up; standard library only unless stated; a non-2xx response is asserted as data (catch
+urllib.error.HTTPError, read .code/.read()), an uncaught exception is a CRASH. A mapping without runner/target_env
+refuses the context; no port -> no item.

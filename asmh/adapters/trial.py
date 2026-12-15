@@ -236,7 +236,8 @@ class PiTrial:
              grader_material_of: Callable[[str], Sequence[Any]] | None = None,
              usage: Callable[[str, Sequence[Any]], Any] | None = None,
              profiles: Any = None,
-             verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None
+             verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+             test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None
              ) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
@@ -297,7 +298,8 @@ class PiTrial:
                                    scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan),
                                    policies_served=self.catalogue.served_policies,   # run 14: what T03 can lease
                                    delivered_reports=_delivered_reports(),          # run 19: D's defect reports
-                                   verification_environment=verification_environment)   # run 24: how D runs it
+                                   verification_environment=verification_environment,   # run 24: how D runs it
+                                   test_environment=test_environment)               # run 25: how D runs a test
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
