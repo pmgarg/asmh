@@ -228,8 +228,9 @@ def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_rea
 
 def test_a_same_title_draft_revises_the_agents_draft_in_place_and_nothing_else(p):
     """CP18-01 / CR-0016 rev 2 rework: requirement.draft with the title of the run's own DRAFT replaces that draft's
-    content (same id, the set re-reviewed); a PROPOSED (or APPROVED) requirement is never revised this way: the
-    same title then drafts a new requirement."""
+    content (same id, the set re-reviewed); a PROPOSED (or APPROVED) requirement is never revised this way. Run 10:
+    the review of a new draft also sees the submitted requirements, so the same title is then refused as a duplicate
+    of the PROPOSED requirement (it is changed by clarification or a new version), and nothing is recorded."""
     elic = to_requirements(p).entity_id
     a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
     better = "A manager can approve a pending expense of a direct report within the approval limit."
@@ -244,10 +245,12 @@ def test_a_same_title_draft_revises_the_agents_draft_in_place_and_nothing_else(p
     p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
     review = thaw(p.proj("requirement", a).data)["review"]
     assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
-    n = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(statement=better + " Also by delegate."),
-                                     key="d3"))["id"]                    # PROPOSED: never revised, a new draft
-    assert n != a and p.state("requirement", n) == "DRAFT" and p.state("requirement", a) == "PROPOSED"
-    assert thaw(p.proj("requirement", a).data)["statement"] == better
+    with pytest.raises(ValidationError, match=f"same title as {a}"):      # PROPOSED: never revised, no duplicate
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(statement=better + " Also by delegate."),
+                                     key="d3"))
+    assert p.state("requirement", a) == "PROPOSED" and thaw(p.proj("requirement", a).data)["statement"] == better
+    with p.store.read() as u:
+        assert [r.entity_id for r in u.projections.list("requirement") if r.data.get("title") == "Approve expense"] == [a]
 
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 
@@ -328,3 +331,29 @@ def test_a_draft_the_specification_review_would_fail_is_refused_with_its_finding
     with pytest.raises(ValidationError, match="same Given/When"):
         p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(
             title="Other", acceptance_criteria=[{**crit(), "then": "the expense status is REJECTED"}]), key="c2"))
+
+
+def test_an_elicitation_run_whose_spec_was_submitted_mid_run_may_complete(p):
+    """Run 10: the evaluation operator submitted the SPEC (Q01) as soon as the elicitation report was ACCEPTED, while
+    the ELICITATION run was still running; the completion gate then found no DRAFT requirement and failed a finished
+    run. On committed state: the submitted set passed the review, so the run may complete; a new draft that
+    duplicates the submitted requirement is refused in-run, and the gate still checks any DRAFT left."""
+    from asmh.adapters.api import completion_gate_problem
+    from asmh.core.api import ReadView
+    elic = to_requirements(p).entity_id
+    run_task(p, elic)
+    run = p.proj("task", elic).data["current_run_id"]
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    p.eng.put_record("proposal_ack", new_id("prp"), {"run_id": run, "task_id": elic, "status": "ACCEPTED",
+                                                     "kind": "elicitation_report.submit"},
+                     project_id=p.prj, actor=SVC, idempotency_key="ack-1")
+
+    def gate():
+        with p.store.read() as u:
+            return completion_gate_problem(ReadView(u), u.projections.get("task", elic), run)
+    assert gate() is None                                                    # the DRAFT set is clean
+    review = thaw(p.proj("requirement", a).data)["review"]
+    assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
+    assert gate() is None                                                    # before the fix: "no DRAFT requirement"

@@ -98,21 +98,44 @@ def revisable_draft(drafts: Iterable[Any], title: Any) -> str | None:
     return None
 
 
+SUBMITTED_STATES = ("PROPOSED", "APPROVED")
+
+
+def review_sets(requirements: Iterable[Any], project_id: str, *, exclude: Iterable[str] = ()
+                ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(drafts, submitted) of the project for the automated specification review: its non-derived DRAFT requirements,
+    and those that left DRAFT through Q01 (PROPOSED/APPROVED). Each carries its entity id as `id`, so findings name
+    it stably. Run 10: the SPEC can be submitted while an ELICITATION run is still running, so a review of what the run
+    adds must see the submitted requirements as context (a new draft may conflict with, or duplicate, one of them)."""
+    skip = set(exclude)
+    drafts, submitted = [], []
+    for p in sorted(requirements, key=lambda p: p.entity_id):
+        if p.data.get("project_id") != project_id or p.data.get("derived_from") or p.entity_id in skip:
+            continue
+        if p.state == "DRAFT":
+            drafts.append({**thaw(p.data), "id": p.entity_id})
+        elif p.state in SUBMITTED_STATES:
+            submitted.append({**thaw(p.data), "id": p.entity_id})
+    return drafts, submitted
+
+
+def added_findings(context: list[dict[str, Any]], added: list[dict[str, Any]], report: Any = None) -> list[str]:
+    """What check_set finds over context + added that it does not find over context alone (so findings already
+    standing on a submitted or other requirement are not blamed on what is added)."""
+    from asmh.req.review import check_set
+    before = set(check_set(context)["findings"]) if context else set()
+    return [f for f in check_set(context + added, report)["findings"] if f not in before]
+
+
 def draft_review_problems(svc: Any, project_id: str, body: Mapping[str, Any], *, exclude: Iterable[str] = ()) -> list[str]:
     """What the deterministic specification review (asmh.req.review.check_set, run over the project's DRAFT set by
     attach_review) newly finds once this draft joins the set (or replaces the draft it revises, in `exclude`): its
     own criterion lint, vague statement and NON_FUNCTIONAL completeness findings, and conflicts with the other drafts
-    (same title, same Given/When with another Then). Findings about the elicitation report are left to the report."""
-    from asmh.req.review import check_set
-    skip = set(exclude)
+    and with the requirements already submitted (same title, same Given/When with another Then). Findings about the
+    elicitation report are left to the report."""
     with svc.engine.store.read() as u:
-        drafts = sorted((p for p in u.projections.list("requirement")
-                         if p.data.get("project_id") == project_id and p.state == "DRAFT"
-                         and not p.data.get("derived_from") and p.entity_id not in skip), key=lambda p: p.entity_id)
-    existing = [thaw(p.data) for p in drafts]
-    before = set(check_set(existing)["findings"]) if existing else set()
-    after = check_set(existing + [{**thaw(body), "id": "this draft"}])["findings"]
-    return [f for f in after if f not in before]
+        drafts, submitted = review_sets(u.projections.list("requirement"), project_id, exclude=exclude)
+    return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
 def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
@@ -120,6 +143,7 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
 
     def draft(ctx):
         t = _task(ctx)
+        records.check_proposer("requirement.draft", t["role"], t["kind"])     # who may draft, before any review
         key, seed = _key(ctx, "requirement.draft")
         with svc.engine.store.read() as u:
             target = revisable_draft([p for p in u.projections.list("requirement")

@@ -139,6 +139,15 @@ def test_elicitation_completes_only_when_the_draft_set_passes_the_specification_
     bad = {**good, "id": "req_2", "title": "B", "acceptance_criteria": [{**crit(), "then": "it works"}]}
     p = completion_gate_problem(View(acks, [req(good), req(bad)]), SimpleNamespace(data=t), run)
     assert p and "observable outcome" in p
+    # run 10: the SPEC was submitted (Q01) while the run was still running; a submitted set passed this review
+    for state in ("PROPOSED", "APPROVED"):
+        sub = SimpleNamespace(entity_id="req_1", state=state, data=good)
+        assert completion_gate_problem(View(acks, [sub]), SimpleNamespace(data=t), run) is None, state
+        assert completion_gate_problem(View(acks, [sub, req(bad)]), SimpleNamespace(data=t), run)  # a bad new draft
+    other = SimpleNamespace(entity_id="req_9", state="PROPOSED", data={**good, "project_id": "prj_other"})
+    assert "no DRAFT requirement" in completion_gate_problem(View(acks, [other]), SimpleNamespace(data=t), run)
+    withdrawn = SimpleNamespace(entity_id="req_1", state="WITHDRAWN", data=good)
+    assert "no DRAFT requirement" in completion_gate_problem(View(acks, [withdrawn]), SimpleNamespace(data=t), run)
 
 
 def _plan(pid):
