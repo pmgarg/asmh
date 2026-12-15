@@ -52,7 +52,7 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
-from asmh.sched.leases import LeaseManager
+from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria, artifact_binds,
@@ -919,6 +919,10 @@ class ControlPlane:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts)
+        # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
+        # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
+        # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
+        jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)

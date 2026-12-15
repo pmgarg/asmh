@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.core.api import BudgetExhausted, Conflict
+from asmh.sched.api import LEASE_TTL
 from tests.dev.test_integration_flow import (Platform, _workspace, lease_of, run_task, store,  # noqa: F401
                                              to_implementation)
 
@@ -67,3 +68,19 @@ def test_without_a_checkpoint_the_suspension_is_refused_and_the_call_stays_refus
         assert exc.value.extensions["suspended"] is False
         assert "checkpoint_current" in " ".join(exc.value.extensions["suspension_failed"])
     assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
+
+
+def test_a_run_that_cannot_be_suspended_is_reaped_by_the_projects_maintenance_when_its_lease_runs_out(store, tmp_path):  # noqa: F811
+    """LLD C03.3: the lease reaper is a periodic job of the project (not only startup recovery), so a run whose
+    budget suspension was refused, or that ended with a result the plane refused, leaves RUNNING by R14 + T08 once
+    its lease runs out instead of stalling the project (real-model run 9 stayed RUNNING until its wall limit)."""
+    p, impl, run, _ = _running(store, tmp_path)
+    with pytest.raises(BudgetExhausted):
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-2")
+    jobs = p.cp.maintenance(p.prj)
+    assert "lease_reap" in jobs.jobs
+    jobs.run_due()
+    assert p.state("task", impl) == "RUNNING"                         # the lease is still live: nothing reaped
+    p.clock.advance(seconds=LEASE_TTL + 1)
+    jobs.run_due()
+    assert p.state("execution_run", run) == "EXPIRED" and p.state("task", impl) != "RUNNING"
