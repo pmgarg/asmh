@@ -455,6 +455,40 @@
    "production_evidence": [],
    "limitations": "CI of the composed head (ws-exit-realmodel d689045 with ws-d-cp25 1be6f6f) and real-model run 9 not yet recorded. publish() without attempt_id still yields an unbound random id (no production caller does; attempts_of flags it).",
    "equivalent_search": "All verification-evidence producers: only EvidencePublisher.records (called by flow.py and system.py, both pass attempt_id). Other evd_ ids (revocations, consultations, probes, privacy proofs) are not verification evidence."
+  },
+  {
+   "id": "CP18-01",
+   "title": "Agent correction lifecycle: a DENIED TEST_REVIEW of a protected test left the obligation not READY forever (D part)",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "asmh/verify/test_jobs.py reported a DENIED TEST_REVIEW and never asked again, and JOB_ENDED_TEST_MISSING was never re-ordered: in an evaluation project the operator decides TEST_REVIEW (CR-0012 amendment 2), so one denial left P07 protected_suite_ready unsatisfiable and the trial stalled (same class as run 6's DISCOVERY stall).",
+   "builder_status": "CORRECTED",
+   "correction": "CR-0016 revision 2 pattern (A's design_stage): ProtectedTestJobs.bind_reviews orders ONE rework TEST_AUTHORING job for the most recent DENIED review of a test as it is now, with reason {type REVIEW_DENIED, id, record: handle, digest, requirement, findings} (findings = record:operator_decision checks when the operator denied); record:test_rework per (order key, attempt slot) created with expected_version 0 and the job in the same transaction; at most MAX_REWORK=2 per order key, counted from committed records; then an ESCALATION approval for the owner (no task). Waits while a newer test is under review or a job of the key is open; a rework job that ended without a usable test takes the next slot.",
+   "code": [
+    "asmh/verify/test_jobs.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_test_review_rework.py::test_the_bound_is_two_rework_jobs_then_the_owner_is_escalated_with_no_task",
+    "tests/dev/test_test_review_rework.py::test_a_restart_does_not_reset_the_bound",
+    "tests/dev/test_test_review_rework.py::test_two_concurrent_steps_create_one_rework_job",
+    "tests/dev/test_test_review_rework.py::test_a_granted_review_gets_no_rework",
+    "tests/dev/test_test_review_rework.py::test_a_newer_test_under_review_waits_and_a_denial_of_an_old_binding_orders_nothing"
+   ],
+   "positive_tests": [
+    "tests/dev/test_test_review_rework.py::test_a_denied_test_review_orders_one_rework_job_carrying_the_denial",
+    "tests/dev/test_test_review_rework.py::test_the_operators_recorded_checks_travel_with_the_rework_job"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_test_review_rework.py::test_a_denied_test_review_orders_one_rework_job_carrying_the_denial",
+     "note": "A's composed Platform with B's ApprovalService and D's protected store"
+    }
+   ],
+   "limitations": "C's TaskContext must add a VERIFICATION_JOB/TEST_AUTHORING row to REWORK_RECORDS to show the denial to the agent (asked by A). Not yet exercised in a real-model run. The escalation request follows the committed ESCALATED record (a crash in between is re-requested by the next step).",
+   "equivalent_search": "All D 'reported, never again' dead ends in asmh/verify and asmh/sched/integration: test_jobs DENIED (fixed here), JOB_ENDED_TEST_MISSING (a rework job that ends without a test takes the next bounded slot; a first-order job that ends FAILED_TERMINAL escalates via T15), recovery UNKNOWN re-diagnosis (bounded MAX_UNKNOWN_DIAGNOSES then escalates), integration MISMATCH/EVIDENCE_NOT_CURRENT (incident + project hold + escalation). Product-validation defect tickets go back to the builder through T13 (bounded by the defect-report cap)."
   }
  ]
 }
