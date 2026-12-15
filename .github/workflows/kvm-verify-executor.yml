@@ -8,7 +8,7 @@
 name: kvm-verify-executor
 on:
   push:
-    branches: ["phase1/ws-d-*", "phase1/ws-exit-*"]
+    branches: ["phase1/ws-d-*", "phase1/ws-exit-*", "!phase1/ws-exit-realmodel"]   # see kvm-eval-trial.yml
     paths: ["asmh/verify/**", "tools/bench_env.py", "tools/build_trial_rootfs.sh",
             ".github/workflows/kvm-verify-executor.yml"]
   workflow_dispatch:

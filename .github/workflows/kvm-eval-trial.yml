@@ -7,7 +7,9 @@
 name: kvm-eval-trial
 on:
   push:
-    branches: ["phase1/ws-exit-*"]
+    # not on phase1/ws-exit-realmodel: its pushes only precede a real-model dispatch, which exercises the same composed
+    # microVM path and would otherwise wait ~20 minutes behind this job on the one KVM runner (owner, 2026-12-15)
+    branches: ["phase1/ws-exit-*", "!phase1/ws-exit-realmodel"]
     paths: ["asmh/**", "tests/dev/kvm_eval_trial.py", "tests/dev/test_integration_flow.py", "tools/bench_env.py",
             "tools/build_trial_rootfs.sh", "tools/build_pi_image.sh", ".github/workflows/kvm-eval-trial.yml"]
   workflow_dispatch:
