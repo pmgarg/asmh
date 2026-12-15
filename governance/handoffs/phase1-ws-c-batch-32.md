@@ -291,3 +291,22 @@ nothing; TASK_POLICIES equals the K5 enum; the real Pi trial's planner offer is 
 Equivalent search over planner fields that T03 or the lease checks: of add_tasks' fields only required_policies
 depends on the composed runtimes (model_profile is not plannable); budget/risk_class come from the recorded project
 parameters (A's admission check 9 covers budget). No other static allowed list in C's context items.
+
+## Follow-up (cp16m): run 15, the planner budgeted a task with no cost evidence
+
+Finding (A, run 49542550040): the first IMPLEMENTATION task was leased and ran (a first), then was suspended
+BUDGET_EXHAUSTED on its own task budget, chosen by the planner, after USD 1.08 of the project's 4.
+
+Root cause in C's lane: the planner's `project-parameters` item gave the project budget and the planning task's
+budget, but no evidence of what an agent run costs here (an agentic run resends its context on every call; runs 9/10
+showed ~400K+ tokens for one Sonnet DESIGN run).
+
+Correction: `project-parameters` also carries `observed_run_spend_by_task_kind` (from the budget ledger's own
+`record:budget_account` run accounts of this project: runs, runs_ended, max and total of spent + reserved per
+tokens/cost_usd/wall_seconds), `project_budget_remaining` (project account limit - spent - reserved) and a rule: a
+task budget is what one run may spend, size it from the observed spend, keep the sum within the remaining budget.
+Read-only over the ledger; nothing estimated or invented.
+
+Equivalent search: the other planner field A's lease reads is required_policies (cp16l). risk_class comes from the
+project's recorded risk class. No other planned value has a runtime-observed cost.
+Limitation: before any run has an account (first planning of a project), only the project budget is evidence.

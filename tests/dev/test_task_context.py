@@ -849,3 +849,34 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     stale = {**t, "test_order": {**order, "design_digest": "sha256:" + "9" * 64}}
     c = json.loads(p.bundles.resolve(p.ctx(run, stale)["ref"]))["contents"]
     assert not [k for k in c if k.startswith(("test-obligation/", "interface/"))] and "test-authoring" in c
+
+
+def test_the_planner_sees_observed_run_spend_per_task_kind_and_the_free_project_budget(store):
+    """Real-model run 15: an IMPLEMENTATION task budgeted with no evidence was suspended BUDGET_EXHAUSTED. The planner's
+    project-parameters item carries this project's run spend per task kind (from the ledger's own run accounts,
+    spent + reserved) and the project budget still free (limit - spent - reserved)."""
+    from asmh.context.task_context import _spend_view
+    from tests.dev.test_budget_ledger import BUDGET, CALL, world
+    from tests.dev.test_task_run_machines import PRJ
+    w, ctl = world(store)
+    def run_of(kind):
+        t = w.task("RUNNING", "RUNNING", lease_token=1, lease_id="x#1", lease_expires=2000.0, budget=BUDGET, kind=kind)
+        return w.get("task", t).data["current_run_id"]
+    runs = [run_of("DESIGN"), run_of("DESIGN"), run_of("PLANNING")]
+    for i, (r, tok, usd) in enumerate(zip(runs, (300, 500, 100), (0.2, 0.4, 0.1))):
+        a = ctl.ledger.reserve(r, CALL, purpose="model", idempotency_key=f"k{i}")
+        ctl.ledger.settle(a, {"tokens": tok, "cost_usd": usd, "wall_seconds": 30})
+    ctl.ledger.reserve(runs[2], CALL, purpose="model", idempotency_key="held")      # in flight: counted at its maximum
+    with store.read() as u:
+        v = _spend_view(u, PRJ)
+    d, p = v["observed_run_spend_by_task_kind"]["DESIGN"], v["observed_run_spend_by_task_kind"]["PLANNING"]
+    assert d["runs"] == 2 and d["runs_ended"] == 0 and d["max"] == {"tokens": 500, "cost_usd": 0.4, "wall_seconds": 30}
+    assert d["total"] == {"tokens": 800, "cost_usd": 0.6, "wall_seconds": 60} and p["max"]["tokens"] == 500
+    assert v["project_budget_remaining"] == {"tokens": 3700, "cost_usd": 4.0, "wall_seconds": 3450}
+    assert "BUDGET_EXHAUSTED" in v["task_budget_rule"] and "project_budget_remaining" in v["task_budget_rule"]
+    with store.read() as u:
+        assert _spend_view(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX")["observed_run_spend_by_task_kind"] == {}
+    with store.read() as u:                                    # the planner's item carries it
+        item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
+                           proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
+    assert "observed_run_spend_by_task_kind" in item.text and "project_budget_remaining" in item.text
