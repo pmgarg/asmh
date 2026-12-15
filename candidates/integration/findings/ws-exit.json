@@ -782,7 +782,7 @@
    ],
    "root_cause": "agent stages lacked enforced deliverables, in-run feedback and bounded rework (see CP18-01)",
    "builder_status": "IN_PROGRESS",
-   "correction": "eight provider-backed Haiku runs, each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4).",
+   "correction": "thirteen provider-backed runs (Haiku 1-9, Sonnet 5.5 10-13), each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4), budget suspension checkpoint and lease reaper (run 9), run token caps (run 10), TEST_AUTHORING obligation context and output hand-back (C cp16j, D cp29, run 11), unattended human wait bound (run 11), in-run SR-04 ADR findings (A cp18m, C cp16k, run 12), budget resume needs the refused reservation (A cp18n, run 13); QA stand-in follows CR-0017 (installer state, human judged review).",
    "code": [
     "tests/dev/kvm_real_model_trial.py",
     "asmh/evals/conductor.py",
@@ -794,9 +794,32 @@
     "tests/dev/test_integration_flow.py::test_a_denied_discovery_gets_bounded_rework_then_escalates",
     "tests/dev/test_budget_suspension_checkpoint.py::test_a_budget_refusal_checkpoints_the_run_then_suspends_and_escalates",
     "tests/dev/test_budget_suspension_checkpoint.py::test_a_run_that_cannot_be_suspended_is_reaped_by_the_projects_maintenance_when_its_lease_runs_out",
-    "tests/dev/test_conductor_maintenance.py::test_the_conductor_runs_the_projects_maintenance_and_its_bookkeeping_is_not_progress"
+    "tests/dev/test_conductor_maintenance.py::test_the_conductor_runs_the_projects_maintenance_and_its_bookkeeping_is_not_progress",
+    "tests/dev/test_budget_suspension_checkpoint.py::test_a_budget_suspension_is_not_resumed_until_the_refused_call_would_fit",
+    "tests/dev/test_control_predicates.py::test_a_budget_suspension_resolves_only_when_the_refused_reservation_would_fit_again",
+    "tests/dev/test_proposals.py::test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings"
    ],
    "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49510943881",
+     "note": "run 13 (Sonnet): DISCOVERY, ELICITATION, RESEARCH SUCCEEDED; DESIGN reached, then a budget suspend/resume loop (101 runs, 105 escalations) fixed by ws-a-cp18n; USD 3.7898"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49504066819",
+     "note": "run 12 (Sonnet): every pre-build stage and 9 TEST_AUTHORING jobs SUCCEEDED (9 protected tests accepted and reviewed); stalled at P07 on 2 ADRs SR-04 could never accept (fixed in run); USD 1.2580"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49481603027",
+     "note": "run 11 (Sonnet): DISCOVERY, RESEARCH, DESIGN SUCCEEDED; 12 TEST_AUTHORING jobs failed on typed digests (fixed by C cp16j, D cp29); USD 3.7681"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49459259955",
+     "note": "run 10 (Sonnet): DESIGN stopped at the 400K run-token cap (caps raised); usage reconciled 26 records, 0 problems; USD 0.9536"
+    },
     {
      "kind": "REAL_MODEL",
      "ref": "https://github.com/pmgarg/asmh/actions/runs/49449469976",
@@ -814,7 +837,8 @@
     }
    ],
    "limitations": [
-    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-9 are DIAGNOSTIC."
+    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-13 are DIAGNOSTIC.",
+    "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop."
    ],
    "equivalent_search": "CP18-01"
   },
@@ -941,6 +965,11 @@
    "production_evidence": [
     {
      "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49504066819",
+     "note": "run 12: TEST_AUTHORING deliverables accepted in run (9/9) after the stage got its obligation context and output rule; ADR refusals now reach the agent in run"
+    },
+    {
+     "kind": "REAL_MODEL",
      "ref": "https://github.com/pmgarg/asmh/actions/runs/49424123662",
      "note": "run 8: DISCOVERY rework and in-run draft findings worked"
     },
@@ -953,7 +982,7 @@
    "limitations": [
     "A real-model run to a verified increment is still outstanding."
    ],
-   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27)"
+   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found by search (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27) and four found by real-model runs 11-13 (TEST_AUTHORING inputs, unattended human wait, unacceptable ADR, budget resume loop), each fixed by class"
   },
   {
    "id": "CP18-02",

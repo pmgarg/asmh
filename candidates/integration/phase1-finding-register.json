@@ -2834,7 +2834,7 @@
     "asmh/sched/budget.py",
     "asmh/sched/leases.py"
    ],
-   "correction": "eight provider-backed Haiku runs, each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4).",
+   "correction": "thirteen provider-backed runs (Haiku 1-9, Sonnet 5.5 10-13), each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4), budget suspension checkpoint and lease reaper (run 9), run token caps (run 10), TEST_AUTHORING obligation context and output hand-back (C cp16j, D cp29, run 11), unattended human wait bound (run 11), in-run SR-04 ADR findings (A cp18m, C cp16k, run 12), budget resume needs the refused reservation (A cp18n, run 13); QA stand-in follows CR-0017 (installer state, human judged review).",
    "equivalent_search": "CP18-01",
    "history": [
     "CP17:OPEN",
@@ -2842,20 +2842,44 @@
    ],
    "id": "CP17-01",
    "limitations": [
-    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-9 are DIAGNOSTIC."
+    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-13 are DIAGNOSTIC.",
+    "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop."
    ],
    "negative_tests": [
     "tests/dev/test_integration_flow.py::test_denied_stage_reviews_get_bounded_rework_then_escalate",
     "tests/dev/test_integration_flow.py::test_a_denied_discovery_gets_bounded_rework_then_escalates",
     "tests/dev/test_budget_suspension_checkpoint.py::test_a_budget_refusal_checkpoints_the_run_then_suspends_and_escalates",
     "tests/dev/test_budget_suspension_checkpoint.py::test_a_run_that_cannot_be_suspended_is_reaped_by_the_projects_maintenance_when_its_lease_runs_out",
-    "tests/dev/test_conductor_maintenance.py::test_the_conductor_runs_the_projects_maintenance_and_its_bookkeeping_is_not_progress"
+    "tests/dev/test_conductor_maintenance.py::test_the_conductor_runs_the_projects_maintenance_and_its_bookkeeping_is_not_progress",
+    "tests/dev/test_budget_suspension_checkpoint.py::test_a_budget_suspension_is_not_resumed_until_the_refused_call_would_fit",
+    "tests/dev/test_control_predicates.py::test_a_budget_suspension_resolves_only_when_the_refused_reservation_would_fit_again",
+    "tests/dev/test_proposals.py::test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings"
    ],
    "owners": [
     "A",
     "C"
    ],
    "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 13 (Sonnet): DISCOVERY, ELICITATION, RESEARCH SUCCEEDED; DESIGN reached, then a budget suspend/resume loop (101 runs, 105 escalations) fixed by ws-a-cp18n; USD 3.7898",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49510943881"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 12 (Sonnet): every pre-build stage and 9 TEST_AUTHORING jobs SUCCEEDED (9 protected tests accepted and reviewed); stalled at P07 on 2 ADRs SR-04 could never accept (fixed in run); USD 1.2580",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49504066819"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 11 (Sonnet): DISCOVERY, RESEARCH, DESIGN SUCCEEDED; 12 TEST_AUTHORING jobs failed on typed digests (fixed by C cp16j, D cp29); USD 3.7681",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49481603027"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 10 (Sonnet): DESIGN stopped at the 400K run-token cap (caps raised); usage reconciled 26 records, 0 problems; USD 0.9536",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49459259955"
+    },
     {
      "kind": "REAL_MODEL",
      "note": "run 9: DISCOVERY rework, 12 SPEC grants, RESEARCH reviewed; DESIGN run refused at its run-token cap after 5 ADRs cited non-claim ids, task stayed RUNNING (fixed: budget suspension checkpoints first, periodic lease reaper, conductor runs maintenance); USD 0.0550",
@@ -3131,6 +3155,11 @@
      "kind": "COMPOSED_TEST",
      "note": "A's composed Platform with B's ApprovalService and D's protected store",
      "ref": "tests/dev/test_test_review_rework.py::test_a_denied_test_review_orders_one_rework_job_carrying_the_denial"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 12: TEST_AUTHORING deliverables accepted in run (9/9) after the stage got its obligation context and output rule; ADR refusals now reach the agent in run",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49504066819"
     },
     {
      "kind": "REAL_MODEL",
