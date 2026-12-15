@@ -8,8 +8,15 @@ reservation and settlement from the provider's usage). The model key is read fro
 it never enters the repository, the logs or a command line.
 
 This is DEVELOPMENT evidence, never a qualified result: no preregistration, no trial authorization, no held-out
-grading. Whatever stage the trial reaches is reported as is (a stall is a finding, not a failure of the run); the run
-passes when it ran under PROVIDER provenance within its budget with every agent run in a microVM.
+grading, and the runtime manifest comes from the DEVELOPMENT QA stand-in (test_integration_flow.dev_qa_register).
+Whatever stage the trial reaches is reported as is (a stall is a finding, not a failure of the run); the run passes
+when it ran under PROVIDER provenance within its budget with every agent run in a microVM.
+
+The report keeps the checkpoint 17 review's evidence classes apart (`evidence_classes`, `evidence_class` = the
+highest reached): PROVIDER_CONNECTIVITY (provider calls settled under PROVIDER provenance), DIAGNOSTIC (the composed
+flow ran and reports where it stopped), FUNCTIONAL_SDLC (a REAL verified increment: an agent-built candidate merged
+and reconciled with current signed verification evidence, i.e. a verified baseline of sequence >= 1, and the
+project reached DONE). QUALIFIED is never reached here.
 
   ASMH_BENCH_ARTEFACTS=<dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> ASMH_MODEL_BUDGET_USD=<usd> \\
   ASMH_LEDGER_RUN=<reservation> [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key] \\
@@ -57,6 +64,71 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
             "model_id": MODEL_ID}
 
 
+def _settle_isolation(p, timeout_s: float = 120.0) -> None:
+    """The microVM harvest writes the final isolation record after the VM exits (B's remove() grants the guest a grace
+    to exit): wait, bounded, until no agent run's record is still BOOTING, so the report reads settled records."""
+    import time
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with p.store.read() as u:
+            booting = [r.entity_id for r in u.projections.list("record:run_isolation")
+                       if (r.data or {}).get("status") == "BOOTING"]
+        if not booting:
+            return
+        time.sleep(2)
+
+
+def _diagnostics(p, op) -> dict:
+    """What a development run needs to explain a stall: the proposals the agents made and what became of them, the
+    approvals and the operator's decisions, and each run's final message (truncated; no model key or prompt)."""
+    out: dict = {"approvals": [], "operator": [], "runs": [], "proposal_acks": []}
+    with p.store.read() as u:
+        out["approvals"] = [{"kind": a.data.get("kind"), "state": a.state} for a in u.projections.list("approval")
+                            if a.data.get("project_id") == p.prj]
+        for r in u.projections.list("record:run_result"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            res = d.get("result") or {}
+            out["runs"].append({"task_kind": next((t.data.get("kind") for t in u.projections.list("task")
+                                                   if t.entity_id == d.get("task_id")), None),
+                                "status": res.get("status"), "outcome": d.get("outcome"),
+                                "proposal_ids": res.get("proposal_ids"), "errors": d.get("errors"),
+                                "final_message": str(res.get("final_message") or "")[:400]})
+        for a in u.projections.list("record:proposal_ack"):
+            d = thaw(a.data)
+            if d.get("project_id") not in (None, p.prj):
+                continue
+            out["proposal_acks"].append({k: (str(v)[:400] if not isinstance(v, (int, float, bool)) else v)
+                                         for k, v in d.items() if k not in ("body",)})
+        out["isolation_records"] = sorted(str((r.data or {}).get("status"))
+                                          for r in u.projections.list("record:run_isolation"))
+    if op is not None:
+        out["operator"] = [{"kind": d.kind, "outcome": d.outcome, "reason": d.reason[:300],
+                            "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
+    return out
+
+
+def _evidence_classes(p, report: dict) -> dict:
+    """The evidence classes this run reached, from committed state (never from the agents' claims)."""
+    from asmh.sched.integration.controller import latest_verified_baseline
+    base = latest_verified_baseline(p.eng, p.prj)
+    with p.store.read() as u:
+        merges = sorted(f"{m.data.get('target')}:{m.state}" for m in u.projections.list("side_effect_intent")
+                        if m.data.get("project_id") == p.prj)
+    increment = base is not None and int(base.get("sequence") or 0) >= 1
+    classes = {"PROVIDER_CONNECTIVITY": report.get("model_calls", 0) > 0
+               and set((report.get("model_provenance") or {}).values()) == {"PROVIDER"},
+               "DIAGNOSTIC": True,
+               "FUNCTIONAL_SDLC": increment and report.get("outcome") == "DONE",
+               "QUALIFIED": False}
+    order = ["QUALIFIED", "FUNCTIONAL_SDLC", "DIAGNOSTIC", "PROVIDER_CONNECTIVITY"]
+    return {"evidence_classes": classes, "evidence_class": next((c for c in order if classes[c]), "NONE"),
+            "verified_increment": {"baseline": base and {k: base.get(k) for k in ("sequence", "commit", "verified_commit",
+                                                                                  "tree")},
+                                   "merge_intents": merges}}
+
+
 def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
@@ -66,15 +138,17 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
     report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
                     "budget_usd": budget, "ledger_run": os.environ["ASMH_LEDGER_RUN"],
-                    "evidence_class": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)"}
+                    "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
+                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks, every check names every criterion"}
     gateways: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
-    p = None
+    p = op = None
     try:
-        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w", merges=True,
+        p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=1500, work=work / "w", merges=True,
                                  policy_registry=base_registry, pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
-                                 real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways))
+                                 real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
+                                 dev_qa=True)
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
                       blockers=list(rec.blockers)[:20], rounds=rec.rounds)
     finally:
@@ -84,6 +158,8 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
                 tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                          for t in u.projections.list("task") if t.data.get("project_id") == p.prj}
                 runs = [r for r in u.projections.list("execution_run") if r.data.get("project_id") == p.prj]
+            _settle_isolation(p)
+            report["diagnostics"] = _diagnostics(p, op)
             from asmh.evals.api import trial_state
             st = trial_state(p.cp, p.prj)
             report.update(tasks=sorted(tasks.values(), key=lambda t: str(t["kind"])), runs=len(runs),
@@ -91,6 +167,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
                           model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
                           statuses=sorted({str(r.status) for r in recs}),
                           budget_account_usd=st["model_usd"])
+            report.update(_evidence_classes(p, report))
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     assert report["model_calls"] > 0, report

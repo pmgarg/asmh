@@ -477,3 +477,40 @@ def test_a_failing_harvest_still_ends_the_record_failed(tmp_path, monkeypatch):
     data, ver = IsolationRecorder(eng).current(rid)
     assert ver == 2 and data["status"] == "FAILED" and "debugfs vanished" in data["error"]
     rt.remove(name)
+
+
+def test_exposure_of_the_real_run_flags_and_the_protected_store_check(tmp_path):
+    """Re-review CP17-03: the host paths an agent VM can reach are exactly its mounts and forwarded sockets, as
+    parse_flags reads the adapter's real flags; a store inside, equal to or under an exposed path is reported."""
+    ws, bundle, sock, store = (tmp_path / n for n in ("ws", "bundle", "sock", "variants"))
+    for d in (ws, bundle, sock, store):
+        d.mkdir()
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(sock / "model.sock"))
+    try:
+        flags = sandbox_flags(network="none", workspace=ws, workspace_mode="rw", bundle=bundle)
+        flags += ["-v", f"{sock}:/asmh/sock:rw"]
+        exposed = av.exposed_host_paths(av.parse_flags(flags))
+        assert set(exposed) == {os.path.realpath(p) for p in (ws, bundle, sock, sock / "model.sock")}
+        assert av.exposure_problems(exposed, store) == []
+        leak = av.exposed_host_paths(av.parse_flags(flags + ["-v", f"{tmp_path}:/up:ro"]))
+        assert av.exposure_problems(leak, store)                                 # a parent of the store
+        inside = av.exposed_host_paths(av.parse_flags(flags + ["-v", f"{store}:/in:ro"]))
+        assert av.exposure_problems(inside, store)
+        os.symlink(store, tmp_path / "alias")
+        assert av.exposure_problems([str(tmp_path / "alias")], store)            # links resolved
+    finally:
+        srv.close()
+
+
+def test_the_isolation_record_lists_the_runs_exposure(tmp_path, monkeypatch):
+    eng, rid, rt, root, flags = lifecycle_runtime(tmp_path, monkeypatch, "exit")
+    name = av.name_for(rid)
+    ok, err = rt.start_detached(name, "img", ["true"], flags)
+    assert ok, err
+    wait_done(rt, name)
+    data, _ = IsolationRecorder(eng).current(rid)
+    assert av.run_exposure(data) == av.exposed_host_paths(av.parse_flags(flags)) and not isolation_problems(data)
+    with pytest.raises(ValidationError):
+        av.run_exposure({"vm": {}})
+    rt.remove(name)

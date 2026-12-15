@@ -26,6 +26,9 @@ an `EvidenceProducer` over the deployed signer signs real K5 verification-eviden
 * revocation (`revoke-key`): evidence signed by the revoked key no longer verifies, and evidence by the new key does;
 * retirement (`retire-project`): nothing more can be signed for B, and B's earlier evidence still verifies;
 * a restart keeps the KMS-held keys; key files copied without the KMS cannot sign;
+* re-review CP17-04: rotate, then revoke the latest key, then restart: nothing signs and no key is made (ready.json
+  lists the pair under without_active_key), the revoked key's evidence is rejected through the deployment entry point,
+  and only an explicit `rotate` restores signing;
 * private files are 0600 in 0700 directories, and every signing decision is logged with its project.
 
 Report: <out>/signer.json. The exit status is non-zero on any failure.
@@ -50,7 +53,7 @@ sys.path.insert(0, str(ROOT))
 from asmh.security.dsse import CosignKeySigner
 from asmh.security.signer import SignerKeyRegister
 from asmh.security.signer_server import SignerCa, sign_via_mtls, sign_via_socket
-from asmh.thread.api import EvidenceVerifier, project_evidence_path
+from asmh.thread.api import EvidenceVerifier, evidence_path_from_client
 
 CTRL, LIFE = "asmh-verification-controller", "asmh-lifecycle-manager"
 PRJ_A, PRJ_B = "prj_01J0SGNA000000000000000000", "prj_01J0SGNB000000000000000000"
@@ -147,12 +150,11 @@ def run(out: Path) -> dict:
         addr = live["addr"]
 
         def path(project, d=cdir, ident=CTRL):
-            """The production composition (asmh.thread.api.project_evidence_path): producer over the deployed
-            signer, project store verifying against the zone's live key register."""
-            prod, st = project_evidence_path(project, address=live["addr"], server_name=ready["server_name"],
-                                             client_dir=d, identity=ident, key_register=register,
-                                             store_path=work / f"evidence-{project}-{len(stores)}.sqlite",
-                                             trust_policy=trust)
+            """The deployment entry point of the production composition (asmh.thread.api.evidence_path_from_client
+            over project_evidence_path): the client directory the zone issued, a producer over the deployed signer
+            and a project store verifying against the zone's live key register."""
+            prod, st = evidence_path_from_client(project, d, trust_policy=trust,
+                                                 store_path=work / f"evidence-{project}-{len(stores)}.sqlite")
             stores.append(st)
             return prod, st
 
@@ -289,6 +291,30 @@ def run(out: Path) -> dict:
         thief = CosignKeySigner(stolen / "cosign.key", (stolen / "cosign.pub").read_text("ascii"),
                                 lambda: "guessed-password")
         refused("copied_key_without_kms_cannot_sign", lambda: thief.sign(b"payload"), Exception)
+
+        # 9. re-review CP17-04: rotate -> revoke the latest key -> restart never restores signing authority; only an
+        # explicit rotation by the operator does, and evidence by the revoked key stays rejected
+        latest = admin(state, "rotate", "--project", PRJ_A, "--identity", CTRL)
+        e4 = path(PRJ_A)[0].produce(evidence(PRJ_A, 10))
+        admin(state, "revoke-key", "--project", PRJ_A, "--identity", CTRL, "--version", str(latest["version"]),
+              "--reason", "exercise: compromise of the latest key")
+        refused("revoked_latest_key_cannot_sign", lambda: path(PRJ_A)[0].produce(evidence(PRJ_A, 11)), Exception)
+        stop(proc)
+        before = records()
+        proc, ready3 = start(state)
+        cell("restart_never_restores_signing_after_revocation",
+             records() == before and f"{CTRL}@{PRJ_A}" in ready3["without_active_key"]
+             and not any((r["project_id"], r["identity"], r["status"]) == (PRJ_A, CTRL, "ACTIVE") for r in records()),
+             {"without_active_key": ready3["without_active_key"], "versions": len(before)})
+        refused("restarted_signer_refuses_without_explicit_rotation",
+                lambda: path(PRJ_A)[0].produce(evidence(PRJ_A, 12)), Exception)
+        refused("revoked_latest_key_evidence_rejected_by_deployed_path",
+                lambda: store(PRJ_A).append_evidence(e4), Exception)
+        recovered = admin(state, "rotate", "--project", PRJ_A, "--identity", CTRL)
+        e5 = path(PRJ_A)[0].produce(evidence(PRJ_A, 13))
+        store(PRJ_A).append_evidence(e5)
+        cell("explicit_rotation_restores_signing", e5["signatures"][0]["keyid"] == recovered["keyid"]
+             and recovered["version"] == latest["version"] + 1, recovered["version"])
     except Exception as e:  # noqa: BLE001 - the report records the failure; the exit status says FAIL
         report["error"] = f"{type(e).__name__}: {e}"
     finally:

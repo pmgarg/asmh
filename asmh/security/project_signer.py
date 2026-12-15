@@ -137,20 +137,24 @@ class ProjectKeyring:
         return e
 
     def ensure(self, project: str, identity: str) -> dict[str, Any]:
-        """The ACTIVE key of (project, identity), created on first use."""
+        """The ACTIVE key of (project, identity). A key is created automatically only for a (project, identity) with
+        no key history at all. Once any version exists, signing authority comes back only through an explicit
+        `rotate` by the signer's operator (re-review CP17-04): a restart never restores it after the latest key was
+        revoked or retired, and a retired project never gets a key again."""
         _check_project(project)
         if identity not in accepted_identities():
             raise PolicyDenied(f"no signing key for identity {identity!r}")
         with self._locked() as entries:
             if self.retired(project):
                 raise Unavailable(f"project {project} is retired: no signing key is made for it")
-            act = [e for e in entries if (e["project_id"], e["identity"], e["status"]) == (project, identity, "ACTIVE")]
+            mine = [e for e in entries if (e["project_id"], e["identity"]) == (project, identity)]
+            act = [e for e in mine if e["status"] == "ACTIVE"]
             if act:
                 return dict(act[0])
-            if any((e["project_id"], e["identity"], e["status"]) == (project, identity, "REVOKED") for e in entries) \
-                    and not any((e["project_id"], e["identity"]) == (project, identity) and e["status"] != "REVOKED"
-                                for e in entries):
-                raise Unavailable(f"{identity} in {project}: the key was revoked; rotate to issue a new one")
+            if mine:
+                raise Unavailable(f"{identity} in {project} has no active key (latest v{max(e['version'] for e in mine)} "
+                                  f"is {max(mine, key=lambda e: e['version'])['status']}): only an explicit rotation "
+                                  "by the signer's operator issues a new one")
             return dict(self._new(entries, project, identity))
 
     def active(self, project: str, identity: str) -> tuple[CosignKeySigner, dict[str, Any]]:

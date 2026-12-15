@@ -164,7 +164,9 @@ class Conductor:
                  provenance: Callable[[str], Mapping[str, str]] | None = None,
                  clock: Callable[[], datetime] | None = None,
                  protected_sources: Mapping[str, Any] | None = None,
-                 authorization: Any = None, authority: Callable[[], list[str]] | None = None):
+                 authorization: Any = None, authority: Callable[[], list[str]] | None = None,
+                 protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
+                 execution_of: Callable[[], Mapping[str, Any]] | None = None):
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -193,12 +195,19 @@ class Conductor:
         # (asmh.evals.results.authorize_qualified_trial) and `authority`, which re-establishes it against the CURRENT
         # protocol and key register (TrialAuthorization.recheck) and returns why it no longer holds. It is checked
         # before any work, before every round and before DONE.
+        # CP17-06 (checkpoint 17 review): the recheck is DERIVED from the verified authorization itself
+        # (`authorization.recheck(protocol_of(), trust_of())`: the current protocol and key register), never only a
+        # supplied callback, which may add problems but cannot replace it; and `execution_of()` (the composed runtime's
+        # observed candidate, environment, arm configuration, runtime qualification and budget cap) must stay eligible
+        # under it (results.execution_eligibility_problems) at the same boundaries.
         self.authorization, self.authority = authorization, authority
+        self.protocol_of, self.trust_of, self.execution_of = protocol_of, trust_of, execution_of
 
     # ------------------------------------------------------------------------------------------------ the loop
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
+        self._eligible_to_start()
         self._declare_protected_inputs()
         self._authorize()
         lim = self._durable_limits()
@@ -276,9 +285,38 @@ class Conductor:
         qualify). Checked before every round and before DONE, so nothing more is spent once it is withdrawn."""
         if not self._registered_trial():
             return []
-        if self.authority is None:
-            return ["no authority recheck composed for a registered trial (CP16-03)"]
-        return list(self.authority())
+        a = self.authorization
+        if a is None or self.protocol_of is None or self.trust_of is None or self.execution_of is None:
+            return ["no authority recheck derived from the verified authorization (protocol, key register and "
+                    "observed execution) composed for a registered trial (CP17-06)"]
+        from asmh.evals.results import execution_eligibility_problems
+        out = list(a.recheck(self.protocol_of(), self.trust_of()))
+        out += execution_eligibility_problems(a, self.execution_of())
+        if self.authority is not None:              # an extra composed check may add problems, never remove them
+            out += list(self.authority())
+        return out
+
+    def _eligible_to_start(self) -> None:
+        """CP17-06, before anything of a registered trial is declared, committed or spent: its authority recheck is
+        composed from the verified authorization, holds now (protocol, keys, observed candidate, environment, arm
+        configuration, runtime qualification and budget), and its protected-input sources are given (a registered
+        trial with incomplete protected sources never consumes resources as if it were qualified)."""
+        if not self._registered_trial():
+            return
+        a = self.authorization
+        if a is None or not getattr(a, "verified", False) or None in (self.protocol_of, self.trust_of, self.execution_of):
+            raise PolicyDenied(f"registered trial project {self.project_id}: no verified trial authorization and "
+                               f"authority recheck (CP16-03, CP17-06): nothing runs")
+        lim = self._limits_record()
+        if lim is not None and thaw(lim.data).get("outcome") in FINAL_OUTCOMES:
+            return                        # a restart of an ended trial only reports its kept outcome: nothing runs
+        problems = self.authority_problems()
+        if problems:
+            raise PolicyDenied(f"trial {a.trial_id} is no longer authorised: nothing runs (CP16-03, CP17-06)",
+                               issues=problems)
+        if self.protected_sources is None:
+            raise PolicyDenied(f"registered trial project {self.project_id}: no protected-input sources to declare "
+                               f"from (CP17-06, CP16-06): nothing runs")
 
     def _registered_trial(self) -> bool:
         return hasattr(self.cp, "engine") and self._registered()
@@ -291,9 +329,9 @@ class Conductor:
         if not self._registered_trial():
             return
         a = self.authorization
-        if a is None or not getattr(a, "verified", False) or self.authority is None:
+        if a is None or not getattr(a, "verified", False) or None in (self.protocol_of, self.trust_of, self.execution_of):
             raise PolicyDenied(f"registered trial project {self.project_id}: no verified trial authorization and "
-                               f"authority recheck (CP16-03): nothing runs")
+                               f"authority recheck (CP16-03, CP17-06): nothing runs")
         with self.cp.store.read() as u:
             p = u.projections.get("project", self.project_id)
             cur = u.projections.get(f"record:{AUTHORIZATION_RECORD}", self.project_id)
@@ -324,8 +362,12 @@ class Conductor:
         restart with the same records changes nothing; a different declaration after the trial started is refused."""
         if self.protected_sources is None:
             return
+        # CP17-05: a registered trial's declaration is bound to exactly its verified authorization
+        sources = dict(self.protected_sources)
+        if self.authorization is not None:      # the conductor's own verified authorization, never another one
+            sources["authorization"] = self.authorization
         self.protected = declare_protected_inputs_from_records(self.cp.engine, self.project_id, actor=CONDUCTOR,
-                                                               **self.protected_sources)
+                                                               **sources)
 
     def trial_started_at(self) -> datetime | None:
         """When the trial began, from committed state: the time of the project's first event."""

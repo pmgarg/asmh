@@ -150,7 +150,8 @@ QENV = "sha256:" + "e" * 64
 
 def _run(conclusion="success", commit=CAND["commit"], path=".github/workflows/qualify-slice.yml", rid=42):
     return {"id": rid, "html_url": f"https://github.com/pmgarg/asmh/actions/runs/{rid}", "status": "completed",
-            "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": "pmgarg/asmh"}}
+            "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": "pmgarg/asmh"},
+            "event": "workflow_dispatch", "run_attempt": 1}
 
 
 def _protocol():
@@ -169,16 +170,23 @@ def _archive(report: dict) -> tuple[bytes, dict]:
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("qualification-report.json", json.dumps(report))
     data = buf.getvalue()
-    return data, {"id": 9, "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "workflow_run": {"id": 42}}
+    from asmh.evals.protocol import qualification_artifact_name
+    return data, {"id": 9, "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "workflow_run": {"id": 42},
+                  "name": qualification_artifact_name(report.get("slice_id"), report.get("item")), "expired": False}
 
 
 def _report(arms_env=QENV, **over):
-    from asmh.evals.protocol import QUALIFICATION_REPORT_FORMAT, _slice_arms
+    from asmh.evals.protocol import QUALIFICATION_REPORT_FORMAT, _slice_arms, slice_configuration_digest
+    from tests.dev.test_vertical_slice_protocol import PREREG, configurations
     p, sid, item = _protocol()
+    confs = configurations(p, p["slices"][0])
     rep = {"format": QUALIFICATION_REPORT_FORMAT, "protocol_digest": protocol_digest(p), "slice_id": sid, "item": item,
-           "candidate": CAND, "environment_digest": QENV,
-           "producer": {"workflow": ".github/workflows/qualify-slice.yml", "job": "qualify", "run_id": 42},
-           "observations": {"recomputed_environment_digest": QENV,
+           "candidate": CAND, "environment_digest": QENV, "preregistration_digest": PREREG,
+           "configuration_digest": slice_configuration_digest(p, sid, confs),
+           "producer": {"workflow": ".github/workflows/qualify-slice.yml", "job": "qualify", "run_id": 42,
+                        "run_attempt": 1},
+           "observations": {"recomputed_environment_digest": QENV, "preregistered_environment_digest": QENV,
+                            "configurations": confs,
                             "arm_environments": {a: arms_env for a in _slice_arms(p, p["slices"][0])}}}
     rep.update(over)
     return rep
@@ -213,7 +221,8 @@ def test_the_evaluation_service_generates_qualification_evidence_from_the_produc
     assert rec["body"]["result"] == result and rec["body"]["source"]["kind"] == "PRODUCER_REPORT"
     ref = record_digest(rec["body"])
     store = {ref: rec, record_digest(rep): rep}
-    kw = dict(protocol=protocol_digest(p), slice_id=sid, item=item, candidate=CAND, environment=QENV, protocol_doc=p)
+    kw = dict(protocol=protocol_digest(p), slice_id=sid, item=item, candidate=CAND, environment=QENV, protocol_doc=p,
+              configuration=rec["body"]["configuration_digest"])
     assert _resolves(store.get, ref, env["trust"], result=result, **kw) == \
         ("asmh-evaluation-runner", rec["signer"]["key_id"])
     other = "FAIL" if result == "PASS" else "PASS"
@@ -228,9 +237,13 @@ def test_the_evaluation_service_generates_qualification_evidence_from_the_produc
     ("another repository", dict(run={**_run(), "repository": {"full_name": "someone/else"}})),
     ("unrelated workflow", dict(run=_run(path=".github/workflows/ci.yml"))),
     ("archive is not the artifact", dict(archive=b"PK not the archive")),
-    ("artifact of another run", dict(art={"id": 9, "digest": "sha256:" + "0" * 64, "workflow_run": {"id": 41}})),
+    ("artifact of another run", dict(art={**_archive(_report())[1], "workflow_run": {"id": 41}})),
+    ("artifact of another item", dict(art={**_archive(_report())[1], "name": "qualification-report-SLICE-1-x"})),
+    ("failed producer run", dict(run=_run(conclusion="failure"))),
+    ("push-triggered run", dict(run={**_run(), "event": "push"})),
     ("report of another producer", dict(report=_report(producer={"workflow": ".github/workflows/ci.yml",
-                                                                 "job": "python", "run_id": 42}))),
+                                                                 "job": "python", "run_id": 42, "run_attempt": 1}))),
+    ("report without preregistration binding", dict(report=_report(preregistration_digest=None))),
     ("owner key", dict(cred="owner.cred")),
 ])
 def test_qualification_evidence_is_refused_for_anything_but_the_items_own_producer_run(env, why, kw):

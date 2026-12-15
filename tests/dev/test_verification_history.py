@@ -178,3 +178,62 @@ def test_an_attempt_that_never_executed_is_listed_but_carries_no_execution(tmp_p
     h = history(f)
     assert f"attempt:{a}" not in h["detail"] and [x["status"] for x in h["attempts"]][0] == "NOT_EXECUTED"
     assert set(v for k, v in h["detail"].items()) == {"CONTAINER_NOT_MICROVM"}
+
+
+@needs_grader
+def test_an_aborted_attempt_declaring_microvm_without_a_registered_executor_is_unauthenticated(tmp_path, signing):
+    """Checkpoint 17 review CP17-02: on main f1704c8 `_attempt_isolation` returned an ABORTED attempt's OWN declared
+    isolation when no executor identity was registered for its environment (registered UNDECLARED), so an aborted
+    attempt naming {"isolation": "MICROVM"} counted as MICROVM. The class now comes only from the registered identity:
+    an executed or possibly executed attempt with an unregistered executor is unauthenticated, and only a proven
+    NOT_EXECUTED attempt carries no isolation."""
+    f = Flow(tmp_path, signing)
+    clock = lambda: "2026-12-14T20:00:00Z"                                   # noqa: E731
+    a = start_attempt(f.e, f.prj, subject={"kind": "task", "id": f.task}, run_id="run_a", candidate="c" * 40,
+                      clock=clock)
+    finish_attempt(f.e, f.prj, a, "ABORTED", clock=clock, reason="verifier raised after launch",
+                   executor={"executor": "unregistered-firecracker", "isolation": "MICROVM", "kernel": "k" * 8})
+    (rec,) = [x for x in V.attempts_of(f.e, f.prj) if x["id"] == a]
+    assert rec["problems"] == [] and rec["data"]["isolation"] == "MICROVM"          # well-formed and declares MICROVM
+    assert V.isolation_of(f.e, f.prj, rec["data"]["environment_digest"]) == "UNDECLARED"
+    cls = history(f)["detail"][f"attempt:{a}"]
+    assert cls.startswith("UNAUTHENTICATED") and "no registered identity" in cls, cls
+    # the same declaration on an EXECUTED attempt is refused the same way (no class from the declaration alone)
+    b = start_attempt(f.e, f.prj, subject={"kind": "task", "id": f.task}, run_id="run_a", candidate="c" * 40,
+                      clock=clock)
+    finish_attempt(f.e, f.prj, b, "EXECUTED", clock=clock, outcome="PASS", evidence_ids={},
+                   executor={"executor": "unregistered-firecracker", "isolation": "MICROVM", "kernel": "k" * 8})
+    assert history(f)["detail"][f"attempt:{b}"].startswith("UNAUTHENTICATED")
+
+
+@needs_grader
+def test_attempt_evidence_of_another_candidate_or_obligation_is_refused(tmp_path, signing):
+    """CP17-02: historical signed evidence is bound to the exact attempt: its project, candidate and environment (and
+    its obligation where the record names one, K5 obligation_id). A real record claimed by an attempt of ANOTHER
+    candidate is unauthenticated even when the original attempt no longer claims it."""
+    f = Flow(tmp_path, signing)
+    f.verify(tmp_path)
+    real = next(iter(V.attempts_of(f.e, f.prj)))
+    clock = lambda: "2026-12-14T20:00:00Z"                                   # noqa: E731
+    (ob, eid), = list(real["data"]["evidence_ids"].items())[:1]
+    other = start_attempt(f.e, f.prj, subject={"kind": "task", "id": f.task}, run_id="run_b", candidate="d" * 40,
+                          clock=clock)
+    finish_attempt(f.e, f.prj, other, "EXECUTED", clock=clock, outcome="PASS", executor=real["data"]["executor"],
+                   evidence_ids={ob: eid})
+    det = history(f)["detail"]
+    assert "binds candidate" in det[f"attempt:{other}"], det[f"attempt:{other}"]
+
+
+def test_signed_evidence_binds_an_attempt_only_through_its_own_signed_obligation():
+    """CP17-02 (D cp24e signs obligation_id into every evidence record): evidence naming no obligation, or another
+    one, binds no attempt; so does evidence of another project, environment or candidate."""
+    from asmh.evals.results import _evidence_binding_problem as bind
+    rec = {"project_id": "prj_a", "environment_digest": "sha256:" + "e" * 64, "obligation_id": "obl_1",
+           "subject": {"source_commit": "c" * 40}}
+    kw = dict(project_id="prj_a", obligation_id="obl_1", env="sha256:" + "e" * 64, candidate="c" * 40)
+    assert bind(rec, **kw) is None
+    assert "names no obligation" in bind({k: v for k, v in rec.items() if k != "obligation_id"}, **kw)
+    assert "obligation obl_2" in bind({**rec, "obligation_id": "obl_2"}, **kw)
+    assert "project" in bind({**rec, "project_id": "prj_b"}, **kw)
+    assert "environment" in bind({**rec, "environment_digest": "sha256:" + "f" * 64}, **kw)
+    assert "candidate" in bind({**rec, "subject": {"source_commit": "d" * 40}}, **kw)

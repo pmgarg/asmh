@@ -1,6 +1,8 @@
-"""Checkpoint 16 review CP16-02: the registered qualification producer (tools/qualify_slice.py) observes each SLICE-1
-item and writes a report the item's predicate judges; nothing in it states a verdict. Synthetic development fixtures
-only (fake artefact files, a synthetic variant store): never the evaluator's real held-out variants."""
+"""Checkpoint 16 review CP16-02 and checkpoint 17 CP17-03: the registered qualification producer
+(tools/qualify_slice.py) observes each SLICE-1 item on the arm configurations of the owner's SIGNED batch
+preregistration (authenticated against the reviewer register, made for this checkout; nothing defaulted) and writes a
+report the item's predicate judges; nothing in it states a verdict. Synthetic development fixtures only (fake artefact
+files, synthetic keys, a synthetic variant store): never the evaluator's real held-out variants."""
 from __future__ import annotations
 
 import os
@@ -11,12 +13,17 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import record_digest
-from asmh.evals.protocol import qualification_report_verdict
-from tests.dev.test_vertical_slice_protocol import _ready, configurations, proto
+from asmh.evals.protocol import qualification_report_verdict, slice_configuration_digest
+from tests.dev.test_vertical_slice_protocol import _ready, proto, trust
+from tests.dev import test_trial_results as TR
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import qualify_slice as Q  # noqa: E402
+
+
+def _git(*a):
+    return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
@@ -29,7 +36,8 @@ def world(tmp_path, monkeypatch):
     rootfs.write_bytes(b"synthetic rootfs")
     pins = (Q.file_sha256(str(art / "firecracker")), Q.file_sha256(str(art / "vmlinux")))
     monkeypatch.setattr(Q, "_pins", lambda: pins)                   # the synthetic artefacts stand for the pins
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(Q, "_trust", lambda register: trust())      # the synthetic owner key stands for the register
+    head = _git("rev-parse", "HEAD")
     for k, v in {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "qualify", "GITHUB_SHA": head}.items():
         monkeypatch.setenv(k, v)
     p = _ready(proto())
@@ -37,30 +45,101 @@ def world(tmp_path, monkeypatch):
     return p, s, art, rootfs, tmp_path
 
 
-def _report(world, item, **kw):
+def prereg(world, edit=None, **kw):
+    """The owner's signed SLICE-1 batch preregistration, for this checkout and the synthetic environment."""
     p, s, art, rootfs, _ = world
-    args = dict(artefacts=art, rootfs=rootfs, configurations=configurations(p, s), variants_dir=None,
-                builder_roots=[])
+    env = Q.environment(art, rootfs).digest()
+
+    def bind(b):
+        b.update(harness_candidate={"commit": _git("rev-parse", "HEAD"), "tree": _git("rev-parse", "HEAD^{tree}")},
+                 environment_digest=env)
+        if edit:
+            edit(b)
+    return TR.prereg(p, ("SLICE-1",), edit=bind, **kw)
+
+
+def _report(world, item, pre=None, **kw):
+    p, s, art, rootfs, _ = world
+    args = dict(artefacts=art, rootfs=rootfs, variants_dir=None, builder_roots=[])
     args.update(kw)
-    return Q.report(p, s["id"], item, **args)
+    return Q.report(p, s["id"], item, preregistration=pre or prereg(world), **args)
 
 
-def test_benchmark_environment_is_recomputed_for_every_arm_from_the_artefacts(world):
+def _reconfigure(arm, **settings):
+    from asmh.evals.results import arm_configuration
+
+    def edit(b):
+        c = b["arm_configurations"][arm]
+        b["arm_configurations"][arm] = arm_configuration({**c["settings"], **settings}, model_id=c["model_id"])
+    return edit
+
+
+def test_benchmark_environment_is_recomputed_for_every_preregistered_arm_from_the_artefacts(world):
     p, s, art, rootfs, _ = world
-    confs = {a: {} for a in Q._slice_arms(p, s)}
-    rep = _report(world, "benchmark-environment", configurations=confs)
+    rep = _report(world, "benchmark-environment")
     assert rep["producer"]["run_id"] == 4242 and rep["candidate"]["commit"] == os.environ["GITHUB_SHA"]
     assert rep["environment_digest"] == rep["observations"]["recomputed_environment_digest"]
+    assert rep["configuration_digest"] == slice_configuration_digest(p, s["id"], rep["observations"]["configurations"])
     assert qualification_report_verdict(p, s["id"], "benchmark-environment", rep) == ("PASS", "")
-    confs["E"] = {"environment": {"mem_mib": 4096}}                       # one arm boots a bigger VM
-    rep = _report(world, "benchmark-environment", configurations=confs)
+    big = prereg(world, _reconfigure("E", environment={"mem_mib": 4096}))      # one arm boots a bigger VM
+    rep = _report(world, "benchmark-environment", big)
     assert qualification_report_verdict(p, s["id"], "benchmark-environment", rep)[0] == "FAIL"
-    confs.pop("E")                                                       # an arm the producer never observed
-    rep = _report(world, "benchmark-environment", configurations=confs)
+    other_env = prereg(world, lambda b: b.update(environment_digest="sha256:" + "6" * 64))
+    rep = _report(world, "benchmark-environment", other_env)       # not the environment the owner preregistered
     assert qualification_report_verdict(p, s["id"], "benchmark-environment", rep)[0] == "FAIL"
     (art / "vmlinux").write_bytes(b"another kernel")                     # not the pinned artefact
     with pytest.raises(SystemExit, match="pinned"):
-        _report(world, "benchmark-environment", configurations=confs)
+        _report(world, "benchmark-environment")
+
+
+@pytest.mark.parametrize("why, kw, match", [
+    ("an arm without a preregistered configuration", dict(edit=lambda b: b["arm_configurations"].pop("E")),
+     "preregistration refused"),
+    ("a preregistration for another harness candidate",
+     dict(edit=lambda b: b.update(harness_candidate={"commit": "c3" * 20, "tree": "d4" * 20})), "not this checkout"),
+    ("an ablation below the mandatory minimum",
+     dict(edit=lambda b: b["arm_configurations"]["F-minus-planning"].update(controls=["sandbox"])),
+     "preregistration refused"),
+    ("signed by someone who is not the owner approver", dict(signer=("Mallory", "EVALUATION_SERVICE")),
+     "preregistration refused"),
+    ("changed after the owner signed it",
+     dict(after_sign=lambda b: b["arm_configurations"]["F"]["settings"].update(planning="basic")),
+     "preregistration refused"),
+])
+def test_configurations_come_only_from_the_authenticated_preregistration_of_this_checkout(world, why, kw, match):
+    """CP17-03 items 1-2: missing, unauthenticated, altered or other-candidate configurations are refused."""
+    with pytest.raises(SystemExit, match=match):
+        _report(world, "ablation-control-equivalence", prereg(world, **kw))
+
+
+class FakeMicrovm:
+    """Stands for B's MicrovmRuntime on a machine without KVM: nothing boots; the probe's verdict comes from the real
+    flags C's agent_run_launch computes on the real evaluation adapter (B's exposure_problems over them)."""
+    KIND = "microvm"
+
+    def __init__(self, artefacts, runs_root):
+        self.runs_root = runs_root
+
+
+def fake_probe(boots):
+    from asmh.security.agent_vm import exposed_host_paths, exposure_problems, parse_flags
+
+    def probe(rt, image, flags, *, canary, timeout=900):
+        assert canary.is_file() and canary.parent.name == "evaluator-store"       # planted in the store
+        probs = exposure_problems(exposed_host_paths(parse_flags(flags)), canary.parent)
+        boots.append((image, list(flags)))
+        return {"completed": True, "reachable": bool(probs), "hits": ["/x"] if probs else [], "scanned": 100,
+                "exit": 0, "exposure_problems": probs}
+    return probe
+
+
+@pytest.fixture
+def no_kvm(monkeypatch):
+    import asmh.security.api as sec
+    boots = []
+    monkeypatch.setattr(sec, "MicrovmRuntime", FakeMicrovm)
+    monkeypatch.setattr(sec, "probe_store_unreachable", fake_probe(boots))
+    return boots
 
 
 def _variants(root: Path, s: dict, mode=0o700) -> Path:
@@ -75,12 +154,13 @@ def _variants(root: Path, s: dict, mode=0o700) -> Path:
     return store
 
 
-def test_hidden_variants_are_digested_in_the_evaluator_store_and_must_equal_the_registered_digest(world):
+def test_hidden_variants_are_digested_in_the_evaluator_store_and_must_equal_the_registered_digest(world, no_kvm):
     p, s, art, rootfs, tmp = world
     store = _variants(tmp, s)
     rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"])
     obs = rep["observations"]
     assert obs["evaluator_controlled"] is True and obs["builder_readable"] is False
+    assert not [x for x in store.iterdir() if x.name.startswith(".asmh-store-canary")]      # canary removed
     assert all(v.startswith("sha256:") for v in obs["variants"].values())       # digests only, no content
     assert "synthetic variant" not in str(rep)
     assert qualification_report_verdict(p, s["id"], "hidden-variants-frozen", rep)[0] == "FAIL"   # not registered
@@ -100,14 +180,12 @@ def test_hidden_variants_are_digested_in_the_evaluator_store_and_must_equal_the_
         world, "hidden-variants-frozen", variants_dir=store, builder_roots=[]))[0] == "FAIL"
 
 
-def test_ablation_equivalence_reads_the_arm_configurations(world):
+def test_ablation_equivalence_reads_the_preregistered_arm_configurations(world):
     p, s, *_ = world
-    confs = configurations(p, s)
-    rep = _report(world, "ablation-control-equivalence", configurations=confs)
+    rep = _report(world, "ablation-control-equivalence")
     assert qualification_report_verdict(p, s["id"], "ablation-control-equivalence", rep) == ("PASS", "")
-    confs["F-minus-planning"]["controls"] = ["sandbox"]                     # a mandatory control dropped
-    rep = _report(world, "ablation-control-equivalence", configurations=confs)
-    assert qualification_report_verdict(p, s["id"], "ablation-control-equivalence", rep)[0] == "FAIL"
+    assert sorted(rep["observations"]["configurations"]) == Q._slice_arms(p, s)
+    assert rep["preregistration_digest"].startswith("sha256:")
 
 
 def test_the_producer_runs_only_as_the_registered_job_on_its_own_checkout(world, monkeypatch):
@@ -123,3 +201,42 @@ def test_the_producer_runs_only_as_the_registered_job_on_its_own_checkout(world,
         _report(world, "pinned-offline-build")
     rep = _report(world, "benchmark-environment")
     assert "verdict" not in rep and record_digest(rep).startswith("sha256:")
+
+
+def test_the_store_probe_boots_every_agent_run_kind_with_the_evaluation_adapters_real_flags(world, no_kvm):
+    """CP17-03 item 3: one boot per kind of agent run (exactly protocol.builder_run_cells), each with the image and
+    flags C's agent_run_launch computes on PiTrial(evaluation=True)'s adapter, plus a control boot that mounts the
+    store and must find it. Here the store is outside every run's mounts, so every cell is unreachable."""
+    from asmh.evals.protocol import builder_run_cells
+    p, s, art, rootfs, tmp = world
+    store = _variants(tmp, s)
+    probe = Q.store_probe(store, artefacts=art, image="asmh-pi-runtime:dev")
+    assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells()
+    booted = [c for c in probe["cells"].values() if "not_launchable" not in c]
+    assert len(booted) >= 8 and all(not c["reachable"] and not c["exposure_problems"] for c in booted)
+    assert probe["control"]["reachable"] and probe["control"]["exposure_problems"]
+    assert len(no_kvm) == len(booted) + 1 and all(img == "asmh-pi-runtime:dev" for img, _ in no_kvm)
+    assert any("/assurance" in " ".join(f) for _, f in no_kvm)                    # the test author's store profile
+    assert not [x for x in store.iterdir() if x.name.startswith(".asmh-store-canary")]
+
+
+def test_a_store_inside_an_agent_runs_mounts_fails_hidden_variants_frozen(world, no_kvm, monkeypatch):
+    """A store placed where an agent run's flags mount it (here: under the runs' workspace root) is found reachable
+    and mounted, whatever its permissions say, and the item FAILs."""
+    import asmh.adapters.api as adapters
+    from asmh.evals.protocol import qualification_report_verdict as verdict
+    p, s, art, rootfs, tmp = world
+    store = _variants(tmp, s)
+    real = adapters.agent_run_launch
+
+    def leaky(kind, **kw):                       # an adapter whose builder runs also mount the evaluator's store
+        image, flags = real(kind, **kw)
+        return image, flags + (["-v", f"{store}:/opt/x:ro"] if kind == "IMPLEMENTATION" else [])
+    monkeypatch.setattr(adapters, "agent_run_launch", leaky)
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"])
+    s["hidden_variants"] = {"status": "FROZEN", "digest": rep["observations"]["frozen_digest"]}
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"])
+    cell = rep["observations"]["store_probe"]["cells"]["IMPLEMENTATION"]
+    assert cell["reachable"] and cell["exposure_problems"]
+    ok, why = verdict(p, s["id"], "hidden-variants-frozen", rep)
+    assert ok == "FAIL" and "IMPLEMENTATION" in why
