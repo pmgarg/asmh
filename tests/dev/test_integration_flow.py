@@ -306,6 +306,7 @@ def discovery_report(project_id):
     from asmh.req.api import request_ref_for
     r = json.loads((ROOT / "asmh/schemas/examples/artifacts/discovery-report/valid-full.json").read_text())
     r.update(project_id=project_id, request_ref=request_ref_for(*project_request(project_id)),
+             produced_by={"principal": r["produced_by"]["principal"]},   # the example's placeholder run/task ids
              users=[{"persona": "manager", "goals": ["approve fast"], "pains": ["email"]}],
              journeys=[{"id": "J1", "persona": "manager", "steps": ["open", "approve"], "success_signal": "approved"}],
              success_metrics=[{"id": "M1", "metric": "approval time", "target": "< 1 day", "measurement": "audit"}],
@@ -379,6 +380,12 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     its own tier-2 obligation (each realiser covered, SR-01 JOINT), in one implementation step."""
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     crits = p.criteria()
+    rid = sorted(crits)[0].rsplit(".", 1)[0]
+    with p.store.read() as u:
+        req = u.projections.get("requirement", rid)
+    # each node names a real requirement of the project (C's id_refs refuses the example's placeholder as dangling)
+    base["nodes"] = [dict(n, requirement={**n["requirement"], "id": rid, "version": req.data.get("version", req.version)})
+                     for n in base["nodes"]]
     iface, ob = base["interfaces"][0], base["test_obligations"][0]
     if kind:                                 # a read-only operation of the given kind (GET: no durable state)
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="GET /add"),
