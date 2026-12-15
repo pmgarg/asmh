@@ -11,7 +11,8 @@ or restated it as open) or NOT_RESTATED (raised or open earlier, then neither cl
 not closure). Builder status is the owner's claim: CORRECTED (awaiting review), IN_PROGRESS, NOT_STARTED, DEFERRED
 (names the story or CR that carries it). The checker refuses an entry whose code path or test does not exist, a
 CORRECTED entry without a negative test, and a CORRECTED entry with neither production evidence nor a stated
-limitation saying why there is none. A finding with no entry is listed as MISSING.
+limitation saying why there is none. A finding with no entry is listed as MISSING. A finding owned by several
+workstreams may have one entry per owner file; its builder status is the least advanced part.
 
   python tools/finding_register.py [--out-dir candidates/integration]   # writes phase1-finding-register.{md,json}
   python tools/finding_register.py --check                               # exit 1 on any problem or MISSING entry
@@ -28,6 +29,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIR = ROOT / "candidates/integration/findings"
 BUILDER = ("CORRECTED", "IN_PROGRESS", "NOT_STARTED", "DEFERRED")
+# A finding owned by several workstreams may carry one entry per owner file (its part); the row's builder status is
+# the least advanced part, so one owner's CORRECTED never hides another owner's open part.
+PROGRESS = {"NOT_STARTED": 0, "IN_PROGRESS": 1, "DEFERRED": 2, "CORRECTED": 3}
 EVIDENCE_KINDS = ("COMPOSED_TEST", "CI", "KVM", "REAL_MODEL", "DOCUMENT")
 RUN = re.compile(r"^https://github\.com/pmgarg/asmh/actions/runs/\d+(/job/\d+)?$")
 
@@ -111,28 +115,46 @@ def entry_problems(e: dict, root: Path = ROOT) -> list[str]:
     return out
 
 
+def merge_parts(parts: list[dict]) -> dict:
+    """One row from the owners' entries for a finding (one entry per owner file)."""
+    if len(parts) == 1:
+        return {k: v for k, v in parts[0].items() if k not in ("id", "_file")} | {"source": parts[0]["_file"]}
+    tag = lambda e, k: f"[{e['_file']}] {e.get(k, '')}"  # noqa: E731
+    row: dict = {"builder_status": min((e["builder_status"] for e in parts), key=lambda b: PROGRESS.get(b, -1)),
+                 "title": " / ".join(tag(e, "title") for e in parts),
+                 "owners": sorted({o for e in parts for o in e.get("owners", [])}),
+                 "root_cause": " ".join(tag(e, "root_cause") for e in parts),
+                 "correction": " ".join(tag(e, "correction") for e in parts),
+                 "parts": [{"source": e["_file"], "builder_status": e["builder_status"]} for e in parts],
+                 "source": ", ".join(e["_file"] for e in parts)}
+    for k in ("code", "negative_tests", "positive_tests", "production_evidence", "limitations", "carried_by"):
+        vals = [v for e in parts for v in (e.get(k) if isinstance(e.get(k), list) else
+                                           ([e[k]] if e.get(k) else []))]
+        if vals:
+            row[k] = vals
+    return row
+
+
 def load(d: Path = DIR, root: Path = ROOT) -> tuple[list[dict], list[str]]:
     rs = review_status(reviews(d))
-    entries: dict[str, dict] = {}
+    entries: dict[str, list[dict]] = {}
     problems: list[str] = []
     for f in sorted(d.glob("ws-*.json")):
         for e in json.loads(f.read_text(encoding="utf-8"))["findings"]:
             fid = e.get("id")
-            if fid in entries:
-                problems.append(f"{fid}: entered twice ({entries[fid]['_file']} and {f.name})")
+            if any(x["_file"] == f.name for x in entries.get(fid, [])):
+                problems.append(f"{fid}: entered twice in {f.name}")
                 continue
             if fid not in rs:
                 problems.append(f"{fid}: no review raised it ({f.name})")
             problems += entry_problems(e, root)
-            entries[fid] = {**e, "_file": f.name}
+            entries.setdefault(fid, []).append({**e, "_file": f.name})
     rows = []
     for fid, s in rs.items():
-        e = entries.get(fid)
+        e = merge_parts(entries[fid]) if fid in entries else None
         rows.append({"id": fid, "raised_in": s["raised_in"], "review_status": s.get("status", "OPEN"),
                      "review_at": s.get("at"), "history": s["history"],
-                     **({k: v for k, v in e.items() if k not in ("id", "_file")} if e else
-                        {"builder_status": "MISSING", "title": "", "owners": []}),
-                     "source": e["_file"] if e else None})
+                     **(e or {"builder_status": "MISSING", "title": "", "owners": [], "source": None})})
     for r in rows:
         if r["builder_status"] == "MISSING":
             problems.append(f"{r['id']}: no owner entry")
@@ -164,7 +186,8 @@ def render(rows: list[dict], problems: list[str]) -> str:
             "| Production evidence | Limitations |", "|" + "---|" * 11]
     for r in rows:
         out.append("| " + " | ".join(_cell(x) for x in (
-            r["id"], r["raised_in"], f"{r['review_status']} ({r.get('review_at')})", r["builder_status"],
+            r["id"], r["raised_in"], f"{r['review_status']} ({r.get('review_at')})",
+            [r["builder_status"]] + [f"{p['source']}: {p['builder_status']}" for p in r.get("parts", [])],
             r.get("title"), r.get("owners"), r.get("root_cause"),
             [r.get("correction", "")] + [f"`{c}`" for c in r.get("code", [])],
             r.get("negative_tests", []), r.get("production_evidence", []), r.get("limitations", []))) + " |")

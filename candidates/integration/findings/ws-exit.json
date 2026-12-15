@@ -907,9 +907,10 @@
    ],
    "root_cause": "deliverables, validation, feedback and rework defined per stage ad hoc instead of from one contract",
    "builder_status": "IN_PROGRESS",
-   "correction": "CR-0016 rev 2 (owner approved): record:stage_rework attempt slots keyed (project, kind, slot), expected_version 0 (no duplicates), MAX_REWORK 2 then ESCALATED, durable across restarts and task versions, findings + deliverable version + decision checks carried, rework shares the project budget; C's stage-obligation table (pending compose).",
+   "correction": "CR-0016 rev 2 (owner approved): record:stage_rework attempt slots keyed (project, kind, slot), expected_version 0 (no duplicates), MAX_REWORK 2 then ESCALATED, durable across restarts and task versions, findings + deliverable version + decision checks carried, rework shares the project budget; C's stage-obligation table (composed, cp16b); D's TEST_REVIEW rework part is in ws-d.json.",
    "code": [
-    "asmh/sched/design_stage.py"
+    "asmh/sched/design_stage.py",
+    "asmh/adapters/stages.py"
    ],
    "negative_tests": [
     "tests/dev/test_integration_flow.py::test_the_rework_bound_survives_a_controller_restart",
@@ -939,10 +940,10 @@
     }
    ],
    "limitations": [
-    "DENIED TEST_REVIEW rework (D) and its context row (C) pending.",
+    "C's context row for the TEST_AUTHORING rework is pending.",
     "A real-model run to a verified increment is still outstanding."
    ],
-   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: D)"
+   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27)"
   },
   {
    "id": "CP18-02",
