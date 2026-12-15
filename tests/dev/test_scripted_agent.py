@@ -87,7 +87,7 @@ def _trial(tmp_path, policy_of):
 
     def merge_request(ctx):                      # A/D compose the real merge-request committer; this one records
         merges.append(thaw(ctx.body))
-        return Committed("record:merge_request", f"mr-{ctx.run.run_id}", 1)
+        return Committed("record:merge_request", "art_" + ctx.run.run_id[4:], 1)    # a K5 id, as D's committer
     cs = planner_committers(p.eng, p.leases)
     cs.update(proposal_committers(p.req))
     cs["merge.request"] = merge_request
@@ -204,7 +204,9 @@ def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(d
         ("edit", "app/approve.py", [[1, 1, "def approve(expense):  # manager approval"]]),
         ("view", "app/approve.py"),
         ("shell", "git status --short"),
-        ("text", "done")]                    # the runtime commits the run's changes for its K1 result
+        ("commit", "manager approval"),      # the builder's deliverable (stage obligations: an ACCEPTED merge.request)
+        ("merge.request", None, {"source_branch": f"task/{task_id}", "target_branch": "main", "commit": "{{commit}}"}),
+        ("text", "done")]
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
     t.launcher.launch(run)
@@ -222,7 +224,7 @@ def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(d
                and e.payload.get("run_id") == run]
     asked = [(d["input_redacted"]["action"]["target"], d["decision"]) for d in decided]
     assert asked == [("write_file", "ALLOW"), ("edit_file", "ALLOW"), ("edit_file", "ALLOW"), ("read_file", "ALLOW"),
-                     ("shell", "ALLOW")], asked
+                     ("shell", "ALLOW"), ("shell", "ALLOW")], asked                  # the last one is the commit
     assert thaw(decided[4]["input_redacted"]["action"]["params"]) == {"argv": ["bash", "-c", "git status --short"]}
     assert [thaw(d["input_redacted"]["action"]["params"]) for d in decided[1:3]] == [   # no root in params
         {"path": "app/approve.py", "old": "'APPROVED'", "new": "'APPROVED_BY_MANAGER'"},

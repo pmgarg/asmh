@@ -67,6 +67,25 @@ class RequirementsService:
                            idempotency_key=idempotency_key, data=data)
         return rid
 
+    def revise_draft(self, req_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *,
+                     elicitation_report: Mapping[str, Any] | None = None,
+                     elicitation_ref: Mapping[str, str] | None = None, reports: tuple = ()) -> str:
+        """Replace the content of a DRAFT requirement (CR-0016 revision 2 rework of an ELICITATION run): the same id
+        and version, every check of a new draft applied, the history kept as data events. Only a DRAFT."""
+        p = self.get("requirement", req_id)
+        if p.state != "DRAFT" or p.data.get("project_id") != task["project_id"]:
+            raise ValidationError(f"{req_id} is {p.state}: only a DRAFT requirement of this project is revised")
+        data = records.requirement_draft(req_id=req_id, project_id=task["project_id"], task=task, body=body,
+                                         reports=reports, elicitation_report=elicitation_report,
+                                         elicitation_ref=elicitation_ref, created_at=self.now(),
+                                         version=int(p.data.get("version") or 1))
+        gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on", "elicitation_report")
+                if k in p.data and k not in data]
+        if gone:
+            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")
+        self._put("requirement", req_id, data, "DRAFT requirement revised (rework)")
+        return req_id
+
     def new_version(self, old_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
                     reports: tuple = ()) -> str:
         old = self.get("requirement", old_id)

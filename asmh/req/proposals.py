@@ -7,7 +7,8 @@ and fencing token, proposal-kinds.yaml (role and task kind) and the K6 `proposal
 raised here becomes the REJECTED ack. The committers re-check what is theirs (the proposer pair, body schema,
 project scoping) and never trust agent-supplied identifiers for what they write:
 
-* requirement.draft    -> Requirement in DRAFT (sourcing against the project's submitted elicitation reports); a
+* requirement.draft    -> Requirement in DRAFT (sourcing against the project's submitted elicitation reports); with
+  the title of an agent-made DRAFT of the project it revises that DRAFT in place (same id; rework); a
   draft the automated specification review would fail (criterion lint, vague statement, NON_FUNCTIONAL without
   quality_characteristic and target, a conflict with the drafts already there) is refused with the findings
 * requirement.derive   -> child Requirement in DRAFT (SR-14; derivation_scope review ordered when within scope)
@@ -24,7 +25,7 @@ commits nothing twice.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from asmh.core.api import (
@@ -84,16 +85,30 @@ def is_brownfield(project: Mapping[str, Any]) -> bool:
     return not (project.get("kind") == "GREENFIELD" and not project.get("repository"))
 
 
-def draft_review_problems(svc: Any, project_id: str, body: Mapping[str, Any], *, exclude: str = "") -> list[str]:
+def revisable_draft(drafts: Iterable[Any], title: Any) -> str | None:
+    """The DRAFT requirement a `requirement.draft` with this title revises (CR-0016 revision 2 rework): an agent-made,
+    non-derived DRAFT of the project with the same (normalised) title. None: the proposal drafts a new requirement.
+    PROPOSED and APPROVED requirements are never revised this way (clarify, or a new version through Q01/Q04)."""
+    want = " ".join(str(title or "").lower().split())
+    for p in drafts:
+        d = p.data
+        if (p.state == "DRAFT" and not d.get("derived_from") and (d.get("created_by") or {}).get("kind") == "agent_role"
+                and " ".join(str(d.get("title") or "").lower().split()) == want):
+            return p.entity_id
+    return None
+
+
+def draft_review_problems(svc: Any, project_id: str, body: Mapping[str, Any], *, exclude: Iterable[str] = ()) -> list[str]:
     """What the deterministic specification review (asmh.req.review.check_set, run over the project's DRAFT set by
-    attach_review) newly finds once this draft joins the set: its own criterion lint, vague statement and
-    NON_FUNCTIONAL completeness findings, and conflicts with the drafts already there (same title, same Given/When
-    with another Then). Findings about the elicitation report are not the draft's and are left to the report."""
+    attach_review) newly finds once this draft joins the set (or replaces the draft it revises, in `exclude`): its
+    own criterion lint, vague statement and NON_FUNCTIONAL completeness findings, and conflicts with the other drafts
+    (same title, same Given/When with another Then). Findings about the elicitation report are left to the report."""
     from asmh.req.review import check_set
+    skip = set(exclude)
     with svc.engine.store.read() as u:
         drafts = sorted((p for p in u.projections.list("requirement")
                          if p.data.get("project_id") == project_id and p.state == "DRAFT"
-                         and not p.data.get("derived_from") and p.entity_id != exclude), key=lambda p: p.entity_id)
+                         and not p.data.get("derived_from") and p.entity_id not in skip), key=lambda p: p.entity_id)
     existing = [thaw(p.data) for p in drafts]
     before = set(check_set(existing)["findings"]) if existing else set()
     after = check_set(existing + [{**thaw(body), "id": "this draft"}])["findings"]
@@ -106,7 +121,11 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
     def draft(ctx):
         t = _task(ctx)
         key, seed = _key(ctx, "requirement.draft")
-        review_problems = draft_review_problems(svc, t["project_id"], ctx.body, exclude=stable_id("req", seed))
+        with svc.engine.store.read() as u:
+            target = revisable_draft([p for p in u.projections.list("requirement")
+                                      if p.data.get("project_id") == t["project_id"]], thaw(ctx.body).get("title"))
+        review_problems = draft_review_problems(svc, t["project_id"], ctx.body,
+                                                exclude={stable_id("req", seed), target or ""})
         if review_problems:                     # real-model run 7: the run sees what the spec review would find
             raise ValidationError("the automated specification review (FR-RQ-07) fails on this draft: "
                                   + "; ".join(review_problems[:8])
@@ -115,10 +134,13 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         others = tuple(r["report"] for i, r in _records(svc, ELICITATION_RECORD, t["project_id"])
                        if r.get("task_id") != t["id"])
         latest = mine[-1] if mine else None
-        rid = svc.draft(t, ctx.body, idempotency_key=key, reports=others + tuple(r["report"] for _, r in mine[:-1]),
-                        elicitation_report=latest[1]["report"] if latest else None,
-                        elicitation_ref={"artifact_id": latest[0], "digest": latest[1]["digest"]} if latest else None,
-                        req_id=stable_id("req", seed))
+        kw = {"reports": others + tuple(r["report"] for _, r in mine[:-1]),
+              "elicitation_report": latest[1]["report"] if latest else None,
+              "elicitation_ref": {"artifact_id": latest[0], "digest": latest[1]["digest"]} if latest else None}
+        if target is not None:                   # revises the agent's DRAFT of the same title in place
+            rid = svc.revise_draft(target, t, ctx.body, **kw)
+        else:
+            rid = svc.draft(t, ctx.body, idempotency_key=key, req_id=stable_id("req", seed), **kw)
         svc.attach_review(t["project_id"], report=latest[1]["report"] if latest else None)   # FR-RQ-07, no submit
         return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
 

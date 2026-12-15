@@ -1,0 +1,116 @@
+# Phase 1 workstream C, batch 32: one stage-obligation table for every agent task kind (CP18-01, C items)
+
+On batch 31 (`ff9fa39`, frozen `phase1/ws-c-cp15g`) merged with main `869f81d` (checkpoint 18, PR 55). Checkpoint 18
+review finding CP18-01 (P0, agent correction lifecycle): the completion gate and the instructions were written per
+finding (DISCOVERY, then ELICITATION, ...) and DESIGN had no completion obligation. This batch fixes the class: C items
+1.1-1.4 and 1.7 of `impl/phase1-review/checkpoint-18-corrections-plan.md`. A owns 1.5/1.6 (rework tasks, MAX_REWORK,
+escalation) and the CR text. CR-0016 (original, amendment 1, revision 2) is APPROVED by the owner (01:37 UTC Dec 15)
+and implemented as normative. No story changes state.
+
+## 1.1 The table (`asmh/adapters/stages.py`, exported by `asmh.adapters.api`)
+
+`STAGE_OBLIGATIONS` has one `StageObligation` row per agent task kind (K2 task kinds; VERIFICATION_JOB per K5
+assurance type, `stage_key(task)` = `VERIFICATION_JOB/<assurance_type>`). Columns: deliverables (proposal kinds),
+exact completion condition, deterministic submission checks, feedback point, rework trigger, escalation, independent
+decision. `table_rows()` prints it.
+
+| Kind | Deliverable | Completion | Checks at submit |
+|---|---|---|---|
+| DISCOVERY | discovery_report.submit | ACCEPTED in this run | k5_body, derived_fields, discovery_intake |
+| ELICITATION | elicitation_report.submit | ACCEPTED in this run AND the DRAFT set has no draft-level spec-review finding | k5_body, derived_fields, draft_review, report_review, constraint_entity |
+| RESEARCH | research_plan.update | ACCEPTED in this run | k5_body, derived_fields, research_plan (LLD C09.2 plan_check) |
+| DESIGN | design_compilation.submit | ACCEPTED in this run | k5_body, derived_fields, design_coverage (derive_coverage) |
+| PLANNING | task_graph.update | ACCEPTED in this run | k5_body, planner_admission |
+| IMPLEMENTATION, REPAIR | merge.request | ACCEPTED in this run | k5_body, merge_request |
+| VERIFICATION_JOB/TEST_AUTHORING | protected_test.submit | ACCEPTED in this run | k5_body, protected_test |
+| VERIFICATION_JOB/SEMANTIC_JUDGE, REQUIREMENT_REVIEW | rubric_score.submit | ACCEPTED in this run | k5_body, rubric_score |
+| VERIFICATION_JOB/CLAIM_CHECK | claim_verdict.submit | ACCEPTED in this run | k5_body, claim_verdict |
+| VERIFICATION_JOB/TRACE_DISCOVERY | trace_link.discover | ACCEPTED in this run | k5_body, trace_link |
+| OPERATIONS | none | refused (enabled from phase 6, R31) | - |
+
+* `completion_problem(view, task, run_id)` is the gate (`mw.completion_gate` in `run_result_valid`, R12/T06). A kind
+  with no row, or a disabled row, is REFUSED (never passed). A deliverable counts only if ACCEPTED in this run.
+  `COMPLETION_DELIVERABLES` in runflow is now derived from the table (no second list).
+* Builder and verification kinds keep their existing obligations (CR-0016 rev 2): the gate now enforces them, so a
+  builder run completes only after an ACCEPTED merge.request and a test author only after an ACCEPTED
+  protected_test.submit.
+* RESEARCH (agreed with A): in phase 1 the gate is `research_plan.update`. `research_report.submit` is the C09 pipeline,
+  composed from phase 2; the row's notes say so.
+* The rework/escalation columns state A's mechanism (MAX_REWORK = 2 then ESCALATED; N = 2 refused completions ->
+  OUTPUT_INVALID). Kinds with no independent reopening decision (PLANNING, builders, jobs) say so explicitly.
+
+## 1.2 Instructions from the table
+
+`TaskContext` appends `instruction_lines(task)` to the objective: the completion condition, the checks applied at
+submit (agent-facing text per check, `CHECK_TEXT`) and the independent decision that follows. The per-kind DELIVERABLES
+text now states the research plan rules (DAG; same-depth nodes independent; depth <= 3; exactly one SYNTHESIS node,
+last; every node addresses a declared unknown or rubric id) and the design coverage rules plus the derived status
+values the agent may set (`x-asmh-derived` `agent_may_set`).
+
+## 1.3 In-run deterministic findings for every deliverable
+
+`EngineRunSink._proposal` runs `submission_findings(view, task, kind, body)` before `pipeline.accept` for agent
+runs. Findings give a REJECTED ack listing them (at most 20); nothing is committed; the model sees them as the tool
+result. Human/API submissions are unchanged. Checks:
+
+* `derived_fields`: fields annotated `x-asmh-derived` may only carry the values the schema allows the agent.
+* `research_plan`: project match, duplicate/unknown ids, cycles, rules 1-4 above, duplicate rubric ids, addresses
+  only declared unknowns or rubric ids.
+* `design_coverage`: `asmh.sched.api.derive_coverage` over the approved criteria with alternatives treated as
+  approved (P07 stays strict at the gate); every gap is a finding.
+* `draft_review` / `report_review`: the spec-review findings a draft or a report adds to the DRAFT set.
+* `constraint_entity`: checker names from the K5 constraint entity enum.
+
+## 1.4 DESIGN gate, RESEARCH operation, and ELICITATION rework
+
+* DESIGN completes only with an ACCEPTED design_compilation.submit of the run (was: no obligation).
+* DRAFT revision (A's question): `requirement.draft` with the title of an agent-made, non-derived DRAFT of the project
+  REVISES that draft in place (`asmh.req.api.revisable_draft`, `RequirementsService.revise_draft`): same id, every
+  draft check applied, the set re-reviewed, history kept as data events; dropping optional fields is refused. A
+  PROPOSED or APPROVED requirement is never revised this way (the same title then drafts a new requirement). The
+  ELICITATION instruction says exactly this.
+* SPEC_REVIEW_FAILED rework context: an ELICITATION task whose reason is `{type SPEC_REVIEW_FAILED, record
+  <project>, digest, findings}` gets a pinned DEFECT_REPORT `rework/spec-review/<digest tail>` with the verdicts, the
+  findings, the drafts named in them and how to revise, only if `asmh.sched.api.spec_review_failure(view, pid)`
+  recomputed from committed state gives the same digest. Without that export the item is not shown (fail closed).
+
+## Equivalent-defect search (found while composing the builder deliverable)
+
+The run trajectory (`runflow.trajectory_event`, audited by D's MonitorEnforcer) still used the harness tool names,
+but since batch cp14f Pi's K6 requests name B's registered tools. So `read_file` was recorded as an opaque COMMAND
+(not FILE_READ), and a `shell {argv: [bash, -c, cmd]}` request was recorded with an EMPTY command: the monitor could
+not see what a shell ran. Now registered and harness names are both mapped and the command text comes from argv
+(test_runflow `test_the_trajectory_records_pi_s_registered_tool_requests_as_what_they_do`; the composed Pi test
+asserts FILE_READ / FILE_WRITE / the git command).
+
+## 1.7 Tests
+
+* `tests/dev/test_stage_obligations.py` (48): every K2 kind and assurance type has a row; for every row the gate
+  refuses no deliverable, a rejected one, one from another run and other kinds; unknown/disabled kinds refused;
+  deliverables are offered contract kinds; every check exists; instructions are generated from the row; RESEARCH
+  completes on the plan only; ELICITATION needs a clean draft set; plan-check cases; derived fields; checkers.
+* `test_cr0014_workdir.py::test_a_research_run_completes_in_its_read_only_context_store`: on the real Pi runtime
+  path, a research plan without SYNTHESIS gets a REJECTED ack with the finding, nothing is committed, and the
+  corrected plan completes the run.
+* `test_req_proposals.py`: revise path (same id, re-reviewed; PROPOSED never revised).
+* `test_task_context.py`: SPEC_REVIEW_FAILED context verified against the recomputed failure (copy of A's
+  cp18d function); wrong digest, project or type, or no export: not shown.
+* Builder fixtures now deliver: test_runflow composes a merge.request-only stand-in pipeline and delivers before
+  COMPLETED; the scripted builder and the composed Pi builder (scripted model `fill_sha`) commit and propose
+  merge.request; test committers return K5 ids (`mr-...`/`pt-...` were silently REJECTED before).
+* `tests/dev/stage_fixtures.py`: a research plan that passes plan_check (valid-min examples do not).
+
+## Asks for A
+
+1. Export `spec_review_failure` in `asmh.sched.api` (C reads it with getattr; until then no SPEC_REVIEW_FAILED context).
+2. In A-owned helpers (`test_integration_flow._research_plan` and any research plan sent through proposals) use
+   `tests.dev.stage_fixtures.research_plan_body`; valid-min plans have no SYNTHESIS node and are now refused.
+3. Builder / test-author scripts in A's trials must deliver merge.request / protected_test.submit (ACCEPTED, with K5
+   ids) or the run is refused at completion. `tests/dev/test_composed_crash_drill.py::drive` (A's) needs
+   `deliver(p, run, impl)` from test_runflow before its result post.
+
+## Full suite on this branch (with A's test_integration_flow research-plan helper patched locally, not committed)
+
+9,274 passed, 10 failed for environment reasons (browser adapter image build: pip SSL inside docker build in this
+container; product_browser/product_validation) and test_composed_crash_drill (A's, ask 3). run_mediation fixed after
+the run (4 passed).

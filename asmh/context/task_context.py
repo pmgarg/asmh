@@ -50,7 +50,9 @@ DELIVERABLES: dict[str, str] = {
                    "stored value, a status, a number or a quoted value; not 'works', 'correctly' or 'as expected'); "
                    "no clause or statement uses a vague word ('fast', 'secure', 'simple', 'many', ...) without a "
                    "number; a NON_FUNCTIONAL draft has `quality_characteristic` and `target`; no two drafts share a "
-                   "title, or a Given/When with a different Then.\n"
+                   "Given/When with a different Then.\n"
+                   "To revise one of your DRAFT requirements, send `requirement.draft` again with the SAME title: it "
+                   "replaces that draft's content (a PROPOSED or APPROVED requirement is never changed this way).\n"
                    "Every draft cites `source_refs` or `assumption_ids`. An assumption id (ASM-n) must already be "
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
@@ -62,7 +64,15 @@ DELIVERABLES: dict[str, str] = {
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision, and `requirement.derive` only for a requirement the design must add. Do not "
-              "write product code.",
+              "write product code.\n"
+              "The coverage check (SR-01, the same derivation the design review gate uses) refuses a compilation "
+              "unless, against the APPROVED criteria in this context: every criterion is realised by an interface "
+              "(`realises`) and has a tier-2 test obligation (`criteria`); every interface realises a criterion and "
+              "is named by a test obligation; each criterion's tier-2 obligation covers the interfaces that realise "
+              "it; every obligation has an executable contract (`contract.assertions`); no event lacks a producer or "
+              "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
+              "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
+              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.",
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -73,7 +83,12 @@ DELIVERABLES: dict[str, str] = {
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
-                "below. Do not write code.",
+                "below. Do not write code.\n"
+                "The plan check (LLD C09.2) refuses a plan unless: `plan.project_id` is this project; the subtasks "
+                "form a DAG whose `depends_on` name existing subtasks and never a subtask at the same `depth`; every "
+                "`depth` is at most 3; there is exactly one SYNTHESIS subtask, at the greatest depth; every subtask's "
+                "`addresses` names unknowns or rubric item ids; `outcome` is IN_PROGRESS (the controller derives "
+                "it).",
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
                       "changes when you stop.",
@@ -316,6 +331,8 @@ def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> st
              "What to deliver: " + DELIVERABLES.get(str(kind), "Meet the objective.")]
     if proposal_kinds:
         lines += ["", PROPOSE + "Kinds you may propose: " + ", ".join(proposal_kinds) + "."]
+    from asmh.adapters.api import instruction_lines          # the stage-obligation table (CR-0016 revision 2)
+    lines += [""] + instruction_lines(task)
     return "\n".join(lines)
 
 
@@ -520,6 +537,8 @@ class TaskContext:
         that holds the denied content (CONSUMES already carries it once). A reason that does not verify is not shown:
         a worker never revises against a denial that is not on record."""
         from asmh.core.interfaces import record_digest
+        if kind == "ELICITATION":
+            return self._spec_rework(u, pid, task)
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
@@ -565,6 +584,38 @@ class TaskContext:
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
             if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
                 out += self._discovery(u, pid, dict(rec.data), task)
+        return out
+
+    def _spec_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016 revision 2: an ELICITATION rework task opened because the automated specification review (FR-RQ-07)
+        of the project's DRAFT set failed. The reason {type SPEC_REVIEW_FAILED, record <project>, digest, findings} is
+        verified by recomputing A's spec_review_failure from committed state (same digest); otherwise not shown."""
+        import asmh.sched.api as sched
+        from asmh.core.api import ReadView
+        failure_of = getattr(sched, "spec_review_failure", None)
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "SPEC_REVIEW_FAILED" or r.get("record") != pid \
+                    or failure_of is None:
+                continue
+            now = failure_of(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            verdicts, findings = now[1].get("verdicts") or {}, list(now[1].get("findings") or [])
+            drafts = sorted((p for p in u.projections.list("requirement") if p.data.get("project_id") == pid
+                             and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+            named = [f"{p.entity_id} \"{p.data.get('title')}\"" for p in drafts
+                     if any(p.entity_id in f for f in findings)]
+            text = "\n".join([
+                "Rework after a FAILED automated specification review (FR-RQ-07, CR-0016). The review of the "
+                f"project's DRAFT requirement set (digest {r.get('digest')}) is not PASS: {_json(verdicts)}",
+                "Findings (each must be resolved):", _json(findings),
+                "Drafts to revise: " + (", ".join(named) if named else "see the findings") + ".",
+                "Revise a draft by sending `requirement.draft` again with the SAME title: it replaces that DRAFT's "
+                "content. Resolve report findings (open ambiguities, conflicts, unanswered questions) with "
+                "`consultation.request` and a new `elicitation_report.submit`. Do not resubmit unchanged content."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-review/{str(r.get('digest'))[-16:]}",
+                                     _cap(text, self.max_chars), "SPEC", pinned=True))
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
