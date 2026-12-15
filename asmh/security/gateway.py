@@ -34,7 +34,8 @@ from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.egress import EgressPolicy
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
-CACHE_WRITE_FACTOR = 1.25        # dearest input-side rate (5-minute cache write) used for the worst-case bound
+CACHE_WRITE_FACTOR = 1.25        # 5-minute cache write (the default TTL), times the input rate, on every model
+CACHE_WRITE_FACTOR_1H = 2.0      # 1-hour cache write, times the input rate, on every model
 OVERHEAD_TOKENS = 4096           # provider-added input (tool-use system prompt etc.) not present in the body
 
 
@@ -47,11 +48,16 @@ class Price:
     long_input_per_mtok: float | None = None
     long_output_per_mtok: float | None = None
     long_above_tokens: int | None = None
+    cache_read_factor: float = 0.1      # cache reads, times the input rate: 0.1 on Claude Haiku 5.5, 0.05 on Claude
+                                        # Sonnet 5.5 and Claude Opus 5.5 (provider price list); a model's own value
 
     def __post_init__(self):
         for v in (self.input_per_mtok, self.output_per_mtok):
             if not isinstance(v, (int, float)) or isinstance(v, bool) or not v > 0:
                 raise ValidationError("prices must be positive numbers")
+        f = self.cache_read_factor
+        if not isinstance(f, (int, float)) or isinstance(f, bool) or not 0 < f <= 1:
+            raise ValidationError("cache_read_factor must be a number in (0, 1]")
         tier = (self.long_input_per_mtok, self.long_output_per_mtok, self.long_above_tokens)
         if any(v is not None for v in tier):
             if any(v is None or isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0 for v in tier):
@@ -91,6 +97,8 @@ class UsageRecord:
     output_tokens: int = 0
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
+    ephemeral_5m_input_tokens: int = 0
+    ephemeral_1h_input_tokens: int = 0
     usage_reported: bool = False
     over_reservation: bool = False
     refused: str = ""
@@ -131,18 +139,43 @@ class Budget:
         return self.total - self.spent - self.reserved
 
 
+def write_factor(body: bytes) -> float:
+    """The cache-write rate a request can be billed at: 2.0 when any cache_control in it asks for a TTL other than
+    the 5-minute default (or the body cannot be read), else 1.25."""
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return CACHE_WRITE_FACTOR_1H
+    stack = [req]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            cc = x.get("cache_control")
+            if cc is not None and (not isinstance(cc, dict) or cc.get("ttl", "5m") != "5m"):
+                return CACHE_WRITE_FACTOR_1H
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    return CACHE_WRITE_FACTOR
+
+
 def worst_case_usd(body: bytes, max_tokens: int, price: Price) -> float:
     bound = len(body) + OVERHEAD_TOKENS              # input tokens <= request bytes (+ provider overhead)
     rin, rout = price.rates(bound)                   # the tier the bound falls in is the dearest possible
-    return (bound * rin * CACHE_WRITE_FACTOR + max_tokens * rout) / 1e6
+    return (bound * rin * write_factor(body) + max_tokens * rout) / 1e6
 
 
-def actual_usd(usage: Mapping[str, int], price: Price) -> float:
+def actual_usd(usage: Mapping[str, int], price: Price, *, unsplit_write_factor: float = CACHE_WRITE_FACTOR_1H) -> float:
+    """Cost of a reported usage. Cache writes are billed by TTL when the provider reports the split
+    (`ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`); written tokens the split does not cover are billed
+    at `unsplit_write_factor` - the request's own `write_factor`, else the dearest rate."""
     total_in = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0) \
         + usage.get("cache_creation_input_tokens", 0)
     rin, rout = price.rates(total_in)
-    i = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0) * 0.1 \
-        + usage.get("cache_creation_input_tokens", 0) * CACHE_WRITE_FACTOR
+    w5, w1 = usage.get("ephemeral_5m_input_tokens", 0), usage.get("ephemeral_1h_input_tokens", 0)
+    rest = max(usage.get("cache_creation_input_tokens", 0) - w5 - w1, 0)
+    i = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0) * price.cache_read_factor \
+        + w5 * CACHE_WRITE_FACTOR + w1 * CACHE_WRITE_FACTOR_1H + rest * unsplit_write_factor
     return (i * rin + usage.get("output_tokens", 0) * rout) / 1e6
 
 
@@ -191,6 +224,16 @@ def _content_blocks(req: dict):
 
 def parse_usage(content_type: str, body: bytes) -> dict | None:
     keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    split = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+    def take(u, out):
+        for k in keys:
+            if isinstance(u, dict) and isinstance(u.get(k), int):
+                out[k] = max(out.get(k, 0), u[k])
+        cc = u.get("cache_creation") if isinstance(u, dict) else None
+        for k in split:
+            if isinstance(cc, dict) and isinstance(cc.get(k), int):
+                out[k] = max(out.get(k, 0), cc[k])
     try:
         if "text/event-stream" in content_type:
             out: dict[str, int] = {}
@@ -199,14 +242,14 @@ def parse_usage(content_type: str, body: bytes) -> dict | None:
                     continue
                 ev = json.loads(line[5:].strip() or "{}")
                 u = (ev.get("message") or {}).get("usage") if ev.get("type") == "message_start" else ev.get("usage")
-                for k in keys:
-                    if isinstance(u, dict) and isinstance(u.get(k), int):
-                        out[k] = max(out.get(k, 0), u[k])
+                take(u, out)
             return out or None
         u = json.loads(body).get("usage")
         if not isinstance(u, dict):
             return None
-        return {k: int(u[k]) for k in keys if isinstance(u.get(k), int)}
+        out = {}
+        take(u, out)
+        return out
     except (ValueError, AttributeError):
         return None
 
@@ -287,7 +330,7 @@ class ModelGateway:
                                                                   "message": type(e).__name__}}).encode()
         usage = parse_usage(ctype, rbody)
         if usage is not None:
-            charged = self.budget.settle(reserve, actual_usd(usage, price))
+            charged = self.budget.settle(reserve, actual_usd(usage, price, unsplit_write_factor=write_factor(body)))
         else:
             charged = self.budget.settle(reserve, float("nan"))
         self._log(UsageRecord(time.time(), path, model, status, reserve, charged, usage_reported=usage is not None,
