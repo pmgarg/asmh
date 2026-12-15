@@ -42,6 +42,24 @@ def _body(ctx) -> dict:
     return b
 
 
+BLACKBOX_TARGET_VARS = ("ASMH_TARGET", "ASMH_TARGET_HOST", "ASMH_TARGET_PORT")
+
+
+def blackbox_target_problem(body: bytes) -> str | None:
+    """Run 25: a BLACK_BOX test runs in the controller's driver sandbox, never next to the product; the product is
+    reachable only at the address the driver's environment names. A test that never reads it (a hard-coded localhost,
+    host or port) can only ever fail, whatever the product does, so it is refused at submission while its author can
+    still fix it."""
+    text = body.decode("utf-8", "replace")
+    if any(v in text for v in BLACKBOX_TARGET_VARS):
+        return None
+    return ("BLACK_BOX test refused: it never reads the product's address. A black-box test runs in a separate driver "
+            "sandbox, not on the product's host, so localhost/127.0.0.1 and any fixed host or port never reach the "
+            "product. Read the base URL from os.environ['ASMH_TARGET'] (e.g. http://candidate:8080), or the host and "
+            "port from os.environ['ASMH_TARGET_HOST'] and os.environ['ASMH_TARGET_PORT'], then write the corrected "
+            "test to outputs/<name> and submit again.")
+
+
 def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = None,
                         obligation_of: Callable[[str, str], Mapping | None] | None = None,
                         approved_criteria_of: Callable[[str], Iterable[str]] | None = None,
@@ -80,6 +98,10 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                                    "test.body.content_digest to {{output:<name>}} (the runtime replaces it with the "
                                    "digest of that output), and submit again; a digest computed by hand or of other "
                                    "bytes never matches.")
+            if test.get("mode") == "BLACK_BOX":
+                missing = blackbox_target_problem(bytes(content))
+                if missing:
+                    raise PolicyDenied(missing)
             critical = bool(critical_of(pid, test["requirement"]))
             prof = profile_for(TEST_AUTHORING)
             seen = sorted({m["store"] for m in prof.get("mounts") or []} & set(TEST_AUTHOR_FORBIDDEN))
@@ -123,4 +145,4 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
     return out
 
 
-__all__ = ["proposal_committers"]
+__all__ = ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "proposal_committers"]

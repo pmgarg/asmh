@@ -169,3 +169,6 @@ from asmh.verify.build_jobs import task_expected  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
             "task_expected"]
+from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem  # noqa: E402
+
+__all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem"]
