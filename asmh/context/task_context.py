@@ -455,13 +455,16 @@ class TaskContext:
                  protected_of: Callable[[str], Sequence[str | bytes]] | None = None,
                  scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
                  policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None,
-                 delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None):
+                 delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None,
+                 verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
         # task's required_policies are offered from it, never from the static K5 enum
         self.policies_served = policies_served
         # run 19: (view, task id) -> defect reports delivered to the task (D's asmh.verify.api.delivered_reports)
         self.delivered_reports = delivered_reports
+        # run 24: (task) -> how independent verification runs the product (the verifier's own product mapping)
+        self.verification_environment = verification_environment
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -493,6 +496,8 @@ class TaskContext:
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)
+            if kind in DEFECT_REPORT_KINDS:
+                items += self._verification_environment(task)
         # C4: a worker other than the assurance job never sees protected material. A TEST_AUTHORING rework job's
         # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
         scanned = items if kind != "VERIFICATION_JOB" else rework
@@ -710,6 +715,39 @@ class TaskContext:
                     for p in self._records(u, rt, pid)]
         return out
 
+
+    def _verification_environment(self, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Real-model run 24: a builder's server bound 127.0.0.1 and passed its own checks, but D's verifier starts the
+        product in another container and reaches it over an internal network, so every obligation failed four times.
+        Environment facts from the same product mapping the verifier uses (never test content), pinned for every build
+        run. A mapping without the facts the statement needs is refused rather than shown half."""
+        if self.verification_environment is None:
+            return []
+        env = self.verification_environment(task)
+        if env is None:
+            return []
+        need = ("service_command", "service_port", "host", "workspace")
+        missing = [k for k in need if env.get(k) in (None, "", [])]
+        if missing:
+            raise ValidationError(f"verification environment lacks {missing}: the builder would be told half of how "
+                                  "its product is run")
+        cmd = env["service_command"]
+        cmd = " ".join(cmd) if isinstance(cmd, (list, tuple)) else str(cmd)
+        ws, port, host = env["workspace"], env["service_port"], env["host"]
+        ro = env.get("read_only", True)
+        lines = [
+            "How independent verification runs your product (environment facts, not test content):",
+            f"- It is started as `{cmd}` with working directory {ws}"
+            + (", where your workspace is mounted READ-ONLY" if ro else "") + ".",
+            f"- It runs as a {env.get('user') or 'non-root'} user, with a read-only root filesystem; only /tmp is "
+            "writable. No PORT (or other configuration) variable is set.",
+            f"- The protected tests reach it from ANOTHER host on an internal network at http://{host}:{port}. So the "
+            f"service must listen on all interfaces (0.0.0.0) on port {port}, never only on 127.0.0.1 or localhost, "
+            "and must be ready to accept connections soon after it starts.",
+            f"- It must write nothing under {ws} (keep any database or state file under /tmp or in memory).",
+            "Your own checks against 127.0.0.1 inside this workspace do not show these conditions: start the service "
+            "exactly as above (binding 0.0.0.0) when you run it yourself."]
+        return [CandidateItem("CONSTRAINTS", "verification-environment", "\n".join(lines), "SPEC", pinned=True)]
 
     def _defect_reports(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """Real-model run 19: a build task whose candidate failed verification is re-leased (T13/T14) with D's

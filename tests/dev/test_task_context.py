@@ -959,3 +959,31 @@ def test_a_build_task_retried_after_failed_verification_sees_its_delivered_defec
     assert "protected acceptance tests that found these defects are not visible" in text
     p.ctx.delivered_reports = None
     assert defects(t) == {}                                   # no reader composed: nothing shown
+
+
+def test_a_build_run_is_told_how_independent_verification_runs_its_product(p):
+    """Real-model run 24: the builder's server bound 127.0.0.1 and passed its own checks, but the verifier reaches it
+    from another container at http://candidate:8080, so every obligation failed. Every IMPLEMENTATION/REPAIR run gets
+    the environment facts from the verifier's product mapping, pinned; other kinds never; a half mapping is refused."""
+    env = {"service_command": ["python", "-I", "/ws/server.py"], "service_port": 8080, "host": "candidate",
+           "workspace": "/ws", "read_only": True, "user": "non-root"}
+    p.ctx.verification_environment = lambda task: env
+    to_requirements(p)
+    with_request(p)
+    t = {"id": new_id("tsk"), "project_id": p.prj, "kind": "IMPLEMENTATION", "role": "builder", "objective": "build",
+         "completion_check": "tests pass", "requirement_refs": []}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def item(task):
+        return json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))["contents"].get("verification-environment")
+    text = item(t)
+    assert "`python -I /ws/server.py`" in text and "READ-ONLY" in text and "http://candidate:8080" in text
+    assert "0.0.0.0" in text and "never only on 127.0.0.1 or localhost" in text and "No PORT" in text
+    assert "write nothing under /ws" in text and "/tmp" in text and "non-root" in text
+    assert item({**t, "kind": "REPAIR"}) == text
+    assert item({**t, "kind": "PLANNING", "role": "planner"}) is None
+    p.ctx.verification_environment = lambda task: {**env, "host": ""}
+    with pytest.raises(ValidationError, match="host"):
+        item(t)
+    p.ctx.verification_environment = None
+    assert item(t) is None
