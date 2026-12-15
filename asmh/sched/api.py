@@ -18,14 +18,14 @@ from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, tas
 from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.sched.design_stage import (RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record,
-                                     derive_coverage)
+                                     derive_coverage, spec_review_failure)
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
 from asmh.sched.scheduler import (BACKOFF_BASE_S, BACKOFF_CAP_S, Scheduler, backoff_cap, SchedulerGuards, VERIFICATION_CONTROLLER, allowed_task_kinds,
                                   criterion_requirement, critical_path, task_kinds)
 
-__all__ = ["CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
+__all__ = ["spec_review_failure", "CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
            "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
            "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement",
            "MAX_OBJECTIVES", "PLANNING_MEMBERS", "PlannerAdmission", "Rejected", "body_problems", "kahn_acyclic",
