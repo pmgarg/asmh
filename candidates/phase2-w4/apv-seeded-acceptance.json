@@ -1,0 +1,879 @@
+{
+ "cases": {
+  "cannot_start": {
+   "binding": {
+    "artifact": "06f9fea165fec02b1ddf36e3a5bcb08d69cfe6bd",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC4KEZ2FCST6C42HK0MM28",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:577a3ec2f462e92c069a80ef1e76993f770a5fdb58f1da7be7538fca2862b828",
+   "evidence_digest_rederived": "sha256:577a3ec2f462e92c069a80ef1e76993f770a5fdb58f1da7be7538fca2862b828",
+   "expected_classes": [
+    "START_FAILURE"
+   ],
+   "merge_authorised": null,
+   "observations": 4,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "NOT_RUN",
+    "HEALTH": "NOT_RUN",
+    "INSTALL": "PASS",
+    "READY": "NOT_RUN",
+    "START": "FAIL"
+   },
+   "reasons": [
+    "phase START: FAIL",
+    "phase READY: NOT_RUN",
+    "phase HEALTH: NOT_RUN",
+    "phase DEPENDENCIES: NOT_RUN",
+    "journey J-add: MISSING",
+    "exploration: MISSING"
+   ],
+   "screenshots": [],
+   "session_record_digest": "sha256:37be0355f2bf971a5d5a18afe430fb3c86d5ab67cf9d5d5c65eb32036ae1da28",
+   "stage": "INCREMENT",
+   "subject": "06f9fea165fec02b1ddf36e3a5bcb08d69cfe6bd",
+   "tickets": [
+    {
+     "class": "START_FAILURE",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 3,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "startup"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "crash_in_journey": {
+   "binding": {
+    "artifact": "565f1893ba4e2ccba0c3f7b59c29aa82e8fd97b6",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC8FB1AP2W3E53PSY1GKWQ",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:0d4b3528200694544b2b76784ec24da65c4e5208787b4d47086c31bbc038f624",
+   "evidence_digest_rederived": "sha256:0d4b3528200694544b2b76784ec24da65c4e5208787b4d47086c31bbc038f624",
+   "expected_classes": [
+    "CRASH",
+    "SERVER_ERROR"
+   ],
+   "merge_authorised": null,
+   "observations": 25,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "journey J-add: FAIL step ui add-expense: DOWN network=[{'op': 'create_expense', 'code': None}]",
+    "check home: FAIL code: expected 200, observed None",
+    "exploration finding UNEXPECTED_STATE at restart",
+    "exploration finding SERVER_ERROR at create_expense",
+    "exploration finding CRASH at add-expense"
+   ],
+   "screenshots": [
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01"
+   ],
+   "session_record_digest": "sha256:9994adf48d5409cb13d06f34b2146cb8ee128a88977cf3b8be1344ca18aaefef",
+   "stage": "INCREMENT",
+   "subject": "565f1893ba4e2ccba0c3f7b59c29aa82e8fd97b6",
+   "tickets": [
+    {
+     "class": "JOURNEY_FAILED",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "J-add"
+    },
+    {
+     "class": "CHECK_FAILED",
+     "id": "dt-pvs-1-2",
+     "regression_test": "RT-pvs-1-2",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "home"
+    },
+    {
+     "class": "UNEXPECTED_STATE",
+     "id": "dt-pvs-1-3",
+     "regression_test": "RT-pvs-1-3",
+     "reproduction_steps": 4,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "restart"
+    },
+    {
+     "class": "SERVER_ERROR",
+     "id": "dt-pvs-1-4",
+     "regression_test": "RT-pvs-1-4",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "create_expense"
+    },
+    {
+     "class": "CRASH",
+     "id": "dt-pvs-1-5",
+     "regression_test": "RT-pvs-1-5",
+     "reproduction_steps": 4,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "add-expense"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "dead_control": {
+   "binding": {
+    "artifact": "9bb87d4924f9c23116639486d0525c42947c34df",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC4TP19E0BKBTXKZC6CVQF",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:cdf483dfff19d26bbb17ec8062eb7f7664a5e49d4eb3f0a624f69aa977a29fea",
+   "evidence_digest_rederived": "sha256:cdf483dfff19d26bbb17ec8062eb7f7664a5e49d4eb3f0a624f69aa977a29fea",
+   "expected_classes": [
+    "CONTROL_NO_EFFECT"
+   ],
+   "merge_authorised": null,
+   "observations": 31,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "journey J-add: FAIL step ui add-expense: PASS network=[]",
+    "exploration finding CONTROL_NO_EFFECT at add-expense"
+   ],
+   "screenshots": [
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349"
+   ],
+   "session_record_digest": "sha256:258a3dc055c958d2fdb6e9f9f9452171a6ba13d2bb9781faa7d9f31eb0ba8491",
+   "stage": "INCREMENT",
+   "subject": "9bb87d4924f9c23116639486d0525c42947c34df",
+   "tickets": [
+    {
+     "class": "JOURNEY_FAILED",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "J-add"
+    },
+    {
+     "class": "CONTROL_NO_EFFECT",
+     "id": "dt-pvs-1-2",
+     "regression_test": "RT-pvs-1-2",
+     "reproduction_steps": 2,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "add-expense"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "fe_be_mismatch": {
+   "binding": {
+    "artifact": "5137ba706e9c9158b4b501b8c8b2323438e51bd9",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC65ZXH1Q98QP8FA1STX6K",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:249f695f7446b05ea475293f01829818c53b139aa56bfade2c01f48cb25d6e69",
+   "evidence_digest_rederived": "sha256:249f695f7446b05ea475293f01829818c53b139aa56bfade2c01f48cb25d6e69",
+   "expected_classes": [
+    "INTERFACE_MISMATCH"
+   ],
+   "merge_authorised": null,
+   "observations": 31,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "journey J-add: FAIL step ui add-expense: 400 network=[{'op': 'create_expense', 'code': 400}]",
+    "exploration finding INTERFACE_MISMATCH at add-expense"
+   ],
+   "screenshots": [
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349"
+   ],
+   "session_record_digest": "sha256:cb2282a19ee6fc72cde6fea519d08bad393db1944f9f276b23bc6fc2bd72796f",
+   "stage": "INCREMENT",
+   "subject": "5137ba706e9c9158b4b501b8c8b2323438e51bd9",
+   "tickets": [
+    {
+     "class": "JOURNEY_FAILED",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "J-add"
+    },
+    {
+     "class": "INTERFACE_MISMATCH",
+     "id": "dt-pvs-1-2",
+     "regression_test": "RT-pvs-1-2",
+     "reproduction_steps": 2,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "add-expense"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "mock_hides_integration": {
+   "binding": {
+    "artifact": "5193829a5c9c4ce98d8a2fd7e729774f926036fe",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC8WFQ2NB0WNX135AHFJDY",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:b9f2007225553325cba2633799e6ab5dc27e03667d410e66d6c28cdd2466928f",
+   "evidence_digest_rederived": "sha256:b9f2007225553325cba2633799e6ab5dc27e03667d410e66d6c28cdd2466928f",
+   "expected_classes": [
+    "DEPENDENCY_UNREACHABLE"
+   ],
+   "merge_authorised": null,
+   "observations": 46,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "FAIL",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "phase DEPENDENCIES: FAIL"
+   ],
+   "screenshots": [
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01",
+    "sha256:4f6dc2463680ae45a344897016567853e72f0175258359cfd5b5a1c0463874b6",
+    "sha256:4f6dc2463680ae45a344897016567853e72f0175258359cfd5b5a1c0463874b6"
+   ],
+   "session_record_digest": "sha256:cd54c6385c5eaaaf2685928e715511e36df57c82575e73101c786b1f8ec2b185",
+   "stage": "INCREMENT",
+   "subject": "5193829a5c9c4ce98d8a2fd7e729774f926036fe",
+   "tickets": [
+    {
+     "class": "DEPENDENCY_UNREACHABLE",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 1,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "dependencies"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "no_persistence": {
+   "binding": {
+    "artifact": "d498ba2eabbff568a125023635dd65d3aee09061",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC6QM5DC8XBDN6JDWDSYJS",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:d466fe40952680eb55e834ff45070280cf41e2093c6bfca786720bb1bc80cd95",
+   "evidence_digest_rederived": "sha256:d466fe40952680eb55e834ff45070280cf41e2093c6bfca786720bb1bc80cd95",
+   "expected_classes": [
+    "NOT_PERSISTED",
+    "STATE_LOST_ON_RESTART"
+   ],
+   "merge_authorised": null,
+   "observations": 43,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "journey J-add: FAIL view list_expenses differs from the expected state: [('list_expenses', '1', 'missing')]",
+    "exploration finding STATE_LOST_ON_RESTART at restart",
+    "exploration finding STATE_LOST_ON_RESTART at create_expense",
+    "exploration finding STATE_LOST_ON_RESTART at add-expense"
+   ],
+   "screenshots": [
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340"
+   ],
+   "session_record_digest": "sha256:6d233a10db916689229c37af9940f5c42514ce6230e355f651c5096bec051352",
+   "stage": "INCREMENT",
+   "subject": "d498ba2eabbff568a125023635dd65d3aee09061",
+   "tickets": [
+    {
+     "class": "JOURNEY_FAILED",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 4,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "J-add"
+    },
+    {
+     "class": "STATE_LOST_ON_RESTART",
+     "id": "dt-pvs-1-2",
+     "regression_test": "RT-pvs-1-2",
+     "reproduction_steps": 4,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "restart"
+    },
+    {
+     "class": "STATE_LOST_ON_RESTART",
+     "id": "dt-pvs-1-3",
+     "regression_test": "RT-pvs-1-3",
+     "reproduction_steps": 4,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "create_expense"
+    },
+    {
+     "class": "STATE_LOST_ON_RESTART",
+     "id": "dt-pvs-1-4",
+     "regression_test": "RT-pvs-1-4",
+     "reproduction_steps": 4,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "add-expense"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "packaging_differs": {
+   "binding": {
+    "artifact": "201d6395f8a3c9f0fcdd80539d031800e896f1dd",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC9TJ4BCR39NQPYHESW2HR",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {
+    "development_build": "PASS"
+   },
+   "evidence_digest": "sha256:f7bb16ac34fdce6c0de92ad9b2a2421a15d8721b07d3aa96b4fd06ba6d41a7b4",
+   "evidence_digest_rederived": "sha256:f7bb16ac34fdce6c0de92ad9b2a2421a15d8721b07d3aa96b4fd06ba6d41a7b4",
+   "expected_classes": [
+    "PACKAGING_DIFFERENCE"
+   ],
+   "merge_authorised": null,
+   "observations": 28,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "journey J-add: FAIL step ui add-expense: PASS network=[]",
+    "check home: FAIL code: expected 200, observed 500",
+    "view verification: NOT_RUN for [\"page:expenses: displayed part 'code' is not a list of record ids or a map of records\"] (a view the expected-state model cannot compare)"
+   ],
+   "screenshots": [],
+   "session_record_digest": "sha256:a9646d4a6b7bbddc8435ed249ba99a38b9bccbb3631e46eff5ef0f5ccee9d0be",
+   "stage": "RELEASE_CANDIDATE",
+   "subject": "201d6395f8a3c9f0fcdd80539d031800e896f1dd",
+   "tickets": [
+    {
+     "class": "JOURNEY_FAILED",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "J-add"
+    },
+    {
+     "class": "CHECK_FAILED",
+     "id": "dt-pvs-1-2",
+     "regression_test": "RT-pvs-1-2",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "home"
+    },
+    {
+     "class": "PACKAGING_DIFFERENCE",
+     "id": "dt-pvs-1-3",
+     "regression_test": "RT-pvs-1-3",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "packaging"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "regression_after_integration": {
+   "binding": {
+    "artifact": "bc789229ef4a74e3480b08f9c2c1eb1c4625ce0c",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XCB3EYJQMJWKZGCDEGYN9A",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-3"
+   },
+   "caught": true,
+   "comparisons": {
+    "candidate_alone": "PASS"
+   },
+   "evidence_digest": "sha256:a9899a5a92a4050c6fb47fa77ebb21cb9ef1854eb8d045f11f9368f85d2eef45",
+   "evidence_digest_rederived": "sha256:a9899a5a92a4050c6fb47fa77ebb21cb9ef1854eb8d045f11f9368f85d2eef45",
+   "expected_classes": [
+    "REGRESSION_AFTER_INTEGRATION"
+   ],
+   "merge_authorised": false,
+   "observations": 36,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "check home: FAIL code: expected 200, observed 500",
+    "view verification: NOT_RUN for [\"page:expenses: displayed part 'code' is not a list of record ids or a map of records\"] (a view the expected-state model cannot compare)"
+   ],
+   "screenshots": [],
+   "session_record_digest": "sha256:c6862c7a796ba769a2ca17fbacabc23aa93560fe08a0f117b2bf334451bbcef0",
+   "stage": "MERGE_CANDIDATE",
+   "subject": "bc789229ef4a74e3480b08f9c2c1eb1c4625ce0c",
+   "tickets": [
+    {
+     "class": "CHECK_FAILED",
+     "id": "dt-pvs-3-1",
+     "regression_test": "RT-pvs-3-1",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "home"
+    },
+    {
+     "class": "REGRESSION_AFTER_INTEGRATION",
+     "id": "dt-pvs-3-2",
+     "regression_test": "RT-pvs-3-2",
+     "reproduction_steps": 1,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "integration"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  },
+  "state_lost_on_restart": {
+   "binding": {
+    "artifact": "0623f67fece65adc7712815f774f724f626cf781",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XC7K4V3QTZ6GA53NGM2EHJ",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "caught": true,
+   "comparisons": {},
+   "evidence_digest": "sha256:89edc8dcbe43ad4395fae4e5dfa1ab5abbdabaf50af78875715106ea642f37c8",
+   "evidence_digest_rederived": "sha256:89edc8dcbe43ad4395fae4e5dfa1ab5abbdabaf50af78875715106ea642f37c8",
+   "expected_classes": [
+    "STATE_LOST_ON_RESTART"
+   ],
+   "merge_authorised": null,
+   "observations": 43,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [
+    "journey J-add: FAIL view list_expenses differs from the expected state: [('list_expenses', '1', 'missing')]",
+    "exploration finding STATE_LOST_ON_RESTART at restart",
+    "exploration finding STATE_LOST_ON_RESTART at create_expense",
+    "exploration finding STATE_LOST_ON_RESTART at add-expense"
+   ],
+   "screenshots": [
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340",
+    "sha256:d66dedd315c21033bc58fe60a121ccf98a6d94821ccc7f7fce8362c9ec023349",
+    "sha256:4e5018c94c81c9a20c896ca2726c3a38d434897428e5bbb02f31dc67ea7dd340"
+   ],
+   "session_record_digest": "sha256:1fcc36c4fbb730402f6c2256864f9248947e646ce31d959fa57784efa0733c27",
+   "stage": "INCREMENT",
+   "subject": "0623f67fece65adc7712815f774f724f626cf781",
+   "tickets": [
+    {
+     "class": "JOURNEY_FAILED",
+     "id": "dt-pvs-1-1",
+     "regression_test": "RT-pvs-1-1",
+     "reproduction_steps": 4,
+     "route": "IMPLEMENTATION_REPAIR",
+     "where": "J-add"
+    },
+    {
+     "class": "STATE_LOST_ON_RESTART",
+     "id": "dt-pvs-1-2",
+     "regression_test": "RT-pvs-1-2",
+     "reproduction_steps": 4,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "restart"
+    },
+    {
+     "class": "STATE_LOST_ON_RESTART",
+     "id": "dt-pvs-1-3",
+     "regression_test": "RT-pvs-1-3",
+     "reproduction_steps": 4,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "create_expense"
+    },
+    {
+     "class": "STATE_LOST_ON_RESTART",
+     "id": "dt-pvs-1-4",
+     "regression_test": "RT-pvs-1-4",
+     "reproduction_steps": 4,
+     "route": "ARCHITECTURE_REDESIGN",
+     "where": "add-expense"
+    }
+   ],
+   "unit_tests": {
+    "all_pass": true,
+    "cases": 5,
+    "exit_code": 0,
+    "passed": 5
+   },
+   "verdict": "FAIL"
+  }
+ },
+ "commit": "accd3de251791fa30f8b4e1f6521949dfe6e0f16",
+ "controls": {
+  "clean_merge_tree": {
+   "binding": {
+    "artifact": "0c8422720fc00d46b4446eae6add0fbcdba08308",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XCG2PQ7YD37Z26RAZ33TT9",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "comparisons": {
+    "candidate_alone": "PASS"
+   },
+   "evidence_digest": "sha256:451ad4e8d06a546c228928672a41328f235f827f45ad80f8ea17bd2eb64a02b0",
+   "evidence_digest_rederived": "sha256:451ad4e8d06a546c228928672a41328f235f827f45ad80f8ea17bd2eb64a02b0",
+   "merge_authorised": true,
+   "observations": 46,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [],
+   "screenshots": [
+    "sha256:0e1d71dd4a74d85920f6333303ff7139bc6de25b459b0a510a8044dda79abe5a",
+    "sha256:0e1d71dd4a74d85920f6333303ff7139bc6de25b459b0a510a8044dda79abe5a",
+    "sha256:0e1d71dd4a74d85920f6333303ff7139bc6de25b459b0a510a8044dda79abe5a",
+    "sha256:0e1d71dd4a74d85920f6333303ff7139bc6de25b459b0a510a8044dda79abe5a",
+    "sha256:1eabda8acf32653f98a176f07b7822f55f7bca2106e50aaf0b0ab2081bdb9a08",
+    "sha256:1eabda8acf32653f98a176f07b7822f55f7bca2106e50aaf0b0ab2081bdb9a08",
+    "sha256:1eabda8acf32653f98a176f07b7822f55f7bca2106e50aaf0b0ab2081bdb9a08",
+    "sha256:e41aff45b01647ff1a01e5b2aa024e21f3b021fec98b9e024be52447e8b83a9a",
+    "sha256:e41aff45b01647ff1a01e5b2aa024e21f3b021fec98b9e024be52447e8b83a9a"
+   ],
+   "session_record_digest": "sha256:db3c3c9b3dcebb04aa8ccc7a45ac15ec19a2d7cd642a797ecd80bc5e10d5ed7b",
+   "stage": "MERGE_CANDIDATE",
+   "subject": "0c8422720fc00d46b4446eae6add0fbcdba08308",
+   "tickets": [],
+   "verdict": "PASS"
+  },
+  "correct_release_candidate": {
+   "binding": {
+    "artifact": "20a0c449880f4a49b2d995425f18466d3aecc4d1",
+    "configuration": "sha256:e15cc3253fa022c66e3bfdb9f866883871eca0bb8aca5d094f7417390450ca1e",
+    "environment": "sha256:47548b6d416a6ef4421806b7b62fbb6699d9549b26dc2e44fa9edae46c2b3b0c",
+    "manifest": {
+     "artifact_id": "art_01M9XCE9ET0YCA5NP83S6VDDVC",
+     "digest": "sha256:1dfa80427f51ffaf4c0bc7908e40211a696b00183b4338d6a8f5fd7532502dc7",
+     "version": 1
+    },
+    "requirements_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "session": "pvs-1"
+   },
+   "comparisons": {
+    "development_build": "PASS"
+   },
+   "evidence_digest": "sha256:4163667d1c7ff161f2f09e633fd3fdae87cd8c40a41b5d8cb427535e5c378d84",
+   "evidence_digest_rederived": "sha256:4163667d1c7ff161f2f09e633fd3fdae87cd8c40a41b5d8cb427535e5c378d84",
+   "observations": 46,
+   "phases": {
+    "BUILD": "PASS",
+    "DEPENDENCIES": "PASS",
+    "HEALTH": "PASS",
+    "INSTALL": "PASS",
+    "READY": "PASS",
+    "START": "PASS"
+   },
+   "reasons": [],
+   "screenshots": [
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:22cd6c129e504e108833c72c70865f44eabe0af2f26457326621660bca8fdbe5",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01",
+    "sha256:b26f4a3546de0c72390456866a10ef2a741da32e5443d676f64fa376ef207c01",
+    "sha256:4f6dc2463680ae45a344897016567853e72f0175258359cfd5b5a1c0463874b6",
+    "sha256:4f6dc2463680ae45a344897016567853e72f0175258359cfd5b5a1c0463874b6"
+   ],
+   "session_record_digest": "sha256:3972c6fd0a2afa20c1e1949a7929049efac5db5bc30623ebe430f573ca609211",
+   "stage": "RELEASE_CANDIDATE",
+   "subject": "20a0c449880f4a49b2d995425f18466d3aecc4d1",
+   "tickets": [],
+   "verdict": "PASS"
+  }
+ },
+ "evidence_class": "DEVELOPMENT builder evidence (human review pending)",
+ "exploration_alone": {
+  "clean": {
+   "actions": 135,
+   "complete": true,
+   "findings": [],
+   "inputs_digest": "sha256:71dd23afad8f008216f86ed5bcd291a80d00aa62b49784d2903bb04005a915f1",
+   "trajectory_digest": "sha256:3a720a678d77e65597905eeb73872bc5badd04c14ecfee5168171151609a05e0"
+  },
+  "crash_in_journey": {
+   "actions": 72,
+   "complete": true,
+   "findings": [
+    [
+     "SERVER_ERROR",
+     "create_expense",
+     "sweep"
+    ],
+    [
+     "CRASH",
+     "add-expense",
+     "sweep"
+    ],
+    [
+     "CRASH",
+     "create_expense",
+     "adaptive"
+    ]
+   ],
+   "inputs_digest": "sha256:71dd23afad8f008216f86ed5bcd291a80d00aa62b49784d2903bb04005a915f1",
+   "trajectory_digest": "sha256:f8021362537ef2406dc936e115196c243a046426f569fd26c2ba64e50af87869"
+  },
+  "dead_control": {
+   "actions": 93,
+   "complete": true,
+   "findings": [
+    [
+     "CONTROL_NO_EFFECT",
+     "add-expense",
+     "sweep"
+    ]
+   ],
+   "inputs_digest": "sha256:71dd23afad8f008216f86ed5bcd291a80d00aa62b49784d2903bb04005a915f1",
+   "trajectory_digest": "sha256:c789c0088ca543df388f449582de4017428ee0e66a3855cdb74b3bb8bfc3c45a"
+  },
+  "fe_be_mismatch": {
+   "actions": 93,
+   "complete": true,
+   "findings": [
+    [
+     "INTERFACE_MISMATCH",
+     "add-expense",
+     "sweep"
+    ]
+   ],
+   "inputs_digest": "sha256:71dd23afad8f008216f86ed5bcd291a80d00aa62b49784d2903bb04005a915f1",
+   "trajectory_digest": "sha256:4f7290dc1a4ed05bf13fc3a96296aa2d7fce9899f5e5a290e5038f0386fe41d4"
+  },
+  "no_persistence": {
+   "actions": 135,
+   "complete": true,
+   "findings": [
+    [
+     "STATE_LOST_ON_RESTART",
+     "create_expense",
+     "sweep"
+    ],
+    [
+     "STATE_LOST_ON_RESTART",
+     "add-expense",
+     "sweep"
+    ]
+   ],
+   "inputs_digest": "sha256:71dd23afad8f008216f86ed5bcd291a80d00aa62b49784d2903bb04005a915f1",
+   "trajectory_digest": "sha256:16fefd33107a140407a015e431fa62f70f8e17ce07d1d23d50cb7bbe84a2e7da"
+  },
+  "state_lost_on_restart": {
+   "actions": 135,
+   "complete": true,
+   "findings": [
+    [
+     "STATE_LOST_ON_RESTART",
+     "create_expense",
+     "sweep"
+    ],
+    [
+     "STATE_LOST_ON_RESTART",
+     "add-expense",
+     "sweep"
+    ]
+   ],
+   "inputs_digest": "sha256:71dd23afad8f008216f86ed5bcd291a80d00aa62b49784d2903bb04005a915f1",
+   "trajectory_digest": "sha256:16fefd33107a140407a015e431fa62f70f8e17ce07d1d23d50cb7bbe84a2e7da"
+  }
+ },
+ "format": "asmh-apv-seeded-acceptance/1",
+ "note": "run on the working tree that was then committed unchanged as this commit (on top of 7a3d652)",
+ "requirement": "FR-EV-21",
+ "story": "S2.8.4"
+}
