@@ -188,4 +188,8 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "params_digest: dep.add params digest or dep.admit view digest), binds_digest == digest of the bound policy "
         "bundle, kind ASK with role security_approver or owner, human approver, unexpired; re-checked at every "
         "install"),
+    "asmh/verify/judged_review.py::_decided": (
+        "AUTHORITY", "a human judged review of the source counts only when its REVIEW approval is GRANTED or DENIED by "
+        "the same human named in the record (never the eval operator) and binds_digest == digest of (frozen source "
+        "digest, checklist digest) of the session (D 02cc5cc, CR-0017 part 2)"),
 }
