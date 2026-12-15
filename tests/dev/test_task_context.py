@@ -538,8 +538,9 @@ def test_a_rework_design_context_states_the_verified_denial_its_findings_and_whe
 
 def test_a_rework_context_is_only_for_the_stage_kinds_that_are_reviewed():
     from asmh.context.api import REWORK_RECORDS
-    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH", "DISCOVERY"}
-    assert all(REWORK_RECORDS[k][2] in proposal_kinds_for("research" if k == "RESEARCH" else "planner", k)
+    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH", "DISCOVERY", "VERIFICATION_JOB/TEST_AUTHORING"}
+    role = {"RESEARCH": "research", "VERIFICATION_JOB/TEST_AUTHORING": "verifier"}
+    assert all(REWORK_RECORDS[k][2] in proposal_kinds_for(role.get(k, "planner"), k.split("/")[0])
                for k in REWORK_RECORDS)
 
 
@@ -724,3 +725,75 @@ def test_a_spec_denial_rework_context_is_verified_by_recomputation_and_names_eac
     assert "recorded no reasons" in text
     for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "SPEC_REVIEW_FAILED"}):
         assert rework([{**reason[0], **bad}]) == {}, bad
+
+
+
+def test_a_test_review_rework_context_shows_the_verified_denial_and_never_the_test(p):
+    """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. Its reason is shown only when
+    the approval is a DENIED TEST_REVIEW of this project for that test handle, binding that body digest and
+    requirement, and D's controller record:test_rework named by the task's test_order.rework agrees for this task;
+    the item names the denial, requirement and findings, never the protected test body."""
+    from asmh.verify.jobs import CONTROLLER, order_verification_job
+    from tests.dev.test_integration_flow import REVIEWER
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    handle, body_digest = "pt_handle_1", "sha256:" + "5" * 64
+    req = {"id": rid, "version": p.proj("requirement", rid).version}
+    review = p.approvals.request(project_id=p.prj, kind="TEST_REVIEW",
+                                 scope={"action": "approve.TEST_REVIEW", "target": f"protected_test/{handle}"},
+                                 binds={"artifact_digests": [body_digest], "requirement_versions": [req]},
+                                 subject=("protected_test", handle), requested_by=SVC, required_role="reviewer")
+    p.approvals.deny(review, REVIEWER)
+    tid, rec_id = new_id("tsk"), new_id("art")
+    findings = {"assertions": "the test asserts only the status code"}
+    p.eng.put_record("test_rework", rec_id, {"id": rec_id, "key": "k", "obligation_id": "TO-1", "handle": handle,
+                                             "approval": review, "digest": body_digest, "findings": findings,
+                                             "attempt": 1, "status": "REWORK_TASK", "task": tid},
+                     project_id=p.prj, actor=dict(CONTROLLER), idempotency_key="rw-1")
+    reason = [{"type": "REVIEW_DENIED", "id": review, "record": handle, "digest": body_digest, "requirement": req,
+               "findings": findings}]
+    job = order_verification_job(
+        ordered_by=CONTROLLER, task_id=tid, project_id=p.prj, assurance_type="TEST_AUTHORING",
+        subject_ref={"artifact_id": rid, "digest": "sha256:" + "1" * 64},
+        request_ref={"artifact_id": rid, "digest": "sha256:" + "2" * 64},
+        objective="rework the protected test", completion_check="protected_test.submit accepted",
+        requirement_refs=[req], risk_class="LOW", budget={"tokens": 1000, "cost_usd": 1.0, "wall_seconds": 60},
+        created_at="2026-12-15T03:00:00Z")
+    t = {**{k: v for k, v in job.items() if k not in ("version", "state")}, "id": tid,
+         "test_order": {"key": "k", "obligation_id": "TO-1", "rework": {"attempt": 1, "record": rec_id}},
+         "reason": reason}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(task):
+        c = json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+    (key, text), = rework(t).items()
+    assert key == f"rework/{review}" and "DENIED TEST_REVIEW" in text and handle in text and body_digest in text
+    assert rid in text and "TO-1" in text and "only the status code" in text and "protected_test.submit" in text
+    assert "is not shown" in text
+    for bad in ({"digest": "sha256:" + "6" * 64}, {"record": "pt_other"}, {"id": new_id("apr")},
+                {"id": apr}, {"requirement": {"id": rid, "version": req["version"] + 1}}, {"type": "OTHER"}):
+        assert rework({**t, "reason": [{**reason[0], **bad}]}) == {}, bad
+    assert rework({**t, "test_order": {**t["test_order"], "rework": {"attempt": 2, "record": rec_id}}}) == {}
+    assert rework({**t, "id": new_id("tsk")}) == {}                     # the record names another task
+    # the protected-leak scan covers the denial item: a finding quoting the denied protected test refuses the context
+    from asmh.context.api import plane_protected_of
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.protected_store import ProtectedTestStore
+    body = "def test_second_approval_by_same_manager(client): assert client.post('/x').status_code == 409"
+    ps = ProtectedTestStore(p.prj, lambda: "2026-12-15T03:00:00Z")
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=lambda pid: [],
+                                            grader_material_of=lambda pid: [body])
+    rework(t)                                                        # clean findings: built, and the scan was recorded
+    assert p.ctx.last_scan["inventory"]["grader_material"]["count"] == 1
+    rec = p.proj("record:test_rework", rec_id)
+    p.eng.put_record("test_rework", rec_id, {**thaw(rec.data), "findings": {"quote": body}}, project_id=p.prj,
+                     actor=dict(CONTROLLER), idempotency_key="rw-2", expected_version=rec.version)
+    with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
+        rework(t)
+    p.ctx.protected_of = None                                        # no protected-source port: no rework context
+    with pytest.raises(PolicyDenied, match="protected-source port"):
+        rework(t)
