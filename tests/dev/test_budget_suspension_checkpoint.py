@@ -108,3 +108,26 @@ def test_a_bundle_only_checkpoint_never_carries_a_tree(store, tmp_path):  # noqa
         p.cp.checkpoints.write(run_id=run, context_bundle_digest=DIGEST, bundle_only=True, workspace=ws)
     with pytest.raises(ValidationError):
         p.cp.checkpoints.write(task_id=impl, context_bundle_digest=DIGEST, bundle_only=True)
+
+
+def test_a_budget_suspension_is_not_resumed_until_the_refused_call_would_fit(store, tmp_path):  # noqa: F811
+    """Real-model run 13: the resume guard (T11) asked only for the first-call floor (cost 0), while the gateway
+    reserved a full call's maximum. The task resumed at once, the new run was refused again and escalated again:
+    101 runs and 105 owner escalations in one trial. T07 now records the refused reservation and T11 waits until the
+    accounts could take it again; one refusal is one suspension and one escalation, however often triggers run."""
+    p, impl, run, ws = _running(store, tmp_path)
+    p.cp.run_checkpoint = lambda run_id: p.cp.checkpoints.write(run_id=run_id, context_bundle_digest=DIGEST,
+                                                                 workspace=ws)
+    budget = p.proj("task", impl).data["budget"]
+    need = {"tokens": budget["tokens"] * 2}                           # more than the task could ever reserve
+    with pytest.raises(BudgetExhausted):
+        p.cp.budget.reserve_or_suspend(run, need, purpose="model", idempotency_key="call-2")
+    t = p.proj("task", impl)
+    assert t.state == "SUSPENDED" and t.data["suspension_need"]["tokens"] == need["tokens"]
+    for _ in range(5):
+        fired = [t for _, _, t in p.cp.triggers.advance(p.prj)]
+        assert "T11" not in fired
+        p.tick()
+    assert p.state("task", impl) == "SUSPENDED"
+    assert len([a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"]) == 1
+    assert len([r for r in p.listing("execution_run") if r.data.get("task_id") == impl]) == 1
