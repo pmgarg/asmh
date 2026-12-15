@@ -220,6 +220,7 @@ class World:
                                    "completion_event": dict(DONE_EVENT) if done else None,
                                    "authorization": authorization_state(auth, registration),
                                    "verification_history": {"digest": history_digest(pid), "attempts": []},
+                                   "qa_manifest": None if none else QA_MANIFEST,
                                    "protected_inputs": {"declaration": DECLARATION, "format": "asmh-protected-inputs/3",
                                                         "scan_problems": []}}
                 if n_dec < decisions:
@@ -900,6 +901,10 @@ def _registered_project(eng, a, registration="sha256:" + "7" * 64):
     return pid
 
 
+QA_MANIFEST = {"use": "QUALIFIED", "key": "SHA256:synthetic-qa", "digest": "sha256:" + "5" * 64, "id": "art_qa",
+               "manifest_version": 1}      # owner point 8: what D's manifest_attestation reads for a QUALIFIED key
+
+
 def observed_execution(a, **over) -> dict:
     """CP17-06: the execution context a composed evaluation runtime observes when it is exactly what `a` authorised
     (the running candidate, the recomputed environment, the arm's preregistered configuration, a currently qualified
@@ -1247,3 +1252,19 @@ def test_a_no_product_result_cannot_claim_success_or_a_fabricated_commit(p, edit
     edit(body)
     with pytest.raises(PolicyDenied, match=why):
         verify_execution(_sign(SERVICE, R.EVALUATION_SERVICE, EXECUTION_FORMAT, body), trust())
+
+
+@pytest.mark.parametrize("manifest, why", [
+    ({**QA_MANIFEST, "use": "DEVELOPMENT"}, "DEVELOPMENT, not by a QUALIFIED QA key"),
+    ({**QA_MANIFEST, "use": "UNSIGNED", "key": None}, "UNSIGNED, not by a QUALIFIED QA key"),
+    (None, "no QA-attested runtime manifest"),
+])
+def test_a_trial_on_a_synthetic_or_unsigned_qa_manifest_is_never_qualified(p, manifest, why):
+    """Owner point 8 (CR-0016 rev 2 decisions): a DEVELOPMENT (synthetic) or unsigned QA attestation, or none for a
+    DONE trial, is named as a problem: the batch stays DESCRIPTIVE."""
+    w = World(p).seal()
+    pid = next(iter(w.state))
+    w.state[pid]["qa_manifest"] = manifest
+    res = w.resolve()
+    assert any(why in x and w.trial_of(pid) in x for x in res.problems), res.problems
+    assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"

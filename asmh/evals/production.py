@@ -35,7 +35,7 @@ from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
-                                no_product_problem, register_head_body, trial_state)
+                                no_product_problem, qa_manifest_problem, register_head_body, trial_state)
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
 INFRASTRUCTURE_OUTCOMES = frozenset({"INFRASTRUCTURE_FAILURE"})
@@ -189,6 +189,9 @@ class QualifiedTrialRunner:
             raise PolicyDenied(f"trial {a.trial_id}: the protected-root inventory is missing or not the authorised "
                                f"one at completion (CP18-05)", issues=roots_inventory.problems(inv))
         roots = sorted(roots_inventory.paths(inv).values())
+        why = qa_manifest_problem(st, str(rec.outcome))          # owner point 8: never sign on synthetic QA
+        if why:
+            raise PolicyDenied(f"trial {a.trial_id}: {why}")
         leaks = [x for r, paths in sorted((st.get("exposure") or {}).items()) for root in roots
                  for x in (exposure_problems(paths, root) if paths is not None else [f"run {r}: no exposure record"])]
         if leaks:

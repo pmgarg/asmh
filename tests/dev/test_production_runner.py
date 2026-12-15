@@ -107,7 +107,8 @@ def conducted(monkeypatch):
         "candidate": CANDIDATE, "isolation": ["MICROVM"], "model_provenance": {"run_1": "PROVIDER"},
         "model_ids": {"run_1": MODEL_ID}, "provider_usd": 0.4, "recovered_usd": 0.0,
         "verification_history": {"digest": "sha256:" + "9" * 64},
-        "exposure": {"run_1": ["/srv/runs/run_1/workspace", "/srv/runs/run_1/sock"]}})
+        "exposure": {"run_1": ["/srv/runs/run_1/workspace", "/srv/runs/run_1/sock"]},
+        "qa_manifest": {"use": "QUALIFIED", "key": "SHA256:synthetic-qa"}})
     return state
 
 
@@ -300,3 +301,15 @@ def test_a_trial_that_stops_before_any_verified_product_is_signed_as_unsuccessfu
     with pytest.raises(PolicyDenied, match="passes no hidden criterion"):
         w2.runner.run(_f(w2)["trial_id"])
     assert w2.reg.entries[_f(w2)["trial_id"]].outcome is None
+
+
+@pytest.mark.parametrize("use", ["DEVELOPMENT", "UNSIGNED"])
+def test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsigned(p, conducted, monkeypatch, use):
+    """Owner point 8: the production path signs no execution on a DEVELOPMENT (synthetic QA key) or unsigned
+    runtime manifest; the trial stays unfinished and never becomes a result."""
+    st = P.trial_state(None, None)
+    monkeypatch.setattr(P, "trial_state", lambda cp, pid, _st={**st, "qa_manifest": {"use": use}}, **kw: _st)
+    w = World(p)
+    with pytest.raises(PolicyDenied, match="QUALIFIED QA key"):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.reg.entries[_f(w)["trial_id"]].outcome is None

@@ -835,6 +835,9 @@ def _cross_check(trial_id: str, body: Mapping[str, Any], registration: str, plan
     if not body["infrastructure_failure"] and g.get("candidate") != st.get("candidate"):
         out.append(f"trial {trial_id}: graded candidate {g.get('candidate')} is not the project's verified product "
                    f"{st.get('candidate')} (M03)")
+    why = qa_manifest_problem(st, body["outcome"])
+    if why:
+        out.append(f"trial {trial_id}: {why}")
     lim = st.get("limits") or {}
     if not lim:
         out.append(f"trial {trial_id}: no durable trial limits record for project {pid} (M08)")
@@ -978,7 +981,8 @@ def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[s
     return isolation_of(cp.engine, project_id, env)
 
 
-def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any], isolation_of: Any) -> str | None:
+def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any], isolation_of: Any,
+                       evidence_attempt_problems: Any) -> str | None:
     """The isolation class of one immutable verification attempt (D's record:verification_attempt), from
     authenticated data only. None for an attempt that never executed (NOT_EXECUTED: it failed before the verifier was
     called, so it names no executor and no evidence)."""
@@ -1005,7 +1009,8 @@ def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any
         for ob, eid in ev.items():
             rec = store.get(eid) or {}
             why = _evidence_binding_problem(rec, project_id=project_id, obligation_id=ob, env=env,
-                                            candidate=d.get("candidate"))
+                                            candidate=d.get("candidate")) \
+                or next(iter(evidence_attempt_problems(rec, a)), None)    # CP18-07: this attempt's derived id
             if why:
                 return f"UNAUTHENTICATED:attempt evidence {eid}: {why}"
     except Exception:                          # NotFound, rejected signature, revoked ...: fail closed
@@ -1035,7 +1040,7 @@ def _evidence_binding_problem(rec: Mapping[str, Any], *, project_id: str, obliga
     if str(rec.get("obligation_id")) != str(obligation_id):
         return f"is evidence of obligation {rec.get('obligation_id')}, not {obligation_id}"
     commit = (rec.get("subject") or {}).get("source_commit")
-    if candidate and commit and commit != candidate:
+    if not candidate or commit != candidate:       # CP18-07: exact candidate, both present (no lenient skip)
         return f"binds candidate {commit}, not the attempt's {candidate}"
     return None
 
@@ -1050,7 +1055,7 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
     exactly one recorded attempt, and every current verification job and observation set must name its own task's
     recorded attempt (a replaced or stale observation is refused). Returns {detail: {key: class}, attempts: [...],
     digest}; the digest is what the signed execution record binds (`execution_body(verification_history=)`)."""
-    from asmh.verify.api import attempts_of, isolation_of, job_attempt_problems
+    from asmh.verify.api import attempts_of, evidence_attempt_problems, isolation_of, job_attempt_problems
     attempts = attempts_of(cp.engine, project_id)
     detail: dict[str, str] = {}
     hist: list[dict] = []
@@ -1059,7 +1064,7 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
         d = a["data"]
         for e in (d.get("evidence_ids") or {}).values():
             claimed.setdefault(str(e), []).append(a["id"])
-        cls = _attempt_isolation(cp, project_id, store, a, isolation_of)
+        cls = _attempt_isolation(cp, project_id, store, a, isolation_of, evidence_attempt_problems)
         hist.append({"id": a["id"], "status": a["status"], "subject": d.get("subject"), "run_id": d.get("run_id"),
                      "candidate": d.get("candidate"), "environment_digest": d.get("environment_digest"),
                      "evidence_ids": d.get("evidence_ids"), "events": [v["event_id"] for v in a["versions"]],
@@ -1166,7 +1171,26 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
                                  "scan_problems": context_scan_problems(cp.store, project_id,
                                                                         authorization=_authorization_view(authorization))},
             "verification_history": {"digest": history["digest"], "attempts": history["attempts"]},
+            # owner point 8 (CR-0016 rev 2): how the project's active runtime manifest is QA-attested (D's reader)
+            "qa_manifest": _manifest_attestation(cp, project_id),
             "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
+
+
+def _manifest_attestation(cp: Any, project_id: str) -> dict | None:
+    from asmh.verify.api import manifest_attestation
+    return manifest_attestation(cp.engine, project_id)
+
+
+def qa_manifest_problem(st: Mapping[str, Any], outcome: str) -> str | None:
+    """Owner point 8: synthetic (DEVELOPMENT) or unsigned QA attestations never yield qualified evidence. A project's
+    active runtime manifest, when it has one, must be attested with a QUALIFIED QA key; a DONE trial must have one."""
+    m = st.get("qa_manifest")
+    if m is None:
+        return "a DONE trial has no QA-attested runtime manifest" if outcome == OUTCOMES_DONE else None
+    if (m or {}).get("use") != "QUALIFIED":
+        return (f"the project's runtime manifest is attested {m.get('use')}, not by a QUALIFIED QA key: synthetic or "
+                f"unsigned QA never yields qualified evidence (owner point 8)")
+    return None
 
 
 def _ts(v: Any) -> Any:
@@ -1202,7 +1226,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["verification_history", "no_product_problem", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["verification_history", "no_product_problem", "qa_manifest_problem", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",
