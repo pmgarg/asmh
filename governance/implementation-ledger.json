@@ -3347,8 +3347,11 @@
     "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
    ],
    "integration_pending": [
-    "CP18-03: the production runner derives an arm's policy_floor control from the committed policy.decided enforcement records (asmh.security.api.observed_controls) instead of the registered config (A composes)"
-   ]
+    {
+     "item": "CP18-03: an arm's policy_floor (and the other mandatory controls) derived from the committed policy.decided enforcement records by asmh.security.api.observed_controls. Composed in A's production runner (asmh/evals/production.py _observed_controls, ws-exit-realmodel ada86aa); the composed runner tests stub the reader, so no composed test or trial yet shows it over real run records"
+    }
+   ],
+   "limitations": "Integration (CP18-08): observed_controls is exercised over real records only in tests/dev/test_observed_controls.py (real OPA, signed bundle over the durable high water, sandbox-manager records). Missing: a composed trial or KVM/real-model report whose execution record lists the four controls as observed from its own runs."
   },
   "S1.4.2": {
    "status": "CANDIDATE_READY",
@@ -3446,8 +3449,11 @@
     "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
    ],
    "integration_pending": [
-    "CP18 section 10: CI step `sh tools/check_bundle_digest.sh asmh/policy/bundles/base` (no Python) in .github (A's lane)"
-   ]
+    {
+     "item": "CP18 section 10: CI step `PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base` is on governance/phase1-controls 68b15c0 (baseline-integrity); it only runs where the branch also has the script (from ws-b f09a7f5), so no CI run has executed it yet"
+    }
+   ],
+   "limitations": "Integration (CP18-08): The recorded digest is reproduced in the python test job (test_bundle_digest_reproduction.py). Missing: one CI run executing the POSIX-only step on a commit holding both the step and the script. Signing itself is the owner's (not an integration item)."
   },
   "S1.4.3": {
    "status": "CANDIDATE_READY",
@@ -3574,7 +3580,8 @@
     "commit": "80696fc9788541481a8687a178f93e66505a02aa",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
+     "https://github.com/pmgarg/asmh/actions/runs/49154755500",
+     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
     ]
    },
    "requirements": [
@@ -3606,15 +3613,15 @@
     "asmh/security/identity.py",
     "tools/role_sandbox.py"
    ],
-   "limitations": [
-    "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage"
-   ],
+   "limitations": "Integration (CP18-08): In-VM run_api cells prove the token and authorisation stages only; a composed run-handler call from inside a VM is not exercised.",
    "integrated_tests": [
     "tests/dev/test_integration_flow.py::test_api_bearer_is_a_run_token_or_a_human_token",
     "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit"
    ],
    "integration_pending": [
-    "role-sandbox KVM probe serves run_api cells from build_api without composed run handlers (503 at the handler stage)"
+    {
+     "item": "the role-sandbox KVM probe serves run_api cells from build_api without composed run handlers (503 at the handler stage)"
+    }
    ]
   },
   "S1.4.5": {
@@ -3799,7 +3806,8 @@
     "commit": "80696fc9788541481a8687a178f93e66505a02aa",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49154787772",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49154755500"
+     "https://github.com/pmgarg/asmh/actions/runs/49154755500",
+     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
     ]
    },
    "requirements": [
@@ -3842,8 +3850,11 @@
     "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
    ],
    "integration_pending": [
-    "the egress proxy is not composed in the control plane: agent microVMs have no network device; the proxy's default-deny rules and credential injection are exercised only by the role-sandbox KVM probe (tools/role_sandbox.py)"
-   ]
+    {
+     "item": "the egress proxy is not composed in the control plane: agent microVMs have no network device; the proxy's default-deny rules and credential injection are exercised only by the role-sandbox KVM probe (tools/role_sandbox.py)"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Broker revocation is composed (outbox); proxy enforcement is shown on KVM (proxy-class role boots) but no plane composes the proxy. Phase 1 agent VMs need none (no network)."
   },
   "S1.5.3": {
    "status": "CANDIDATE_READY",
@@ -3951,8 +3962,11 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "the runtime tool registry (asmh/security/tools.py) is not composed: the plane enforces tools only through the bundle's generated tools.registered data"
-   ]
+    {
+     "item": "the runtime tool registry (asmh/security/tools.py) is not composed: the plane enforces tools only through the bundle's generated tools.registered data"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests."
   },
   "S1.5.6": {
    "status": "CANDIDATE_READY",
@@ -3970,7 +3984,8 @@
     "commit": "6dd17785ad049d6d1a65463936309c196a107dc5",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49378487355",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49378487343"
+     "https://github.com/pmgarg/asmh/actions/runs/49378487343",
+     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
     ]
    },
    "requirements": [
@@ -4006,7 +4021,9 @@
    "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; A and D compose asmh.thread.api.evidence_path_from_client in the composed workflow (exercised today only by tools/signer_exercise.py on KVM)"
+    {
+     "item": "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; D's EvidencePublisher accepts the evidence_path_from_client producer (ws-d-cp25), the composed KVM dependency scenario will run it"
+    }
    ]
   },
   "S1.5.7": {
@@ -6009,8 +6026,11 @@
     "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane"
    ],
    "integration_pending": [
-    "project memory retrieval into context bundles is not composed (only memory.propose commits on the plane)"
-   ]
+    {
+     "item": "project memory retrieval into context bundles is not composed (only memory.propose commits on the plane)"
+    }
+   ],
+   "limitations": "Integration (CP18-08): memory.propose commits on the composed plane; ProjectMemory reads (retrieval, screening at read) are component-tested only."
   },
   "S1.13.1": {
    "status": "CANDIDATE_READY",
@@ -6042,8 +6062,11 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "ProtectedStore (wrapped DEKs, AES-GCM) is not composed as the plane's store for protected data classes"
-   ]
+    {
+     "item": "ProtectedStore (wrapped DEKs, AES-GCM) is not composed as the plane's store for protected data classes"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption."
   },
   "S1.13.2": {
    "status": "CANDIDATE_READY",
@@ -6070,8 +6093,11 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "legal holds and signed deletion proofs are not composed (no plane operation calls them); TLS 1.3 probe not run against the composed API server"
-   ]
+    {
+     "item": "legal holds and signed deletion proofs are not composed (no plane operation calls them); TLS 1.3 probe not run against the composed API server"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Component tests only."
   },
   "S1.13.3": {
    "status": "CANDIDATE_READY",
@@ -6140,8 +6166,11 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "restore_drill is not registered as a composed maintenance job (A's MaintenanceJobs, 30 days)"
-   ]
+    {
+     "item": "restore_drill is not registered as a composed maintenance job (A's MaintenanceJobs, 30 days)"
+    }
+   ],
+   "limitations": "Integration (CP18-08): backup_all/restore_drill are component-tested on real SQLite stores; no composed schedule runs them."
   },
   "S1.13.5": {
    "status": "CANDIDATE_READY",
@@ -6230,10 +6259,18 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "CP18 section 10: dependency.add committer (asmh.security.api.dependency_committers) not yet composed in ControlPlane.proposal_pipeline (A)",
-    "CP18 section 10: composed KVM dependency-mediation scenario (proposal, registry facts, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal) not yet run (A, B, D)",
-    "tests/dev/test_merge_dependency_admission.py uses a dependency-controller stand-in; the composed merge check with B's real controller is part of the scenario"
-   ]
+    {
+     "item": "CP18 section 10: dependency.add committer composed in ControlPlane.proposal_pipeline (ws-exit-realmodel 6fe0988) but no composed test sends an agent dependency.add proposal through the pipeline yet"
+    },
+    {
+     "item": "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)"
+    },
+    {
+     "item": "composed admission -> install -> verify -> merge on the exact tree with the real plane controller (replaces the stand-in in test_merge_dependency_admission.py)",
+     "exercised": "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer."
   },
   "S1.14.1": {
    "status": "CANDIDATE_READY",
@@ -6384,8 +6421,11 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "harness release records (asmh/security/harness_release.py) are not composed: release stays disabled until phase 4"
-   ]
+    {
+     "item": "harness release records (asmh/security/harness_release.py) are not composed: release stays disabled until phase 4"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Release is disabled at runtime in phase 1 (enablement); component tests only."
   },
   "S1.14.4": {
    "status": "CANDIDATE_READY",
@@ -7176,8 +7216,11 @@
     "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
    ],
    "integration_pending": [
-    "ModelInventory (RoutedGateway(inventory=)) is not composed: the plane's gateway routes without the model inventory gate"
-   ]
+    {
+     "item": "ModelInventory (RoutedGateway(inventory=)) is not composed: the plane's gateway routes without the model inventory gate"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Routing, redaction and budget are composed; the inventory gate (approved model versions) is component-tested only."
   },
   "S1.17.4": {
    "status": "CANDIDATE_READY",
@@ -7285,8 +7328,11 @@
    ],
    "evidence_scope": "COMPONENT",
    "integration_pending": [
-    "RiskRegister, SupplierRegister (OrgContext(suppliers=)) and ConfigurationBaselines are not composed in the plane"
-   ]
+    {
+     "item": "RiskRegister, SupplierRegister (OrgContext(suppliers=)) and ConfigurationBaselines are not composed in the plane"
+    }
+   ],
+   "limitations": "Integration (CP18-08): Component tests only."
   },
   "S1.17.6": {
    "status": "CANDIDATE_READY",
