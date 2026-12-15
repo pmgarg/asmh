@@ -336,7 +336,7 @@ class Runtime:
         the control plane's ack. No tool permission request: the proposal pipeline decides K6 `proposal.commit` for
         the proposal itself (C02.9), and nothing runs in the sandbox."""
         kinds = list(self.cfg.get("proposal_kinds") or ())
-        t1, err, outcome = time.time(), True, None
+        t1, err, outcome, body_str, target_str = time.time(), True, None, False, False
         if name == "proposal_schema":
             kind = args.get("kind")
             schema = (self.cfg.get("proposal_schemas") or {}).get(kind) if kind in kinds else None
@@ -346,6 +346,8 @@ class Runtime:
                 text, err = json.dumps(schema, separators=(",", ":")), False
         else:
             kind, body, target = args.get("kind"), args.get("body"), args.get("target")
+            body, body_str = PT.object_from_string(body)        # run 18: a JSON-string body/target is parsed first
+            target, target_str = PT.object_from_string(target)
             try:
                 body = self.expand_outputs(body)
             except (OSError, ValueError, ValidationError) as e:
@@ -382,6 +384,8 @@ class Runtime:
         if name != "proposal_schema":
             attrs["asmh.tool.proposal_kind"] = str(kind)[:100]
             attrs["asmh.tool.proposal_status"] = outcome
+            attrs["asmh.tool.body_was_string"] = body_str
+            attrs["asmh.tool.target_was_string"] = target_str
             if outcome != "ACCEPTED":     # run 18: a refusal seen only inside the VM is now on the span (redacted text)
                 attrs["asmh.tool.refusal"] = f"{str(kind)[:100]}: {text[:REFUSAL_SPAN_CHARS]}"
         self.span("asmh.tool", t1, time.time(), attrs)
