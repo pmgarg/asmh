@@ -114,6 +114,9 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     # run 16: interface contracts only after the accepted compilation, interface copied exactly
     from asmh.context.task_context import INTERFACE_RULE
     assert INTERFACE_RULE in c["contents"]["objective"]
+    from asmh.context.task_context import CLI_CRITERION_RULE        # CR-0018: packaging criteria, CLI_COMMAND
+    assert CLI_CRITERION_RULE in c["contents"]["objective"] and "tier 1" in CLI_CRITERION_RULE
+    assert "CLI_COMMAND" in CLI_CRITERION_RULE and "No protected test" in CLI_CRITERION_RULE
     assert [k for k, v in DELIVERABLES.items() if "interface_contract.update" in v] == ["DESIGN"]
     did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
     c = contents(p, p.proj("task", design.entity_id))

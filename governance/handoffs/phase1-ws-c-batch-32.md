@@ -421,3 +421,12 @@ service; reach it ONLY via os.environ[target_env] (or host/port vars), never loc
 the service is already up; standard library only unless stated; a non-2xx response is asserted as data (catch
 urllib.error.HTTPError, read .code/.read()), an uncaught exception is a CRASH. A mapping without runner/target_env
 refuses the context; no port -> no item.
+
+## Follow-up (cp16v): CR-0018 (APPROVED 2026-12-15 22:17 UTC), C's part: DESIGN text
+
+`asmh.context.task_context.CLI_CRITERION_RULE` is in the DESIGN deliverable text: protected tests (tier 2) reach only
+what the running service exposes over its network interface; a packaging/build/install criterion is realised only by
+CLI_COMMAND interfaces the service does not serve, with a tier 1 test obligation and no protected test (product
+validation runs the declared command); a network-served criterion declared CLI_COMMAND is refused. The SR-01 sentence
+now names the tier-1 exception. C's in-run design_coverage check calls A's derive_coverage, so it follows A's CR-0018
+change with no C edit. TEST_AUTHORING: no change (D routes; no job is ordered for such a criterion).
