@@ -330,7 +330,8 @@ class Shim:
         status_code, ack = self._post("result", msg, timeout_s=30.0)
         if status_code != 202 or not isinstance(ack, dict) or message_issues("runtime/result-ack", ack):
             raise DeliveryFailed("result", status_code, ack)
-        self.stop_heartbeats()
+        if ack.get("status") != "REJECTED":          # a refused completion keeps the run alive (completion gate)
+            self.stop_heartbeats()
         return ack
 
 

@@ -50,6 +50,11 @@ BROWSER_IMAGE = "asmh-browser-adapter:dev"   # asmh/verify/images/browser (pinne
 BROWSER_LIMITS = ("--memory", "1g", "--shm-size", "256m")
 _ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
 
+# Bodies are parsed whole (W4-D1: parsing a 4,000-character prefix silently lost rows and controls); what is STORED in an
+# observation is only an excerpt. A body over MAX_BODY is marked truncated and never parsed as a page (fail closed).
+MAX_BODY = 4 * 1024 * 1024
+EXCERPT = 4000
+
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
 _HTTP = r"""
 import json, sys, time, urllib.request, urllib.error
@@ -59,17 +64,25 @@ req = urllib.request.Request(r["url"], data=data, method=r.get("method", "GET"),
 out = {}
 try:
     with urllib.request.urlopen(req, timeout=r.get("timeout", 5)) as resp:
-        out["code"], raw = resp.status, resp.read()
+        out["code"], raw = resp.status, resp.read(r["max"] + 1)
 except urllib.error.HTTPError as e:
-    out["code"], raw = e.code, e.read()
+    out["code"], raw = e.code, e.read(r["max"] + 1)
 except Exception as e:
     out["code"], raw, out["status"] = None, b"", "DOWN"; out["error"] = type(e).__name__
 out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
+if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
 text = raw.decode("utf-8", "replace")
 try: out["body"] = json.loads(text)
-except Exception: out["text"] = text[:4000]
+except Exception: out["text"] = text
 print(json.dumps(out))
 """
+
+
+def _stored(o: dict) -> dict:
+    """An HTTP observation as stored: a non-JSON body only as a short excerpt with its full length."""
+    if isinstance(o.get("text"), str) and len(o["text"]) > EXCERPT:
+        o = dict(o, text=o["text"][:EXCERPT], text_chars=len(o["text"]))
+    return o
 
 
 def _docker(*args: str, timeout: int = 120, check: bool = False, stdin: bytes | None = None) -> subprocess.CompletedProcess:
@@ -229,7 +242,8 @@ class ProductSandbox:
 
     def _http(self, url: str, method: str = "GET", body=None, timeout: float = 5) -> dict:
         r = _docker("exec", self._adapter, "python", "-I", "-c", _HTTP,
-                    json.dumps({"url": url, "method": method, "body": body, "timeout": timeout}), timeout=int(timeout) + 30)
+                    json.dumps({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}),
+                    timeout=int(timeout) + 30)
         try:
             return json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -368,7 +382,7 @@ class ProductSandbox:
         path = str(a.get("path") or "/")
         if not path.startswith("/"):
             return {"status": "UNKNOWN", "error": "api path must start with /"}
-        o = self._http(self._url(path), str(a.get("method") or "GET").upper(), a.get("body"))
+        o = _stored(self._http(self._url(path), str(a.get("method") or "GET").upper(), a.get("body")))
         if o.get("status") == "DOWN" and not self._alive():
             o["crash"] = True
         return o
@@ -442,6 +456,8 @@ class ProductSandbox:
             return None, {"status": "DOWN"}
         if (raw.get("code") or 0) >= 400:
             return None, {"status": "FAIL", "code": raw.get("code")}
+        if raw.get("truncated"):
+            return None, {"status": "FAIL", "error": f"page {page!r} is larger than {MAX_BODY} bytes: not parsed"}
         doc = _HtmlPage()
         doc.feed(raw.get("text") or "")
         return doc, None

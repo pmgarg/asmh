@@ -27,7 +27,7 @@ from asmh.adapters.api import proposal_kinds_for, workspace_mode
 from asmh.adapters.container.stores import expected_workspace
 from asmh.context.api import BundleStore, TaskContext
 from asmh.core.api import ReadView, new_id, thaw
-from asmh.req.api import proposal_committers
+from asmh.req.api import proposal_committers, request_ref_of
 from asmh.sched import design_stage as DS
 from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
 from tests.dev.test_integration_flow import OWNER, REVIEW, REVIEWER, ROOT, SVC, fire_project
@@ -80,13 +80,13 @@ def start_project(p, request_text: str, *, title: str = "Greenfield product", bu
     """A GREENFIELD project with an accepted request (as the API's accept handler records it), in DISCOVERY."""
     p.prj = new_id("prj")
     rid = new_id("art")
-    p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                              "status": "ACCEPTED", "title": title, "text": request_text},
-                     project_id=p.prj, actor=SVC, idempotency_key="req")
+    accepted = p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                                         "status": "ACCEPTED", "title": title, "text": request_text},
+                                project_id=p.prj, actor=SVC, idempotency_key="req")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": dict(budget or BUDGET), "kind": "GREENFIELD",
-                       "request_ref": {"id": rid, "version": 1}})
+                       "request_ref": request_ref_of(accepted)})       # K5 artifactRef
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     return rid

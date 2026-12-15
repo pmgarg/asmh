@@ -46,9 +46,34 @@ from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
 SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
+# mw.completion_gate (middleware-baseline.yaml, BLOCKING at before_completion, control plane; CP17-01): a run of a
+# pre-specification planner task completes only once its deliverable proposal was ACCEPTED for that run (the
+# context's DELIVERABLES). R12/T06 (run_result_valid) refuse it otherwise; the refusal names what is missing.
+COMPLETION_GATE = "completion_gate"
+COMPLETION_DELIVERABLES: dict[str, tuple[str, ...]] = {
+    "DISCOVERY": ("discovery_report.submit",),
+    "ELICITATION": ("elicitation_report.submit",),
+    "RESEARCH": ("research_plan.update", "research_report.submit"),
+    "PLANNING": ("task_graph.update",),
+}
+
+
+def completion_gate_problem(view: Any, task: Any, run_id: str) -> str | None:
+    """Why the run may not complete yet (None: it may). Reads committed proposal acks only."""
+    kinds = COMPLETION_DELIVERABLES.get(str(task.data.get("kind")))
+    if not kinds:
+        return None
+    ok = [p for p in view.projections(f"record:{ACK_RECORD}")
+          if p.data.get("run_id") == run_id and p.data.get("kind") in kinds and p.data.get("status") == "ACCEPTED"]
+    if ok:
+        return None
+    return (f"{COMPLETION_GATE}: a {task.data.get('kind')} run completes only after its "
+            f"{' or '.join(kinds)} proposal is ACCEPTED, and run {run_id} has none accepted")
 ACK_RECORD = "proposal_ack"
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
 MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
+CONTEXT_RECORD = "run_context"             # batch 22: the context bundle a run was started on (record id = run id)
+CONTEXT_ACTOR = {"id": "asmh-request-builder", "kind": "service"}
 ADAPTER_ACTOR = {"id": "asmh-runtime-adapter", "kind": "service"}
 
 
@@ -214,6 +239,9 @@ class RuntimeGuards:
         tok = task.data.get("lease_token")
         if not (same_token(result["fencing_token"], tok) and same_token(ctx.command.fencing_token, tok)):
             return False, f"run result from a stale run: token {result['fencing_token']} != current {tok}"
+        gate = completion_gate_problem(ctx.view, task, run.entity_id)
+        if gate is not None:
+            return False, gate
         return True, "ok"
 
     def proposals_settled(self, ctx):
@@ -566,10 +594,13 @@ class RequestBuilder:
                  model: Callable, workspace: Callable, tools: Callable | None = None,
                  middleware: Callable | None = None, limits: Mapping[str, Any] | None = None, min_context_tokens: int = 8000,
                  clock: Callable[[], datetime] | None = None, cancel_deadline_s: float = 30.0,
-                 checkpoint_context: Callable[[str], str | None] | None = None):
-        """`checkpoint_context(digest)` -> the ref of the stored context bundle with that digest (BundleStore.find):
+                 checkpoint_context: Callable[[str], str | None] | None = None,
+                 started: Callable[[str, Mapping[str, Any]], Any] | None = None):
+        """`started(run_id, start_request)` is told every start request built (record_run_context keeps the bundle
+        the run starts on, which a later RUN checkpoint names). `checkpoint_context(digest)` -> the ref of the stored context bundle with that digest (BundleStore.find):
         a RESTART run from a checkpoint starts on the bundle its checkpoint recorded (K1 s4)."""
         self._checkpoint_context = checkpoint_context
+        self._started = started
         self._store = store
         self._clock, self._cancel_s = clock or (lambda: datetime.now(timezone.utc)), cancel_deadline_s
         self._ctx, self._cred, self._bundle, self._model, self._ws = context, credentials, policy_bundle, model, workspace
@@ -621,6 +652,8 @@ class RequestBuilder:
             mw = self._middleware(t) if self._middleware is not None else None
             if mw is not None:
                 start["middleware_manifest"] = dict(mw)
+            if self._started is not None:
+                self._started(run_id, start)
             return start
         if op == "resume":
             cp = r.get("checkpoint")
@@ -646,6 +679,53 @@ class RequestBuilder:
             raise Conflict(f"RESTART of {of}: no RUN checkpoint {seq} recorded (fail closed)")
         d = recs[0].data
         return {"seq": seq, "workspace_commit": d["workspace_commit"], "context_bundle_digest": d["context_bundle_digest"]}
+
+
+def record_run_context(engine: TransitionEngine) -> Callable[[str, Mapping[str, Any]], Any]:
+    """RequestBuilder `started` port: record:run_context <run id> = the context bundle {ref, digest} the run's start
+    request names. A redelivered start with the same bundle writes nothing; a rebuilt one adds a version."""
+    def started(run_id: str, start: Mapping[str, Any]) -> Any:
+        bundle = start.get("context_bundle") or {}
+        data = {"run_id": run_id, "task_id": start.get("task_id"), "mode": start.get("mode"),
+                "context_bundle": {"ref": bundle.get("ref"), "digest": bundle.get("digest")}}
+        with engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            p = u.projections.get(f"record:{CONTEXT_RECORD}", run_id)
+        if run is None:
+            raise Conflict(f"no execution_run {run_id}: no run context recorded")
+        if p is not None and {k: v for k, v in thaw(p.data).items() if k != "project_id"} == data:
+            return p
+        return engine.put_record(CONTEXT_RECORD, run_id, data, project_id=run.data.get("project_id") or "",
+                                 actor=CONTEXT_ACTOR, idempotency_key=f"run-context:{run_id}:{bundle.get('digest')}",
+                                 expected_version=0 if p is None else p.version)
+    return started
+
+
+def run_context_of(view: Any, run_id: str) -> Mapping[str, Any] | None:
+    """The context bundle {ref, digest} recorded for the run's start (record_run_context), or None."""
+    p = view.projection(f"record:{CONTEXT_RECORD}", run_id)
+    if p is None or p.data.get("run_id") != run_id:
+        return None
+    b = thaw(p.data).get("context_bundle") or {}
+    return b if isinstance(b.get("digest"), str) and b["digest"].startswith("sha256:") else None
+
+
+def run_checkpointer(engine: TransitionEngine, write: Callable[..., Any], *,
+                     workspace_path_of: Callable[[str], Any]) -> Callable[[str], Any]:
+    """The `checkpoint(run_id)` port of a control-plane suspension (RequirementsService consultation, RunLoopMonitor):
+    a RUN checkpoint of the run, through `write` (A's Checkpoints.write), on the context bundle the run was started
+    on (record:run_context) and the run's host work tree `workspace_path_of(run_id)`. No recorded bundle or no work
+    tree: Conflict (fail closed; the T07 guard checkpoint_current then refuses the suspension)."""
+    def checkpoint(run_id: str) -> Any:
+        with engine.store.read() as u:
+            bundle = run_context_of(ReadView(u), run_id)
+        if bundle is None:
+            raise Conflict(f"run {run_id}: no recorded start context bundle: no checkpoint (fail closed)")
+        ws = workspace_path_of(run_id)
+        if ws is None:
+            raise Conflict(f"run {run_id}: no checkpointable work tree: no checkpoint (fail closed)")
+        return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=ws)
+    return checkpoint
 
 
 def run_result_of(view: Any, task_data: Mapping[str, Any], run_id: str | None) -> Mapping[str, Any] | None:

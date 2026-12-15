@@ -15,7 +15,7 @@ it from the connection's peer credential and keeps the keys encrypted with KMS-h
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Callable, Mapping
@@ -59,6 +59,7 @@ class SignatureLogEntry:
     payload_type: str
     payload_digest: str
     keyid: str | None
+    project_id: str | None = None        # re-review CP16-05: the project whose key signed (project-scoped signer)
 
 
 class SigningService:
@@ -83,9 +84,9 @@ class SigningService:
         return [{"keyid": s.keyid, "public_key_pem": s.public_key_pem, "identity": i} for i, s in self._keys.items()]
 
     def _record(self, requester: str, result: str, reason: str, payload_type: str, payload: bytes,
-                keyid: str | None) -> None:
+                keyid: str | None, project_id: str | None = None) -> None:
         e = SignatureLogEntry(self._clock().strftime("%Y-%m-%dT%H:%M:%S.%fZ"), requester, result, reason,
-                              payload_type, bytes_digest(payload), keyid)
+                              payload_type, bytes_digest(payload), keyid, project_id)
         with self._lock:
             self.log.append(e)
         if self._on_log is not None:
@@ -94,6 +95,18 @@ class SigningService:
     def sign(self, requester: str, payload: bytes, payload_type: str) -> dict[str, Any]:
         """DSSE envelope signed with the requester's own identity key. Refuses (PolicyDenied, logged) any identity
         the signer does not accept or holds no key for."""
+        self._authorise(requester, payload, payload_type)
+        signer = self._keys.get(requester)
+        if signer is None:
+            self._record(requester, "REFUSED", "no_key_for_identity", payload_type, payload, None)
+            raise PolicyDenied(f"signature request from {requester!r} refused: no signing key for this identity")
+        env = sign_envelope(payload, payload_type, [signer])
+        self._record(requester, "SIGNED", "ok", payload_type, payload, signer.keyid)
+        return env
+
+    def _authorise(self, requester: str, payload: bytes, payload_type: str) -> str:
+        """The checks every signature passes (identity accepted, predicate authorised for it by the active trust
+        policy, verification claims present). Returns the predicate type."""
         if requester not in accepted_identities():
             self._record(requester, "REFUSED", "identity_not_accepted_by_signer", payload_type, payload, None)
             raise PolicyDenied(f"signature request from {requester!r} refused: identity not accepted by the signer")
@@ -106,13 +119,7 @@ class SigningService:
         if problem:
             self._record(requester, "REFUSED", "verification_claim_missing", payload_type, payload, None)
             raise PolicyDenied(f"signature request from {requester!r} refused: {problem} (review 13 D7/N07)")
-        signer = self._keys.get(requester)
-        if signer is None:
-            self._record(requester, "REFUSED", "no_key_for_identity", payload_type, payload, None)
-            raise PolicyDenied(f"signature request from {requester!r} refused: no signing key for this identity")
-        env = sign_envelope(payload, payload_type, [signer])
-        self._record(requester, "SIGNED", "ok", payload_type, payload, signer.keyid)
-        return env
+        return predicate
 
 
 VERIFICATION_EVIDENCE_PREDICATE = "urn:asmh:predicate:verification-evidence:v1"
@@ -154,25 +161,71 @@ def _predicate_type(payload: bytes, payload_type: str) -> str | None:
     return p if isinstance(p, str) else None
 
 
+KEY_STATUSES = ("ACTIVE", "RETIRED", "REVOKED")
+
+
 @dataclass(frozen=True)
 class SignerKeyRegister:
     """keyid -> (signer identity, public key). Built from the signing service's published keys; a verifier trusts
-    only keys in its register."""
+    only keys in its register.
+
+    Re-review CP16-05 (LLD C19.3 "KMS-backed key per project"): a record may carry `project_id` (the key signs only for
+    that project) and `status`. ACTIVE keys sign now; RETIRED keys were rotated out (their private keys destroyed) and
+    still verify the signatures made before; REVOKED keys (compromise) verify nothing and are left out of the
+    register."""
     entries: Mapping[str, tuple[str, str]]
+    projects: Mapping[str, str] = field(default_factory=dict)          # keyid -> project_id of a project-scoped key
 
     @classmethod
     def from_records(cls, records: list[Mapping[str, str]]) -> "SignerKeyRegister":
-        out = {}
+        out, projects = {}, {}
         for r in records:
             if key_id(r["public_key_pem"]) != r["keyid"]:
                 raise ValidationError(f"signer key {r.get('identity')}: keyid does not match the public key")
             if r["identity"] not in accepted_identities():
                 raise ValidationError(f"signer key for {r['identity']!r}: identity not accepted by the signer")
+            status = r.get("status", "ACTIVE")
+            if status not in KEY_STATUSES:
+                raise ValidationError(f"signer key {r['keyid']}: unknown status {status!r}")
+            if status == "REVOKED":
+                continue
             out[r["keyid"]] = (r["identity"], r["public_key_pem"])
-        return cls(out)
+            if r.get("project_id") is not None:
+                projects[r["keyid"]] = str(r["project_id"])
+        return cls(out, projects)
 
     def keys(self) -> dict[str, str]:
         return {k: pem for k, (_, pem) in self.entries.items()}
 
     def identity(self, keyid: str) -> str:
         return self.entries[keyid][0]
+
+    def project(self, keyid: str) -> str | None:
+        return self.projects.get(keyid)
+
+    def snapshot(self) -> "SignerKeyRegister":
+        return self
+
+
+class LiveKeyRegister:
+    """A key register read from the signer deployment's published register (`records()`, e.g. its keyring.json) at
+    every use, so a long-lived verifier sees a rotation's new key and a revocation at once (re-review CP16-05). The
+    register is rebuilt with `SignerKeyRegister.from_records`, which refuses malformed records (fail closed)."""
+
+    def __init__(self, records: Callable[[], list[Mapping[str, Any]]]):
+        self._records = records
+
+    def snapshot(self) -> SignerKeyRegister:
+        """One consistent register for one verification (keys, identities and projects from the same read)."""
+        return SignerKeyRegister.from_records(self._records())
+
+    _now = snapshot
+
+    def keys(self) -> dict[str, str]:
+        return self._now().keys()
+
+    def identity(self, keyid: str) -> str:
+        return self._now().identity(keyid)
+
+    def project(self, keyid: str) -> str | None:
+        return self._now().project(keyid)

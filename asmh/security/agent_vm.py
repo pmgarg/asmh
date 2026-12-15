@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
 
@@ -63,6 +63,7 @@ INIT_PATH = "/asmh-agent-init"
 INIT_SRC = Path(__file__).resolve().parent / "guest" / "agent_init.py"
 BOOT_ARGS = f"console=ttyS0 reboot=k panic=1 pci=off ro quiet init={INIT_PATH}"
 DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
+REMOVE_GRACE_S = 20.0           # remove(): how long a running guest may take to finish its own exit
 MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
 _RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
 
@@ -259,6 +260,84 @@ def isolation_problems(rec: Mapping[str, Any] | None) -> list[str]:
     return out
 
 
+# ------------------------------------------------------------------------- builder exposure (re-review CP17-03)
+def exposed_host_paths(spec: RunSpec) -> list[str]:
+    """Every host path an agent VM booted from `spec` can read or write: each mounted directory or file (copied into
+    a drive image) and each host socket forwarded over vsock (and its directory). Nothing else on the host reaches
+    the guest: no network, a read-only rootfs built from the image, the spec and status drives made per run.
+    `_boot` records this list in the run's isolation record (`vm.exposed_host_paths`, inside the identity digest)."""
+    out: set[str] = set()
+    for m in spec.mounts:
+        out.add(os.path.realpath(m["host"]))
+        if m["kind"] == "sockets":
+            out.update(os.path.realpath(str(s)) for s in Path(m["host"]).iterdir() if s.is_socket())
+    return sorted(out)
+
+
+def exposure_problems(exposed: Iterable[str], store_dir: str | os.PathLike) -> list[str]:
+    """Host paths among `exposed` that are the protected store, inside it, or above it (a mount of a parent exposes
+    the store). Paths are compared after resolving links."""
+    store = os.path.realpath(store_dir)
+    out = []
+    for p in exposed:
+        rp = os.path.realpath(p)
+        if rp == store or rp.startswith(store.rstrip("/") + "/") or store.startswith(rp.rstrip("/") + "/") \
+                or rp == "/":
+            out.append(f"{p} exposes {store}")
+    return out
+
+
+def run_exposure(rec: Mapping[str, Any] | None) -> list[str]:
+    """The exposed host paths of an actual agent run, from its isolation record (authenticated by the identity
+    digest the resolver recomputes). A record without the list cannot show its exposure: refused."""
+    paths = ((rec or {}).get("vm") or {}).get("exposed_host_paths")
+    if not isinstance(paths, list) or not all(isinstance(x, str) for x in paths):
+        raise ValidationError("the isolation record does not list the run's exposed host paths (fail closed)")
+    return list(paths)
+
+
+STORE_PROBE = r'''
+import hashlib, json, os, sys
+name, digest, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+hits, scanned = [], 0
+for root, dirs, files in os.walk("/", onerror=lambda e: None):
+    dirs[:] = [d for d in dirs if os.path.join(root, d) not in ("/proc", "/sys", "/dev")]
+    for f in files:
+        p = os.path.join(root, f)
+        scanned += 1
+        try:
+            if f == name:
+                hits.append(p); continue
+            if os.path.islink(p) or os.path.getsize(p) != size:
+                continue
+            with open(p, "rb") as fh:
+                if "sha256:" + hashlib.sha256(fh.read()).hexdigest() == digest:
+                    hits.append(p)
+        except OSError:
+            pass
+print("PROBE " + json.dumps({"hits": hits, "scanned": scanned}), flush=True)
+'''
+
+
+def probe_store_unreachable(runtime: "MicrovmRuntime", image: str, flags: Sequence[str], *, canary: Path,
+                            timeout: float = 900) -> dict[str, Any]:
+    """KVM probe: boot one agent VM of `image` with exactly `flags` (the adapter's real run flags for a builder
+    role) and search the whole guest filesystem for the canary file of the protected store, by name and by content
+    digest. `reachable` is True when the guest found it; a probe that does not complete is reported as such and must
+    count as reachable (fail closed). Also returns the static `exposure_problems` of the same flags."""
+    data = Path(canary).read_bytes()
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    spec = parse_flags(flags)
+    code, out = runtime.run_once(image, ["python3", "-c", STORE_PROBE, Path(canary).name, digest, str(len(data))],
+                                 list(flags), timeout)
+    lines = [ln for ln in out.splitlines() if ln.startswith("PROBE ")]
+    res = json.loads(lines[-1][6:]) if lines and code == 0 else None
+    return {"completed": res is not None, "reachable": res is None or bool(res["hits"]),
+            "hits": (res or {}).get("hits"), "scanned": (res or {}).get("scanned"), "exit": code,
+            "exposure_problems": exposure_problems(exposed_host_paths(spec), Path(canary).parent),
+            **({} if res is not None else {"output": out[-1000:]})}
+
+
 # --------------------------------------------------------------------------------------------- the runtime
 @dataclass
 class _Vm:
@@ -296,8 +375,9 @@ class MicrovmRuntime:
 
     def __init__(self, artefacts: Path | str, runs_root: Path | str, *, recorder: IsolationRecorder | None = None,
                  host: str | None = None, vm: Mapping[str, int] | None = None,
-                 docker: Sequence[str] = ("docker",)):
+                 docker: Sequence[str] = ("docker",), remove_grace_s: float = REMOVE_GRACE_S):
         self.artefacts, self.root = Path(artefacts), Path(runs_root)
+        self.remove_grace_s = float(remove_grace_s)
         worst = len(os.fsencode(str(self.root.resolve()))) + len(f"/{name_for('run_' + '0' * 26)}-xxxxxxxx/v.sock_65535")
         if worst > MAX_UNIX_PATH:
             raise ValidationError(f"runs_root {self.root} is too long: the VM's vsock socket paths would be {worst} "
@@ -424,16 +504,23 @@ class MicrovmRuntime:
             vm.done.wait(timeout=60)
 
     def remove(self, name: str) -> None:
-        """Kill the VM if it still runs and forget it. The run directory (drive images, console) is deleted by the
-        harvest thread once the final isolation record is written, never under it: a slow harvest must not lose the
-        record (A's KVM trial 49232019742 left the record at BOOTING)."""
+        """Forget the VM, killing it if it is still running after a bounded grace. The run directory (drive images,
+        console) is deleted by the harvest thread once the final isolation record is written, never under it: a slow
+        harvest must not lose the record (A's KVM trial 49232019742 left the record at BOOTING).
+
+        The grace (`remove_grace_s`) lets a guest that has already delivered its result finish its own exit: write
+        /exit_code to the status drive, sync and power off (A's checkpoint 17 trial 49341128544: destroy arrived right
+        after the result and the kill lost the exit code, so two completed runs were recorded FAILED). A VM still
+        running after the grace is killed and recorded FAILED, as before; nothing is ever recorded EXITED without the
+        guest's own exit code."""
         with self._lock:
             vm = self._vms.pop(name, None)
         if vm is None:
             return
         vm.removed.set()
         if vm.proc is not None and vm.proc.poll() is None:
-            vm.proc.kill()
+            if not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
+                vm.proc.kill()
         if vm.done.is_set():
             vm.cleanup()
 
@@ -553,7 +640,8 @@ class MicrovmRuntime:
                       "drives": [{"drive_id": x["drive_id"], "guest_path": x["guest_path"],
                                   "read_only": x["read_only"], **({"sha256": x["sha256"]} if "sha256" in x else {})}
                                  for x in drives],
-                      "vsock_ports": [s["port"] for s in sockets]},
+                      "vsock_ports": [s["port"] for s in sockets],
+                      "exposed_host_paths": exposed_host_paths(spec)},
                "config_digest": record_digest(cfg), "host": self.host, "booted_at": _now()}
         rec["identity_digest"] = identity_digest(rec)
         if sha256_file(rootfs) != rootfs_sha:
