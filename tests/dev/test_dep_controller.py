@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
 import threading
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +27,7 @@ from asmh.security.admission import OrgContext
 from asmh.security.dep_controller import (DependencyController, PypiRegistry, default_environment, eval_marker,
                                           parse_requirement, satisfies, version_key)
 from asmh.security.dep_install import ADMIT_SCOPE, InstallRefused
+from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from tests.dev.policy_fixtures import AGENT, PRJ, action_input
 from tests.dev.test_approvals import World
 from tests.dev.test_dep_install_hashes import run_import, wheel
@@ -34,11 +36,17 @@ from tests.dev.test_dependency_admission import DOC
 SEC = {"id": "sec", "kind": "human"}
 
 
+API_HOST, FILES_HOST = "pypi.proxy.test", "files.proxy.test"
+PUBLIC = "93.184.215.14"          # a public unicast address: what the approved names resolve to in these tests
+DNS = {API_HOST: [PUBLIC], FILES_HOST: [PUBLIC]}
+SOURCE = RegistrySource("pypi", "pypi-proxy", f"https://{API_HOST}", (f"{FILES_HOST}:443",), "none")
+
+
 class Registry:
     """An approved PyPI proxy: /pypi/<name>/json, /pypi/<name>/<version>/json and the files."""
 
     def __init__(self, root: Path):
-        self.root, self.projects, self.blobs = root, {}, {}
+        self.root, self.projects, self.blobs, self.provenance, self.redirects = root, {}, {}, {}, {}
         root.mkdir(parents=True, exist_ok=True)
         reg = self
 
@@ -48,6 +56,11 @@ class Registry:
 
             def do_GET(self):
                 body = reg.route(self.path)
+                if isinstance(body, tuple):                    # (status, Location): a redirect
+                    self.send_response(body[0])
+                    self.send_header("Location", body[1])
+                    self.end_headers()
+                    return
                 if body is None:
                     self.send_response(404)
                     self.end_headers()
@@ -58,7 +71,27 @@ class Registry:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.port = self.httpd.server_address[1]
+        self.url = SOURCE.api
+        self.files = "https://" + FILES_HOST
+        self.dns = dict(DNS)          # name -> addresses the test resolver answers (the transport, not the policy)
+        self.connects: list[tuple[str, int]] = []
+
+    def resolve(self, host, port):
+        return list(self.dns.get(host, []))
+
+    def connect(self, addr, port):
+        """Every checked address reaches this test server (TLS is the transport's; the checks ran before)."""
+        self.connects.append((addr, port))
+        return socket.create_connection(("127.0.0.1", self.port), 10)
+
+    def fetcher(self, source=None):
+        return GuardedFetcher(source or SOURCE, resolve=self.resolve, connect=self.connect, tls=lambda s, h: s)
+
+    def pypi(self, clock=None, source=None):
+        """The approved registry as the controller reaches it: its approved source, through the guarded fetcher."""
+        kw = {} if clock is None else {"clock": clock}
+        return PypiRegistry(source or SOURCE, fetcher=self.fetcher(source), **kw)
 
     def add(self, name, ver, code="X = 1\n", requires=(), *, uploaded="2020-01-01T00:00:00Z", vulns=(),
             licence="MIT", serve_bytes=None):
@@ -66,12 +99,27 @@ class Registry:
         data = path.read_bytes()
         self.blobs[path.name] = serve_bytes if serve_bytes is not None else data
         f = {"filename": path.name, "packagetype": "bdist_wheel", "digests": {"sha256": h.split(":")[1]},
-             "url": f"{self.url}/files/{path.name}", "upload_time_iso_8601": uploaded, "yanked": False}
+             "url": f"{self.files}/files/{path.name}", "upload_time_iso_8601": uploaded, "yanked": False}
         self.projects.setdefault(name, {})[ver] = {"file": f, "vulns": list(vulns), "licence": licence}
         return h
 
+    def add_wheel(self, path: Path, *, uploaded="2020-01-01T00:00:00Z", licence="MIT", provenance=None):
+        """A prebuilt wheel (e.g. a real PyPI file) and, optionally, its PEP 740 provenance document."""
+        name, ver = path.name.split("-")[:2]
+        data = path.read_bytes()
+        self.blobs[path.name] = data
+        f = {"filename": path.name, "packagetype": "bdist_wheel", "digests": {"sha256": hashlib.sha256(data).hexdigest()},
+             "url": f"{self.files}/files/{path.name}", "upload_time_iso_8601": uploaded, "yanked": False}
+        self.projects.setdefault(name, {})[ver] = {"file": f, "vulns": [], "licence": licence}
+        if provenance is not None:
+            self.provenance[(name, ver, path.name)] = json.dumps(provenance).encode()
+
     def route(self, path):
         parts = path.strip("/").split("/")
+        if parts[0] in self.redirects:
+            return self.redirects[parts[0]]
+        if parts[0] == "integrity" and len(parts) == 5:
+            return self.provenance.get((parts[1], parts[2], parts[3]))
         if parts[0] == "files":
             return self.blobs.get(parts[1])
         if parts[0] != "pypi" or parts[1] not in self.projects:
@@ -90,7 +138,8 @@ class Registry:
 
 
 ORG = OrgContext(approved_registries={"pypi": frozenset({"pypi-proxy"})}, popular=frozenset({"asmhdemo"}),
-                 approved_stack=frozenset({"asmhdemo", "asmhdep"}), no_attestation_ecosystems=frozenset({"pypi"}))
+                 approved_stack=frozenset({"asmhdemo", "asmhdep"}), no_attestation_ecosystems=frozenset({"pypi"}),
+                 registry_sources={"pypi": {"pypi-proxy": SOURCE}})
 
 
 @pytest.fixture
@@ -106,7 +155,7 @@ def env(base_registry, tmp_path):
         return action_input(atype, target, dict(params), subject=dict(subject), risk=risk["class"])
 
     ctl = DependencyController(w.engine, project_id=PRJ, pep=pep, approvals=w.svc,
-                               registry=PypiRegistry(reg.url, registry="pypi-proxy", clock=w.clock), org=ORG,
+                               registry=reg.pypi(clock=w.clock), org=ORG,
                                admission_policy=DOC, wheelhouse=tmp_path / "wheelhouse", policy_input=policy_input,
                                clock=w.clock)
     yield ctl, reg, w, risk
@@ -253,12 +302,13 @@ def test_the_closure_is_checked_against_the_wheels_own_metadata(env):
 
 def test_the_controller_refuses_an_unapproved_registry(env, tmp_path):
     ctl, reg, w, _ = env
+    other = RegistrySource("pypi", "random-mirror", "https://mirror.test", ("mirror.test:443",))
     with pytest.raises(PolicyDenied):
         DependencyController(w.engine, project_id=PRJ, pep=ctl.pep, approvals=w.svc,
-                             registry=PypiRegistry(reg.url, registry="random-mirror"), org=ORG, admission_policy=DOC,
+                             registry=reg.pypi(source=other), org=ORG, admission_policy=DOC,
                              wheelhouse=tmp_path, policy_input=ctl.policy_input)
     with pytest.raises(ValidationError):
-        PypiRegistry("http://mirror.example", registry="pypi-proxy")
+        RegistrySource("pypi", "pypi-proxy", "http://mirror.example", ())
 
 
 # ------------------------------------------------------------------------------------------------ PEP 440 subset

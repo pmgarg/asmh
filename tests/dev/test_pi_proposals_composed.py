@@ -15,7 +15,7 @@ import pytest
 from asmh.adapters.api import proposal_kinds_for, workspace_mode
 from asmh.context.api import BundleStore, TaskContext
 from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, thaw
-from asmh.req.api import proposal_committers
+from asmh.req.api import proposal_committers, request_ref_of
 from asmh.security.api import sandbox_plan
 from asmh.sched.proposals import ProposalPipeline, planner_committers
 from tests.dev.test_integration_flow import SVC, Clock, discovery_report, fire_project
@@ -65,24 +65,24 @@ def to_discovery(p):
     """A project with an accepted request in DISCOVERY; its DISCOVERY task leased with a run requested."""
     p.prj = new_id("prj")
     rid = new_id("art")
-    p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                              "status": "ACCEPTED", "title": "Expense approval", "text": REQUEST},
-                     project_id=p.prj, actor=SVC, idempotency_key="req")
+    ref = request_ref_of(p.eng.put_record("project_request", rid, {
+        "artifact_type": "PROJECT_REQUEST", "project_id": p.prj, "status": "ACCEPTED", "title": "Expense approval",
+        "text": REQUEST}, project_id=p.prj, actor=SVC, idempotency_key="req"))
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": BUDGET, "kind": "GREENFIELD", "request_ref": {"id": rid, "version": 1}})
+                       "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     t = p.task_of("DISCOVERY")
     assert t.state == "LEASED"
-    return t.entity_id, t.data["current_run_id"], rid
+    return t.entity_id, t.data["current_run_id"], ref
 
 
 def test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline(disc):
     p = disc
-    tid, run, rid = to_discovery(p)
+    tid, run, ref = to_discovery(p)
     report = discovery_report(p.prj)
-    report["report"]["request_ref"] = {"artifact_id": rid, "digest": report["report"]["request_ref"]["digest"]}
+    report["report"]["request_ref"] = ref                                        # the accepted request's ref
     p.model.script = [
         {"tools": [{"name": "proposal_schema", "input": {"kind": "discovery_report.submit"}}]},
         {"tools": [{"name": "propose", "input": {"kind": "merge.request", "body": {}}}]},
@@ -135,3 +135,57 @@ def _protected_of(plat, store):
     from asmh.verify.api import CONTROLLER
     return plane_protected_of(store, lambda pid: plat.cp.protected_store_of(pid), CONTROLLER,   # read when used
                               qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])   # none held here
+
+
+# ------------------------------------------------------------------ CP17-01: mw.completion_gate on a real Pi run
+def _launch(p, run):
+    p.tokens["wl-" + run] = run
+    p.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert p.state("execution_run", run) == "RUNNING", p.state("execution_run", run)
+
+
+def test_a_discovery_run_that_stops_without_its_report_is_told_and_completes_after_delivering_it(disc):
+    """CP17-01 (real-model run 49356314941: DISCOVERY settled with nothing delivered, P02 stalled). The completion
+    gate refuses the COMPLETED result (R12/T06 run_result_valid); the Pi runtime gives the refusal to the model as a
+    new turn of the same session; the model proposes, the report is ACCEPTED, and the second completion is accepted."""
+    p = disc
+    tid, run, ref = to_discovery(p)
+    report = discovery_report(p.prj)
+    report["report"]["request_ref"] = ref
+    p.model.script = [
+        {"text": "I have read the request."},                                        # stops without its deliverable
+        {"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": report,
+                                                 "rationale": "the request read in full"}}]},
+        {"text": "Discovery report proposed."},
+    ]
+    _launch(p, run)
+    assert wait_for(lambda: p.state("execution_run", run) != "RUNNING"), p.state("execution_run", run)
+    assert (p.state("execution_run", run), p.state("task", tid)) == ("COMPLETED", "VERIFYING")
+    second = json.dumps(p.model.requests[1])
+    assert "The harness refused to complete this task (1 of 2)" in second and "completion_gate" in second
+    assert "I have read the request." in second                     # the same session continues: earlier turns kept
+    with p.store.read() as u:
+        res = [thaw(e.envelope) for e in u.events.since(0, project_id=p.prj)
+               if (e.envelope.get("subject") or {}).get("id") == run and e.envelope.get("type") == "request.rejected"]
+    assert res and "completion_gate" in json.dumps(res[0])           # the refusal is in the event log
+    assert thaw(p.proj("project", p.prj).data)["discovery_report"]["problem_statement"]
+    p.adapter.finished(run)
+
+
+def test_a_run_that_never_delivers_fails_after_the_bounded_refusals_and_is_retried_by_the_frozen_rules(disc):
+    """The Nth (COMPLETION_GATE_REFUSALS = 2) refused completion ends the run FAILED, class OUTPUT_INVALID; T09 takes
+    the task to FAILED_RETRYABLE (T14/T15 then bound the retries). Nothing is manufactured: no report is recorded."""
+    from asmh.adapters.pi.runtime import COMPLETION_GATE_FAILURE_CLASS, COMPLETION_GATE_REFUSALS
+    assert (COMPLETION_GATE_REFUSALS, COMPLETION_GATE_FAILURE_CLASS) == (2, "OUTPUT_INVALID")
+    p = disc
+    tid, run, _ = to_discovery(p)
+    p.model.script = [{"text": "Nothing to propose."}, {"text": "Still nothing."}, {"text": "never asked"}]
+    _launch(p, run)
+    assert wait_for(lambda: p.state("execution_run", run) != "RUNNING"), p.state("execution_run", run)
+    assert (p.state("execution_run", run), p.state("task", tid)) == ("FAILED", "FAILED_RETRYABLE")
+    assert len(p.model.requests) == 2                                 # one correction turn, then FAILED
+    res = thaw(p.proj("record:run_result", run).data)
+    assert res["result"]["failure"]["class"] == "OUTPUT_INVALID" and "completion_gate" in res["result"]["failure"]["detail"]
+    assert "discovery_report" not in thaw(p.proj("project", p.prj).data)
+    p.adapter.finished(run)

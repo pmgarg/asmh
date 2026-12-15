@@ -82,13 +82,13 @@ class EvidencePublisher:
                 "execution_profile": profile, "level": 2,
                 "result": {"outcome": worst.outcome, "details": details or worst.outcome,
                            "logs_digest": bytes_digest(details.encode()), "gaps": gaps},
-                "observation": dict(OBSERVATION[profile]), "_obligation": ob})
+                "observation": dict(OBSERVATION[profile]), "obligation_id": ob})
         return out
 
     def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]) -> dict[str, str]:
         ids = {}
         for rec in self.records(run, requirement_versions=requirement_versions, suite=suite):
-            ob = rec.pop("_obligation")
+            ob = rec["obligation_id"]      # signed with the record (K5 obligation_id; CP17-02 ties attempts to it)
             ids[ob] = self.store.append_evidence(self.producer.produce(rec))
         return ids
 

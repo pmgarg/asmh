@@ -28,12 +28,18 @@ class JobPort(Protocol):
 
 class RequirementsService:
     def __init__(self, engine: TransitionEngine, *, approvals: ApprovalPort, jobs: JobPort,
-                 clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False):
+                 clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False,
+                 checkpoint: Callable[[str], Any] | None = None):
         """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
         do the owner's spec submit on this project? The composition answers True only for evaluation projects;
         the default refuses every service principal, so production is unchanged."""
         self.engine, self.approvals, self.jobs, self.now = engine, approvals, jobs, clock
         self.operator_allowed = operator_allowed
+        # `checkpoint(run_id)`: writes a RUN checkpoint of the run (asmh.adapters.api.run_checkpointer over A's
+        # Checkpoints.write). A blocking consultation suspends the run (T07), whose guard checkpoint_current needs a
+        # checkpoint at the current task and run versions; the service takes it just before T07. Without the port
+        # nothing is checkpointed and the guard refuses the suspension (never relaxed).
+        self.checkpoint = checkpoint
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -233,6 +239,9 @@ class RequirementsService:
                                          requirement_state=req.state if req else None)
         if rec["blocking"]:                       # suspend first: the run's checkpoint is current for the task as
             t = self.get("task", task["id"])      # it is now (recording the consultation would put it behind)
+            if run_id and self.checkpoint is not None and thaw(t.data).get("current_run_id") == run_id:
+                self.checkpoint(run_id)           # checkpoint_current (T07): taken now, at these versions
+                t = self.get("task", task["id"])
             self.engine.transition(Command("task", task["id"], "T07", t.version, ACTOR, idempotency_key,
                                            task["project_id"], payload={"reason": "CONSULTATION",
                                                                         "consultation_id": cid}))
@@ -281,7 +290,14 @@ class RequirementsService:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest
         (P02 then needs that approval to be current)."""
         pj = self.get("project", task["project_id"])
-        sub = intake.discovery_submission(task=task, body=body, project_state=pj.state, brownfield=brownfield)
+        ref = dict(pj.data.get("request_ref") or {})
+        with self.engine.store.read() as u:
+            rec = u.projections.get("record:project_request", str(ref.get("artifact_id", "")))
+        why = intake.accepted_request_problem(task["project_id"], pj.data, rec)
+        if why:
+            raise PolicyDenied(f"discovery report refused: {why}")
+        sub = intake.discovery_submission(task=task, body=body, project_state=pj.state, brownfield=brownfield,
+                                          accepted_request=intake.request_ref_of(rec))
         self._put("project", task["project_id"], {"discovery_report": sub["report"],
                                                   "discovery_report_digest": sub["binds_digest"]},
                   "discovery report submitted")

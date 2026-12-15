@@ -17,7 +17,7 @@ from asmh.api.cli import COMMANDS, main as cli
 from asmh.api.http import serve_in_thread
 from asmh.api.compose import build_api
 from asmh.api.server import ApiApp, human_operations, phase_refusal
-from asmh.core.api import InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine, new_id, record_digest
+from asmh.core.api import InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine, new_id, record_digest, thaw
 from asmh.core.statemachines import k2
 from asmh.policy.api import (ApiAuthorizer, ApprovalGuards, ApprovalService, Directory, HumanToken, RunToken,
                              dispatch_by_machine, make_effects, operations)
@@ -142,6 +142,11 @@ def test_request_to_discovery_through_the_cli(env):
     assert code == 0 and one["id"] == t["id"]
     code, art = env.run("t-contrib", "artifacts", "get", pid, req["id"])
     assert code == 0 and art["status"] == "ACCEPTED"
+    # batch 22: the project binds the accepted request as a K5 artifactRef (digest of the record's committed data)
+    with env.store.read() as u:
+        rec = u.projections.get("record:project_request", req["id"])
+        ref = thaw(u.projections.get("project", pid).data)["request_ref"]
+    assert ref == {"artifact_id": req["id"], "digest": record_digest(thaw(rec.data))}
     code, again = env.run("t-owner", "requests", "accept", pid, req["id"], "--body", "{}")
     assert code == 1 and again["status"] == 409
     code, c = env.run("t-owner", "tasks", "cancel", pid, t["id"], "--body", json.dumps({"reason": "duplicate"}))

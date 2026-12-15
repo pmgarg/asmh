@@ -63,6 +63,39 @@ def run_profile(task: Mapping[str, Any], run: Mapping[str, Any] | None = None) -
     return task.get("role")
 
 
+AGENT_RUN_KINDS = ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "PLANNING", "IMPLEMENTATION", "REPAIR",
+                   "VERIFICATION_JOB")
+# The role a task of each kind is created with (A's open_planning_task: research for RESEARCH, else planner; the task
+# graph's IMPLEMENTATION/REPAIR tasks are builder work; a VERIFICATION_JOB's profile comes from its assurance type).
+KIND_ROLE = {"RESEARCH": "research", "IMPLEMENTATION": "builder", "REPAIR": "builder", "VERIFICATION_JOB": "verifier"}
+PROBE_WORKSPACE = "projects/qualification-probe"
+
+
+def agent_run_launch(kind: str, *, adapter: Any, workspace_ref: str = PROBE_WORKSPACE,
+                     assurance_type: str | None = None, run_id: str = "run_01QPRBQPRBQPRBQPRBQPRBQPRB"
+                     ) -> tuple[str, list[str]]:
+    """CP17-03 (hidden-variant store isolation by actual mount enforcement): `(image, flags)` the adapter boots for an
+    agent run of task `kind`, by the same code the real start uses: the execution profile (`run_profile`), its only
+    K1 workspace (`expected_workspace`, as k1_workspace_of) and the adapter's `launch_spec` (what `_launch` boots).
+    Nothing is created or served. A VERIFICATION_JOB needs its `assurance_type` (TEST_AUTHORING -> test_author, a
+    store profile working in /assurance). `workspace_ref` is the workspace a workspace profile mounts."""
+    from asmh.adapters.container.stores import expected_workspace
+    if kind not in AGENT_RUN_KINDS:
+        raise PolicyDenied(f"no agent run of task kind {kind!r}")
+    if (kind == "VERIFICATION_JOB") != (assurance_type is not None):
+        raise PolicyDenied("an assurance_type is given exactly for a VERIFICATION_JOB")
+    task = {"kind": kind, "role": KIND_ROLE.get(kind, "planner"), "assurance_type": assurance_type}
+    profile = run_profile(task)
+    try:
+        want = expected_workspace(profile, run_id)
+    except KeyError:
+        raise PolicyDenied(f"{kind}: no execution profile with a working directory (fail closed)") from None
+    request = {"run_id": run_id, "task_id": "tsk_01QPRBQPRBQPRBQPRBQPRBQPRB", "role": task["role"], "task_kind": kind,
+               "workspace": {"ref": want.get("ref", workspace_ref), "mode": want["mode"]}}
+    image, _argv, flags = adapter.launch_spec(request, profile=profile)
+    return image, flags
+
+
 def k1_workspace_of(store: Any, *, workspace: Callable[[Mapping[str, Any]], Mapping[str, str]] | None = None
                     ) -> Callable[[str], dict[str, str]]:
     """`run_id -> {ref, mode}`: the K1 workspace RequestBuilder puts in a run's start request, for any plane (B's
@@ -164,7 +197,7 @@ class IncrementWorkspaces:
                                      f"verified baseline {rec['workspace_commit']}")
 
 
-__all__ = ["ACTOR", "RECORD", "IncrementWorkspaces", "workspace_mode"]
+__all__ = ["AGENT_RUN_KINDS", "agent_run_launch", "ACTOR", "RECORD", "IncrementWorkspaces", "workspace_mode"]
 
 
 def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | None]:

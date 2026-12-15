@@ -17,7 +17,8 @@ from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
-                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, run_result_of)
+                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, record_run_context,
+                               run_checkpointer, run_context_of, run_result_of)
 from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
 from asmh.core.api import Command, InMemoryStateStore, ReadView, record_digest, PreconditionFailed, SqliteStateStore, new_id, thaw
@@ -82,7 +83,8 @@ class RunPlatform(Platform):
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
                                  model=lambda t: (MODEL, PROFILE),
-                                 workspace=self._ws_port, clock=self.clock_dt)
+                                 workspace=self._ws_port, clock=self.clock_dt,
+                                 started=record_run_context(self.eng))
         self.manager = AdapterManager(adapters=self.catalogue.adapters,
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)
@@ -625,3 +627,47 @@ def test_a_received_result_without_its_transition_is_not_returned(plat):
     assert _record(plat, run).data["outcome"] == "RECEIVED"
     assert plat.proj("execution_run", run).data["result_ref"] == run
     assert _result_of(plat, impl, run) is None
+
+
+# ------------------------------------------------------------------ batch 22: a consultation checkpoints before T07
+def _consult(p, impl, run, key):
+    t = {**thaw(p.proj("task", impl).data), "id": impl}
+    return p.req.consult(t, run, {"question": "Which currency do approvals use?", "options": ["EUR", "USD"],
+                                  "blocking": True}, idempotency_key=key)
+
+
+def test_a_blocking_consultation_checkpoints_the_run_then_suspends_it(plat, tmp_path):
+    """A's real-model dev run 2: consultation.request was REJECTED (T07 checkpoint_current: no checkpoint for run).
+    The guard stays as it is: without a checkpoint port the consultation is still refused; with C's
+    run_checkpointer (A's Checkpoints.write on the bundle recorded at start) the run is checkpointed at the current
+    task and run versions, then T07 suspends it."""
+    p = plat
+    impl, run, _ = started(p)
+    with p.store.read() as u:
+        assert run_context_of(ReadView(u), run) == {"ref": "bundle/1", "digest": BUNDLE_DIGEST}
+    with pytest.raises(PreconditionFailed) as e:
+        _consult(p, impl, run, "c-no-port")                            # no port: refused, never relaxed
+    assert "checkpoint_current" in str(e.value.problem()), e.value.problem()
+    assert p.state("task", impl) == "RUNNING"
+    ws = p.cp.checkpoints.workspace_of({})
+    p.req.checkpoint = run_checkpointer(p.eng, p.cp.checkpoints.write, workspace_path_of=lambda r: ws)
+    _consult(p, impl, run, "c-port")
+    assert p.state("task", impl) == "SUSPENDED" and p.state("execution_run", run) == "SUSPENDED"
+    with p.store.read() as u:
+        cps = [thaw(x.data) for x in u.projections.list("record:checkpoint") if x.data.get("key") == run]
+    assert len(cps) == 1 and cps[0]["scope"] == "RUN" and cps[0]["context_bundle_digest"] == BUNDLE_DIGEST
+    assert cps[0]["workspace_commit"]
+
+
+def test_a_consultation_checkpoint_fails_closed_without_a_start_bundle_or_a_work_tree(plat):
+    p = plat
+    impl, run, _ = started(p)
+    ws = p.cp.checkpoints.workspace_of({})
+    p.req.checkpoint = run_checkpointer(p.eng, p.cp.checkpoints.write, workspace_path_of=lambda r: None)
+    from asmh.core.api import Conflict
+    with pytest.raises(Conflict, match="no checkpointable work tree"):
+        _consult(p, impl, run, "c-no-tree")
+    assert p.state("task", impl) == "RUNNING"
+    other = new_id("run")                                    # a run whose start bundle was never recorded
+    with pytest.raises(Conflict, match="no recorded start context bundle"):
+        run_checkpointer(p.eng, p.cp.checkpoints.write, workspace_path_of=lambda r: ws)(other)

@@ -103,3 +103,11 @@ def test_policy_log_redact_is_the_shared_pipeline():
     from asmh.policy.engine import redact as policy_redact
     v = {"x": f"{PII['email']} {CANARY_KEY}"}
     assert policy_redact(v) == redact(v)
+
+
+def test_hex_digests_are_never_redacted_as_card_numbers():
+    """A Luhn-valid digit run inside a hex digest is not a card number; a card beside a digest still is."""
+    from asmh.security.telemetry import redact as tr
+    d = "sha256:3476889916705e0f7a278231aa80431ed4b95c56c9b396829840c87a981aa37b"
+    assert tr(d) == d and tr({"hash": d}) == {"hash": d}
+    assert "[REDACTED_CARD]" in tr(d + " paid with 4111 1111 1111 1111") and d in tr(d + " 4111111111111111")
