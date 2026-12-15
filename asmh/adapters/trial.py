@@ -87,6 +87,13 @@ def record_context_scan(engine: Any, run: Mapping[str, Any], scan: Mapping[str, 
                              expected_version=0 if p is None else p.version)
 
 
+def _delivered_reports():
+    """D's reader of the defect reports delivered to a task (ws-d-cp31, asmh.verify.api.delivered_reports). Absent on
+    a branch without D's failure route: then no task has delivered reports, and none are shown."""
+    from asmh.verify import api as verify_api
+    return getattr(verify_api, "delivered_reports", None)
+
+
 class PiTrial:
     def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
                  run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True,
@@ -281,7 +288,8 @@ class PiTrial:
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
                                    scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan),
-                                   policies_served=self.catalogue.served_policies)   # run 14: what T03 can lease
+                                   policies_served=self.catalogue.served_policies,   # run 14: what T03 can lease
+                                   delivered_reports=_delivered_reports())          # run 19: D's defect reports
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,

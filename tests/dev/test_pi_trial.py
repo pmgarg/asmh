@@ -64,6 +64,8 @@ def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(t
     caps = {r.capability: r.passed for r in t.probes.records()}
     # run 14: the planner is offered only the policies this trial's catalogue serves (what T03 leases on)
     assert t.context.policies_served == t.catalogue.served_policies
+    from asmh.verify import api as verify_api                   # run 19: D's defect-report reader, when composed
+    assert t.context.delivered_reports is getattr(verify_api, "delivered_reports", None)
     served = t.context._policies_view()["policies_by_runtime"]
     assert served and all(t.catalogue.select({"required_policies": ps}).runtime for ps in served.values())
     pid, rid = new_id("prj"), new_id("art")

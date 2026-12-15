@@ -884,3 +884,65 @@ def test_the_planner_sees_observed_run_spend_per_task_kind_and_the_free_project_
         item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
                            proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
     assert "observed_run_spend_by_task_kind" in item.text and "project_budget_remaining" in item.text
+
+
+def _delivered(view, task_id):
+    """The reader shape of D's asmh.verify.api.delivered_reports (ws-d-cp31): delivered records -> report bodies."""
+    out = []
+    for r in view.projections("record:defect_report_delivery"):
+        if r.data.get("task_id") == task_id:
+            rep = view.projection("record:defect_report", r.data.get("report_id"))
+            if rep is not None:
+                out.append(thaw(rep.data))
+    return sorted(out, key=lambda x: (x.get("report_no") or 0, x.get("id")))
+
+
+def test_a_build_task_retried_after_failed_verification_sees_its_delivered_defect_reports(p):
+    """Real-model run 19: D routes a candidate that fails verification to a sanitized defect report and T13; the next
+    run of the build task sees the delivered reports, pinned, with the failing criteria's own text and the statement
+    that the protected tests are not visible. Undelivered reports, other tasks' and other projects' are not shown."""
+    from asmh.verify.api import CONTROLLER
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    rq = p.proj("requirement", rid)
+    crit = rq.data["acceptance_criteria"][0]
+    tid = new_id("tsk")
+
+    def report(n, task=tid, deliver=True, project=None):
+        rep_id = new_id("art")
+        p.eng.put_record("defect_report", rep_id, {
+            "id": rep_id, "version": 1, "project_id": project or p.prj, "data_class": "SPEC",
+            "created_at": "2026-12-15T17:00:00Z", "created_by": dict(CONTROLLER), "task_id": task, "attempt": n,
+            "report_no": n, "requirement_ref": {"id": rid, "version": rq.data["version"]},
+            "criterion_ref": crit["id"], "failure_class": "LOCAL_DEFECT", "error_class": "HTTP_500",
+            "failing_criteria": [crit["id"]]}, project_id=project or p.prj, actor=dict(CONTROLLER),
+            idempotency_key=f"r{rep_id}")
+        if deliver:
+            p.eng.put_record("defect_report_delivery", new_id("art"), {"task_id": task, "report_id": rep_id},
+                             project_id=p.prj, actor=dict(CONTROLLER), idempotency_key=f"d{rep_id}")
+    p.ctx.delivered_reports = _delivered
+    t = {"id": tid, "project_id": p.prj, "kind": "IMPLEMENTATION", "role": "builder", "objective": "build approve",
+         "completion_check": "tests pass", "requirement_refs": [{"id": rid, "version": rq.data["version"]}]}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def defects(task):
+        c = json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("defects/")}
+    assert defects(t) == {}
+    report(1, deliver=False)
+    report(1, task=new_id("tsk"))
+    report(1, project="prj_01ARZ3NDEKTSV4RRFFQ69G5FAX")
+    assert defects(t) == {}                                   # undelivered, another task's, another project's
+    report(1)
+    report(2)
+    (text,) = defects(t).values()
+    assert "Independent verification refused your previous candidate" in text and "2 defect report(s)" in text
+    assert "report 1 (attempt 1)" in text and "report 2 (attempt 2)" in text and "LOCAL_DEFECT" in text
+    assert f"criterion {crit['id']} of requirement {rid}" in text and "HTTP_500" in text
+    assert f"- {crit['id']}: given {crit['given']}, when {crit['when']}, then {crit['then']}" in text
+    assert "protected acceptance tests that found these defects are not visible" in text
+    p.ctx.delivered_reports = None
+    assert defects(t) == {}                                   # no reader composed: nothing shown

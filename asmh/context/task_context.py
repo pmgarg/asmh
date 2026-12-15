@@ -32,6 +32,7 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+DEFECT_REPORT_KINDS = ("IMPLEMENTATION", "REPAIR")   # build tasks D's failure route re-leases with defect reports
 SPEND_DIMENSIONS = ("tokens", "cost_usd", "wall_seconds")      # the K5 task budget's dimensions
 RUN_ENDED = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})   # K2 run terminals
 
@@ -410,11 +411,14 @@ class TaskContext:
                  canaries: Sequence[str] = (), max_item_chars: int = 12000,
                  protected_of: Callable[[str], Sequence[str | bytes]] | None = None,
                  scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
-                 policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None):
+                 policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None,
+                 delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
         # task's required_policies are offered from it, never from the static K5 enum
         self.policies_served = policies_served
+        # run 19: (view, task id) -> defect reports delivered to the task (D's asmh.verify.api.delivered_reports)
+        self.delivered_reports = delivered_reports
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -664,6 +668,46 @@ class TaskContext:
         return out
 
 
+    def _defect_reports(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Real-model run 19: a build task whose candidate failed verification is re-leased (T13/T14) with D's
+        sanitized defect reports delivered to it (asmh.verify.api.delivered_reports: requirement, criterion, failure
+        class, failing criteria; never test text). The next run sees them, pinned, with the criteria's own text; a
+        report of another project or task is not shown. The leak scan covers these items like every other."""
+        if self.delivered_reports is None or not task.get("id"):
+            return []
+        from asmh.core.api import ReadView
+        reports = [r for r in self.delivered_reports(ReadView(u), str(task["id"]))
+                   if r.get("project_id") == pid and r.get("task_id") == task["id"]]
+        if not reports:
+            return []
+        texts = {}
+        for p in u.projections.list("requirement"):
+            if p.data.get("project_id") == pid:
+                for c in list(p.data.get("acceptance_criteria") or ()) + list(p.data.get("criteria") or ()):
+                    if isinstance(c, Mapping) and c.get("id") not in texts and (c.get("then") or c.get("text")):
+                        texts[c.get("id")] = (f"given {c.get('given')}, when {c.get('when')}, then {c.get('then')}"
+                                              if c.get("then") else c.get("text"))
+        lines = [f"Independent verification refused your previous candidate of this task ({len(reports)} defect "
+                 "report(s), oldest first). Change the implementation so that every failing criterion below holds, "
+                 "keep every other criterion holding, and run the visible tests. The protected acceptance tests that "
+                 "found these defects are not visible to you and are never shown: work from the criteria."]
+        failing: set[str] = set()
+        for r in reports:
+            crit = r.get("criterion_ref")
+            failing |= {c for c in (r.get("failing_criteria") or [crit]) if c}
+            line = (f"- report {r.get('report_no')} (attempt {r.get('attempt')}): criterion {crit} of requirement "
+                    f"{(r.get('requirement_ref') or {}).get('id')} v{(r.get('requirement_ref') or {}).get('version')}"
+                    f", failure class {r.get('failure_class')}")
+            for k in ("error_class", "interface", "observed_behaviour"):
+                if r.get(k):
+                    line += f"; {k.replace('_', ' ')}: {r[k]}"
+            lines.append(line)
+        lines.append("Failing criteria:")
+        lines += [f"- {c}: {texts.get(c) or '(see the requirement items)'}" for c in sorted(failing)]
+        key = str(reports[-1].get("id"))[-16:]
+        return [CandidateItem("DEFECT_REPORT", f"defects/{key}", _cap("\n".join(lines), self.max_chars), "SPEC",
+                              pinned=True)]
+
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
         stage's kind, of exactly that digest, of a record of this project), with the findings and the ref of the item
@@ -674,6 +718,8 @@ class TaskContext:
             return self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
         if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
             return self._test_review_rework(u, pid, task)
+        if kind in DEFECT_REPORT_KINDS:
+            return self._defect_reports(u, pid, task)
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
