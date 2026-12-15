@@ -167,6 +167,25 @@ def _diagnostics(p, op) -> dict:
         out["verification"] = {kind: [f"{r.entity_id} {r.state or ''} {json.dumps(thaw(r.data), default=str)[:600]}"
                                       for r in u.projections.list(f"record:{kind}")][:30]
                                for kind in ("verification_request", "verification_job")}
+        # run 24: a build task failed verification four times and the report could not say why. Per build task:
+        # the controller's obligation outcomes and failure classes (no detail text: it names protected tests),
+        # the run outcome and gaps, the refusal and the failure class that routed it
+        out["build_tasks"] = []
+        for t in u.projections.list("task"):
+            d = thaw(t.data)
+            if d.get("project_id") != p.prj or d.get("kind") not in ("IMPLEMENTATION", "REPAIR"):
+                continue
+            obs = d.get("obligation_set") or {}
+            out["build_tasks"].append({
+                "task": t.entity_id, "state": t.state, "attempt": d.get("attempt"),
+                "last_failure": d.get("last_failure"), "last_failure_class": d.get("last_failure_class"),
+                "verification_refusal": d.get("verification_refusal"),
+                "run_outcome": obs.get("run_outcome"), "gaps": [str(g)[:300] for g in obs.get("gaps") or []][:20],
+                "observed": [{k: o.get(k) for k in ("obligation_id", "outcome", "level")}
+                             for o in obs.get("observed") or [] if isinstance(o, dict)][:40],
+                "failures": list(obs.get("failures") or [])[:40],
+                "defect_reports": len(d.get("defect_reports") or []) if isinstance(d.get("defect_reports"), list)
+                else d.get("defect_reports")})
         out["isolation_records"] = sorted(str((r.data or {}).get("status"))
                                           for r in u.projections.list("record:run_isolation"))
     tel = getattr(p, "telemetry", None)
