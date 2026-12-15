@@ -439,3 +439,19 @@ def test_architecture_selection_is_rederived_for_medium_risk_and_reviewed():
     w.patch("requirement", w.rid, criteria=w.crit + [f"{w.rid}.AC3"])        # a new criterion nobody realises
     ok, why = g(w.ctx())
     assert not ok and "NO_ELIGIBLE_ALTERNATIVE" in why
+
+
+def test_a_contract_is_refused_before_a_compilation_and_for_an_interface_it_does_not_define():
+    """Real-model run 49580153320: the DESIGN agent's contracts were accepted while no compilation existed."""
+    w = World()
+    contract = copy.deepcopy(example("artifacts", "interface-contract"))
+    contract["project_id"] = w.prj
+    iface = w.compilation()["interfaces"][0]
+    errs = DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=iface))
+    assert errs and "no design compilation" in errs[0]
+    w.design(w.compilation())
+    assert not DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=iface))
+    other = dict(copy.deepcopy(iface), id="IF-NOT-IN-THE-COMPILATION")
+    errs = DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=other))
+    assert errs and "defines no interface with this id" in errs[0]
+
