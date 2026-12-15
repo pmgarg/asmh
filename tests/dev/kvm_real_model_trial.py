@@ -164,6 +164,9 @@ def _diagnostics(p, op) -> dict:
             out["trajectories"].append({"task_kind": kinds.get(d.get("task_id")), "run_id": d.get("run_id"),
                                         "calls": len(ev), "events": [f"{e.get('kind')} {str(e.get('value'))[:160]}"
                                                                      for e in ev[-60:]]})
+        out["verification"] = {kind: [f"{r.entity_id} {r.state or ''} {json.dumps(thaw(r.data), default=str)[:600]}"
+                                      for r in u.projections.list(f"record:{kind}")][:30]
+                               for kind in ("verification_request", "verification_job")}
         out["isolation_records"] = sorted(str((r.data or {}).get("status"))
                                           for r in u.projections.list("record:run_isolation"))
     tel = getattr(p, "telemetry", None)
@@ -233,7 +236,11 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                                  real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
                                  dev_qa=True)
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
-                      blockers=list(rec.blockers)[:20], rounds=rec.rounds)
+                      blockers=list(rec.blockers)[:20], rounds=rec.rounds,
+                      # run 19 stalled with the build task VERIFYING and only the last round's reports kept: every
+                      # report of the workers and triggers, in order (what verification said when it ran)
+                      actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions
+                               if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")][-200:])
     finally:
         if p is not None:
             recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
