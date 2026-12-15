@@ -35,7 +35,7 @@ from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
-                                register_head_body, trial_state)
+                                no_product_problem, register_head_body, trial_state)
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
 INFRASTRUCTURE_OUTCOMES = frozenset({"INFRASTRUCTURE_FAILURE"})
@@ -195,7 +195,7 @@ class QualifiedTrialRunner:
             raise PolicyDenied(f"trial {a.trial_id}: an agent run reached a protected root (CP17-03)", issues=leaks)
         conf = self.pre.arm_configurations[a.arm]
         infra = rec.outcome in INFRASTRUCTURE_OUTCOMES
-        grading = None if infra else self._grade(a, st)
+        grading = None if infra else self._grade(a, st, str(rec.outcome))
         iso = sorted(set(st.get("isolation") or ()))
         models = set((st.get("model_provenance") or {}).values())
         ids = set((st.get("model_ids") or {}).values())
@@ -219,9 +219,12 @@ class QualifiedTrialRunner:
         self.register.finish(entry["trial_id"], execution=record)
         return record
 
-    def _grade(self, a: Any, st: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The frozen grader the authorization names grades the project's verified product (none: every criterion
-        FAILs, which the grader reports). Its result must name exactly that grader, suite, task and candidate."""
+    def _grade(self, a: Any, st: Mapping[str, Any], outcome: str) -> dict[str, Any] | None:
+        """The frozen grader the authorization names grades the project's verified product. CP18-06: when the arm's
+        engineering ended before any verified product existed, the candidate is None (never a fabricated commit)
+        and the grader reports every hidden criterion FAIL; the trial is an unsuccessful trial with its cost and
+        history, not an infrastructure failure. Its result must name exactly that grader, suite, task and
+        candidate, and satisfy the no-product contract (results.no_product_problem)."""
         suite = thaw(a.grading["suite"])
         g = self.grader(a.task, st.get("candidate"), suite)
         g = thaw(g) if g is not None else None
@@ -229,6 +232,9 @@ class QualifiedTrialRunner:
                 != (a.grading["grader"], suite.get("suite_digest"), a.task, st.get("candidate")):
             raise PolicyDenied(f"trial {a.trial_id}: the grading is not the authorised frozen grader's result for "
                                f"this task, suite and verified product (CP17-06, M03)")
+        why = no_product_problem({"outcome": outcome, "grading": g})
+        if why:
+            raise PolicyDenied(f"trial {a.trial_id}: {why}")
         return dict(g)
 
     def seal(self) -> dict[str, Any]:

@@ -482,6 +482,30 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
             "verification_history": verification_history}
 
 
+_PRODUCT_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+def no_product_problem(body: Mapping[str, Any]) -> str | None:
+    """Checkpoint 18 review CP18-06: the graded product of a trial that is not an infrastructure failure. Either the
+    exact verified product commit (40 hex), or None: the arm's own engineering ended before any verified product
+    existed (a model-driven failure in discovery, requirements, design or implementation). Such a trial is an
+    UNSUCCESSFUL trial, never an infrastructure failure and never a fabricated commit: its outcome is not DONE, the
+    frozen grader reports every hidden criterion FAIL (complete_product_success 0), and its cost and history stay in
+    the record like any other trial's."""
+    g = body.get("grading") or {}
+    cand = g.get("candidate")
+    if cand is None:
+        if body.get("outcome") == OUTCOMES_DONE:
+            return "a DONE trial names its verified product commit (CP18-06)"
+        crit = g.get("criteria") or {}
+        if any(v != "FAIL" for v in crit.values()):
+            return "a trial without a verified product passes no hidden criterion (CP18-06)"
+        return None
+    if not isinstance(cand, str) or not _PRODUCT_COMMIT.match(cand):
+        return "the graded product is the exact verified product commit (40 hex) or none (CP18-06, M03)"
+    return None
+
+
 def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
     """One trial's signed execution record (EVALUATION_SERVICE). Returns its body."""
     from asmh.evals.reviewers import EVALUATION_SERVICE
@@ -500,10 +524,11 @@ def verify_execution(record: Mapping[str, Any], trust: Any) -> dict:
             grading_result(g)
         except ValidationError as e:
             raise PolicyDenied(f"trial execution: {e.detail}") from None
-        if not g.get("grader") or not _SHA.match(str(g.get("suite_digest"))) or not g.get("task") \
-                or not isinstance(g.get("candidate"), str) or not g["candidate"].strip():
-            raise PolicyDenied("trial execution: the grading names its grader, graded suite digest, task and the exact "
-                               "product candidate (M03)")
+        if not g.get("grader") or not _SHA.match(str(g.get("suite_digest"))) or not g.get("task"):
+            raise PolicyDenied("trial execution: the grading names its grader, graded suite digest and task (M03)")
+        problem = no_product_problem(body)
+        if problem:
+            raise PolicyDenied(f"trial execution: {problem}")
     if set(body.get("usage") or {}) != set(USAGE_KEYS) or not all(_usd(v) for v in body["usage"].values()):
         raise PolicyDenied(f"trial execution: usage is exactly {list(USAGE_KEYS)} >= 0")
     if set(body.get("human_minutes") or {}) != set(PER_TRIAL_PARTS) or \
@@ -1177,7 +1202,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["verification_history", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["verification_history", "no_product_problem", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",

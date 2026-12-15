@@ -25,7 +25,7 @@ from asmh.evals.operator import (COMPLETION_FORMAT, DECISION_RECORD, OPERATOR, O
 from asmh.evals import results
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, arm_configuration, batch_arms,
                                 authorize_qualified_trial, criteria_digest, execution_body, preregistration_body,
-                                register_head_body, resolve_batch, verify_preregistration)
+                                register_head_body, resolve_batch, verify_execution, verify_preregistration)
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_vertical_slice_protocol import HARNESS, _cred, _ready, _ten, all_qualified, approved, proto, trust
 
@@ -160,7 +160,7 @@ class World:
 
     def __init__(self, p, *, grade: Callable[[dict], Any] = passed,
                  body_edit: Callable[[dict], None] | None = None, skip: set | None = None, decisions: int = 12,
-                 tamper: Callable[[dict], None] | None = None, path=None):
+                 tamper: Callable[[dict], None] | None = None, path=None, no_product: set | None = None):
         self.p = p
         self.record = prereg(p)
         self.pre = verify_preregistration(self.record, trust(), p)
@@ -178,9 +178,11 @@ class World:
             conf = self.pre.arm_configurations[e["arm"]]
             human = e["arm"].startswith("F")
             pid = _pid(e["trial_id"]) if human else None
+            none = e["trial_id"] in (no_product or ())     # CP18-06: engineering ended before any product
+            k = 0 if none else k
             done = k == len(CRITERIA)
             g = None if k is None else {"grader": GRADER, "suite_digest": SUITE, "task": e["task"],
-                                        "candidate": CANDIDATE,
+                                        "candidate": None if none else CANDIDATE,
                                         "criteria": {c: "PASS" if i < k else "FAIL" for i, c in enumerate(CRITERIA)}}
             body = execution_body(batch_id=BATCH, trial=e, registration=registration,
                                   config_digest=conf["config_digest"], environment_digest=ENV,
@@ -205,7 +207,7 @@ class World:
                                    {**dict.fromkeys(COMPLETION_FACTS, ""), "verified_baseline": "none"},
                                    "model_provenance": {f"run_{pid}": "PROVIDER"},
                                    "model_ids": {f"run_{pid}": MODEL_ID}, "isolation": ["MICROVM"],
-                                   "candidate": CANDIDATE, "model_usd": 0.5, "provider_usd": 0.5,
+                                   "candidate": None if none else CANDIDATE, "model_usd": 0.5, "provider_usd": 0.5,
                                    "recovered_usd": 0.0,
                                    "limits": {"outcome": body["outcome"] if done else None,
                                               "completed_at": "2026-12-14T09:00:00+00:00" if done else None,
@@ -688,8 +690,11 @@ def test_grading_binds_the_frozen_grader_suite_task_and_criteria(p, edit, why):
 def test_a_signed_score_or_a_grading_without_candidate_is_refused(p):
     with pytest.raises(PolicyDenied, match="signed score"):
         World(p, body_edit=lambda b: b.update(score=1.0)).seal().resolve()
-    with pytest.raises(PolicyDenied, match="exact product candidate"):
+    with pytest.raises(PolicyDenied, match="exact verified product commit"):
         World(p, body_edit=lambda b: b["grading"].update(candidate="") if b["grading"] else None).seal().resolve()
+    with pytest.raises(PolicyDenied, match="DONE trial names its verified product"):        # CP18-06
+        World(p, body_edit=lambda b: b["grading"].update(candidate=None) if b["outcome"] == "DONE" else None).seal() \
+            .resolve()
     with pytest.raises(ValidationError, match="PASS | FAIL"):           # the register refuses it at the write
         World(p, body_edit=lambda b: b["grading"]["criteria"].update(AC1="MOSTLY") if b["grading"] else None)
 
@@ -1195,3 +1200,50 @@ def test_a_trial_without_its_authenticated_protected_input_declaration_never_qua
     res = w.resolve()
     assert any(why in x and "CP16-06" in x for x in res.problems), res.problems[:3]
     assert analyse(p, None, None, resolved=res, **_kw(p))["qualification"] == "DESCRIPTIVE"
+
+
+def test_a_trial_that_ends_before_any_verified_product_is_an_unsuccessful_trial_with_its_cost(p):
+    """CP18-06: an arm whose engineering stopped before a verified product existed (here one F trial and one plain
+    agent trial) is signed with no product commit (None, never a fabricated one) and every hidden criterion FAIL. It
+    resolves without a provenance problem, scores complete_product_success 0 (not excluded like an infrastructure
+    failure) and keeps its spend in the arm's cost."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    f = next(e["trial_id"] for e in pre.inventory if e["arm"] == "F")
+    a = next(e["trial_id"] for e in pre.inventory if e["arm"] == "A")
+    w = World(p, no_product={f, a}).seal()
+    res = w.resolve()
+    mine = [x for x in res.problems if f in x or a in x]
+    assert mine == [], mine
+    for t in (f, a):
+        e = pre.entry(t)
+        assert res.scores[e["arm"]][e["task"]][e["index"]] == 0.0
+        assert res.outcomes[e["arm"]].get("STALLED", 0) >= 1
+        assert res.executions[t]["provider_usd"] > 0
+    good = World(p).seal().resolve()
+    assert res.records["F"].model_and_infra_usd == good.records["F"].model_and_infra_usd     # its cost is kept
+
+
+@pytest.mark.parametrize("edit, why", [
+    (lambda b: b["grading"]["criteria"].update({CRITERIA[0]: "PASS"}), "passes no hidden criterion"),
+    (lambda b: b.update(outcome="DONE"), "DONE trial names its verified product"),
+    (lambda b: b["grading"].update(candidate="HEAD"), "exact verified product commit"),
+    (lambda b: b["grading"].update(candidate=""), "exact verified product commit"),
+])
+def test_a_no_product_result_cannot_claim_success_or_a_fabricated_commit(p, edit, why):
+    """CP18-06: no product means outcome not DONE and every criterion FAIL; a named product is a real commit."""
+    pre = verify_preregistration(prereg(p), trust(), p)
+    e = next(x for x in pre.inventory if x["arm"] == "F")
+    conf = pre.arm_configurations["F"]
+    body = execution_body(batch_id=BATCH, trial=e, registration="reg", config_digest=conf["config_digest"],
+                          environment_digest=ENV, outcome="STALLED", infrastructure_failure=False,
+                          grading={"grader": GRADER, "suite_digest": SUITE, "task": e["task"], "candidate": None,
+                                   "criteria": dict.fromkeys(CRITERIA, "FAIL")},
+                          isolation=conf["isolation"], model=conf["model"], model_id=conf["model_id"],
+                          controls=conf["controls"], usage={"model_usd": 0.02}, human_minutes={},
+                          project_id=_pid(e["trial_id"]), service=SERVICE, completed_at="2026-12-15T02:00:00Z",
+                          harness_candidate=HARNESS, verification_history="sha256:" + "9" * 64)
+    assert verify_execution(_sign(SERVICE, R.EVALUATION_SERVICE, EXECUTION_FORMAT, body), trust())["grading"][
+        "candidate"] is None
+    edit(body)
+    with pytest.raises(PolicyDenied, match=why):
+        verify_execution(_sign(SERVICE, R.EVALUATION_SERVICE, EXECUTION_FORMAT, body), trust())

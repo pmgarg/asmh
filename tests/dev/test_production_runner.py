@@ -276,3 +276,27 @@ def test_a_protected_root_inventory_changed_during_the_trial_gets_no_signed_exec
         assert w.reg.entries[_f(w)["trial_id"]].outcome is None
     else:
         assert body["outcome"] == "AUTHORITY_WITHDRAWN"         # the round recheck caught it first
+
+
+@pytest.mark.parametrize("stage", ["DISCOVERY", "REQUIREMENTS", "DESIGN", "IMPLEMENTATION"])
+def test_a_trial_that_stops_before_any_verified_product_is_signed_as_unsuccessful(p, conducted, monkeypatch, stage):
+    """CP18-06: the arm's engineering stops in `stage` with no verified product: the runner signs an unsuccessful
+    trial (not an infrastructure failure) with no product commit, every hidden criterion FAIL from the frozen
+    grader, and the trial's spend; a grader that passes anything for no product is refused before signing."""
+    st = P.trial_state(None, None)
+    monkeypatch.setattr(P, "trial_state", lambda cp, pid, _st={**st, "candidate": None}, **kw: _st)
+    monkeypatch.setattr(Conductor, "_project_state", lambda self: stage)
+    monkeypatch.setattr(Conductor, "completion_snapshot", lambda self: None)
+    w = World(p, grade=lambda task, cand, suite: {"grader": GRADER, "suite_digest": suite["suite_digest"],
+                                                  "task": task, "candidate": cand,
+                                                  "criteria": dict.fromkeys(CRITERIA, "FAIL")})
+    body = verify_execution(w.runner.run(_f(w)["trial_id"]), trust())
+    assert body["outcome"] != "DONE" and body["infrastructure_failure"] is False
+    assert body["grading"]["candidate"] is None and set(body["grading"]["criteria"].values()) == {"FAIL"}
+    assert body["usage"]["model_usd"] == 0.4 and w.graded == [(_f(w)["task"], None)]
+    w2 = World(p, grade=lambda task, cand, suite: {"grader": GRADER, "suite_digest": suite["suite_digest"],
+                                                   "task": task, "candidate": cand,
+                                                   "criteria": {c: "PASS" for c in CRITERIA}})
+    with pytest.raises(PolicyDenied, match="passes no hidden criterion"):
+        w2.runner.run(_f(w2)["trial_id"])
+    assert w2.reg.entries[_f(w2)["trial_id"]].outcome is None
