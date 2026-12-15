@@ -538,7 +538,7 @@ class TaskContext:
         a worker never revises against a denial that is not on record."""
         from asmh.core.interfaces import record_digest
         if kind == "ELICITATION":
-            return self._spec_rework(u, pid, task)
+            return self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
@@ -616,6 +616,39 @@ class TaskContext:
                 "`consultation.request` and a new `elicitation_report.submit`. Do not resubmit unchanged content."])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-review/{str(r.get('digest'))[-16:]}",
                                      _cap(text, self.max_chars), "SPEC", pinned=True))
+        return out
+
+    def _spec_denied_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016 revision 2 item 3: an ELICITATION rework task opened because SPEC approvals of the project's
+        requirements were DENIED (Q03 returned them to DRAFT). The reason {type SPEC_DENIED, record <project>, digest,
+        findings} is verified by recomputing A's spec_denial from committed state (same digest); otherwise not shown.
+        The item names each denied requirement, its approval and the failed checks the deciding service recorded."""
+        import asmh.sched.api as sched
+        from asmh.core.api import ReadView
+        denial_of = getattr(sched, "spec_denial", None)
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "SPEC_DENIED" or r.get("record") != pid \
+                    or denial_of is None:
+                continue
+            now = denial_of(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            lines = ["Rework after DENIED SPEC approvals (CR-0016). These requirements were returned to DRAFT; each "
+                     "must be revised before it is submitted again:"]
+            for rid, f in sorted(now[1].items()):
+                req = u.projections.get("requirement", rid)
+                title = req.data.get("title") if req is not None else None
+                checks = f.get("checks") or {}
+                lines.append(f"- {rid} \"{title}\" (approval {f.get('approval')} DENIED)"
+                             + (": failed checks " + _json(checks) if checks
+                                else ": the approver recorded no reasons; check it against every rule in 'What to "
+                                     "deliver' above"))
+            lines += ["Revise each one by sending `requirement.draft` again with the SAME title: it replaces that "
+                      "DRAFT's content. Do not resubmit unchanged content: a denial of that content stands. Then "
+                      "submit a new `elicitation_report.submit`."]
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
+                                     _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:

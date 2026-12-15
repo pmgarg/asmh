@@ -114,3 +114,14 @@ asserts FILE_READ / FILE_WRITE / the git command).
 9,274 passed, 10 failed for environment reasons (browser adapter image build: pip SSL inside docker build in this
 container; product_browser/product_validation) and test_composed_crash_drill (A's, ask 3). run_mediation fixed after
 the run (4 passed).
+
+## Follow-up (cp16d): SPEC_DENIED rework context
+
+A's cp18f opens a bounded ELICITATION rework task when SPEC approvals are DENIED (Q03 back to DRAFT), reason
+`{type SPEC_DENIED, record <project>, digest, version, findings {<requirement id>: {approval, checks}}}`. TaskContext
+verifies it by recomputing `asmh.sched.api.spec_denial(view, pid)` (same digest; no export -> not shown) and pins
+`rework/spec-denied/<digest tail>`: each denied requirement with its title, approval and the recorded failed checks
+(or "no reasons" for a human denial), the same-title `requirement.draft` revision, and a new
+`elicitation_report.submit`. Test: test_task_context
+`test_a_spec_denial_rework_context_is_verified_by_recomputation_and_names_each_denied_requirement`; also checked
+once locally against A's real `spec_denial` on ws-a-cp18f (deny, Q03, recompute, rendered).
